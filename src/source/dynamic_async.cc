@@ -14,7 +14,9 @@
 #include "abcd/abc/string_entity.h"
 #include "abcd/analysis/exception_dispatch.h"
 #include "abcd/analysis/semantic_ir.h"
+#include "frame_entry.h"
 #include "module_binding_name.h"
+#include "object_buffer.h"
 
 namespace abcd::source {
 namespace {
@@ -62,6 +64,8 @@ struct Lower {
   const abc::MethodBody& body;
   const abc::FrameLayout& frame;
   const std::map<abc::PoolIndex, string>& keys;
+  std::map<Id, string> extra;
+  bool root = false, sync = false;
   std::map<Slot, string> imports;
   std::vector<string> parameters;
   std::set<string> reserved;
@@ -124,8 +128,14 @@ struct Lower {
         s.op = std::get<SemanticInstruction>(std::move(lifted));
         auto& op = s.op->operation;
         const auto& effects = s.op->effects;
+        if (sync && effects.exceptional == ExceptionalCompletion::kImpossible)
+          s.catcher.reset();
         const auto& e = effects.normal_registers;
-        require(!e.range);
+        if (e.range) {
+          require(sync && e.range->count <= 255);
+          for (unsigned k = 0; k < e.range->count; ++k)
+            s.inputs.insert(e.range->first.value + k);
+        }
         for (unsigned k = 0; k < e.read_count; ++k)
           s.inputs.insert(slot(e.reads[k]));
         if (e.write) s.outputs.insert(slot(*e.write));
@@ -320,6 +330,13 @@ struct Lower {
         if (std::holds_alternative<Accumulator>(v)) return read(acc);
         if (auto* k = std::get_if<analysis::IntegerLiteral>(&v))
           return to_string(k->value);
+
+        if (sync)
+          if (auto* t = std::get_if<SpecialValue>(&v)) {
+            if (*t == SpecialValue::kTrue) return "true";
+            if (*t == SpecialValue::kFalse) return "false";
+            if (*t == SpecialValue::kNull) return "null";
+          }
         require(std::get<SpecialValue>(v) == SpecialValue::kUndefined);
         return "(void 0)";
       };
@@ -363,36 +380,96 @@ struct Lower {
           break;
         } else if (auto* b = std::get_if<BranchOperation>(&op)) {
           require(std::holds_alternative<Accumulator>(b->predicate.input));
-          require(b->predicate.op == UnaryOperator::kFalseOrZero);
+          require(
+              b->predicate.op == UnaryOperator::kFalseOrZero ||
+              (sync && b->predicate.op == UnaryOperator::kTrueOrNonzeroNumber));
           auto x = read(acc);
           if (graph.at(s.next[0]).live.contains(acc) ||
               graph.at(s.next[1]).live.contains(acc)) {
             if (x != var(acc)) line(var(acc) + " = " + x + ";");
             x = var(acc);
           }
-          line("stage = (" + x + " === false || " + x + " === 0) ? " +
-               title(s.next[0]) + " : " + title(s.next[1]) + "; continue;");
+          if (b->predicate.op == UnaryOperator::kTrueOrNonzeroNumber)
+            line("stage = (" + x + " === true || (typeof " + x +
+                 " === 'number' && " + x + " !== 0)) ? " + title(s.next[0]) +
+                 " : " + title(s.next[1]) + "; continue;");
+          else
+            line("stage = (" + x + " === false || " + x + " === 0) ? " +
+                 title(s.next[0]) + " : " + title(s.next[1]) + "; continue;");
           break;
         } else if (auto* q = std::get_if<ScalarAssignment>(&op)) {
           Slot dst = slot(q->destination);
           bool live = graph.at(s.next.at(0)).live.contains(dst);
           if (!s.pure || live) {
             string rhs;
-            if (auto* v = std::get_if<analysis::ScalarValue>(&q->expression))
-              rhs = val(*v);
-            else {
-              auto& cmp = std::get<BinaryExpression>(q->expression);
-              require(cmp.op == BinaryOperator::kStrictNotEqual ||
+            const auto* value = std::get_if<ScalarValue>(&q->expression);
+            const bool array =
+                value && std::holds_alternative<EmptyArray>(*value);
+            if (value) {
+              require(sync || !array);
+              rhs = array ? "[]" : val(*value);
+            } else if (auto* u = std::get_if<UnaryExpression>(&q->expression)) {
+              require(sync);
+              switch (u->op) {
+                case UnaryOperator::kToBoolean:
+                  rhs = "!!" + val(u->input);
+                  break;
+                case UnaryOperator::kLogicalNot:
+                  rhs = "!" + val(u->input);
+                  break;
+                case UnaryOperator::kTypeOf:
+                  rhs = "typeof " + val(u->input);
+                  break;
+                default:
+                  throw Unsupported{};
+              }
+            } else if (auto* prop = std::get_if<PropertyRead>(&q->expression)) {
+              require(sync && prop->lookup == PropertyLookup::kObject);
+              rhs = "(" + val(prop->receiver) + ")[" + val(prop->key) + "]";
+            } else {
+              const auto& cmp = std::get<BinaryExpression>(q->expression);
+              auto left = val(cmp.left), right = val(cmp.right);
+              require(sync || cmp.op == BinaryOperator::kStrictNotEqual ||
                       cmp.op == BinaryOperator::kEqual);
-              rhs = val(cmp.left) +
-                    (cmp.op == BinaryOperator::kStrictNotEqual ? " !== "
-                                                               : " == ") +
-                    val(cmp.right);
+              switch (cmp.op) {
+                case BinaryOperator::kStrictNotEqual:
+                  rhs = left + " !== " + right;
+                  break;
+                case BinaryOperator::kStrictEqual:
+                  rhs = left + " === " + right;
+                  break;
+                case BinaryOperator::kAdd:
+                  rhs = left + " + " + right;
+                  break;
+                case BinaryOperator::kGreater:
+                  rhs = left + " > " + right;
+                  break;
+                case BinaryOperator::kNotEqual:
+                case BinaryOperator::kEqual: {
+                  // A definite left Hole tests identity. Never trigger a
+                  // coercion on an arbitrary right operand in that case.
+                  const bool equal = cmp.op == BinaryOperator::kEqual;
+                  if (!sync) {
+                    require(equal);
+                    rhs = left + " == " + right;
+                    break;
+                  }
+                  rhs = left + " === hole ? " + right +
+                        (equal ? " === hole" : " !== hole") + " : " + left +
+                        (equal ? " == " : " != ") + right;
+                  break;
+                }
+                default:
+                  throw Unsupported{};
+              }
             }
             if (dst == acc) {
-              if (!s.pure || std::holds_alternative<analysis::BinaryExpression>(
-                                 q->expression))
-                emit("comparison", rhs);
+              if (!s.pure || !value || array)
+                emit(array ? "array"
+                     : std::holds_alternative<PropertyRead>(q->expression)
+                         ? "property"
+                         : "comparison",
+                     rhs);
               else
                 a = rhs;
             } else {
@@ -400,6 +477,28 @@ struct Lower {
               line(var(dst) + " = " + rhs + ";");
             }
           }
+        } else if (std::holds_alternative<LoadHole>(op)) {
+          require(sync);
+          a = "hole";
+        } else if (auto* iterator = std::get_if<AcquireIterator>(&op)) {
+          require(sync && iterator->mode == IteratorMode::kSync);
+          // GETITERATOR returns a non-callable @@iterator as-is. Defer
+          // validation to the original ObjectCheck, with its own handler.
+          const auto receiver = unique("iterable");
+          const auto method = unique("getIterator");
+          line("const " + receiver + " = " + read(acc) + ";");
+          line("const " + method + " = " + receiver +
+               "[globalThis.Symbol.iterator];");
+          emit("iterator", "typeof " + method +
+                               " === 'function' ? globalThis.Reflect.apply(" +
+                               method + ", " + receiver + ", []) : " + method);
+        } else if (auto* check = std::get_if<ObjectCheck>(&op)) {
+          require(sync);
+          const auto value = var(check->value.value);
+          line("if (" + value + " === null || (typeof " + value +
+               " !== 'object' && typeof " + value +
+               " !== 'function')) throw new globalThis.TypeError('Iterator "
+               "result is not an object');");
         } else if (auto* load = std::get_if<ModuleLoad>(&op)) {
           require(load->space == ModuleSpace::kExternal &&
                   load->domain == ModuleDomain::kOrdinary &&
@@ -407,7 +506,45 @@ struct Lower {
                   !load->request_namespace);
           emit("binding", imports.at(load->slot.value));
         } else if (std::holds_alternative<HoleGuard>(op)) {
-          // Original name and eager import checked before construction.
+          if (sync) {
+            auto& guard = std::get<HoleGuard>(op);
+            line("if (" + read(slot(guard.value)) +
+                 " === hole) throw new globalThis.ReferenceError(" +
+                 keys.at(std::get<HoleNameSlot>(guard.name).slot) + ");");
+          }
+        } else if (auto* push = std::get_if<PushEnvironment>(&op)) {
+          require(root && push->slots && !push->scope);
+          string init;
+          for (unsigned k = 0; k < push->slots; ++k)
+            init += (k ? ", hole" : "hole");
+          line("cells = {slots: [" + init + "]};");
+          require(!graph.at(s.next.front()).live.contains(acc));
+          a.clear();
+        } else if (auto* readLex = std::get_if<LexicalLoad>(&op)) {
+          require(sync);
+          auto addr = readLex->address;
+          require(!addr.depth.value);
+          emit("captured",
+               string("cells") + ".slots[" + to_string(addr.slot.value) + "]");
+        } else if (auto* writeLex = std::get_if<LexicalStore>(&op)) {
+          require(sync);
+          auto addr = writeLex->address;
+          require(!addr.depth.value);
+          line("cells.slots[" + to_string(addr.slot.value) +
+               "] = " + read(slot(writeLex->value)) + ";");
+        } else if (auto* n = std::get_if<NamedWrite>(&op)) {
+          require(sync && n->lookup == PropertyLookup::kObject);
+          line(var(n->object.value) + "[" + keys.at(n->name) +
+               "] = " + read(acc) + ";");
+        } else if (auto* n = std::get_if<OwnWrite>(&op)) {
+          require(sync && n->kind == OwnWriteKind::kDefineField &&
+                  n->name_setting == PropertyNameSetting::kNone);
+          line("globalThis.Object.defineProperty(" + var(n->object.value) +
+               ", " + keys.at(n->name) +
+               ", {__proto__: null, value: " + read(acc) +
+               ", enumerable:true, writable:true, configurable:true});");
+        } else if (extra.contains(i)) {
+          emit("created", extra.at(i));
           // Native binding access performs the TDZ check on the read.
         } else if (auto* n = std::get_if<NamedRead>(&op)) {
           require(n->lookup == PropertyLookup::kObject && !n->receiver);
@@ -447,6 +584,29 @@ struct Lower {
       out << "\n";
     }
     std::ostringstream result;
+
+    if (sync) {
+      result << "{\n";
+      if (root)
+        result << "  /* APPROXIMATE: assumes initialized imports, unused entry "
+                  "values, global object lookup, stable built-ins and no "
+                  "dynamic scope inspection.\n"
+                  "     Error messages can differ. A private object represents "
+                  "the VM Hole for copies and identity tests.\n"
+                  "     Returned or thrown Hole is the token. Other "
+                  "observations, including calls receiving it, may differ. */\n"
+                  "  const hole = {};\n";
+      if (root && std::ranges::any_of(graph, [](const auto& item) {
+            return item.second.op && std::holds_alternative<PushEnvironment>(
+                                         item.second.op->operation);
+          }))
+        result << "  let cells;\n";
+      for (auto r : used)
+        if (r == acc || r < frame.locals) result << "  let " << var(r) << ";\n";
+      result << "  let stage = 'start';\n  while (true) switch(stage) {\n"
+             << out.str() << "  }\n}";
+      return result.str();
+    }
     result << R"js({
   /* APPROXIMATE: synchronous entry and dynamic returns retained.
      Assumes initialized imports, undefined spare locals, standard globalThis, WeakMap, Promise
@@ -513,7 +673,225 @@ struct DynamicAsync::Data {
   std::map<Slot, std::pair<std::u16string, NameEvidence>> imports;
   std::map<Slot, std::uint64_t> reads;
   std::set<Id> reachable;
+  std::vector<std::u16string> free_names{u"globalThis"};
+  std::map<Id, string> expressions;
+  std::map<Id, std::shared_ptr<const Data>> children;
+  string RenderMethod(abc::ProfileId, const std::map<Slot, string>&,
+                      const std::vector<string>&, bool) const;
 };
+// A closure freezes the current environment reference at creation. Reassigning
+// cells on the next allocation never redirects an older callback's writes.
+string DynamicAsync::Data::RenderMethod(abc::ProfileId profile,
+                                        const std::map<Slot, string>& bindings,
+                                        const std::vector<string>& formals,
+                                        bool root) const {
+  Lower plan{body, occurrence.frame, keys};
+  plan.root = root;
+  plan.sync = true;
+  plan.reserved = {"globalThis", "stage", "pendingValue",
+                   "reason",     "cells", "hole"};
+  for (const auto& [id, name] : bindings)
+    require(plan.reserved.insert(name).second);
+  string args;
+  if (root) {
+    for (const auto& name : formals) require(plan.reserved.insert(name).second);
+    plan.parameters = formals;
+  } else {
+    for (unsigned i = 0; i < occurrence.frame.parameters; ++i) {
+      auto name = plan.unique("argument");
+      if (i) args += ", ";
+      args += name;
+      plan.parameters.push_back(name);
+    }
+  }
+  plan.imports = bindings;
+  plan.extra = expressions;
+  plan.build(profile, {}, dispatch);
+  if (root && occurrence.frame.this_value)
+    plan.vars[occurrence.frame.this_value->value] = "this";
+  for (const auto& [i, child] : children)
+    plan.extra.emplace(
+        i, "((cells) => " + child->RenderMethod(profile, bindings, {}, false) +
+               ")(cells)");
+  auto code = plan.render();
+  return root ? code : "(" + args + ") => " + code;
+}
+std::shared_ptr<const DynamicAsync> DynamicAsync::ReadMethod(
+    const corpus::AbcFile& file, const abc::Header& header,
+    const abc::MetadataIndex& index, const FunctionContext& owner,
+    const RecordModuleContext& context, ModuleOwnerId module,
+    const abc::MethodLookup& lookup, const analysis::MethodRoleIndex& roles,
+    const analysis::FunctionCreationSites& sites) {
+  try {
+    const auto& identity = owner.Identity();
+    require(identity.contract == SourceContract::kLanguageSourceV10 &&
+            owner.Callable() == CallableKind::kMethod && owner.ClassSite() &&
+            owner.ClassSite()->kind == abc::ClassMethodKind::kOrdinary &&
+            owner.ClassSite()->creation.kind == abc::ClassKind::kOrdinary &&
+            identity.profile == header.profile &&
+            identity.abc_version == header.version &&
+            identity.file_size == file.Size());
+    auto table = context.ForOwner(file, context.record());
+    require(table != nullptr);
+    const auto inventory =
+        take<SharedBindingNames>(RecordModuleNames::Get(context, file, header));
+    std::optional<RepeatedFrameEntry> entry;
+    auto bind = [&](auto&& recurse, const FunctionContext& fn,
+                    bool root) -> std::shared_ptr<Data> {
+      const auto& method = index.methods.at(fn.Position().value);
+      const auto& frame = fn.Frame();
+      require(fn.Identity() == identity && fn.Mode() == Strictness::kStrict &&
+              !fn.Concurrent() && !fn.IsSendableFunction() &&
+              (root || !fn.PrivateFieldOwner()) && !fn.ObjectDefinition() &&
+              fn.ModuleDomain() == ModuleDomain::kOrdinary &&
+              fn.Length() == frame.parameters && method.offset == fn.Target() &&
+              method.code && method.owner_offset == context.record());
+      const auto call = take<abc::CallType>(
+          abc::ReadCallType(file, header, index, method.annotations));
+      require(frame == take<abc::FrameLayout>(abc::BuildFrameLayout(
+                           method.code->registers, method.code->arguments,
+                           abc::DecodeCallFlags(call.value))));
+      auto body = take<abc::MethodBody>(
+          abc::DecodeMethodBody(file, header.profile, *method.code));
+      require(!body.instructions.empty() &&
+              body.instructions.size() < UINT32_MAX);
+      if (root) {
+        entry = TraceRepeatedFrame(body, frame);
+        require(entry ? entry->slots != 0 : !body.tries.empty());
+      } else
+        require(fn.Callable() == CallableKind::kArrow && fn.CreationSite());
+      auto routes = take<analysis::ExceptionDispatch>(
+          analysis::BuildExceptionDispatch(body, header.profile));
+      auto data = std::make_shared<Data>(Data{identity,
+                                              method.offset,
+                                              method.owner_offset,
+                                              fn.Occurrence(),
+                                              module,
+                                              std::move(body),
+                                              {},
+                                              std::move(routes)});
+      auto text = [&](abc::PoolIndex key) {
+        auto ref = take<abc::PoolReference>(
+            abc::ResolvePoolReference(file, header, index, method.offset, key,
+                                      abc::PoolEntityKind::kString));
+        const auto value = take<std::u16string>(
+            abc::ReadStringEntity(file, header, ref.offset));
+        data->keys.emplace(key, Key(value));
+        return value;
+      };
+      Lower plan{data->body, frame, data->keys};
+      plan.parameters.resize(frame.parameters);
+      plan.sync = true;
+      plan.build(header.profile, {}, data->dispatch);
+      bool loads_hole = false;
+      for (auto& [i, step] : plan.graph) {
+        data->reachable.insert(i);
+        const auto& op = step.op->operation;
+        const auto pc = data->body.instructions.at(i).offset;
+        loads_hole |= std::holds_alternative<LoadHole>(op);
+        for (auto r : step.inputs)
+          if (r != acc && r >= frame.locals) {
+            require(
+                (root && frame.this_value && r == frame.this_value->value) ||
+                (r >= frame.first_parameter.value && r < frame.registers));
+            ++data->reads[r];
+          }
+        for (auto r : step.outputs)
+          require(r == acc || r < frame.locals ||
+                  (!root && r >= frame.first_parameter.value &&
+                   r < frame.registers));
+        if (auto* n = std::get_if<NamedRead>(&op)) text(n->name);
+        if (auto* n = std::get_if<NamedWrite>(&op)) text(n->name);
+        if (auto* n = std::get_if<OwnWrite>(&op)) text(n->name);
+        if (auto* n = std::get_if<HoleGuard>(&op))
+          text(std::get<HoleNameSlot>(n->name).slot);
+        if (auto* n = std::get_if<StringLoad>(&op)) {
+          require(n->kind == PoolTextKind::kString);
+          data->expressions[i] = Key(text(n->value));
+        }
+        if (auto* n = std::get_if<GlobalAccess>(&op)) {
+          require(n->operation == GlobalOp::kReadName);
+          const auto name = text(n->name);
+          require(name != u"eval");
+          data->expressions[i] = "globalThis[" + Key(name) + "]";
+        }
+        if (auto* n = std::get_if<ModuleLoad>(&op)) {
+          const auto slot = n->slot.value;
+          require(IsEagerExternalValue(*n) && slot < table->imports.size());
+          const auto request = table->imports[slot].request.value;
+          require(request < table->requests.size() &&
+                  (table->request_phases.empty() ||
+                   table->request_phases.at(request) ==
+                       abc::ModuleRequestPhase::kEager));
+          data->imports.emplace(slot,
+                                std::pair{inventory->imports.at(slot),
+                                          inventory->import_evidence.at(slot)});
+        }
+        // Never merge previous activations or invent a captured parent.
+        auto address = [&](LexicalAddress addr) {
+          require(entry && !addr.depth.value && addr.slot.value < entry->slots);
+        };
+        if (auto* n = std::get_if<LexicalLoad>(&op)) address(n->address);
+        if (auto* n = std::get_if<LexicalStore>(&op)) address(n->address);
+        if (std::holds_alternative<PushEnvironment>(op))
+          require(root && entry && i == entry->allocation);
+        require(!std::holds_alternative<AsyncEnter>(op) &&
+                !std::holds_alternative<AsyncSettle>(op));
+        if (auto* n = std::get_if<FunctionCreation>(&op)) {
+          require(root && entry && i > entry->prefix_end);
+          const auto ref = take<abc::PoolReference>(abc::ResolvePoolReference(
+              file, header, index, method.offset, n->method,
+              abc::PoolEntityKind::kMethod));
+          auto found = sites.FindOccurrence(ref.offset, method.offset, pc);
+          require(found.has_value());
+          FunctionContext nested(take<CreationTreeContext>(
+              CreationTreeContext::Resolve(file, header, index, lookup, roles,
+                                           sites, *found, identity)));
+          require(nested.Target() == ref.offset &&
+                  nested.Occurrence().MatchesCreation(*step.op));
+          auto child = recurse(recurse, nested, false);
+          data->imports.insert(child->imports.begin(), child->imports.end());
+          data->children.emplace(i, std::move(child));
+        }
+        if (auto* n = std::get_if<BufferedObjectCreation>(&op)) {
+          std::ostringstream out;
+          take<size_t>(WriteObjectBuffer(
+              *n, pc, MethodConstants{file, header, index, method.offset},
+              out));
+          data->expressions[i] = out.str();
+        }
+      }
+      // Without a first-frame proof, permit only a closed handler body
+      // with a real sentinel. No lexical access or creation is admitted.
+      if (!entry) require(root && loads_hole && !plan.handlers.empty());
+      return data;
+    };
+    auto data = bind(bind, owner, true);
+    require((!entry || !data->children.empty()) && !data->imports.empty() &&
+            !file.CheckReadConsistency());
+    std::map<Slot, string> bindings;
+    for (const auto& [slot, unused] : data->imports)
+      bindings.emplace(slot, "binding" + to_string(slot));
+    std::vector<string> parameters;
+    for (unsigned i = 0; i < owner.Frame().parameters; ++i)
+      parameters.push_back("arg" + to_string(i));
+    for (const auto& [slot, entry] : data->imports)
+      data->free_names.push_back(entry.first);
+    (void)data->RenderMethod(identity.profile, bindings, parameters, true);
+    return std::shared_ptr<const DynamicAsync>(
+        new DynamicAsync(std::move(data)));
+  } catch (Unsupported) {
+    return {};
+  } catch (const std::out_of_range&) {
+    return {};
+  } catch (const std::bad_variant_access&) {
+    return {};
+  }
+}
+
+std::span<const std::u16string> DynamicAsync::FreeNames() const {
+  return data_->free_names;
+}
 const RouteInputIdentity& DynamicAsync::Identity() const {
   return data_->identity;
 }
@@ -630,6 +1008,8 @@ std::shared_ptr<const DynamicAsync> DynamicAsync::Read(
     }
     require(!pending && !data->imports.empty() && !file.CheckReadConsistency());
     // Reject unsupported live computations before adding a family member.
+    for (const auto& [slot, entry] : data->imports)
+      data->free_names.push_back(entry.first);
     (void)plan.render();
     return std::shared_ptr<const DynamicAsync>(
         new DynamicAsync(std::move(data)));
@@ -649,10 +1029,24 @@ std::optional<FamilyMember> DynamicAsync::BuildMember(
       !cells.targets.empty() || cells.child_revision != Revision() ||
       cells.child_cfg != Cfg())
     return {};
+  if (data_->occurrence.callable != CallableKind::kAsyncArrow) return {};
+  return Build(context, owner, std::move(self), &cells);
+}
+std::optional<FamilyMember> DynamicAsync::BuildRoot(
+    const FunctionContext& context, FunctionOwnerId owner,
+    std::shared_ptr<const DynamicAsync> self) const {
+  if (self.get() != this || !MatchesOwner(context) ||
+      context.Callable() != CallableKind::kMethod)
+    return {};
+  return Build(context, owner, std::move(self), nullptr);
+}
+std::optional<FamilyMember> DynamicAsync::Build(
+    const FunctionContext& context, FunctionOwnerId owner,
+    std::shared_ptr<const DynamicAsync> self, const CaptureCells* cells) const {
   FamilyMember member{};
   member.dynamic = std::move(self);
   member.record = Record();
-  member.incoming = cells;
+  if (cells) member.incoming = *cells;
   auto& tree = member.tree;
   auto& abi = member.abi.emplace();
   tree.identity = Identity();
@@ -662,8 +1056,17 @@ std::optional<FamilyMember> DynamicAsync::BuildMember(
   tree.cfg_revision = member.flow.cfg_revision = Cfg();
   tree.callable = context.Callable();
   tree.strictness = context.Mode();
-  tree.inferred_name = NameId{0};
-  tree.names.emplace_back(context.Name());
+  if (cells) {
+    tree.inferred_name = NameId{0};
+    tree.names.emplace_back(context.Name());
+  } else {
+    tree.home_object = HomeObjectBinding::kClass;
+    if (auto r = context.Frame().this_value;
+        r && data_->reads.contains(r->value)) {
+      auto n = data_->reads.at(r->value);
+      abi.receiver = {n, n};
+    }
+  }
   tree.module_scope = ScopeId{0};
   tree.scopes.push_back({ScopeKind::kModule, {}});
   tree.parameter_scope = {1};
@@ -718,12 +1121,17 @@ std::optional<FamilyMember> DynamicAsync::BuildMember(
   return member;
 }
 bool DynamicAsync::Covers(const FunctionTree& tree) const {
+  const bool root = data_->occurrence.callable == CallableKind::kMethod;
+  if (root ? (tree.inferred_name.has_value() ||
+              tree.home_object != HomeObjectBinding::kClass)
+           : (!tree.inferred_name ||
+              tree.inferred_name->value >= tree.names.size()))
+    return false;
   if (tree.modules.size() != data_->imports.size() ||
       tree.parameters.size() != data_->occurrence.length ||
       tree.symbols.size() != tree.modules.size() + tree.parameters.size() ||
       tree.origins.size() != Body().instructions.size() + 1 ||
-      tree.statements.size() != 1 || !tree.inferred_name ||
-      tree.inferred_name->value >= tree.names.size())
+      tree.statements.size() != 1)
     return false;
   const auto* block =
       std::get_if<BlockStmt>(&tree.statements.front().statement);
@@ -757,7 +1165,7 @@ bool DynamicAsync::Covers(const FunctionTree& tree) const {
       return false;
   }
   return tree.identity == Identity() && tree.method == Method() &&
-         tree.callable == CallableKind::kAsyncArrow &&
+         tree.callable == data_->occurrence.callable &&
          tree.value_revision == Revision() && tree.cfg_revision == Cfg() &&
          tree.captures.empty() && tree.strictness == Strictness::kStrict &&
          tree.body.value == 0 && tree.expressions.empty();
@@ -777,6 +1185,9 @@ std::optional<string> DynamicAsync::Render(
               data_->imports.contains(m.target.symbol.value) && !m.local);
       plan.imports.emplace(m.target.symbol.value, names[m.symbol.value]);
     }
+    if (tree.callable == CallableKind::kMethod)
+      return data_->RenderMethod(Identity().profile, plan.imports,
+                                 plan.parameters, true);
     plan.build(Identity().profile, data_->activation.transfers,
                data_->dispatch);
     return plan.render();

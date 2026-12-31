@@ -76,10 +76,11 @@ ClassSelfScope Derive(const ClassSelfInitializationInput& input,
                             static_cast<std::uint32_t>(family.members.size())});
     for (std::size_t m = 0; m < family.members.size(); ++m) {
       const auto& function = family.members[m].function;
+      const auto capture = function.Capture();
       scope.owners.push_back({static_cast<std::uint32_t>(f),
                               static_cast<std::uint32_t>(m), function.Method(),
-                              function.Graph().revision,
-                              function.Graph().cfg_revision});
+                              capture.Revision(),
+                              capture.Cfg()});
     }
     first += family.members.size();
   }
@@ -154,6 +155,7 @@ ClassSelfScope Derive(const ClassSelfInitializationInput& input,
     const auto& function =
         input.families[read.family].family.members[read.member].function;
     const auto* cells = function.Cells();
+    q.Require(cells && !function.Dynamic(), Error::kStorage);
     q.failure.location =
         OperationLocation(function.Graph(), read.read, stamp.method);
     q.failure.read = read.read;

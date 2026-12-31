@@ -158,6 +158,13 @@ class Preparation {
       const auto& context = m ? *member.context : root;
       Require(context.Target() == function.Method() && context.Identity() == function.Identity(),
               FamilyCreationCheck::kClassPreparationInput);
+      if (const auto* plan = function.Dynamic()) {
+        // The dynamic body owns its nested closures too. Reserve every
+        // external name in their real creator's namespace before naming it.
+        Require(plan->MatchesOwner(context), FamilyCreationCheck::kClassPreparationInput);
+        for (const auto& name : plan->FreeNames()) Reference(result, name);
+        continue;
+      }
       auto names = ResolveGlobalReadNames(file, header, index, function.Method(), function.Graph());
       if (const auto* error = std::get_if<TreeConstantError>(&names)) Error(SyntaxResolutionFailure{*error});
       if (const auto* error = std::get_if<abc::MetadataError>(&names)) Error(SyntaxResolutionFailure{*error});

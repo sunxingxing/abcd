@@ -794,6 +794,18 @@ class TreePrinter {
       current_ = i;
       Site(TreePrintSite::kStructureVerification);
       CheckStructure();
+      if (family_->members[i].dynamic && i == family_->root.value) {
+        // A root plan emits its own closures. It must never be embedded
+        // as an ordinary function, a field initializer or a program body.
+        const auto& member = family_->members[i];
+        if (!ClassRoot() || fields || module || script || family_->members.size() != 1 ||
+            Tree().callable != CallableKind::kMethod || Tree().home_object != HomeObjectBinding::kClass ||
+            Tree().identity.contract != SourceContract::kLanguageSourceV10 ||
+            !scope_ || !IsModuleFamilyDestination(scope_->family_destination) ||
+            !scope_->module_enclosure || scope_->module_enclosure->Identity() != Tree().identity ||
+            member.record != member.dynamic->Record() || !member.dynamic->Covers(Tree()))
+          throw Error::kUnsupportedContext;
+      }
       if (Tree().strictness != Strictness::kStrict ||
           (Tree().callable != CallableKind::kFunction && !IsArrowCallable(Tree().callable) &&
            !IsMethodCallable(Tree().callable) && Tree().callable != CallableKind::kBaseConstructor && Tree().callable != CallableKind::kDerivedConstructor && Tree().callable != CallableKind::kAsyncFunction &&

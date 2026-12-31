@@ -18,6 +18,15 @@ class DynamicAsync {
   static std::shared_ptr<const DynamicAsync> Read(
       const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&,
       const FunctionContext&, const RecordModuleContext&, ModuleOwnerId);
+  static std::shared_ptr<const DynamicAsync> ReadMethod(
+      const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&,
+      const FunctionContext&, const RecordModuleContext&, ModuleOwnerId,
+      const abc::MethodLookup&, const analysis::MethodRoleIndex&,
+      const analysis::FunctionCreationSites&);
+  std::optional<FamilyMember> BuildRoot(
+      const FunctionContext&, FunctionOwnerId,
+      std::shared_ptr<const DynamicAsync>) const;
+  std::span<const std::u16string> FreeNames() const;
   const RouteInputIdentity& Identity() const;
   abc::EntityOffset Method() const;
   abc::EntityOffset Record() const;
@@ -34,6 +43,9 @@ class DynamicAsync {
 
  private:
   struct Data;
+  std::optional<FamilyMember> Build(const FunctionContext&, FunctionOwnerId,
+                                    std::shared_ptr<const DynamicAsync>,
+                                    const CaptureCells*) const;
   explicit DynamicAsync(std::shared_ptr<const Data> data)
       : data_(std::move(data)) {}
   std::shared_ptr<const Data> data_;

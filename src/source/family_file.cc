@@ -1060,6 +1060,27 @@ class FamilyReader {
     }
     const bool cleanup_entry = !owner && modules_ && class_mode_ == FamilyClassMode::kRetainRoot && regions;
     const bool sendable_head = occurrence ? occurrence->module_sendable_head : inherited_sendable_head_;
+    // A synchronous dynamic plan owns the entire local closure tree. Only
+    // accept it at the original ordinary class site after environment
+    // or internal-value proof failed. An absent plan must leave that original failure intact.
+    const auto dynamic_method = [&]() -> std::shared_ptr<const DynamicAsync> {
+      if (identity_.contract != SourceContract::kLanguageSourceV10 || !modules_ ||
+          !result_.members.empty() || occurrence || class_mode_ == FamilyClassMode::kRetainRoot ||
+          mode != InputCaptureMode::kConditional || !owner || !owner->ClassSite() ||
+          owner->ClassSite()->kind != abc::ClassMethodKind::kOrdinary ||
+          owner->ClassSite()->creation.kind != abc::ClassKind::kOrdinary ||
+          (root_creator && !class_site) || owner->Callable() != CallableKind::kMethod ||
+          owner->Mode() != Strictness::kStrict || owner->Concurrent() ||
+          owner->ModuleDomain() != analysis::ModuleDomain::kOrdinary ||
+          owner->Identity() != identity_ || owner->Position() != position ||
+          owner->Target() != index_.methods[position.value].offset ||
+          private_class || private_creator || !private_fields.empty())
+        return {};
+      auto plan = DynamicAsync::ReadMethod(file_, header_, index_, *owner, *modules_,
+          module_owner_, lookup_, roles_, sites_);
+      if (!plan || !plan->MatchesOwner(*owner) || plan->Record() != modules_->record()) return {};
+      return plan;
+    };
     // The phase graph retains an original exceptional port even for a guard
     // which propagates to the caller. A native binding's implicit TDZ cannot
     // replace that guard once an enclosing generation uses private storage.
@@ -1122,6 +1143,15 @@ class FamilyReader {
         }
       }
       if (auto* error = std::get_if<PhasedFileFailure>(&read)) {
+        if (const auto* flow = std::get_if<PhasedFlowFailure>(error);
+            !sendable && flow && flow->kind == PhasedMethodError::kEnvironment) {
+          const auto* cause = std::get_if<analysis::EnvironmentFlowFailure>(&flow->cause);
+          if (cause && cause->kind == analysis::EnvironmentFlowError::kAmbiguousJoin)
+            if (auto plan = dynamic_method()) return FamilyFunction{std::move(plan)};
+        }
+        if (const auto* input = std::get_if<PhasedInputFailure>(error);
+            !sendable && input && input->cause.kind == analysis::ExceptionInputError::kInternalValue)
+          if (auto plan = dynamic_method()) return FamilyFunction{std::move(plan)};
         // Creation, module ownership and ABI are already resolved at this
         // occurrence. Keep the original diagnostic unless the entire leaf
         // protocol, including every guarded external import, is certified.
@@ -1212,6 +1242,8 @@ class FamilyReader {
           if (owner && failed->definite_named_tdz) {
             return read_phased();
           }
+          if (failed->kind == analysis::SemanticProofError::kEnvironment)
+            if (auto plan = dynamic_method()) return FamilyFunction{std::move(plan)};
           if (owner && failed->kind == analysis::SemanticProofError::kInternalValue) {
             if (const auto* sendable = ModuleSlots(*owner, sendable_head)) {
               return read_phased(sendable);

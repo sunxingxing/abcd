@@ -3608,7 +3608,7 @@ BuildClassInitializerTreeDraft(const analysis::ValueProgram& graph,
     }
     if (input.family >= input.original.families.size()) return Error::kCapture;
     const auto& family = input.original.families[input.family].family;
-    if (input.member >= family.members.size() ||
+    if (input.member >= family.members.size() || family.members[input.member].function.Dynamic() ||
         &family.members[input.member].function.Graph() != &graph ||
         syntax.owner != family.Owner(FamilyId{input.member}) ||
         syntax.method != family.members[input.member].function.Method())
