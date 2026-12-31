@@ -1040,6 +1040,12 @@ class FamilyReader {
           (callable == CallableKind::kFunction || callable == CallableKind::kAsyncFunction ||
            IsArrowCallable(callable) || (member_partial &&
              (callable == CallableKind::kMethod || callable == CallableKind::kAsyncMethod)));
+      if (partial_closure) {
+        modules->lookup_range = [&](abc::CodeOffset pc, analysis::CapturedSlot selection) {
+          const CloseCaptureDemand demand{pc, selection};
+          return FindCloseSlotRange({&demand, 1}, *occurrence);
+        };
+      }
       const auto read_body = [&](const SendableModuleSlots* slots) {
         return FilePhasedFunction::Read(file_, header_, index_, *owner,
             modules ? &*modules : nullptr, mode, modules_input, inherited, carry, iterator_surface_,

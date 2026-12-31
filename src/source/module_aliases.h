@@ -4,6 +4,8 @@
 #ifndef ABCD_SOURCE_MODULE_ALIASES_H_
 #define ABCD_SOURCE_MODULE_ALIASES_H_
 
+#include <functional>
+#include "abcd/source/exception_region_failure.h"
 #include "evaluation_plan.h"
 #include "function_syntax.h"
 #include "function_values.h"
@@ -92,6 +94,10 @@ struct PhasedModuleInput {
   // adapter proves which store declares and that it dominates the others.
   bool entry = false;
 };
+// Borrowed only during synchronous family reads. The family resolves a
+// slot against the physical creators of this particular closure.
+using CapturedRangeLookup = std::function<std::optional<FrameSlotRangeEvidence>(
+    abc::CodeOffset, analysis::CapturedSlot)>;
 // Caller-owned record table and file/index, reused across sibling methods.
 // Do not rediscover packaging or scan every record for every method.
 struct PhasedModuleBinding {
@@ -100,6 +106,7 @@ struct PhasedModuleBinding {
   const abc::MetadataIndex& index;
   const RecordModuleContext& record;
   ModuleOwnerId owner;
+  CapturedRangeLookup lookup_range{};
 };
 // Same metadata binder, but original pair correspondence is phase-aware.
 // Input identity/body/callable ownership and record publication remain owner
