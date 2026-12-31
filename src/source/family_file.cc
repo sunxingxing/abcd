@@ -431,30 +431,9 @@ class FamilyReader {
         const auto child_work = child.Capture();
         return parent.Phase() ? BindPhasedCaptureCells(index_, lookup_, parent.Phase()->Phases(),
             parent.Body(), parent.Phase()->Locals(), *phase_creation, child_work, context) :
-            BindCaptureCells(index_, parent.NormalCapture(), child_work, site, *binding);
+            BindNormal(cursor.member, child_work, site, *binding);
       };
       auto captured = bind_captures();
-      // The child may precede a buffered literal in the current DFS. Resolve
-      // only the failed cell here. Discovery and later rebinding still check
-      // all object occurrences, including any methods and descriptors.
-      while (!parent.Phase() && !prepared_record_root && !parent.Normal().self_order) {
-        const auto* failure = std::get_if<CaptureCellFailure>(&captured);
-        const auto* rejected = failure ? std::get_if<CaptureFailure>(&failure->cause) : nullptr;
-        const auto* scope = rejected ? std::get_if<ScopeError>(&rejected->cause) : nullptr;
-        if (!scope || *scope != ScopeError::kInitialization || !rejected->occurrence ||
-            rejected->occurrence->requested == analysis::CaptureDomain::kDefined) break;
-        auto& normal = member.function.Normal();
-        const MethodConstants constants(file_, header_, index_, parent.Method());
-        const auto proof = ModuleCapturePrefix::ExtendData(normal.input, constants, site,
-            rejected->occurrence->cell, normal.module_capture_prefix, data_file_);
-        if (const auto* error = std::get_if<ModulePrefixError>(&proof)) {
-          if (*error == ModulePrefixError::kResourceLimit) Fail(Error::kResourceLimit);
-          if (*error == ModulePrefixError::kWorkLimit) Fail(Error::kWorkLimit);
-          Fail(*error == ModulePrefixError::kChanged ? abc::MetadataError::kFileChanged : abc::MetadataError::kRead);
-        }
-        if (!std::get<bool>(proof)) break;
-        captured = bind_captures();
-      }
       if (const auto* failure = std::get_if<CaptureCellFailure>(&captured);
           failure && class_mode_ == FamilyClassMode::kRetainRoot && IsModuleFamilyDestination(result_.destination) &&
           modules_ && !child.Phase() &&
@@ -523,6 +502,35 @@ class FamilyReader {
         chain->locals > UINT32_MAX - (depth.value - chain->outer.value)) return {};
     return CapturedDepth{chain->locals + (depth.value - chain->outer.value)};
   }
+  std::variant<CaptureCells, CaptureCellFailure> BindNormal(
+      FamilyId id, CaptureChild child, analysis::InstructionId site, const CaptureSite& creation) {
+    auto& parent = result_.members[id.value].function;
+    const auto bind = [&] { return BindCaptureCells(index_, parent.NormalCapture(), child, site, creation); };
+    auto captured = bind();
+    // Forwarded descendant uses can first require a cell after discovery.
+    // Reapply the exact same failed-cell proof during final binding. Each
+    // successful retry adds a previously absent initializer for this owner.
+    const bool prepared_root = id == FileFamily::kRoot && class_mode_ == FamilyClassMode::kRetainRoot;
+    while (!prepared_root && !parent.Normal().self_order) {
+      const auto* failure = std::get_if<CaptureCellFailure>(&captured);
+      const auto* rejected = failure ? std::get_if<CaptureFailure>(&failure->cause) : nullptr;
+      const auto* scope = rejected ? std::get_if<ScopeError>(&rejected->cause) : nullptr;
+      if (!scope || *scope != ScopeError::kInitialization || !rejected->occurrence ||
+          rejected->occurrence->requested == analysis::CaptureDomain::kDefined) break;
+      auto& normal = parent.Normal();
+      const MethodConstants constants(file_, header_, index_, parent.Method());
+      const auto proof = ModuleCapturePrefix::ExtendData(normal.input, constants, site,
+          rejected->occurrence->cell, normal.module_capture_prefix, data_file_);
+      if (const auto* error = std::get_if<ModulePrefixError>(&proof)) {
+        if (*error == ModulePrefixError::kResourceLimit) Fail(Error::kResourceLimit);
+        if (*error == ModulePrefixError::kWorkLimit) Fail(Error::kWorkLimit);
+        Fail(*error == ModulePrefixError::kChanged ? abc::MetadataError::kFileChanged : abc::MetadataError::kRead);
+      }
+      if (!std::get<bool>(proof)) break;
+      captured = bind();
+    }
+    return captured;
+  }
   void BindRoot(const FunctionContext* owner, ClassCreator creator,
                 const CaptureStorage* storage) {
     method_ = result_.members.front().function.Method(); parent_.reset(); pc_.reset();
@@ -581,7 +589,7 @@ class FamilyReader {
       const auto owner = result_.Owner({static_cast<std::uint32_t>(i)});
       auto rebound = phase ? BindPhasedCaptureCells(index_, lookup_, phase->Phases(), phase->Body(),
           phase->Locals(), {*edge.phase_operation, edge.site, edge.creation}, work, *child.context, parent.function.Cells()) :
-          BindCaptureCells(index_, parent.function.NormalCapture(), work, edge.site, edge.creation);
+          BindNormal(edge.parent, work, edge.site, edge.creation);
       if (const auto* error = std::get_if<CaptureCellFailure>(&rebound)) Fail(*error);
       edge.cells = std::get<CaptureCells>(std::move(rebound));
       auto evaluated = phase ? BindPhasedCaptureEvaluation(index_, lookup_, phase->Phases(), phase->Body(),
