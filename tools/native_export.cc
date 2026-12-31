@@ -1265,10 +1265,17 @@ bool WriteProjection(std::ostream& out, const Json& entries, Json& view,
       out << text.substr(cursor, site.end - cursor);
       // Quote untrusted symbol bytes, including line separators. Keep the
       // actual transfer operand and never infer a signature from a name.
-      if (named_import)
+      if (named_import) {
         out << " // declared import "
-            << link_symbol->at("name").dump(-1, ' ', true, Json::error_handler_t::replace)
-            << " (runtime implementation unknown)";
+            << link_symbol->at("name").dump(-1, ' ', true, Json::error_handler_t::replace);
+        if (auto version = link_symbol->find("required_version"); version != link_symbol->end()) {
+          out << (version->at("weak").get<bool>() ? " weak version " : " version ")
+              << version->at("name").dump(-1, ' ', true, Json::error_handler_t::replace)
+              << " requested from "
+              << version->at("dependency").dump(-1, ' ', true, Json::error_handler_t::replace);
+        }
+        out << " (runtime implementation unknown)";
+      }
       if (!state.empty()) out << (named_import ? "; " : " // ") << "pre-transfer state only: " << state;
       bool first = true;
       for (const auto* group : {&uses.local, &uses.forwarded, &uses.derived}) {
@@ -1421,6 +1428,14 @@ bool WriteReading(const std::filesystem::path& directory, Json& entries, const R
   return !out.fail();
 }
 
+void DescribeVersion(Json& target, const artifact::UndefinedSymbol& symbol) {
+  if (symbol.version) {
+    const auto& version = *symbol.version;
+    target["required_version"] = {{"name", version.name}, {"dependency", version.dependency},
+                                  {"weak", version.weak}};
+  }
+}
+
 Json DescribeModule(const artifact::ModuleInfo& module) {
   Json symbols = Json::array();
   for (const auto& symbol : module.undefined_symbols) {
@@ -1433,11 +1448,13 @@ Json DescribeModule(const artifact::ModuleInfo& module) {
                        {"name", symbol.name},
                        {"kind", kind},
                        {"weak", symbol.weak}});
+    DescribeVersion(symbols.back(), symbol);
   }
   Json result = {{"needed", module.needed},
                  {"undefined_symbols", std::move(symbols)},
                  {"incomplete", module.incomplete}};
   if (!module.name.empty()) result["name"] = module.name;
+  if (module.incomplete_versions) result["diagnostics"]["incomplete_versions"] = true;
   if (module.detached_objects)
     result["diagnostics"]["symbol_section"]["discarded_objects"] = module.detached_objects;
   if (module.verified_data_writes)
@@ -1995,8 +2012,10 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                                      {"linkage", binding.linkage}, {"evidence", "procedure_linkage_table"}};
               if (description.module) {
                 const auto* declaration = description.module->FindUndefined(call.imported->symbol_index);
-                if (declaration && !declaration->name.empty())
+                if (declaration && !declaration->name.empty()) {
                   edge["link_symbol"]["name"] = declaration->name;
+                  DescribeVersion(edge["link_symbol"], *declaration);
+                }
                 if (description.module->signed_procedure_slots)
                   edge["link_symbol"]["signed_slot"] = true;
               }

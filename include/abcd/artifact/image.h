@@ -197,11 +197,17 @@ struct Function {
   std::vector<std::string_view> aliases{};
 };
 enum class SymbolKind { kUnknown, kFunction, kData, kThreadLocal };
+struct RequiredVersion {
+  std::string_view name;
+  std::string_view dependency;
+  bool weak;
+};
 struct UndefinedSymbol {
   std::uint64_t index;
   std::string_view name;
   SymbolKind kind;
   bool weak;
+  std::optional<RequiredVersion> version{};
 };
 // A loader declaration, not the contents of the destination. The numeric
 // relocation type belongs to the file format and target architecture.
@@ -224,6 +230,7 @@ struct ModuleInfo {
   std::optional<std::vector<ImportWrite>> import_writes;
   std::size_t detached_objects = 0;
   std::size_t verified_data_writes = 0;
+  bool incomplete_versions = false;
 
   // Sparse declarations are in dynamic symbol table order. A declaration
   // says nothing about the provider selected by the loader.

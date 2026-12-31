@@ -333,6 +333,90 @@ void SectionlessImports(const Tools& tools, bool big) {
   check("-restored", false);
 }
 
+void VersionedImports(const Tools& tools, bool big) {
+  const string stem = big ? "versions-be" : "versions-le";
+  const string dependency = "example.abi";
+  auto assemble = [&](const string& name, const string& body) {
+    Write(name + ".S", body);
+    RunChecked({"ccache", "aarch64-linux-gnu-gcc", big ? "-mbig-endian" : "-mlittle-endian",
+                "-c", name + ".S", "-o", name + ".o"});
+  };
+  assemble(stem + "-provider", floating_guest::Function("older", "ret") +
+           floating_guest::Function("newer", "ret") +
+           ".symver older,shared_value@FIRST\n.symver newer,shared_value@@SECOND\n");
+  Write(stem + ".map", "FIRST {}; SECOND {} FIRST;\n");
+  RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", "-soname", dependency,
+              "--version-script", stem + ".map", stem + "-provider.o", "-o", stem + ".so"});
+  assemble(stem, ".symver previous,shared_value@FIRST\n" +
+                 floating_guest::Function("entry", "bl previous\nb shared_value"));
+  RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", "--hash-style=both",
+              stem + ".o", stem + ".so", "-o", stem});
+  Image original{Read(stem), big};
+  const auto tags = original.TagValues(true);
+  const auto needs = original.Offset(original.Get(tags.at(DT_VERNEED)));
+  const auto first = needs + original.Get(needs + 8, 4);
+  const auto second = first + original.Get(first + 12, 4);
+  Require(original.Get(needs + 2, 2) == 2 && second > first, "expected two versions");
+  for (bool bare : {false, true}) {
+    auto base = original;
+    if (bare) base.RemoveSections();
+    auto check = [&](const string& suffix, const Image& image, bool valid, bool weak = false) {
+      const auto path = stem + (bare ? "-bare-" : "-full-") + suffix;
+      Write(path, image.bytes);
+      const auto out = path + "-out";
+      const auto rows = Export(tools, path, out, 3);
+      const auto manifest = Json::parse(Read(std::filesystem::path(out) / "manifest.json"));
+      const auto& module = manifest.at("module");
+      Require(!module.at("incomplete").get<bool>() &&
+              (module.contains("diagnostics") &&
+               module.at("diagnostics").value("incomplete_versions", false)) == !valid, module.dump());
+      const auto& row = rows.at(0);
+      Require(row.at("refused") == "unresolved_call_target", row.dump());
+      const auto& calls = row.at("call_summary").at("calls");
+      const auto body = Read(std::filesystem::path(out) / row.at("reading").at("path").get<string>());
+      for (unsigned i = 0; i != 2; ++i) {
+        const auto& edge = calls.at(i);
+        const auto& link = edge.at("link_symbol");
+        const string version = i ? "SECOND" : "FIRST";
+        Require(edge.at("implementation") == "unknown" && link.at("name") == "shared_value" &&
+                link.contains("required_version") == valid, edge.dump());
+        Require((body.find("version \"" + version + "\" requested from \"example.abi\"") != string::npos)
+                    == valid, body);
+        if (valid) {
+          const auto& requirement = link.at("required_version");
+          Require(requirement == Json{{"name", version}, {"dependency", dependency}, {"weak", weak}},
+                  requirement.dump());
+          bool matched = false;
+          for (const auto& symbol : module.at("undefined_symbols"))
+            if (symbol.at("index") == link.at("index"))
+              matched = symbol.at("required_version") == requirement;
+          Require(matched, module.dump());
+        }
+      }
+    };
+    check("ok", base, true);
+    auto optional = base;
+    for (auto aux : {first, second}) {
+      optional.Set(aux + 4, 2, 2);
+      optional.Set(aux + 6, 0x8000 | base.Get(aux + 6, 2), 2);
+    }
+    check("weak", optional, true, true);
+    auto broken = base;
+    broken.Set(second + 6, base.Get(first + 6, 2), 2);
+    check("duplicate", broken, false);
+    broken = base;
+    broken.Set(first + 12, 0, 4);
+    check("truncated", broken, false);
+    broken = base;
+    broken.Set(second + 8, base.Get(tags.at(DT_STRSZ)), 4);
+    check("name", broken, false);
+    broken = base;
+    broken.Set(tags.at(DT_VERSYM), UINT64_MAX - 1);
+    check("overflow", broken, false);
+    check("again", base, true);
+  }
+}
+
 void PackedImages(const Tools& tools, bool big) {
   const string name = big ? "packed-be" : "packed-le";
   // Keep one ordinary RELA record alongside 130 consecutive and one sparse relative pointer.
@@ -852,6 +936,7 @@ int main(int argc, char** argv) try {
   cli_fixture::Workspace workspace;
   for (bool big : {false, true}) {
     SectionlessImports(tools, big);
+    VersionedImports(tools, big);
     PackedImages(tools, big);
     IndexedJumps(tools, big);
   }

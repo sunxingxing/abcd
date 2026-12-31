@@ -319,6 +319,9 @@ struct Parser {
     kTlsDescriptorPlt = 0x6ffffef6,
     kTlsDescriptorGot = 0x6ffffef7,
     kRelativeCount = 0x6ffffff9,
+    kVersionSymbols = 0x6ffffff0,
+    kVersionNeeds = 0x6ffffffe,
+    kVersionNeedCount = 0x6fffffff,
     kFlags1 = 0x6ffffffb
   };
 
@@ -497,6 +500,99 @@ struct Parser {
            FileOffset(strings.addr, strings.size) == strings.file;
   }
 
+  // Optional GNU version declarations. A malformed list must not leave
+  // earlier imports annotated or change the loader's write proof.
+  bool ImportVersions(const std::map<U64, U64>& tags, U64 symbol_count) {
+    if (!tags.contains(kVersionNeeds) && !tags.contains(kVersionNeedCount)) return true;
+    if (module.incomplete || !tags.contains(kVersionSymbols) ||
+        !tags.contains(kVersionNeeds) || !tags.contains(kVersionNeedCount) ||
+        !tags.contains(kStrings) || !tags.contains(kStringSize)) return false;
+    const auto versym = tags.at(kVersionSymbols), needs = tags.at(kVersionNeeds);
+    const auto count = tags.at(kVersionNeedCount), length = tags.at(kStringSize);
+    const auto strings = FileOffset(tags.at(kStrings), length);
+    if (!strings || !count || !length || r.Get(*strings + length - 1, 1) ||
+        versym % 2 || needs % 4) return false;
+    const Section *indices = nullptr, *requirements = nullptr;
+    for (const auto& section : sections) {
+      if (section.type == 0x6fffffff) {  // SHT_GNU_versym
+        if (indices) return false;
+        indices = &section;
+      } else if (section.type == 0x6ffffffe) {  // SHT_GNU_verneed
+        if (requirements) return false;
+        requirements = &section;
+      }
+    }
+    if (!sections.empty()) {
+      if (!indices || !requirements || indices->link >= sections.size() ||
+          indices->addr != versym || indices->stride != 2 ||
+          requirements->addr != needs || requirements->info != count ||
+          FileOffset(needs, requirements->size) != requirements->file) return false;
+      const auto& symbols = sections[indices->link];
+      if (symbols.type != 11 || requirements->link != symbols.link) return false;
+      symbol_count = symbols.size / 24;
+    }
+    if (!symbol_count) return false;
+    const auto table = FileOffset(versym, symbol_count * 2);
+    if (!table || (indices && (indices->size != symbol_count * 2 ||
+                              indices->file != *table))) return false;
+    const auto start = FileOffset(needs, 16);
+    if (!start) return false;
+    const auto& [base, segment] = *std::prev(loads.upper_bound(needs));
+    U64 available = requirements ? requirements->size : segment.filesz - (needs - base);
+    for (auto tag : {kVersionSymbols, kSymbols, kStrings, kHash, kGnuHash,
+                     kRela, kJumpRel, kAndroidRela, kRelr, kAuthRelr}) {
+      if (tags.contains(tag) && tags.at(tag) >= needs)
+        available = std::min(available, tags.at(tag) - needs);
+    }
+    if (versym < needs && needs - versym < symbol_count * 2) return false;
+    auto valid_name = [&](U32 offset) {
+      return offset && offset < length && r.Get(*strings + offset, 1);
+    };
+    struct Requirement { U32 name, file; bool weak; };
+    std::map<U32, Requirement> by_index;
+    constexpr U32 mask = 0x7fff;  // The high bit is not part of the version index.
+    U64 cursor = 0;
+    for (U64 i = 0; i < count; ++i) {
+      if (!Contains(available, cursor, 16)) return false;
+      const auto p = *start + cursor;
+      const auto entries = r.Get(p + 2, 2);
+      const auto file = r.Word(p + 4), first = r.Word(p + 8), next = r.Word(p + 12);
+      if (r.Get(p, 2) != 1 || !entries || !valid_name(file) ||
+          first < 16 || first % 4 || next % 4 || (next == 0) != (i + 1 == count) ||
+          next > available - cursor) return false;
+      const U64 limit = next ? next : available - cursor;
+      U64 aux = first;
+      for (U64 j = 0; j < entries; ++j) {
+        if (!Contains(limit, aux, 16)) return false;
+        const auto a = p + aux;
+        const auto flags = r.Get(a + 4, 2);
+        const auto index = static_cast<U32>(r.Get(a + 6, 2)) & mask;
+        const auto name = r.Word(a + 8), step = r.Word(a + 12);
+        if (index < 2 || !valid_name(name) || (flags & ~U64{2}) ||
+            (step == 0) != (j + 1 == entries) || (step && (step < 16 || step % 4)) ||
+            !by_index.emplace(index, Requirement{name, file, bool(flags & 2)}).second)
+          return false;
+        aux += step;
+      }
+      cursor += next;
+    }
+    auto index_of = [&](const auto& symbol) {
+      return static_cast<U32>(r.Get(*table + 2 * symbol.index, 2)) & mask;
+    };
+    for (const auto& symbol : module.undefined_symbols) {
+      const auto id = index_of(symbol);
+      if (id > 1 && !by_index.contains(id)) return false;
+    }
+    const auto* names = reinterpret_cast<const char*>(r.bytes.data() + *strings);
+    for (auto& symbol : module.undefined_symbols) {
+      const auto id = index_of(symbol);
+      if (id < 2) continue;
+      const auto& item = by_index.at(id);
+      symbol.version = artifact::RequiredVersion{names + item.name, names + item.file, item.weak};
+    }
+    return true;
+  }
+
   bool IndexDynamicImage() {
     if (unverified_dynamic) return false;
     const Section* android = nullptr;
@@ -614,11 +710,13 @@ struct Parser {
         case 29:
         case 32:
         case 33:
-        case 0x6ffffff0:
         case 0x6ffffffc:
         case 0x6ffffffd:
-        case 0x6ffffffe:
-        case 0x6fffffff:
+          break;
+        case kVersionSymbols:
+        case kVersionNeeds:
+        case kVersionNeedCount:
+          if (!tags.emplace(tag, value).second) module.incomplete_versions = true;
           break;
         default:
           supported =
@@ -649,6 +747,8 @@ struct Parser {
     }
     module.incomplete |= duplicate_name;
     ModuleNames(tags, needed, duplicate_name ? std::nullopt : soname);
+    if (!module.incomplete_versions)
+      module.incomplete_versions = !ImportVersions(tags, symbol_count);
     out.module.emplace(std::move(module));
     if (!supported) return false;
     if (android_tags && standard_tags) return false;
