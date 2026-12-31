@@ -212,6 +212,8 @@ class NativeBackend final : public Backend {
     RecoveryEvidence local;
     auto body = alternate_calls_->Recover(index, nullptr, Policy::scalar.inputs, image_.data_windows, &local);
     if (observed_.empty() && unbound_.empty()) return;
+    if (!observed_.empty() && unbound_.empty())
+      evidence.extension_refusal = local.verification.refusal;
     const bool unverified = !unbound_.empty() && !inferred_ranges_;
     if (auto* source = std::get_if<Source>(&body)) {
       DefineFunction(*source, index);

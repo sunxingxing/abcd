@@ -2559,6 +2559,14 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
             auto failure = std::get<artifact::Failure>(recovered);
             blockers[entries.size()].Observe(failure, summary);
             row["refused"] = failure.reason;
+            if (failure.feature_disabled)
+              row["semantic_verification"]["feature_disabled"] = true;
+            if (const auto& other = facts.extension_refusal) {
+              row["semantic_verification"]["extension_retry"] = {
+                  {"refused", other->reason}, {"byte_offset", other->offset},
+                  {"stage", static_cast<unsigned>(other->stage)},
+                  {"feature_disabled", other->feature_disabled}};
+            }
             if (auto& body = facts.conditional_body) {
               const auto path = id + ".conditional.txt";
               std::string header = "// Reading only. No unconditional ABI or platform guarantee.\n";

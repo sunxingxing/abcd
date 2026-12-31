@@ -36,7 +36,8 @@ int main(int argc, char** argv) try {
   const auto rows = recover({
       "b f1", "b f2", "bl missing; ret", "b f2", "b f5", "b f4",
       "b f7", "str x1,[x0]; str x2,[x0,#8]; ret", "b f9", "add x0,x0,#1; ret",
-      "b f11", "blr x9; ret", "b f13", ".inst 0xd503245f; ret", "b f5"});
+      "b f11", "blr x9; ret", "b f13", ".inst 0xd503245f; ret", "b f5",
+      ".inst 0xd503233f; blr x9; ret"});
   for (const auto& row : rows)
     Require(row.contains("callee_dependency") == (row.value("refused", "") == "unproven_callee"), row.dump());
   const auto edge = [&](unsigned i) -> const Json& { return rows.at(i).at("callee_dependency"); };
@@ -50,6 +51,10 @@ int main(int argc, char** argv) try {
   for (unsigned i : {7, 8, 9}) Require(rows.at(i).contains("source"), rows.at(i).dump());
   Require(edge(10).at("reason") == "unproven_register_target", edge(10).dump());
   Require(edge(12).at("reason") == "requires_bti", edge(12).dump());
+  Require(!rows.at(13).at("semantic_verification").contains("extension_retry"), rows.at(13).dump());
+  const auto& retry = rows.at(15).at("semantic_verification").at("extension_retry");
+  Require(rows.at(15).at("refused") == "requires_pauth" && retry.at("byte_offset") == 4 &&
+          retry.at("refused") == "unproven_register_target", rows.at(15).dump());
   for (unsigned size : {200, 201, 402, 804}) {
     for (bool reverse : {true, false}) {
       const unsigned stop = reverse ? 0 : size;

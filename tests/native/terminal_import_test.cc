@@ -49,9 +49,14 @@ void Check(const Case& test, const string& cli, const string& clang, const strin
   const auto conditional = row.value("conditional_reading", Json::object());
   Require(!row.contains("source") && conditional.contains("requires_no_normal_return") == test.expected,
           row.dump());
-  if (test.bti)
+  if (test.bti) {
     Require(!conditional.at("observed_extensions").empty() && row.at("refused") == "requires_bti" &&
             conditional.at("fragment") == !test.expected, row.dump());
+    const auto& verification = row.at("semantic_verification");
+    const auto& retry = verification.at("extension_retry");
+    Require(verification.at("feature_disabled") == true && retry.at("feature_disabled") == false &&
+            retry.at("refused") == "fallthrough_outside", row.dump());
+  }
   if (!test.expected) return;
   const int offset = (test.branch ? 8 : 0) + (test.bti ? 4 : 0);
   if (!test.bti) {
