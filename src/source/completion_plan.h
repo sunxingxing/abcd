@@ -8,6 +8,9 @@
 #include "exception_control.h"
 
 namespace abcd::source {
+// The caller has already proved the guard/rethrow payload identity.
+[[nodiscard]] std::optional<ControlId> ForwardRethrowScope(
+    const ExceptionControl&, ControlId guard, analysis::WorkBlockId rethrow);
 // JS completion, not the opcode's ExceptionalCompletion effect classification.
 // Absence in Normal means empty completion; it is not the JS undefined value.
 struct NormalCompletion { std::optional<analysis::ValueOperand> value; };
