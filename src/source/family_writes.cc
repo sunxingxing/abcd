@@ -59,8 +59,8 @@ class WriteCheck {
     for (std::size_t i = 0; i < count; ++i) {
       member_ = {static_cast<std::uint32_t>(i)};
       offsets_[i] = sites;
-      // A sealed dynamic leaf has no creation or store sites of its own.
-      // Its incoming edge still consumes the parent's original barrier.
+      // A sealed dynamic plan owns all its internal sites. If attached to
+      // a parent, its incoming edge still consumes that parent's barrier.
       if (DynamicMember(i)) continue;
       const auto size = Instructions(Member(i)).size();
       Require(size <= std::numeric_limits<std::size_t>::max() - sites, Error::kResourceLimit);
@@ -76,11 +76,17 @@ class WriteCheck {
       const auto& target = members_[i];
       const auto& tree = target.tree;
       const auto& file = *std::get<const FileFamily*>(inputs_);
-      Require(i && leaf->context && plan.MatchesOwner(*leaf->context) && plan.Covers(tree) &&
+      const bool owner = i ? leaf->context && plan.MatchesOwner(*leaf->context) &&
+                                 tree.callable == CallableKind::kAsyncArrow
+                           : file.members.size() == 1 && !leaf->context &&
+                                 tree.callable == CallableKind::kMethod &&
+                                 tree.home_object == HomeObjectBinding::kClass &&
+                                 tree.strictness == Strictness::kStrict;
+      Require(owner && plan.Covers(tree) &&
           target.dynamic.get() == &plan && target.record == plan.Record() &&
           tree.owner == file.Owner(member_) && tree.identity == plan.Identity() &&
           tree.identity.contract == SourceContract::kLanguageSourceV10 &&
-          tree.method == plan.Method() && tree.callable == CallableKind::kAsyncArrow &&
+          tree.method == plan.Method() &&
           tree.value_revision == plan.Revision() && target.flow.value_revision == plan.Revision() &&
           tree.cfg_revision == plan.Cfg() && target.flow.cfg_revision == plan.Cfg(), Error::kOwner);
       Require(!leaf->function.Storage() && !leaf->function.Defaults() && leaf->children.empty() &&
@@ -111,41 +117,55 @@ class WriteCheck {
   }
   void VerifyRoot() {
     member_ = FileFamily::kRoot; pc_.reset();
+    if (const auto* leaf = DynamicMember(0)) {
+      const auto& file = *std::get<const FileFamily*>(inputs_);
+      Require(!initializer_ && !leaf->incoming && !members_[0].incoming &&
+          (parents_.empty() || !parents_[0]) &&
+          (!file.root_capture || (root_capture_ && file.root_capture->targets.empty())) &&
+          (!root_capture_ || root_capture_->targets.empty()), Error::kCapture);
+      if (external_)
+        Require(leaf->function.Dynamic()->MatchesOwner(external_->owner), Error::kOwner);
+      // Even a binding with no targets certifies its actual class creation.
+      if (root_capture_) VerifyRootBinding(leaf->function.Capture());
+      return;
+    }
     const auto root = Member(0);
     Require(!root.incoming && !members_[0].incoming && (parents_.empty() || !parents_[0]), Error::kCapture);
-    if (root_capture_) {
-      Require(external_ && std::holds_alternative<const FileFamily*>(inputs_), Error::kCapture);
-      const auto& cells = *root_capture_;
-      const auto checked = VerifyClassRootCaptureCells(external_->file, external_->header, index_, external_->lookup,
-          external_->creator, Child(root), external_->owner, cells, external_->creator_storage);
-      if (const auto* error = std::get_if<CaptureCellFailure>(&checked))
+    if (root_capture_) VerifyRootBinding(Child(root));
+    else Require(members_[0].carried.empty() && members_[0].source_carried.empty(), Error::kCapture);
+    std::visit([&](auto input) { ClosedRoot(input); }, root.function);
+  }
+  void VerifyRootBinding(CaptureChild child) {
+    Require(external_ && std::holds_alternative<const FileFamily*>(inputs_), Error::kCapture);
+    const auto& cells = *root_capture_;
+    const auto checked = VerifyClassRootCaptureCells(external_->file, external_->header, index_, external_->lookup,
+        external_->creator, child, external_->owner, cells, external_->creator_storage);
+    if (const auto* error = std::get_if<CaptureCellFailure>(&checked))
+      Fail(*error == CaptureCellError::kResourceLimit ? Error::kResourceLimit :
+          *error == CaptureCellError::kWorkLimit ? Error::kWorkLimit : Error::kCapture);
+    const auto* file_family = std::get<const FileFamily*>(inputs_);
+    if (file_family->root_capture && &*file_family->root_capture != root_capture_) {
+      const auto original = VerifyClassRootCaptureCells(external_->file, external_->header, index_, external_->lookup,
+          external_->creator, child, external_->owner, *file_family->root_capture, external_->creator_storage);
+      if (const auto* error = std::get_if<CaptureCellFailure>(&original))
         Fail(*error == CaptureCellError::kResourceLimit ? Error::kResourceLimit :
             *error == CaptureCellError::kWorkLimit ? Error::kWorkLimit : Error::kCapture);
-      const auto* file_family = std::get<const FileFamily*>(inputs_);
-      if (file_family->root_capture && &*file_family->root_capture != root_capture_) {
-        const auto original = VerifyClassRootCaptureCells(external_->file, external_->header, index_, external_->lookup,
-            external_->creator, Child(root), external_->owner, *file_family->root_capture, external_->creator_storage);
-        if (const auto* error = std::get_if<CaptureCellFailure>(&original))
-          Fail(*error == CaptureCellError::kResourceLimit ? Error::kResourceLimit :
-              *error == CaptureCellError::kWorkLimit ? Error::kWorkLimit : Error::kCapture);
-      }
-      const ClassCaptureAnchor anchor{external_->parent.creation, external_->owner};
-      const auto& outside = external_->parent.tree;
-      CarriedRenewalInput(outside.flow, external_->creator.Graph());
-      const auto& member = members_[0];
-      const CaptureTree destination{member.tree, member.flow, member.carried, member.source_carried};
-      const auto aliases = VerifyCaptureTree(cells, outside, destination, &anchor);
-      if (const auto* error = std::get_if<CaptureTreeError>(&aliases))
-        Fail(*error == CaptureTreeError::kResourceLimit ? Error::kResourceLimit :
-            *error == CaptureTreeError::kWorkLimit ? Error::kWorkLimit : Error::kCapture);
-      CarriedEdge(cells, outside, destination, &anchor);
-    } else Require(members_[0].carried.empty() && members_[0].source_carried.empty(), Error::kCapture);
-    std::visit([&](auto input) { ClosedRoot(input); }, root.function);
+    }
+    const ClassCaptureAnchor anchor{external_->parent.creation, external_->owner};
+    const auto& outside = external_->parent.tree;
+    CarriedRenewalInput(outside.flow, external_->creator.Graph());
+    const auto& member = members_[0];
+    const CaptureTree destination{member.tree, member.flow, member.carried, member.source_carried};
+    const auto aliases = VerifyCaptureTree(cells, outside, destination, &anchor);
+    if (const auto* error = std::get_if<CaptureTreeError>(&aliases))
+      Fail(*error == CaptureTreeError::kResourceLimit ? Error::kResourceLimit :
+          *error == CaptureTreeError::kWorkLimit ? Error::kWorkLimit : Error::kCapture);
+    CarriedEdge(cells, outside, destination, &anchor);
   }
   void VerifyMember(std::size_t i) {
     member_ = {static_cast<std::uint32_t>(i)}; pc_.reset();
     if (const auto* leaf = DynamicMember(i)) {
-      VerifyLeafCreation(i, *leaf);
+      if (i) VerifyLeafCreation(i, *leaf);
       return;
     }
     const auto source = Member(i);

@@ -289,6 +289,22 @@ bool SelectFirstArm(abc::MethodBody& body, const abc::FrameLayout& frame,
 
 }  // namespace
 
+std::optional<RepeatedFrameEntry> TraceRepeatedFrame(
+    const abc::MethodBody& body, const abc::FrameLayout& frame) {
+  if (!body.handlers.empty() || !body.tries.empty()) return {};
+  FirstDispatch dispatch;
+  const auto path = TraceEntry(body, frame.locals, frame.registers, &dispatch);
+  if (!path || !dispatch.jump || !dispatch.arm) return {};
+  const auto& code = body.instructions;
+  for (std::size_t i = 0; i <= path->preheader; ++i) {
+    const auto op = analysis::LiftLexicalInstruction(code[i].decoded, frame.registers);
+    const auto* error = std::get_if<analysis::LexicalError>(&op);
+    if (!error || *error != analysis::LexicalError::kUnsupportedOpcode) return {};
+  }
+  const auto op = analysis::LiftLexicalInstruction(code[path->allocation].decoded, frame.registers);
+  return RepeatedFrameEntry{path->preheader, path->allocation, std::get<analysis::PushEnvironment>(op).slots};
+}
+
 // The reported reload may belong to a later arm. Discard two overwritten
 // reads and either discard the dead entry store or bypass pure comparisons.
 bool ProjectInitialSnapshot(abc::MethodBody& body, const abc::FrameLayout& frame, abc::CodeOffset pc) {

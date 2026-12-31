@@ -83,9 +83,14 @@ void PlanFamilyStorage(FileFamily& family, std::span<const FamilyCellDemand> ext
     // reach this member's consumed requirement lists again.
     const auto member_demands = std::move(demands[i]);
     const auto member_bindings = std::move(bindings[i]);
-    if (const auto* leaf = function.Dynamic())
-      require(i && member.context && leaf->MatchesOwner(*member.context) &&
-          member_demands.empty() && member_bindings.empty(), Error::kCoverage);
+    if (const auto* leaf = function.Dynamic()) {
+      // A class root's context lives with the enclosing preparation. Its
+      // private subtree cannot export cell demands to the creating family.
+      const bool owner = i ? member.context && leaf->MatchesOwner(*member.context)
+                           : family.members.size() == 1 && !member.context && !member.incoming &&
+                                 (!family.root_capture || family.root_capture->targets.empty());
+      require(owner && member_demands.empty() && member_bindings.empty(), Error::kCoverage);
+    }
     const auto* capture = function.Defaults() ? function.Defaults()->Capture() : nullptr;
     const auto* defaults = function.Defaults() ? &*function.Defaults() : nullptr;
     const auto signature = defaults ? defaults->SignatureCaptures() : std::span<const SignatureCapture>{};

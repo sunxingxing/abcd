@@ -103,6 +103,7 @@ NestedRootKey NestedRoot(const ClassSelfFamilyInput& root, std::size_t id,
                          const ClassSelfInitializationInput& input, Check& q) {
   const auto& edge = *root.parent;
   q.Require(edge.family < id && edge.member < input.families[edge.family].family.members.size(), Error::kOccurrence);
+  q.Require(!input.families[edge.family].family.members[edge.member].function.Dynamic(), Error::kOccurrence);
   const auto creator = Owner(input.families[edge.family].family.members[edge.member].function);
   const auto site = creator.Site(root.context);
   const auto& graph = creator.Graph();
@@ -444,15 +445,29 @@ ClassSelfInitialization Derive(const ClassSelfInitializationInput& input,
     q.Reserve(actual_children, family.members.size() - 1);
     for (std::size_t m = 0; m < family.members.size(); ++m) {
       const auto& member = family.members[m];
+      if (const auto* plan = member.function.Dynamic()) {
+        // Only the occurrence and revision cross this boundary. The sealed
+        // method cannot implement the initializer or own a class-self cell.
+        const bool closed = m ? member.context && member.incoming &&
+            member.context->Callable() == CallableKind::kAsyncArrow &&
+            plan->MatchesOwner(*member.context)
+            : f && !initializer && !member.context && !member.incoming &&
+              family.members.size() == 1 && root.context.ClassSite() &&
+              root.context.Callable() == CallableKind::kMethod && plan->MatchesOwner(root.context);
+        q.Require(closed && !member.function.Storage() && !member.function.Defaults() &&
+                      member.classes.empty() && member.children.empty() &&
+                      member.objects.empty() && member.arrays.empty(),
+                  Error::kOccurrence);
+      }
       const auto original = member.function.Capture().OriginalInput();
       const auto nested = IndexNestedRoots(input, family, static_cast<std::uint32_t>(f),
           static_cast<std::uint32_t>(m), nested_expected, next_creator, q);
-      const auto& working = member.function.Graph();
       for (const auto site : member.function.Children()) {
         q.Require(site.value < original.Instructions().size(),
                   Error::kOccurrence);
         const auto& instruction = original.Instructions()[site.value];
         if (!nested.empty()) {
+          const auto& working = member.function.Graph();
           q.Require(site.value < working.input.sites.size(), Error::kOccurrence);
           const auto operation = working.input.sites[site.value];
           if (operation && operation->value < nested.size() && nested[operation->value]) continue;
@@ -509,14 +524,13 @@ ClassSelfInitialization Derive(const ClassSelfInitializationInput& input,
       const auto& function = member.function;
       const auto view = function.Capture();
       const auto source_input = view.Input();
-      const auto& g = function.Graph();
       q.Require(function.Identity() == parent.Identity() &&
                     function.Record() == parent.Record(),
                 Error::kOccurrence);
       q.Append(result.owners,
                ClassSelfFamilyStamp{
                    static_cast<std::uint32_t>(f), static_cast<std::uint32_t>(m),
-                   function.Method(), g.revision, g.cfg_revision});
+                   function.Method(), view.Revision(), view.Cfg()});
       const auto* cells = function.Cells();
       const auto* environments = view.Environments();
       if (m == 0)
@@ -533,6 +547,7 @@ ClassSelfInitialization Derive(const ClassSelfInitializationInput& input,
                   Error::kOccurrence);
         const auto& edge = *member.incoming;
         const auto& predecessor = family.members[edge.parent.value].function;
+        q.Require(!predecessor.Dynamic(), Error::kOccurrence);
         const auto* phase = predecessor.Phase();
         const auto checked =
             phase ? VerifyPhasedCaptureCells(
@@ -551,6 +566,7 @@ ClassSelfInitialization Derive(const ClassSelfInitializationInput& input,
         continue;
       }
       q.Require(environments, Error::kStorage);
+      const auto& g = function.Graph();
       // The plan, captures and effect order all inspect this same immutable member.
       const analysis::EnsureMethodAnalysis member_analysis(g);
       const auto verified =

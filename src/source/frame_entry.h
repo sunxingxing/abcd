@@ -13,6 +13,15 @@ namespace abcd::source {
 // V10 record draft only. Keeps the literal store at its original site.
 // The caller must disclose the assumption that captured frames are interchangeable.
 [[nodiscard]] std::optional<abc::CodeOffset> ProjectInvariantFrame(abc::MethodBody&, std::uint32_t, std::uint64_t);
+// First normal allocation on a constant dispatch path. Subsequent
+// executions allocate distinct frames. No projection or instruction edits.
+struct RepeatedFrameEntry {
+  std::size_t prefix_end;
+  std::size_t allocation;
+  std::uint16_t slots;
+};
+[[nodiscard]] std::optional<RepeatedFrameEntry> TraceRepeatedFrame(
+    const abc::MethodBody&, const abc::FrameLayout&);
 struct InitialFrameEntry {
   std::size_t preheader, allocation;
 };
