@@ -671,6 +671,15 @@ struct TargetLoad : TargetLoadOperand {
 enum class ExitFrame : std::uint8_t {
   kUnchecked, kRestored, kSignedLink, kStackOffset, kDirtyRegister
 };
+// Base + (extended memory element << shift), modulo the address width.
+// The load supplies an offset, never an independently callable pointer.
+struct RelativeTableTarget {
+  TargetLoad load;
+  TargetLoad::TableBase base;
+  std::size_t add_offset;
+  unsigned bits, shift;
+  bool sign;
+};
 struct RegisterDestination {
   unsigned number;
   bool authenticated;
@@ -678,6 +687,7 @@ struct RegisterDestination {
   // Full-width identity at the stop, not an address or a callable proof.
   std::optional<unsigned> entry_register{};
   std::optional<TargetLoad> load{};
+  std::optional<RelativeTableTarget> relative_target{};
 };
 struct SupervisorDestination {
   std::uint64_t immediate;

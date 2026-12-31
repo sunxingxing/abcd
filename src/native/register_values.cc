@@ -1093,6 +1093,7 @@ class RegisterValues {
     graph::PhiOriginSearch fresh_origin(fresh, &memory_);
     std::pmr::vector<Id> frame_work(&memory_);
     std::pmr::vector<bool> frame_seen(&memory_);
+    const auto bounds = IndexBounds();
     if (flow_.track_inputs && !flow_.track_bases && !flow_.stack_indices &&
         !flow_.unwind_frame && !flow_.link_modifiers && !calls_)
       result.address_uses.reserve(reads_.size());
@@ -1129,7 +1130,9 @@ class RegisterValues {
             const auto bits = Contribution{fact, mask}.Integer();
             const auto width = op.right_extension.width;
             const auto limit = UINT64_MAX >> (64 - width);
-            const auto upper = (bits.value | ~bits.known) & limit;
+            auto upper = (bits.value | ~bits.known) & limit;
+            if (const auto it = bounds.find(read.value); it != bounds.end() && width <= it->second.width)
+              upper = std::min(upper, it->second.upper);
             // Exclude negative sign extensions, vacuous bounds and
             // scaled indices which might wrap in guest arithmetic.
             if (upper < limit && upper <= (UINT64_MAX >> op.distance) &&
@@ -1185,6 +1188,8 @@ class RegisterValues {
           const auto site = values_[definition].site;
           if (PlainPointerRead(*flow_.graph[site].operation))
             result.reads.push_back({read.instruction, site, Purpose::kTargetLoad});
+          else if (read.purpose == Purpose::kEntryTarget)
+            ProjectRelativeTarget(read.instruction, definition, origins, unique, result);
         }
         if (read.purpose == Purpose::kEntryTarget) continue;
         // The unresolved call still participates in frame projection.
@@ -1433,7 +1438,10 @@ class RegisterValues {
       const auto& op = *point.operation;
       if (PointerLoad(op)) {
         dependencies[op.dst].Add(op.left);
-        if (op.memory.Indexed() && op.right != roles_.zero) dependencies[op.dst].Add(op.right);
+        if (op.memory.Indexed() && op.right != roles_.zero) {
+          dependencies[op.dst].Add(op.right);
+          if (flow_.entry_targets) dependencies[op.dst].Add(flags);
+        }
       }
       if (flow_.TrackExpressions() || calls_) {
         if (flow_.track_bases && op.DerivesFrameAddress() && !op.StackRegisterOffset() &&
@@ -1606,8 +1614,115 @@ class RegisterValues {
            op.left != roles_.zero;
   }
 
+  struct IndexBound {
+    unsigned width = 0;
+    std::uint64_t upper = 0;
+  };
+
+  // The comparison must consume the very SSA value supplied on this
+  // edge. In particular, two untracked registers share the unknown id.
+  IndexBound EdgeBound(ir::EdgeId edge, Id value) {
+    if (value == unknown) return {};
+    const auto block = edge.source.value;
+    const auto test = branch_tests_[block];
+    const auto writer = Slot(block, flags);
+    if (test == SIZE_MAX || writer == absent) return {};
+    const auto& node = values_[writer];
+    if (!node.flag_set || node.site == SIZE_MAX || !node.input_count ||
+        uses_[node.first_use].definition != value) return {};
+    const auto& cmp = *flow_.graph[node.site].operation;
+    if (cmp.op != Op::kSub || !detail::HasPredicateOperands(cmp, roles_.zero, false)) return {};
+    auto limit = cmp.value;
+    if (!cmp.immediate) {
+      if (node.input_count != 2) return {};
+      const auto& rhs = values_[uses_[node.first_use + 1].definition].fact;
+      if (rhs.kind != Kind::kExact) return {};
+      limit = rhs.bits;
+    }
+    limit &= UINT64_MAX >> (64 - cmp.bits);
+    auto selected = detail::conditions[flow_.graph[test].operation->condition];
+    if (edge.ordinal != 0) selected = static_cast<detail::FlagSet>(~selected);
+    // Subtraction produces C && !Z precisely for unsigned greater-than.
+    // Equal operands always produce N=0, Z=1, C=1, V=0.
+    constexpr auto greater = detail::conditions[8];
+    constexpr auto equal = detail::Tuple(6);
+    if (selected & greater) return {};
+    if (!(selected & equal)) {
+      if (!limit) return {};
+      --limit;
+    }
+    return {cmp.bits, limit};
+  }
+
+  // Only demanded entry joins. Include every structural edge, even a
+  // parallel fallthrough, and never infer a bound for the initial entry.
+  std::pmr::map<Id, IndexBound> IndexBounds() {
+    std::pmr::map<Id, IndexBound> bounds(&memory_);
+    if (!flow_.entry_targets || branch_tests_.empty()) return bounds;
+    for (const auto& read : reads_)
+      if (read.purpose == Purpose::kPointerIndex) bounds.try_emplace(read.value);
+    if (bounds.empty()) return bounds;
+    for (const auto& phi : phis_) {
+      const auto block = phi.pending.block;
+      if (!block || first_[block] == absent) continue;
+      const auto it = bounds.find(phi.value);
+      if (it == bounds.end()) continue;
+      auto use = values_[phi.value].first_use;
+      IndexBound joined{64, 0};
+      for (auto e = first_[block]; e != absent; e = incoming_[e].next) {
+        const auto bound = EdgeBound(incoming_[e].edge, uses_[use++].definition);
+        joined.width = std::min(joined.width, bound.width);
+        joined.upper = std::max(joined.upper, bound.upper);
+        if (!joined.width) break;
+      }
+      it->second = joined;
+    }
+    return bounds;
+  }
+
   bool PointerLoad(const Operation& op) const {
+    if (flow_.entry_targets && OffsetElement(op)) return true;
     return ((calls_ && calls_->collect_arguments) || flow_.entry_targets) && PlainPointerRead(op);
+  }
+
+  bool OffsetElement(const Operation& op) const {
+    return op.op == Op::kLoad && op.PlainFieldTransfer() &&
+           op.memory.mode == AddressMode::kRegisterOffset && !op.memory.register_post_index &&
+           !op.memory.discard_result && op.memory.bits < 64 && (op.bits == 32 || op.bits == 64) &&
+           op.left < roles_.size && op.left != roles_.zero && op.dst < roles_.size &&
+           op.dst != roles_.zero && op.right < roles_.size && op.right != roles_.zero &&
+           (op.right_extension.width == 32 || op.right_extension.width == 64) &&
+           (!op.distance || (op.distance <= 2 && (8u << op.distance) == op.memory.bits));
+  }
+
+  // Follow the two sealed operands of the final addition. The base is
+  // evaluated there, independently of the registers at the load and exit.
+  void ProjectRelativeTarget(std::size_t stop, Id definition, const AddressOrigins& origins,
+                             graph::PhiOriginSearch<AddressOrigins>& unique, RegisterFacts& result) const {
+    const auto& node = values_[definition];
+    const auto& add = *flow_.graph[node.site].operation;
+    if (add.op != Op::kAdd || add.bits != 64 || add.immediate || add.left_extension.width ||
+        add.shift != Shift::kLeft || add.distance >= 64 || node.input_count != 2 ||
+        node.flag_set || node.vector || node.address_delta || node.reload) return;
+    const auto& base = values_[uses_[node.first_use].definition].fact;
+    if (base.kind != Kind::kAnchored && base.kind != Kind::kExact) return;
+    const auto offset = unique(origins.Input(node.first_use + 1));
+    if (offset == absent) return;
+    const auto site = values_[offset].site;
+    const auto& load = *flow_.graph[site].operation;
+    if (!OffsetElement(load)) return;
+    // Either extend exactly the loaded bits or consume a value already
+    // widened by the load. A signed W result zeroes its upper 32 bits.
+    const auto width = add.right_extension.width;
+    if (width && width < load.memory.bits) return;
+    if (width != load.memory.bits && load.memory.sign &&
+        !((width == 32 && add.right_extension.sign) ||
+          ((!width || width == 64) && load.bits == 64))) return;
+    result.reads.push_back({stop, site, Purpose::kRelativeLoad});
+    result.reads.push_back({stop, node.site, Purpose::kRelativeAdd});
+    result.reads.push_back({stop, base.bits, Purpose::kRelativeBase});
+    if (base.kind == Kind::kAnchored)
+      result.reads.push_back({stop, base.index, Purpose::kRelativeAnchor});
   }
 
   bool PlainPointerRead(const Operation& op) const {

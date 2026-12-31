@@ -352,10 +352,84 @@ void SingleSlot(const string& cli, const string& clang, const string& linker,
           text.find("pre-transfer state only: reg[3]:" + std::to_string(bits) + "=" +
                     value.at("expression").get<string>()) != string::npos, site.dump() + text);
 }
+
+void RelativeJump(const string& cli, const string& clang, const string& linker,
+                  const string& body, unsigned bits = 0, bool sign = false, unsigned shift = 0) {
+  cli_fixture::Workspace workspace;
+  const auto row = Export(cli, clang, linker, body + "\nbr x11");
+  const auto& stop = row.at("entry_region").at("transfers").at(0);
+  Require(!row.contains("source") && stop.at("kind") == "jump" &&
+          !stop.contains("target_load") && !stop.contains("target_va") &&
+          stop.contains("relative_target") == bool(bits), row.dump());
+  if (!bits) return;
+  const auto& target = stop.at("relative_target");
+  const auto& load = target.at("load");
+  const auto text = Read("out/" + row.at("entry_region").at("path").get<string>());
+  Require(load.at("bits") == bits && load.at("base_register") == 5 &&
+          load.at("index").at("register") == 3 && target.at("signed") == sign &&
+          target.at("shift") == shift && target.at("base").contains("pc_offset") &&
+          load.at("byte_offset") != target.at("add_offset") &&
+          text.find(" loaded at +" + load.at("byte_offset").dump() + " from [reg5") != string::npos &&
+          text.find("incomplete_before(" + stop.at("byte_offset").dump() + ")") != string::npos,
+          target.dump() + text);
+}
+
+void GuardedIndex(const string& cli, const string& clang, const string& linker,
+                  const string& guard, std::optional<unsigned> expected) {
+  cli_fixture::Workspace workspace;
+  const auto row = Export(cli, clang, linker, guard +
+      "\n2: ldrh w4,[x5,w3,uxtw #1]; adr x7,.; add x7,x7,w4,sxth #2; br x7\n3: ret");
+  const auto& stop = row.at("entry_region").at("transfers").at(0);
+  const auto& index = stop.at("relative_target").at("load").at("index");
+  Require(index.contains("upper_inclusive") == expected.has_value() &&
+          (!expected || index.at("upper_inclusive") == *expected), row.dump());
+}
+
+void RelativeCoordinates(const string& cli, const string& clang, const string& linker) {
+  cli_fixture::Workspace workspace;
+  const auto row = Export(cli, clang, linker,
+      "adr x5,.; and w3,w3,#15; ldrh w5,[x5,w3,uxtw #1]; mov x3,x0; adr x7,.; "
+      "add x7,x7,w5,sxth #2; mov x5,x1; br x7");
+  const auto& target = row.at("entry_region").at("transfers").at(0).at("relative_target");
+  const auto& load = target.at("load");
+  Require(load.at("table_base").at("pc_offset") == 0 && load.at("byte_offset") == 8 &&
+          load.at("index").at("upper_inclusive") == 15 && load.at("index").at("scale") == 2 &&
+          target.at("base").at("pc_offset") == 16 && target.at("add_offset") == 20 &&
+          !load.contains("dispatch_table") && !load.contains("slot_import"), target.dump());
+}
 }  // namespace
 
 int main(int argc, char** argv) try {
   Require(argc == 4, "expected abcd, clang and ld.lld");
+  RelativeCoordinates(argv[1], argv[2], argv[3]);
+  GuardedIndex(argv[1], argv[2], argv[3], "cmp w3,#86; b.hi 3f", 86);
+  GuardedIndex(argv[1], argv[2], argv[3], "cmp x3,#27; b.lo 2f; ret", 26);
+  GuardedIndex(argv[1], argv[2], argv[3], "mov w2,#9; cmp w3,w2; mov x2,x1; b.hs 3f", 8);
+  GuardedIndex(argv[1], argv[2], argv[3],
+      "cbz x0,1f; cmp w3,#11; b.ls 2f; ret; 1: cmp w3,#25; b.hi 3f", 25);
+  for (const auto* guard : {"cmp w3,#12; b.gt 3f", "cmp w3,#12; b.hi 2f",
+                            "cmp w3,#12; mov x3,x1; b.hi 3f", "cmp w3,#12; cmp w1,#3; b.hi 3f",
+                            "cbz x1,2f; cmp w3,#12; b.hi 3f"})
+    GuardedIndex(argv[1], argv[2], argv[3], guard, std::nullopt);
+  RelativeJump(argv[1], argv[2], argv[3],
+      "ldrb w3,[x5,w3,uxtw]; adr x5,.; add x11,x5,w3,sxtb #2", 8, true, 2);
+  RelativeJump(argv[1], argv[2], argv[3],
+      "adr x8,.; ldrh w9,[x5,x3,lsl #1]; mov x7,x9; add x9,x8,w7,uxth #1; mov x11,x9", 16, false, 1);
+  RelativeJump(argv[1], argv[2], argv[3],
+      "ldrsw x9,[x5,x3,lsl #2]; adr x6,.; add x11,x6,x9", 32, true);
+  RelativeJump(argv[1], argv[2], argv[3],
+      "ldrb w9,[x5,x3]; cbz x0,1f; mov x4,x9; b 2f; 1: mov x4,x9; 2: adr x6,.; add x11,x6,x4", 8);
+  RelativeJump(argv[1], argv[2], argv[3],
+      "ldrsb w9,[x5,x3]; adr x6,.; add x11,x6,w9,sxtw #1", 8, true, 1);
+  for (auto body : {"ldrb w9,[x5,x3]; add x11,x6,w9,sxtb #2",
+                    "ldrsb w9,[x5,x3]; adr x6,.; add x11,x6,x9",
+                    "ldrb w9,[x5,x3]; adr x6,.; add x11,x6,x9,lsr #2",
+                    "ldrb w9,[x5,x3]; adr x6,.; cbz x0,1f; adr x6,.; 1: add x11,x6,w9,sxtb #2",
+                    "ldrh w9,[x5,x3]; adr x6,.; add x11,x6,w9,sxtb #2",
+                    "ldrb w9,[x5,x3]; adr x6,.; mov w9,w1; add x11,x6,w9,sxtb #2",
+                    "ldrb w9,[x5,x3]; adr x6,.; add x11,x6,w9,sxtb #2; mov w11,w11",
+                    "cbz x0,1f; ldrb w9,[x5,x3]; b 2f; 1: ldrb w9,[x5,x3]; 2: adr x6,.; add x11,x6,w9,sxtb #2"})
+    RelativeJump(argv[1], argv[2], argv[3], body);
   TransferRoot(argv[1], argv[2], argv[3], "ldr x9,[x2,#8]", {2});
   TransferRoot(argv[1], argv[2], argv[3], "mov x4,x2; ldr x9,[x4]; mov x2,x1", {4});
   TransferRoot(argv[1], argv[2], argv[3], "ldr x8,[x2]; mov x3,x2; ldr x9,[x8]", {2,3});
@@ -460,6 +534,11 @@ int main(int argc, char** argv) try {
                     "blr x1; ldr x19,[x3]; mov w19,w19; blr x19; ret"})
     Resumption(argv[1], argv[2], argv[3], body, std::nullopt);
   for (unsigned count : {2u, 200u, 201u, 400u, 800u}) {
+    string guards;
+    for (unsigned i = 1; i <= count; ++i)
+      guards += "cmp w3,#" + std::to_string(i) + "; b.ls 2f\n";
+    GuardedIndex(argv[1], argv[2], argv[3], guards + "ret", count);
+    GuardedIndex(argv[1], argv[2], argv[3], guards + "b 2f", std::nullopt);
     LoadChain(argv[1], argv[2], argv[3], count);
     ManyPaths(argv[1], argv[2], argv[3], count);
     RepeatedResponses(argv[1], argv[2], argv[3], count);

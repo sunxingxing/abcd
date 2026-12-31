@@ -63,9 +63,9 @@ std::string Dump(const Json& value) {
   return value.dump(-1, ' ', false, Json::error_handler_t::replace);
 }
 
-Json DescribeTargetLoad(const artifact::TargetLoadOperand& load) {
+Json DescribeTargetLoad(const artifact::TargetLoadOperand& load, unsigned bits = 64) {
   Json origin{{"byte_offset", load.offset}, {"base_register", load.base},
-              {"displacement", load.displacement}, {"bits", 64}};
+              {"displacement", load.displacement}, {"bits", bits}};
   if (load.index_width)
     origin["index"] = {{"register", load.index}, {"width", load.index_width},
                        {"signed", load.index_signed}, {"scale", load.scale}};
@@ -3173,7 +3173,25 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                     if (!call && !window && reg.frame != artifact::ExitFrame::kUnchecked)
                       item["exit_frame"] = DescribeFrame(reg.frame);
                     if (window) header += " via register " + std::to_string(reg.number);
-                    if (reg.load) {
+                    if (reg.relative_target) {
+                      const auto& target = *reg.relative_target;
+                      const auto& base = target.base;
+                      auto load = DescribeTargetLoad(target.load, target.bits);
+                      const auto destination = base.pc_offset
+                          ? DescribePcBase(*base.pc_offset, base.alignment_shift, base.value)
+                          : Json{{"absolute", base.value}};
+                      if (!window)
+                        header += "// +" + std::to_string(stop.offset) + " jump via register " +
+                                  std::to_string(reg.number);
+                      header += " uses " + (base.pc_offset ? PcBaseText(destination) : std::to_string(base.value)) +
+                                " + (" + (target.sign ? "i" : "u") + std::to_string(target.bits) +
+                                " loaded at +" + std::to_string(target.load.offset) + " from " +
+                                LoadAddressText(load) + " << " + std::to_string(target.shift) + ")";
+                      DescribeLoad(load, header, target.load);
+                      if (!window) header += "\n";
+                      item["relative_target"] = {{"load", std::move(load)}, {"base", destination},
+                          {"add_offset", target.add_offset}, {"signed", target.sign}, {"shift", target.shift}};
+                    } else if (reg.load) {
                       const auto& load = *reg.load;
                       auto origin = DescribeTargetLoad(load);
                       if (call && !window && summary.decoded) {

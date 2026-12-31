@@ -1420,6 +1420,23 @@ std::optional<artifact::EntryRegion> CallIndex::SolveEntry(
     const auto& facts = flow.sealed_reads.emplace(
         ProveRegisterReads(flow, target_.roles, {}, target_registers, {}, environment | stop_registers,
                            target_registers != 0));
+    using Purpose = RegisterFacts::Purpose;
+    const auto address = [&](std::uint64_t value, std::optional<std::uint64_t> pc) {
+      artifact::TargetLoad::TableBase base{value};
+      if (pc) {
+        const auto& anchor = flow.graph[*pc];
+        base.pc_offset = anchor.Word(*pc) * 4;
+        base.alignment_shift = anchor.operation->distance;
+      }
+      return base;
+    };
+    const auto operand = [&](std::size_t site) {
+      artifact::TargetLoad load{TargetOperand(flow.graph[site], site, target_.roles)};
+      if (load.index_width) load.index_upper = facts.At(site, Purpose::kTableIndexUpper);
+      if (const auto base = facts.At(site, Purpose::kTableBase))
+        load.table_base = address(*base, facts.At(site, Purpose::kTableAnchor));
+      return load;
+    };
     for (auto& stop : stops) {
       if (auto* supervisor = std::get_if<artifact::SupervisorDestination>(&stop.destination)) {
         if (flow.stop_selector)
@@ -1432,18 +1449,19 @@ std::optional<artifact::EntryRegion> CallIndex::SolveEntry(
       if (const auto origin = facts.At(stop.offset / 4, RegisterFacts::Purpose::kEntryTarget)) {
         reg->entry_register = static_cast<unsigned>(*origin);
       } else if (const auto site = facts.At(stop.offset / 4, RegisterFacts::Purpose::kTargetLoad)) {
-        auto& load = reg->load.emplace(artifact::TargetLoad{
-            TargetOperand(flow.graph[*site], *site, target_.roles)});
-        using Purpose = RegisterFacts::Purpose;
-        if (load.index_width) load.index_upper = facts.At(*site, Purpose::kTableIndexUpper);
-        if (const auto base = facts.At(*site, Purpose::kTableBase)) {
-          auto& table = load.table_base.emplace(artifact::TargetLoad::TableBase{*base});
-          if (const auto pc = facts.At(*site, Purpose::kTableAnchor)) {
-            const auto& anchor = flow.graph[*pc];
-            table.pc_offset = anchor.Word(*pc) * 4;
-            table.alignment_shift = anchor.operation->distance;
-          }
-        }
+        reg->load = operand(*site);
+      } else if (stop.kind == artifact::EntryStop::Kind::kJump) {
+        const auto exit = stop.offset / 4;
+        const auto site = facts.At(exit, Purpose::kRelativeLoad);
+        if (!site) continue;
+        const auto add_site = *facts.At(exit, Purpose::kRelativeAdd);
+        const auto& point = flow.graph[add_site];
+        const auto& add = *point.operation;
+        const auto& memory = flow.graph[*site].operation->memory;
+        const bool sign = add.right_extension.width == memory.bits ? add.right_extension.sign : memory.sign;
+        reg->relative_target.emplace(artifact::RelativeTableTarget{
+            operand(*site), address(*facts.At(exit, Purpose::kRelativeBase), facts.At(exit, Purpose::kRelativeAnchor)),
+            point.Word(add_site) * 4, memory.bits, add.distance, sign});
       }
     }
   }
