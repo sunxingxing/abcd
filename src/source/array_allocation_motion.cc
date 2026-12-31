@@ -357,6 +357,17 @@ std::variant<ArrayAllocationMotion,ArrayMotionError> SinkArrayAllocations(
       for (std::size_t i = 0; i < private_destinations.size(); ++i) {
         auto& at = private_destinations[i];
         if (!at) continue;
+        // Keep a nested array's choice inside its initialization when an
+        // earlier sibling already anchors the outer array before this one.
+        // Sinking only the child to the join would expose the predicate
+        // between that sibling and the first event of the inner literal.
+        if (const auto outer = dependency_owner[i]; outer && !late_join[outer->value] &&
+            targets[outer->value] == g.ops[i].block && orders[outer->value] < g.ops[i].order &&
+            at->block != g.ops[i].block) {
+          retain[i] = 1;
+          at.reset();
+          continue;
+        }
         if (!g.blocks[at->block.value].op_count || regions[at->block.value].cyclic ||
             !begins_before(OpId{static_cast<std::uint32_t>(i)}, *at) ||
             !flow.dominators.Dominates({late_join[i]->value}, {at->block.value})) at.reset();
