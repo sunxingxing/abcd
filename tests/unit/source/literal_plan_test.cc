@@ -450,6 +450,52 @@ ValueProgram ClosureLiteral(std::uint32_t fields, ClosureHazard hazard = Closure
   fixture.graph.blocks = {{{0}, static_cast<std::uint32_t>(fixture.graph.ops.size()), {0}, 0}};
   return std::move(fixture.graph);
 }
+void IndependentStagingRequests() {
+  // Two fields sharing one closure force statement form during discovery.
+  // An unrelated object needs the same form only when interval verification
+  // detects a separate read. A third, independent literal stays native.
+  for (bool reverse : {false, true}) for (bool escape : {false, true}) {
+    Fixture fixture;
+    const auto add = [&](ValueOperation operation, bool result, LanguageEffect effect,
+                         std::initializer_list<std::pair<OperandRole, ValueOperand>> inputs) {
+      fixture.Add(operation, result, inputs);
+      auto& op = fixture.graph.ops.back();
+      op.normal = op.before_throw = effect;
+      op.exceptional = ExceptionalCompletion::kMayThrow;
+      return op.result;
+    };
+    fixture.graph.values.push_back({EntryDefinition{ParameterEntry{0}}, ValueKinds::Language(), {}});
+    ValueId last{};
+    for (unsigned i = 0; i < 3; ++i) {
+      last = *add(ValueObjectAllocation{}, true, LanguageEffect::kAllocation, {});
+      const auto callback = *add(ValueFunctionCreation{CreationKind::kFunction, {1}, 0,
+          HomeObjectInput::kCurrentFunction, 0}, true, LanguageEffect::kAllocation |
+          LanguageEffect::kEnvironmentRead | LanguageEffect::kHeapRead | LanguageEffect::kModuleRead, {});
+      const bool shared = i == unsigned(reverse);
+      if (!shared && i != 2)
+        add(ValueNamedRead{{0}}, true, LanguageEffect::kHeapRead | LanguageEffect::kUserCode,
+            {{OperandRole::kBase, escape ? last : ValueId{0}}});
+      for (unsigned field = 0; field < (shared ? 2U : 1U); ++field)
+        add(ValueOwnWrite{OwnWriteKind::kDefineField, {field}, 0}, false,
+            LanguageEffect::kHeapWrite | LanguageEffect::kUserCode,
+            {{OperandRole::kBase, last}, {OperandRole::kStoredValue, callback}});
+    }
+    fixture.Add(ValueReturn{}, false, {{OperandRole::kReturnValue, last}});
+    auto& graph = fixture.graph;
+    graph.blocks = {{{0}, static_cast<std::uint32_t>(graph.ops.size()), {0}, 0}};
+    const auto built = BuildLiteralPlan(graph);
+    if (escape) {
+      Check(std::get<LiteralError>(built) == LiteralError::kObserved);
+      continue;
+    }
+    const auto* plan = std::get_if<LiteralPlan>(&built);
+    Check(plan && plan->objects.size() == 3);
+    Check(plan->objects[0].form == LiteralForm::kStatements &&
+          plan->objects[1].form == LiteralForm::kStatements &&
+          plan->objects[2].form == LiteralForm::kExpression);
+    Check(std::holds_alternative<std::uint64_t>(VerifyLiteralPlan(graph, *plan)));
+  }
+}
 void ClosureBoundaries() {
   std::uint64_t previous = 0;
   for (const auto count : {1U, 200U, 201U, 400U, 800U}) {
@@ -1418,7 +1464,7 @@ int main(int argc, char** argv) {
     return 0;
   }
   if (argc == 2 && std::string_view(argv[1]) == "--staged-activations") { StagedActivations(); return 0; }
-  StagedActivations(); OrderedFields();
+  StagedActivations(); OrderedFields(); IndependentStagingRequests();
   if (argc == 2 && std::string_view(argv[1]) == "--predicate-sources") { PredicateLiterals(true); return 0; }
   PredicateLiterals();
   if (argc == 2 && std::string_view(argv[1]) == "--staged-source") { StagedBuffer(true); return 0; }

@@ -536,6 +536,17 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
     if (plan.literals)
       for (const auto& object : plan.literals->objects) {
         if (!object.requires_native || PrivateLiteralSteps(graph, plan, object)) continue;
+        // Array replay has already proved the nested operand order and privacy.
+        // Its fields must all stay in that one expression, never in a second
+        // logical projection or an independent assignment.
+        if (ArrayOwnsStagedObject(*plan.literals, object)) {
+          Require(plan.operations[object.allocation.value].kind == EvaluationKind::kNestedLiteral &&
+              (plan.logical_objects.empty() || !plan.logical_objects[object.allocation.value]), Error::kOwnership);
+          for (const auto id : std::span(plan.literals->definitions).subspan(object.first, object.count))
+            Require(plan.operations[id.value].kind == EvaluationKind::kInitializer &&
+                ArrayOwnsStagedField(graph, plan, id), Error::kOwnership);
+          continue;
+        }
         if (plan.logical_objects.empty() ||
             !plan.logical_objects[object.allocation.value]) {
           auto evidence = EvaluationAt(graph, plan, object.allocation,

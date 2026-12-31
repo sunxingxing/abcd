@@ -240,27 +240,9 @@ class FamilyTrees {
         }
         concurrent_parameter=std::get<std::optional<ConcurrentParameterCapture>>(checked);
       }
-      auto syntax =
-          Take<ResolvedSyntax, SyntaxResolutionFailure>(ResolveFunctionSyntax(
-              file_, header_, index_, context,
-              phase ? phase->OriginalBody() : function.Body(), graph,
-              family.Owner(member_),
-              phase && phase->ParameterDefaults() ? phase->ParameterDefaults()->SignatureConstants() :
-              function.Defaults() ? function.Defaults()->SignatureConstants()
-                                  : std::span<const SignatureConstant>{},
-              function.Cells(), environments,
-              member.object_descriptors ? &*member.object_descriptors : nullptr, phase, nullptr,
-              concurrent_parameter));
-      const auto record = index_.methods[context.Position().value].owner_offset;
-      const auto* attributes = modules_ ? modules_->Attributes(file_, record) : nullptr;
-      if (attributes && !attributes->module && !attributes->common_js.value_or(false) &&
-          GlobalScripts(context.Identity().contract))
-        syntax.syntax.script_record = record;
       const ModuleAliases* aliases = phase ? phase->Phases().Modules() : nullptr;
       const auto* expression_defaults =
           function.Defaults() ? function.Defaults()->Expressions() : nullptr;
-      if (expression_defaults)
-        syntax.syntax.signature_uses_self = expression_defaults->Evidence().callable_entry.has_value();
       // Defaults keep their original operations for module correspondence.
       // A callable with no module accesses needs no module aliases.
       const auto& module_operations = expression_defaults
@@ -276,8 +258,6 @@ class FamilyTrees {
                        analysis::IsValueOperation<analysis::ValueModuleRead>(op.operation)));
             })))) {
         Require(modules_ != nullptr, FamilyTreeError::kModules);
-        Require(syntax.syntax.names.size() < std::numeric_limits<std::uint32_t>::max(), FamilyTreeError::kResourceLimit);
-        const auto first_name = static_cast<std::uint32_t>(syntax.syntax.names.size());
         if (!phase) {
           // Allocate the per-member alias table only on the first normal
           // module binding. Phased functions own their aliases separately.
@@ -291,7 +271,7 @@ class FamilyTrees {
             normal_aliases =
                 Take<ModuleAliases, ModuleAliasFailure>(BindModuleAliases(
                     file_, header_, index_, function.Normal().input,
-                    {function.Normal().values, raw, guards}, *modules_, module_owner_, {first_name},
+                    {function.Normal().values, raw, guards}, *modules_, module_owner_, NameId{},
                     ModuleAccess::kMutable));
             std::vector<std::uint8_t> moved;
             Reserve(moved, raw.ops.size());
@@ -317,13 +297,38 @@ class FamilyTrees {
                 Take<ModuleAliases, ModuleAliasFailure>(BindModuleAliases(
                     file_, header_, index_, function.Normal().input,
                     function.Normal().values, *modules_, module_owner_,
-                    {first_name}, ModuleAccess::kMutable));
+                    NameId{}, ModuleAccess::kMutable));
           }
           aliases = &*normal_aliases;
           if (!ambient_write && aliases->ambient_write)
             ambient_write.emplace(member_, *aliases->ambient_write);
         }
-        Require(aliases && aliases->record == modules_->record() && aliases->owner == module_owner_ &&
+      }
+      // Signature recovery needs the same module read and guard proof as
+      // ABI replay. Bind in a separate name space, then relocate the names
+      // after syntax resolution, just as for a phased method.
+      auto syntax =
+          Take<ResolvedSyntax, SyntaxResolutionFailure>(ResolveFunctionSyntax(
+              file_, header_, index_, context,
+              phase ? phase->OriginalBody() : function.Body(), graph,
+              family.Owner(member_),
+              phase && phase->ParameterDefaults() ? phase->ParameterDefaults()->SignatureConstants() :
+              function.Defaults() ? function.Defaults()->SignatureConstants()
+                                  : std::span<const SignatureConstant>{},
+              function.Cells(), environments,
+              member.object_descriptors ? &*member.object_descriptors : nullptr, phase, aliases,
+              concurrent_parameter));
+      const auto record = index_.methods[context.Position().value].owner_offset;
+      const auto* attributes = modules_ ? modules_->Attributes(file_, record) : nullptr;
+      if (attributes && !attributes->module && !attributes->common_js.value_or(false) &&
+          GlobalScripts(context.Identity().contract))
+        syntax.syntax.script_record = record;
+      if (expression_defaults)
+        syntax.syntax.signature_uses_self = expression_defaults->Evidence().callable_entry.has_value();
+      if (aliases) {
+        Require(syntax.syntax.names.size() < std::numeric_limits<std::uint32_t>::max(), FamilyTreeError::kResourceLimit);
+        const auto first_name = static_cast<std::uint32_t>(syntax.syntax.names.size());
+        Require(aliases->record == modules_->record() && aliases->owner == module_owner_ &&
             aliases->first_name.value <= first_name, FamilyTreeError::kModules);
         Require(aliases->names.size() <= std::numeric_limits<std::uint32_t>::max() - syntax.syntax.names.size(),
             FamilyTreeError::kResourceLimit);
@@ -1478,7 +1483,7 @@ class FamilyTrees {
           phase ? phase->Phases().CellEnvironments() :
           (function.Normal().values.environments ? &*function.Normal().values.environments : nullptr),
           phase ? &phase->GuardedReads() : nullptr,
-          phase ? phase->Phases().Modules() : nullptr};
+          aliases};
       auto abi_result = phase ? BuildPhasedFunctionAbi(graph, evaluation, constructed.tree,
           context.Frame(), context.Length(), for_of ? &*for_of : nullptr, &rest_input, lexical_receiver_checks) :
           BuildFunctionAbi(graph, constructed.tree, context.Frame(), context.Length(), &rest_input,

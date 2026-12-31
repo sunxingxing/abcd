@@ -1170,7 +1170,7 @@ void Accessors(abc::ProfileId profile, unsigned count, bool prototype, bool sett
   }
 }
 enum class Case { kSingle, kRepeated, kEscape, kUsedResult, kWrongReceiver, kClassEscape, kBarrier, kPrototype, kLaterBlock, kSelfStore, kSelfOverwrite, kSelfExposed, kSplitCreation, kSplitCall, kDiamondCreation, kDiamondCall, kBypassCall, kDivergentCall, kRepeatedCall, kBranchEffects, kSelfSplitAllocation, kSelfSplitStore, kSelfDiamondAllocation, kSelfDiamondStore, kSelfSplitCall, kSelfDiamondCall, kSelfObserved, kSelfLaterRead, kSelfDivergence, kSelfBranchEffects, kSelfAmbientPrefix, kSelfSplitAmbientPrefix, kSelfBufferedPrefix };
-enum class OverwriteCase { kValid, kEscape, kRead, kWrongKey, kKeyOrder, kExistingKey, kAliasedKeyOrder, kAliasedExistingKey, kComputedKey };
+enum class OverwriteCase { kValid, kEscape, kRead, kWrongKey, kKeyOrder, kExistingKey, kAliasedKeyOrder, kAliasedExistingKey, kComputedKey, kComputedPrefix, kComputedBetween };
 std::uint64_t Overwrites(unsigned count, bool split = false, OverwriteCase change = OverwriteCase::kValid, bool static_home = false) {
   std::vector<std::uint8_t> bytes;
   const auto op = [&](abc::Opcode code) { bytes.push_back(static_cast<std::uint8_t>(code)); };
@@ -1189,6 +1189,17 @@ std::uint64_t Overwrites(unsigned count, bool split = false, OverwriteCase chang
   const auto method = [&](std::uint16_t key) {
     load(home); op(abc::Opcode::kDEFINEMETHOD_IMM8_ID16_IMM8); bytes.push_back(0); word(11); bytes.push_back(0); store(key);
   };
+  const auto computed = [&] {
+    // Read the same fixed prototype again, so the possible key collision is
+    // visible across distinct SSA home values as well as through copies.
+    load(1);
+    if (!static_home) { op(abc::Opcode::kLDOBJBYNAME_IMM8_ID16); bytes.push_back(0); word(13); }
+    save(home);
+    op(abc::Opcode::kLDA_STR_ID16); word(15); save(0);
+    load(home); op(abc::Opcode::kDEFINEMETHOD_IMM8_ID16_IMM8); bytes.push_back(0); word(11); bytes.push_back(0);
+    op(abc::Opcode::kSTOWNBYVALUEWITHNAMESET_IMM8_V8_V8); bytes.insert(bytes.end(), {0, home, 0});
+  };
+  if (change == OverwriteCase::kComputedPrefix) computed();
   if (change == OverwriteCase::kExistingKey || change == OverwriteCase::kAliasedExistingKey) method(14);
   if (change == OverwriteCase::kAliasedKeyOrder) method(12);
   for (unsigned i = 0; i < count; ++i) {
@@ -1208,18 +1219,10 @@ std::uint64_t Overwrites(unsigned count, bool split = false, OverwriteCase chang
     }
     if (change == OverwriteCase::kKeyOrder || change == OverwriteCase::kExistingKey ||
         change == OverwriteCase::kAliasedKeyOrder || change == OverwriteCase::kAliasedExistingKey) method(14);
+    if (change == OverwriteCase::kComputedBetween) computed();
     method(change == OverwriteCase::kWrongKey ? key + 1 : key);
   }
-  if (change == OverwriteCase::kComputedKey) {
-    // Read the same fixed prototype again, so the possible key collision is
-    // visible across distinct SSA home values as well as through copies.
-    load(1);
-    if (!static_home) { op(abc::Opcode::kLDOBJBYNAME_IMM8_ID16); bytes.push_back(0); word(13); }
-    save(home);
-    op(abc::Opcode::kLDA_STR_ID16); word(15); save(0);
-    load(home); op(abc::Opcode::kDEFINEMETHOD_IMM8_ID16_IMM8); bytes.push_back(0); word(11); bytes.push_back(0);
-    op(abc::Opcode::kSTOWNBYVALUEWITHNAMESET_IMM8_V8_V8); bytes.insert(bytes.end(), {0, home, 0});
-  }
+  if (change == OverwriteCase::kComputedKey) computed();
   load(1); op(abc::Opcode::kRETURN);
   const auto body = test::Body(bytes);
   constexpr auto profile = abc::ProfileId::kDynamic1206;
@@ -1231,6 +1234,8 @@ std::uint64_t Overwrites(unsigned count, bool split = false, OverwriteCase chang
   const auto sites = std::get<ClassDefinitionSites>(FindClassDefinitions(graph));
   if (change == OverwriteCase::kComputedKey)
     test::Check(sites.sites.size() == count + 1 && std::holds_alternative<ComputedMemberKey>(sites.sites.back().key));
+  if (change == OverwriteCase::kComputedPrefix || change == OverwriteCase::kComputedBetween)
+    test::Check(sites.sites.size() == count + 1 && std::holds_alternative<ComputedMemberKey>(sites.sites.front().key));
   const auto checked = ProjectClassDefinitions(graph, sites.sites);
   test::Check(!sites.sites.empty());
   std::vector<ClassDefinitionSite> installed;
@@ -1238,7 +1243,7 @@ std::uint64_t Overwrites(unsigned count, bool split = false, OverwriteCase chang
   const auto self = ProjectClassInstallations(graph, sites.sites.front().creation,
                                              nullptr, nullptr, {}, installed, order);
   if (change != OverwriteCase::kValid && change != OverwriteCase::kExistingKey &&
-      change != OverwriteCase::kAliasedExistingKey) {
+      change != OverwriteCase::kAliasedExistingKey && change != OverwriteCase::kComputedPrefix) {
     test::Check(std::get<ClassDefinitionError>(self) == ClassDefinitionError::kFlow);
     test::Check(std::holds_alternative<ClassDefinitionError>(checked));
     test::Check(std::get<ClassDefinitionError>(checked) == ClassDefinitionError::kFlow);
@@ -1530,6 +1535,8 @@ int main(int argc, char** argv) {
       }
       Overwrites(1, split, OverwriteCase::kExistingKey, static_home);
       Overwrites(1, split, OverwriteCase::kComputedKey, static_home);
+      Overwrites(2, split, OverwriteCase::kComputedPrefix, static_home);
+      Overwrites(1, split, OverwriteCase::kComputedBetween, static_home);
       if (!static_home) Overwrites(1, split, OverwriteCase::kAliasedExistingKey);
       for (auto change : {OverwriteCase::kEscape, OverwriteCase::kRead, OverwriteCase::kWrongKey, OverwriteCase::kKeyOrder}) Overwrites(1, split, change, static_home);
       if (!static_home) Overwrites(1, split, OverwriteCase::kAliasedKeyOrder);

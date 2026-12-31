@@ -1007,7 +1007,58 @@ void CapturedArrayUpdates(std::uint32_t count) {
     }
 }
 
+// [...items, { 7: items.length }] with the getter evaluated after the
+// inner allocation. Its block boundary forces staged literal planning.
+void NativeFieldInArray(OwnWriteKind kind) {
+  Fixture f;
+  const ValueId input{0};
+  f.graph.values.push_back({EntryDefinition{ParameterEntry{0}}, ValueKinds::Language(), {}});
+  f.Add(ValueArrayAllocation{}, true, {});
+  f.graph.ops.back().normal = LanguageEffect::kAllocation;
+  const auto array = *f.graph.ops.back().result;
+  f.Add(ValueArraySpread{}, true, {{OperandRole::kDestination, array},
+      {OperandRole::kIndex, abcd::analysis::IntegerLiteral{0}}, {OperandRole::kSource, input}});
+  f.graph.ops.back().normal = LanguageEffect::kHeapWrite | LanguageEffect::kUserCode;
+  const auto cursor = *f.graph.ops.back().result;
+  f.Add(ValueObjectAllocation{}, true, {});
+  f.graph.ops.back().normal = LanguageEffect::kAllocation;
+  const auto object = *f.graph.ops.back().result;
+  const auto read = f.ReadLength(input);
+  f.Add(ValueComputedOwnWrite{PropertyNameSetting::kNone, kind}, false,
+      {{OperandRole::kBase, object}, {OperandRole::kKey, abcd::analysis::IntegerLiteral{7}},
+       {OperandRole::kStoredValue, read}});
+  f.graph.ops.back().normal = LanguageEffect::kHeapWrite;
+  f.Add(ValueComputedOwnWrite{}, false, {{OperandRole::kBase, array},
+      {OperandRole::kKey, cursor}, {OperandRole::kStoredValue, object}});
+  f.graph.ops.back().normal = LanguageEffect::kHeapWrite;
+  f.Add(ValueReturn{}, false, {{OperandRole::kReturnValue, array}});
+  f.graph.blocks = {{{0}, 3, {0}, 1}, {{3}, 4, {1}, 0}};
+  f.graph.edges = {{{0}, {1}, FlowEdgeKind::kFallthrough, 0}};
+  for (std::uint32_t i = 3; i < f.graph.ops.size(); ++i) {
+    f.graph.ops[i].block = {1};
+    f.graph.ops[i].order = i - 3;
+  }
+  Sample sample{std::move(f.graph)};
+  sample.constants.resize(sample.graph.ops.size());
+  sample.constants[3] = NameId{0};
+  auto built = BuildEvaluationPlan(sample.graph, IncomingCells::kReject, {}, {}, {}, {},
+      ClosureWrites::kUnknown, {}, {}, {}, nullptr, {}, {kSourceContract, sample.Constants(), sample.names});
+  Check(std::holds_alternative<EvaluationPlan>(built));
+  auto plan = std::get<EvaluationPlan>(std::move(built));
+  const auto& literal = plan.literals->objects.front();
+  Check(literal.requires_native && ArrayOwnsStagedObject(*plan.literals, literal));
+  Check(std::holds_alternative<std::uint64_t>(VerifyEvaluationPlan(sample.graph, plan)));
+  const auto field = plan.literals->definitions[literal.first];
+  plan.operations[field.value].kind = EvaluationKind::kRoot;
+  Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(sample.graph, plan)));
+  plan.operations[field.value].kind = EvaluationKind::kInitializer;
+  plan.literals->arrays->nested[literal.allocation.value].reset();
+  Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(sample.graph, plan)));
+}
+
 int main() {
+  NativeFieldInArray(OwnWriteKind::kStore);
+  NativeFieldInArray(OwnWriteKind::kDefineField);
   for (const auto count : {1U, 200U, 201U, 400U, 800U}) CapturedArrayUpdates(count);
   ArrayUpdateOwnership();
   for(bool loop:{false,true})for(bool copy:{false,true})AllocationJoin(loop,copy);
