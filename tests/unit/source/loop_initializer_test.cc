@@ -623,9 +623,39 @@ void DeclarationBatches() {
   }
 }
 
+void ObjectRestEntry(bool reverse) {
+  Fixture fixture(0, 0, reverse);
+  const auto& tree = fixture.tree;
+  const auto loop = fixture.loop.value;
+  const auto baseline = std::get<LoopSyntax>(PlanLoopSyntax(tree));
+  const auto range = baseline.initializers[loop].value();
+  test::Check(range.end - range.first == 3);
+  const auto first = baseline.initializer_roots[range.first].statement.value;
+  const auto middle = baseline.initializer_roots[range.first + 1].statement.value;
+  const auto last = baseline.initializer_roots[range.first + 2].statement.value;
+  for (const bool at_first_read : {false, true}) {
+    std::vector<std::optional<std::uint32_t>> anchors(tree.statements.size());
+    std::vector<std::optional<ExprId>> elisions(tree.statements.size());
+    anchors[at_first_read ? first : middle] = 0;
+    elisions[at_first_read ? middle : first] = ExprId{0};
+    // Neither the anchor nor an elision may become a comma operand. The
+    // independent trailing setup remains eligible for the loop initializer.
+    const auto plan = std::get<LoopSyntax>(PlanLoopSyntax(tree, nullptr, {anchors, elisions}));
+    test::Check(!plan.initializer_owners[first] && !plan.initializer_owners[middle]);
+    test::Check(plan.initializer_owners[last] == fixture.loop);
+    if (at_first_read) elisions[last] = ExprId{1};
+    else anchors[last] = 1;
+    const auto blocked = std::get<LoopSyntax>(PlanLoopSyntax(tree, nullptr, {anchors, elisions}));
+    test::Check(!blocked.initializers[loop]);
+    anchors.pop_back();
+    test::Check(std::get<TreeStructureError>(PlanLoopSyntax(tree, nullptr, {anchors, elisions})) ==
+        TreeStructureError::kRange);
+  }
+}
 }
 int main(int argc, char** argv) {
   for(bool reverse:{false,true})EntryScopeReads(reverse);
+  for (bool reverse : {false, true}) ObjectRestEntry(reverse);
   DeclarationBatches();
   for(bool future:{false,true})for(bool split:{false,true}) {
     std::uint64_t previous=0;

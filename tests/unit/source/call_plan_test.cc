@@ -57,6 +57,23 @@ class Fixture {
   }
   ValueProgram graph;
 };
+void ArraySelectionRetry() {
+  EvaluationEvidence evidence;
+  evidence.obligation = EvaluationObligation::kLogicalInput;
+  evidence.plan_cause = ArrayInitializationError::kOperand;
+  evidence.use = evidence.expected_consumer = UseId{0};
+  Check(!RetryArraySelection(evidence));
+  evidence.value = ValueId{0};
+  Check(RetryArraySelection(evidence));
+  evidence.expected_consumer = UseId{1};
+  Check(!RetryArraySelection(evidence));
+  evidence.expected_consumer = evidence.use;
+  evidence.obligation = EvaluationObligation::kPlan;
+  Check(!RetryArraySelection(evidence));
+  evidence.obligation = EvaluationObligation::kLogicalInput;
+  evidence.plan_cause = ArrayInitializationError::kSharedOperand;
+  Check(!RetryArraySelection(evidence));
+}
 void ReceiverFlow() {
   const std::uint32_t scheduled[]{2, 5};
   const auto path = [](TreeFlowError error, TreeObligation obligation) {
@@ -311,6 +328,7 @@ void JoinedReference(bool wrong_receiver, unsigned copies) {
 
 int main() {
   ReceiverFlow();
+  ArraySelectionRetry();
   ScopedReceiverReplay();
   Member(false, false);
   Member(true, false);

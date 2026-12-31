@@ -24,7 +24,7 @@ enum class CatchSelection { kNone, kUniform, kChanged, kBeforeSpread, kAfterSpre
                             kSavedPredicate, kSavedPredicateChanged, kPattern,
                             kModuleCall, kModuleChanged, kFallback, kFallbackChanged,
                             kGuard, kGuardChanged, kGuardCompare, kGuardCompareChanged,
-                            kNested, kNestedPublished, kReceiver, kOtherReceiver };
+                            kNested, kNestedPublished, kReceiver, kOtherReceiver, kField, kFieldPublished };
 bool GuardCompare(CatchSelection mode) {
   return mode == CatchSelection::kGuardCompare || mode == CatchSelection::kGuardCompareChanged;
 }
@@ -34,8 +34,11 @@ bool ModuleCall(CatchSelection mode) {
 bool Receiver(CatchSelection mode) {
   return mode == CatchSelection::kReceiver || mode == CatchSelection::kOtherReceiver;
 }
+bool NestedField(CatchSelection mode) {
+  return mode == CatchSelection::kField || mode == CatchSelection::kFieldPublished;
+}
 bool Nested(CatchSelection mode) {
-  return mode == CatchSelection::kNested || mode == CatchSelection::kNestedPublished;
+  return NestedField(mode) || mode == CatchSelection::kNested || mode == CatchSelection::kNestedPublished;
 }
 bool Guarded(CatchSelection mode) {
   return GuardCompare(mode) || mode == CatchSelection::kGuard || mode == CatchSelection::kGuardChanged;
@@ -238,14 +241,16 @@ std::vector<std::uint8_t> SelectedArray(CatchSelection mode) {
     emit(Opcode::kJEQZ_IMM8, {0});
     emit(Opcode::kCREATEEMPTYARRAY_IMM8, {6});
     emit(Opcode::kSTA_V8, {arm});
-    emit(Opcode::kCREATEEMPTYARRAY_IMM8, {7});
+    if (NestedField(mode)) emit(Opcode::kCREATEEMPTYOBJECT);
+    else emit(Opcode::kCREATEEMPTYARRAY_IMM8, {7});
     emit(Opcode::kSTA_V8, {child});
-    if (mode == CatchSelection::kNestedPublished) {
+    if (mode == CatchSelection::kNestedPublished || mode == CatchSelection::kFieldPublished) {
       emit(Opcode::kLDA_V8, {child});
       emit(Opcode::kSTA_V8, {saved});
     }
     choose(source, 8);
-    emit(Opcode::kSTOWNBYINDEX_IMM8_V8_IMM16, {9, child, 0, 0});
+    if (NestedField(mode)) emit(Opcode::kSTOWNBYNAME_IMM8_ID16_V8, {9, 0, 0, child});
+    else emit(Opcode::kSTOWNBYINDEX_IMM8_V8_IMM16, {9, child, 0, 0});
     emit(Opcode::kLDA_V8, {child});
     emit(Opcode::kSTOWNBYINDEX_IMM8_V8_IMM16, {10, arm, 0, 0});
     emit(Opcode::kLDA_V8, {arm});
@@ -343,6 +348,11 @@ void Run(bool observe, bool outside = false, bool rhs = false, bool staging = fa
   const auto graph=Take<ValueProgram>(ImportPhasedValues(input), "import");
   std::vector<ExpressionConstant> constants(graph.ops.size());
   std::vector<std::u16string> names{u"source"};
+  if (NestedField(selection)) {
+    names.push_back(u"choice");
+    for (std::size_t i = 0; i < graph.ops.size(); ++i)
+      if (std::holds_alternative<ValueOwnWrite>(graph.ops[i].operation)) constants[i] = NameId{1};
+  }
   if (Receiver(selection) || ModuleCall(selection) || Guarded(selection) || selection == CatchSelection::kFallback ||
       selection == CatchSelection::kFallbackChanged) {
     names.push_back(u"capture");
@@ -365,7 +375,7 @@ void Run(bool observe, bool outside = false, bool rhs = false, bool staging = fa
           {contract, resolved, names}, guards.reads) :
       BuildPhasedEvaluationPlan(graph,IncomingCells::kReject,{},bindings,{},{},ClosureWrites::kUnknown,
           {contract,resolved,names});
-  if (selection == CatchSelection::kNestedPublished) {
+  if (selection == CatchSelection::kNestedPublished || selection == CatchSelection::kFieldPublished) {
     test::Check(std::holds_alternative<EvaluationFailure>(result));
     return;
   }
@@ -421,7 +431,7 @@ void Run(bool observe, bool outside = false, bool rhs = false, bool staging = fa
   } else if (selected && !pattern && !ModuleCall(selection)) test::Check(evaluation.exception_stage_domain == ExceptionStageDomain::kUniform);
   if (ModuleCall(selection)) test::Check(evaluation.phase_selections.size() == 2);
   if (selection == CatchSelection::kFallback) test::Check(evaluation.phase_selections.size() == 2);
-  if (selection == CatchSelection::kNested) test::Check(evaluation.phase_selections.size() == 3);
+  if (Nested(selection)) test::Check(evaluation.phase_selections.size() == 3);
   if (selection == CatchSelection::kSavedPredicate) {
     test::Check(evaluation.phase_selections.size() == 1 && HasArraySelections(evaluation));
     const auto& choice = evaluation.phase_selections.front();
@@ -484,6 +494,8 @@ int main() {
   Run(false, false, false, false, CatchSelection::kFallbackChanged);
   Run(false, false, false, false, CatchSelection::kNested);
   Run(false, false, false, false, CatchSelection::kNestedPublished);
+  Run(false, false, false, false, CatchSelection::kField);
+  Run(false, false, false, false, CatchSelection::kFieldPublished);
   Run(false, false, false, false, CatchSelection::kGuard);
   Run(false, false, false, false, CatchSelection::kGuardChanged);
   Run(false, false, false, false, CatchSelection::kPattern);

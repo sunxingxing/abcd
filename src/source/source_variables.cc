@@ -300,15 +300,16 @@ struct AstPassManager {
 
   void Run() {
     if (original) CheckOriginalFlow(tree, *original);
+    ProjectObjectRests();
     PlanSyntax();
     RecoverBindings();
-    ProjectObjectRests();
     PlanSurfaces();
   }
 
   void PlanSyntax() {
     result.nullish=Consume(PlanNullishSyntax(tree));
-    result.loops=Consume(PlanLoopSyntax(tree,&result.nullish));
+    result.loops=Consume(PlanLoopSyntax(tree,&result.nullish,
+        {result.object_rests, result.object_rest_elisions}));
   }
 
   // Finalizes guarded calls. Consumers must see the post-binding nullish plan.

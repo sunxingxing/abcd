@@ -44,6 +44,65 @@ std::optional<ValueId> StorageCopyInput(const ValueProgram& graph, const ValueOp
   if (value.domain.IsEmpty() || value.domain.Join(admitted) != admitted) return {};
   return *source;
 }
+// An object pattern can read the selected source into a fresh register
+// for each Get and again for the rest. Keep a phi's mutable binding only
+// for single-use base copies consumed on the same activation, crossing
+// pure copies on a unique fallthrough with no join, handler or phi write.
+std::vector<std::optional<ValueId>> RestBaseCopies(const ValueProgram& graph) {
+  std::vector<std::optional<ValueId>> result;
+  if (graph.phases.empty()) return result;
+  std::vector<std::uint8_t> sources;
+  for (const auto& op : graph.ops) {
+    if (op.life != ValueLife::kLive || !std::holds_alternative<ValueObjectRest>(op.operation) ||
+        !op.use_count) continue;
+    const auto* base = std::get_if<ValueId>(&graph.uses[op.first_use.value].operand);
+    const auto* copy = base ? std::get_if<OpResult>(&graph.values[base->value].origin) : nullptr;
+    if (!copy) continue;
+    const auto input = StorageCopyInput(graph, graph.ops[copy->op.value]);
+    if (!input || !std::holds_alternative<PhiDefinition>(graph.values[input->value].origin)) continue;
+    if (sources.empty()) sources.resize(graph.values.size());
+    sources[input->value] = 1;
+  }
+  if (sources.empty()) return result;
+  std::vector<std::uint8_t> incoming(graph.blocks.size());
+  for (const auto& edge : graph.edges)
+    if (incoming[edge.target.value] < 2) ++incoming[edge.target.value];
+  for (const auto& value : graph.values)
+    if (const auto* phi = std::get_if<PhiDefinition>(&value.origin)) incoming[phi->block.value] = 2;
+  const auto straight = [&](WorkBlockId from, WorkBlockId to) {
+    const auto& block = graph.blocks[from.value];
+    if (block.edge_count != 1 || incoming[to.value] != 1) return false;
+    const auto& edge = graph.edges[block.first_edge.value];
+    return edge.kind == FlowEdgeKind::kFallthrough && edge.target == to;
+  };
+  // Propagate the next non-copy endpoint backwards once. Many copies
+  // may feed distinct later reads, but no prefix is rescanned.
+  auto end = graph.ops.size();
+  for (auto i = end; i-- > 0;) {
+    const auto& op = graph.ops[i];
+    const auto input = StorageCopyInput(graph, op);
+    const auto* value = input ? std::get_if<OpResult>(&graph.values[op.result->value].origin) : nullptr;
+    if (!value || !value->commit || i + 1 == graph.ops.size() ||
+        !straight(op.block, *value->commit) || !straight(*value->commit, graph.ops[i + 1].block)) {
+      end = i;
+      continue;
+    }
+    if (!sources[input->value] || !graph.values[input->value].domain.IsLanguage()) continue;
+    const auto use = graph.values[op.result->value].first_use;
+    if (!use) continue;
+    const auto& base = graph.uses[use->value];
+    const auto* reader = std::get_if<OpId>(&base.owner);
+    if (!reader || reader->value != end || base.next || base.role != OperandRole::kBase ||
+        base.purpose != ReadPurpose::kOperand || base.life != ValueLife::kLive) continue;
+    const auto& read = graph.ops[reader->value];
+    if (read.life != ValueLife::kLive || read.first_use != *use ||
+        (!std::holds_alternative<ValueObjectRest>(read.operation) &&
+         !std::holds_alternative<ValueNamedRead>(read.operation))) continue;
+    if (result.empty()) result.resize(graph.ops.size());
+    result[i] = input;
+  }
+  return result;
+}
 // A join-local first read is executed on every activation of its phi.
 // No other operation or exceptional departure intervenes. The checked SSA
 // dominance of all copy uses therefore also proves the activation they see.
@@ -856,6 +915,7 @@ std::variant<EvaluationAliasesBuilt, EvaluationFailure> BuildEvaluationAliases(
     Require(plan.operations.size() == graph.ops.size() &&
         plan.aliases.empty(), Error::kOwnership);
     const auto iterator_transports = IteratorStepTransports(graph, plan, dominators);
+    const auto rest_copies = RestBaseCopies(graph);
     plan.aliases.reserve(graph.values.size());
     for (std::size_t i = 0; i < graph.values.size(); ++i)
       plan.aliases.push_back(ValueId{static_cast<std::uint32_t>(i)});
@@ -864,6 +924,7 @@ std::variant<EvaluationAliasesBuilt, EvaluationFailure> BuildEvaluationAliases(
       const auto& op = graph.ops[i];
       auto source = EnumerationStepTransport(plan, OpId{static_cast<std::uint32_t>(i)});
       if (!source && !iterator_transports.empty()) source = iterator_transports[i];
+      if (!source && !rest_copies.empty()) source = rest_copies[i];
       if (!source) source = AliasInput(graph, op);
       if (source) {
         Require(*source != *op.result, Error::kOwnership);
@@ -1007,6 +1068,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationAliases(
         plan.phis->IdentityRoots().size() == graph.values.size(), Error::kOwnership);
     const bool checked_roots = plan.phis && (verified || plan.for_of || plan.phis->has_phi_binding_roots);
     const auto iterator_transports = IteratorStepTransports(graph, plan, dominators);
+    const auto rest_copies = RestBaseCopies(graph);
     std::optional<std::vector<std::optional<ValueId>>> retained;
     for (std::size_t i = 0; i < graph.values.size(); ++i) {
       const auto root = plan.aliases[i];
@@ -1060,6 +1122,8 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationAliases(
       const auto transport = EnumerationStepTransport(plan, result->op);
       Require(op.result == ValueId{static_cast<std::uint32_t>(i)}, Error::kOwnership);
       if ((source && plan.aliases[source->value] == root) ||
+          (!rest_copies.empty() && rest_copies[result->op.value] &&
+           plan.aliases[rest_copies[result->op.value]->value] == root) ||
           (transport && plan.aliases[transport->value] == root) ||
           (identities.canonical[i] != ValueId{static_cast<std::uint32_t>(i)} &&
            plan.aliases[identities.canonical[i].value] == root && SourceIdentityRoot(graph, root)) ||

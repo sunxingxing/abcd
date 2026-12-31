@@ -30,7 +30,7 @@ LoopCompletionMeaning Follow(LoopCompletionMeaning left, const LoopCompletionMea
 struct Visit { StmtId statement; bool finish; };
 }
 std::variant<LoopSyntax, TreeStructureError> PlanLoopSyntax(
-    const FunctionTree& tree, const NullishSyntax* nullish) {
+    const FunctionTree& tree, const NullishSyntax* nullish, LoopObjectRestOwners rests) {
   try {
     LoopSyntax result;
     // Both planning passes borrow the same completed table. No published
@@ -38,6 +38,8 @@ std::variant<LoopSyntax, TreeStructureError> PlanLoopSyntax(
     PhaseArena scratch;
     std::pmr::vector<LoopCompletionMeaning> meanings(tree.statements.size(), &scratch);
     const auto count = tree.statements.size();
+    RequireTree((rests.anchors.empty() && rests.elisions.empty()) ||
+        (rests.anchors.size() == count && rests.elisions.size() == count), TreeStructureError::kRange);
     PackColumns(ColumnSize{result.conditions, count}, ColumnSize{result.transitions, count},
                 ColumnSize{result.tail_starts, count}, ColumnSize{result.initializers, count},
                 ColumnSize{result.initializer_owners, count});
@@ -75,6 +77,7 @@ std::variant<LoopSyntax, TreeStructureError> PlanLoopSyntax(
         }
         // An already sealed statement program owns its complete continuation.
         // Do not independently relocate pieces of it into a for-update/header.
+        if (!rests.anchors.empty() && (rests.anchors[id.value] || rests.elisions[id.value])) continue;
         if(nullish && !nullish->statement_forms.empty()) {
           const auto owner=nullish->statement_omitted_by[id.value].value_or(id);
           if(nullish->statement_forms[owner.value]!=NullishStatementForm::kExpression)continue;
