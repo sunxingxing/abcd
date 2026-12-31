@@ -170,11 +170,19 @@ GitHub Actions 对所有分支推送中的每个提交分别构建 Windows x64�
 ```sh
 deps="$HOME/.local/share/abcd/dependencies"
 python3 tools/fetch_build_inputs.py "$deps"
-python3 tools/artifacts.py build release --jobs 8 -- \
+python3 tools/artifacts.py build release -- \
   -DABCD_ISA_ROOT="$deps/runtime-core/isa" \
   -DABCD_JSON_ROOT="$deps/json"
 artifacts/build/release/abcd --version
 ctest --test-dir artifacts/build/release -R '^abcd_cli_test$' --output-on-failure --no-tests=error
+```
+
+`tools/artifacts.py build` 默认使用可用处理器数量的一半，向下取整且至少为 1。优先使用 `nproc`，未安装时使用系统报告的逻辑处理器数。显式 `--jobs` 优先于 `CMAKE_BUILD_PARALLEL_LEVEL`。构建和测试预设沿用 CMake 与 CTest 的并发设置。在 Linux 终端中可用以下命令设置两者的默认值。CTest 仍遵守串行标记和资源锁。
+
+```sh
+jobs=$(( $(nproc) / 2 ))
+if [ "$jobs" -lt 1 ]; then jobs=1; fi
+export CMAKE_BUILD_PARALLEL_LEVEL="$jobs" CTEST_PARALLEL_LEVEL="$jobs"
 ```
 
 所有构建默认开启资源诊断。方法耗时和进程峰值内存超出基线时告警并继续执行。
@@ -183,7 +191,7 @@ ctest --test-dir artifacts/build/release -R '^abcd_cli_test$' --output-on-failur
 发布时可单独构建关闭诊断的版本。
 
 ```sh
-python3 tools/artifacts.py build release-lean --jobs 8 -- \
+python3 tools/artifacts.py build release-lean -- \
   -DABCD_RESOURCE_DIAGNOSTICS=OFF \
   -DABCD_ISA_ROOT="$deps/runtime-core/isa" \
   -DABCD_JSON_ROOT="$deps/json"

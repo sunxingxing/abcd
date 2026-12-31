@@ -17,14 +17,14 @@
     }
   ],
   "buildPresets": [
-    {"name": "source-regression", "configurePreset": "source-regression", "targets": ["source_regression"], "jobs": 2}
+    {"name": "source-regression", "configurePreset": "source-regression", "targets": ["source_regression"]}
   ],
   "testPresets": [
     {
       "name": "source-regression",
       "configurePreset": "source-regression",
       "filter": {"include": {"label": "^source-regression$"}},
-      "execution": {"jobs": 2, "noTestsAction": "error"},
+      "execution": {"noTestsAction": "error"},
       "output": {"outputOnFailure": true}
     }
   ]

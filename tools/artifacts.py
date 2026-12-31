@@ -194,13 +194,25 @@ def run_and_trim(commands, locks, root, limit, target, worktrees, *, scope=None,
     return code if code >= 0 else 128 - code
 
 
+def build_parallelism(jobs):
+    if jobs is not None:
+        return ["--parallel", str(jobs)]
+    if os.environ.get("CMAKE_BUILD_PARALLEL_LEVEL"):
+        return []  # Let CMake honor the caller's setting.
+    if shutil.which("nproc"):
+        available = int(subprocess.check_output(["nproc"]))
+    else:
+        available = os.cpu_count() or 1
+    return ["--parallel", str(max(1, available // 2))]
+
+
 def main(argv):
     parser = argparse.ArgumentParser(description=__doc__)
     actions = parser.add_subparsers(dest="action", required=True)
     build = actions.add_parser("build", help="configure and build a named CMake tree")
     build.add_argument("name", type=artifact_name)
     build.add_argument("--target", default="abc_structure")
-    build.add_argument("--jobs", type=int, default=4)
+    build.add_argument("--jobs", type=int, help="override CMAKE_BUILD_PARALLEL_LEVEL or half the available CPUs")
     export = actions.add_parser("decompile", help="write a named abcd export")
     export.add_argument("input", type=Path)
     export.add_argument("name", type=artifact_name)
@@ -234,7 +246,7 @@ def main(argv):
                 raise ValueError(f"unsafe build path: {target}")
             return run_and_trim([
                 ["cmake", "-S", source, "-B", target, "-DCMAKE_BUILD_TYPE=Release", *extra],
-                ["cmake", "--build", target, "--target", args.target, "--parallel", str(args.jobs)],
+                ["cmake", "--build", target, "--target", args.target, *build_parallelism(args.jobs)],
             ], [lock], builds, LIMITS["build"], target, worktrees)
     exports = root / "decompile"
     with ExitStack() as stack:
