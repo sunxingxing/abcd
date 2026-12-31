@@ -477,29 +477,38 @@ class OperandSelections {
   }
   bool RetainedBeforeLiteralField(const SelectionRegion& region, OpId test, UseId read,
       const SelectionScopeIndex& index) {
-    if (region.prefix_parent || !plan_.literals || plan_.literals->staged.empty() ||
+    if (region.prefix_parent || !plan_.literals || (plan_.literals->staged.empty() && !HasArraySelections(plan_)) ||
         (region.merged.value < plan_.logical_values.size() && plan_.logical_values[region.merged.value])) return false;
     const auto enclosing = index.Find(test);
     const auto observed = enclosing ? UniqueUse(index.Regions()[*enclosing].merged) : std::nullopt;
     if (!observed) return false;
-    const auto& input = graph_.uses[CopyDestination(*observed).value_or(*observed).value];
+    const auto occurrence = CopyDestination(*observed).value_or(*observed);
+    const auto& input = graph_.uses[occurrence.value];
     const auto* field = std::get_if<OpId>(&input.owner);
-    if (!field || (input.role != OperandRole::kStoredValue && input.role != OperandRole::kKey) ||
+    if (!field) return false;
+    // A choice saved before allocation may feed a later element's test.
+    // Keep its original phi and effects outside the construction. The test
+    // must read the binding after allocation succeeds, on the original path.
+    const auto retained = [&](OpId allocation) {
+      if (!HasRetainedEvaluationValue(graph_, plan_, region.merged)) return false;
+      const auto& at = graph_.ops[allocation.value];
+      const auto& available = Availability();
+      return PhaseCompletionPrecedes(graph_, available, allocation, read) &&
+          ValueAvailableAt(graph_, available, region.merged, at.block, at.order);
+    };
+    if (SelectedArrayInput(plan_, occurrence) == index.Regions()[*enclosing].merged &&
+        IsArrayInitialization(plan_, *field)) {
+      const auto array = ArrayInitializations(plan_)->owners[field->value];
+      return array && retained(*array);
+    }
+    if ((input.role != OperandRole::kStoredValue && input.role != OperandRole::kKey) ||
         !IsStagedLiteral(&*plan_.literals, *field)) return false;
     const auto& base = graph_.uses[graph_.ops[field->value].first_use.value];
     const auto operand = ResolveEvaluationOperand(plan_, base.operand);
     const auto* value = std::get_if<ValueId>(&operand);
     const auto* allocation = value ? std::get_if<OpResult>(&graph_.values[value->value].origin) : nullptr;
-    if (!allocation || !PhaseCorridors::Aggregate(graph_.ops[allocation->op.value].operation) ||
-        !HasOrderedEffect(graph_.ops[allocation->op.value]) ||
-        !HasRetainedEvaluationValue(graph_, plan_, region.merged)) return false;
-    // The earlier choice finishes before allocation, and the field's test
-    // reads it after successful allocation. Keep that original binding out
-    // of the field's operand group before either group can borrow its prefix.
-    const auto& at = graph_.ops[allocation->op.value];
-    const auto& available = Availability();
-    return PhaseCompletionPrecedes(graph_, available, allocation->op, read) &&
-        ValueAvailableAt(graph_, available, region.merged, at.block, at.order);
+    return allocation && PhaseCorridors::Aggregate(graph_.ops[allocation->op.value].operation) &&
+        HasOrderedEffect(graph_.ops[allocation->op.value]) && retained(allocation->op);
   }
   bool ControlOwns(const SelectionRegion& region) const {
     const auto& controls = plan_.phase_selection_controls;

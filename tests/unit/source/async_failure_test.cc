@@ -39,6 +39,32 @@ AsyncCompletion Run(const abc::MethodBody& body) {
   return ProveAsyncCompletion(body,frame,nullptr,nullptr,abc::ProfileId::kDynamic1206,ResourceFailureScope::kExcluded);
 }
 
+void RejectionBoundary() {
+  auto body = Body();
+  const auto begin = body.tries.back().offset;
+  const auto handler = body.handlers.back().offset;
+  const auto coverage = [&](CompletionCatchCoverage extent) {
+    return HasAsyncCompletionCatch(body, begin, handler, abc::ProfileId::kDynamic1206, frame, extent);
+  };
+  // Only RETURN lies beyond the declared rejection extent.
+  body.handlers.back().length = body.instructions.back().offset.value - handler.value;
+  test::Check(coverage(CompletionCatchCoverage::kNonthrowingSuffix));
+  test::Check(!coverage(CompletionCatchCoverage::kFull));
+  const auto normalized = std::get<abc::MethodBody>(Run(body));
+  test::Check(normalized.instructions.size() == 2 && normalized.handlers.empty());
+  for (const auto length : {1U, 2U, 3U, 6U}) {
+    body.handlers.back().length = length;
+    const auto failure = std::get<AsyncCompletionFailure>(Run(body));
+    test::Check(failure.async.check == AsyncCompletionCheck::kCompletionCatch);
+  }
+  body.handlers.back().length = 4;
+  body.instructions.back().decoded.opcode = abc::Opcode::kRETURNUNDEFINED;
+  test::Check(!coverage(CompletionCatchCoverage::kNonthrowingSuffix));
+  body.instructions.back().decoded.opcode = abc::Opcode::kRETURN;
+  body.instructions[body.instructions.size() - 2].decoded.opcode = abc::Opcode::kASYNCFUNCTIONRESOLVE_V8;
+  test::Check(!coverage(CompletionCatchCoverage::kNonthrowingSuffix));
+}
+
 void DirectRejection() {
   using Op = abc::Opcode;
   const auto op = [](Op value) { return static_cast<std::uint8_t>(value); };
@@ -1278,6 +1304,7 @@ void RoundTrip(AsyncCompletionFailure error) {
 }
 }
 int main() {
+  RejectionBoundary();
   DirectRejection();
   DelegateCoverage();
   YieldCatchAwaitCommits();
