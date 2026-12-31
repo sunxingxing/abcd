@@ -697,9 +697,11 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
                 projected = true;
                 // The projected field owns the guard only when the same
                 // read supplies it and every normal path executes the pair.
-                // ModuleEvaluation still verifies the actual import and TDZ.
+                // Module and lexical evaluation still verify the actual read
+                // and TDZ. Phased lexical reads require the checked pair below.
                 if (const auto guard = order->after[id.value];
-                    guard && std::holds_alternative<ValueModuleRead>(op.operation) &&
+                    guard && (std::holds_alternative<ValueModuleRead>(op.operation) ||
+                              (graph.phases.empty() && std::holds_alternative<ValueLexicalLoad>(op.operation))) &&
                     std::holds_alternative<ValueGuard>(graph.ops[guard->value].operation) &&
                     order->before[guard->value] == EffectPredecessor{id}) {
                   observe(value, [&](UseId, const OperandUse& use) {

@@ -471,7 +471,9 @@ std::variant<ClassPreparation, ClassTreeFailure> PrepareClassTree(
                                  const ClassPrivateInstallation* private_fields = nullptr) {
       const auto& method = index.methods[context.Position().value];
       // The occurrence census needs a field body's original graph, even for a leaf.
-      const bool retain = field_input == ClassFieldInput::kFamily;
+      // A leaf can be the only user of an incoming lexical slot. Keep its
+      // demands until the creator has planned storage and rebound the class.
+      const bool retain = field_input == ClassFieldInput::kFamily || root_binding == ClassRootBinding::kRequirements;
       if (!retain && !functions.HasCreations(context.Target()) && !(method.code && method.code->try_count) &&
           !context.InitializerSite()->sendable_receiver)
         return false;

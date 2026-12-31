@@ -750,7 +750,7 @@ void MixedMembers(std::optional<std::uint8_t> setter_length = {}) {
   }
 }
 
-enum class ObjectFieldFlow { kDirect, kCopies, kExtraEffect, kEarlyEscape };
+enum class ObjectFieldFlow { kDirect, kCopies, kGuardedChoice, kUnrelatedGuard, kExtraEffect, kEarlyEscape };
 std::uint64_t ObjectFieldSelections(unsigned count, ObjectFieldFlow flow) {
   constexpr std::uint8_t kHome = 0, kKey = 1, kGetter = 2, kSetter = 3, kValue = 4;
   constexpr std::uint8_t kLocals = 5, kCondition = 5, kLeft = 6, kRight = 7;
@@ -777,9 +777,20 @@ std::uint64_t ObjectFieldSelections(unsigned count, ObjectFieldFlow flow) {
       load(kValue);
     }
   };
+  const bool guarded = flow == ObjectFieldFlow::kGuardedChoice || flow == ObjectFieldFlow::kUnrelatedGuard;
+  if (guarded) {
+    op(abc::Opcode::kNEWLEXENV_IMM8); bytes.push_back(1);
+    load(kCondition); op(abc::Opcode::kSTLEXVAR_IMM4_IMM4); bytes.push_back(0);
+  }
   op(abc::Opcode::kCREATEEMPTYOBJECT); save(kHome);
   for (unsigned i = 0; i < count; ++i) {
-    load(kCondition);
+    if (guarded) {
+      // The guard must check the actual predicate through its copies.
+      op(abc::Opcode::kLDLEXVAR_IMM4_IMM4); bytes.push_back(0); save(kValue);
+      load(flow == ObjectFieldFlow::kUnrelatedGuard ? kRight : kValue);
+      word(static_cast<std::uint16_t>(abc::Opcode::kTHROW_UNDEFINEDIFHOLEWITHNAME_PREF_ID16));
+      word(14); load(kValue);
+    } else load(kCondition);
     const auto other = branch(abc::Opcode::kJEQZ_IMM8);
     if (flow == ObjectFieldFlow::kEarlyEscape) {
       load(kHome); op(abc::Opcode::kSTMODULEVAR_IMM8); bytes.push_back(0);
@@ -809,7 +820,8 @@ std::uint64_t ObjectFieldSelections(unsigned count, ObjectFieldFlow flow) {
   const auto sites = std::get<MemberDefinitionSites>(FindMemberDefinitions(graph, DefinitionReceiver::kObject));
   test::Check(sites.sites.size() == 1);
   const auto projected = ProjectObjectDefinitions(graph, sites.sites);
-  if (flow == ObjectFieldFlow::kExtraEffect || flow == ObjectFieldFlow::kEarlyEscape) {
+  if (flow == ObjectFieldFlow::kExtraEffect || flow == ObjectFieldFlow::kEarlyEscape ||
+      flow == ObjectFieldFlow::kUnrelatedGuard) {
     test::Check(std::get<MemberDefinitionError>(projected) == MemberDefinitionError::kFlow);
     return 0;
   }
@@ -1503,6 +1515,8 @@ int main(int argc, char** argv) {
     MixedMembers(1);
     MixedMembers(2);
     ObjectFieldSelections(1, ObjectFieldFlow::kDirect);
+    ObjectFieldSelections(1, ObjectFieldFlow::kGuardedChoice);
+    ObjectFieldSelections(1, ObjectFieldFlow::kUnrelatedGuard);
     ObjectFieldSelections(1, ObjectFieldFlow::kExtraEffect);
     ObjectFieldSelections(1, ObjectFieldFlow::kEarlyEscape);
     for (const auto flow : {ObjectOperandFlow::kDirect, ObjectOperandFlow::kInterveningEffect,
