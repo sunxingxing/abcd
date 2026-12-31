@@ -517,6 +517,14 @@ void DirectCalls() {
                                     (relation.jump_prefix && facts.summary.incomplete_continuation)));
     if (relation.jump_prefix) {
       CHECK(facts.open_body.find("env.before_jump(s, ") != std::string::npos);
+      if (facts.summary.calls.empty()) {
+        CHECK(!relation.ordinary && !relation.normal && !relation.modular);
+        CHECK(facts.verification.open_paths.CoversJumpPrefix());
+        CHECK(!facts.verification.open_paths.Covers(0) && !facts.verification.open_paths.CoversLeaf());
+        CHECK(facts.verification.open_resume == OpenResumeProof::kNoCalls);
+        CHECK(facts.open_body.find("call_with_resume") == std::string::npos);
+        CHECK(facts.open_body.find("env.tail(") == std::string::npos);
+      }
       CHECK(relation.range_prefix == facts.summary.incomplete_continuation);
       CHECK(!facts.verification.open_completions_verified);
       auto changed = facts;
@@ -753,11 +761,26 @@ void DirectCalls() {
     CHECK(prefix({unsupported, word}).reading.empty());
     CHECK(prefix({0x91000400, unsupported, word}, true).summary.reading_omits_handlers);
   }
-  const auto ready = prefix({0xb4000040, jump7, jump8});
+  const auto ready = prefix({0xb4000040, jump7, jump8}, false, Scope::kJumpPrefix);
   CHECK(ready.prepared_entry && ready.prepared_entry->stops.size() == 2);
-  CHECK(ready.reading.empty() && ready.reading_jumps.empty());
+  CHECK(ready.reading.empty() && ready.reading_jumps.size() == 2);
+  CHECK(ready.verification.open_paths.register_exits == 2);
+  for (auto proof : {OpenResumeProof::kUnverified, OpenResumeProof::kTailOnly,
+                     OpenResumeProof::kExplicitDestination}) {
+    auto changed = ready;
+    changed.verification.open_resume = proof;
+    CHECK(!changed.VisitCalls([](const auto&) {}).jump_prefix);
+  }
+  auto invalid_jump = ready;
+  invalid_jump.verification.open_paths.reachable = invalid_jump.verification.open_paths.matched = 2;
+  CHECK(!invalid_jump.VisitCalls([](const auto&) {}).jump_prefix);
+  invalid_jump = ready;
+  invalid_jump.verification.unique_open_entry = false;
+  CHECK(!invalid_jump.VisitCalls([](const auto&) {}).jump_prefix);
+  const auto before_service_jump = prefix({service, jump7}, false, Scope::kJumpPrefix);
+  CHECK(before_service_jump.verification.open_paths.supervisor_sites == 1);
   const auto inspect = [&](std::initializer_list<unsigned> code) {
-    return prefix(code, false, Scope::kNone, abi::Aapcs64::scalar);
+    return prefix(code, false, Scope::kJumpPrefix, abi::Aapcs64::scalar);
   };
   // An unresolved jump ends the prefix. Its source register is not a
   // call, but ordinary memory reads can still have proven entry bases.
@@ -767,7 +790,10 @@ void DirectCalls() {
   CHECK(array.reading_addresses.strides[3] == 1 && array.reading_addresses.bases.indexed == 1);
   CHECK(array.reading.find("entry0_elements64[") != std::string::npos);
   CHECK(array.reading.find("s.incomplete_before(4)") != std::string::npos);
-  CHECK(array.summary.calls.empty() && array.open_body.empty());
+  CHECK(array.summary.calls.empty() && array.verification.open_paths.ordered_fault_steps == 1);
+  invalid_jump = array;
+  invalid_jump.verification.open_paths.ordered_fault_steps = 0;
+  CHECK(!invalid_jump.VisitCalls([](const auto&) {}).jump_prefix);
   const auto fields = inspect({0xf9400043, 0xf9400447, jump7});
   CHECK(fields.reading_addresses.records.size() == 1 && fields.reading_addresses.records[0].reg == 2);
   CHECK(fields.reading_addresses.records[0].members.size() == 2);
@@ -777,7 +803,7 @@ void DirectCalls() {
   CHECK(!joined.reading_addresses.bases.Registers() && !joined.reading_addresses.strides[3]);
   CHECK(joined.reading.find("entry0_elements64") == std::string::npos);
   CHECK(inspect({0xb4000040, jump7, jump8}).reading.empty());
-  CHECK(!prefix({indexed, jump7}).reading_addresses.bases.Registers());
+  CHECK(!prefix({indexed, jump7}, false, Scope::kJumpPrefix).reading_addresses.bases.Registers());
   const auto truncated = inspect({0x2a0203e0, indexed, jump7});  // MOV W0,W2
   CHECK(!truncated.reading_addresses.bases.Registers() && !truncated.reading_addresses.strides[3]);
   for (unsigned count : {200u, 201u, 400u, 800u}) {
@@ -800,14 +826,16 @@ void DirectCalls() {
     CHECK(record.reg == 3 && record.members.size() == count);
     for (unsigned i = 0; i < count; ++i) CHECK(record.members[i].displacement == i * 8);
     CHECK(facts.reading_jumps.size() == 1 && facts.reading_jumps.front().offset == count * 4);
+    CHECK(facts.VisitCalls([](const auto&) {}).jump_prefix);
+    CHECK(facts.verification.open_paths.ordered_fault_steps == count);
   }
-  const auto computed = prefix({0x91000408, 0x91000829, 0x8b090102, jump7});
+  const auto computed = prefix({0x91000408, 0x91000829, 0x8b090102, jump7}, false, Scope::kJumpPrefix);
   CHECK(computed.prepared_entry && computed.prepared_entry->stops.size() == 1);
   CHECK(computed.reading_jumps.size() == 1 && computed.reading_jumps.front().target_register == 7);
   CHECK(computed.reading.find("s.incomplete_before(12)") != std::string::npos);
   CHECK(computed.reading.find("s.x8 + s.x9") == std::string::npos);
-  CHECK(computed.summary.calls.empty() && computed.open_body.empty());
-  const auto split = prefix({0xb4000040, jump7, 0xaa0103f3, jump8});
+  CHECK(computed.summary.calls.empty() && computed.verification.open_paths.matched == 4);
+  const auto split = prefix({0xb4000040, jump7, 0xaa0103f3, jump8}, false, Scope::kJumpPrefix);
   CHECK(split.summary.open_control && split.summary.calls.empty());
   CHECK(split.reading_jumps.size() == 2);
   CHECK(split.reading_jumps[0].offset == 4 && split.reading_jumps[0].target_register == 7);

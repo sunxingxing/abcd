@@ -2674,6 +2674,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
             if (open.jump_prefix) {
               prefix["requires"].push_back("stop_before_register_jump");
               prefix["register_exits"] = paths.register_exits;
+              DescribeBoundaries(prefix, backend, f.start, {}, facts.reading_jumps);
             }
             if (open.range_prefix) {
               prefix["resume_offset"] = paths.range_bytes;

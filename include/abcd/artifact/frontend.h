@@ -918,6 +918,15 @@ struct OpenPathEvidence {
            supervisor_sites <= matched - requests - returns &&
            register_exits <= matched - requests - returns - supervisor_sites;
   }
+  // A call-free cut must have actual work before at least one BR.
+  // It establishes neither a call protocol nor a complete leaf.
+  bool CoversJumpPrefix() const {
+    return register_exits && !requests && !tails && !range_bytes && !terminal_supervisor &&
+           interaction_closed && matched == reachable && register_exits < matched &&
+           returns <= matched - register_exits &&
+           supervisor_sites <= matched - register_exits - returns &&
+           !unresolved_local_exits && ordered_fault_steps == memory_steps;
+  }
   // A leaf can expose non-ABI state. Require a witnessed exit and a
   // complete local relation, without importing any callee guarantees.
   bool CoversLeaf() const {
@@ -929,7 +938,7 @@ struct OpenPathEvidence {
 };
 // One emission's verified continuation protocol. Missing evidence cannot
 // stand in for a body whose every transfer was witnessed as a tail.
-enum class OpenResumeProof : std::uint8_t { kUnverified, kTailOnly, kExplicitDestination };
+enum class OpenResumeProof : std::uint8_t { kUnverified, kTailOnly, kExplicitDestination, kNoCalls };
 enum class ResumeScope { kLocal, kRangeEnd };
 // Physical extent and address model of one emission. These arithmetic
 // premises establish neither loader identity nor dispatch rights.
@@ -1170,7 +1179,9 @@ struct RecoveryEvidence {
     std::optional<std::uint64_t> maximum_bias{};
     OpenResumeProof resume = OpenResumeProof::kUnverified;
 
-    bool CanChain() const { return dispatch && resume != OpenResumeProof::kUnverified; }
+    bool CanChain() const {
+      return dispatch && (resume == OpenResumeProof::kTailOnly || resume == OpenResumeProof::kExplicitDestination);
+    }
   };
 
   // Validate the physical call sequence during the consumer's existing
@@ -1246,11 +1257,12 @@ struct RecoveryEvidence {
                       reading_window || !reading_stops.empty() ||
                       (!fixed && !bound) ||
                       !paths.interaction_closed))) return result;
+    const bool no_calls = summary.calls.empty();
     if (!ordered || tails != paths.tails || open_body.empty() ||
         !verification.open_control_verified || !verification.open_requests_verified ||
-        !paths.Covers(summary.calls.size())) return result;
-    const auto expected = result.ordinary ? OpenResumeProof::kExplicitDestination
-                                          : OpenResumeProof::kTailOnly;
+        !(no_calls ? paths.CoversJumpPrefix() : paths.Covers(summary.calls.size()))) return result;
+    const auto expected = no_calls ? OpenResumeProof::kNoCalls :
+                          result.ordinary ? OpenResumeProof::kExplicitDestination : OpenResumeProof::kTailOnly;
     if (prefix || range || jumps) {
       if (!verification.unique_open_entry || verification.closed || verification.open_resume != expected ||
           paths.ordered_fault_steps != paths.memory_steps || paths.unresolved_local_exits) return result;

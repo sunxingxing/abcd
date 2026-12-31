@@ -4514,7 +4514,10 @@ native::Result Render(const native::StructuredFunction& function) {
           // physical transfer. Cross-check the emitted routes against the
           // settled path proof after all backedge withdrawals.
           const auto& paths = open->paths;
-          if (open->completions_verified && paths.Covers(plan.reading_calls.size()) &&
+          if (open->completions_verified && plan.reading_calls.empty() &&
+              !forwarded_tails && !guarded_resumes && paths.CoversJumpPrefix())
+            open->resume = artifact::OpenResumeProof::kNoCalls;
+          else if (open->completions_verified && paths.Covers(plan.reading_calls.size()) &&
               forwarded_tails == paths.tails && guarded_resumes == paths.requests - paths.tails)
             open->resume = guarded_resumes ? artifact::OpenResumeProof::kExplicitDestination
                                            : artifact::OpenResumeProof::kTailOnly;

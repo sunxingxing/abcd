@@ -7051,6 +7051,80 @@ void OverlappingEntryWindows(const string& cli) {
   }
 }
 
+void CallFreeHandoffs(const string& cli, const string& compiler) {
+  Assemble("jump_only", Function("compute", "cbz x0,1f\nadd x7,x1,#8\nbr x7\n1: br x30") +
+                       Function("service_then_jump", "svc #15\nbr x7") +
+                       Function("bare", "br x7"));
+  RunChecked({"aarch64-linux-gnu-ld","-e","compute","jump_only.o","-o","jump_only"});
+  RunChecked({"aarch64-linux-gnu-ld","-shared","jump_only.o","-o","jump_only.so"});
+  for (bool loaded : {false, true}) {
+    const string dir = loaded ? "jump-loaded" : "jump-fixed";
+    const auto rows = PartialExport(cli, loaded ? "jump_only.so" : "jump_only", dir);
+    Require(!rows.at("bare").at("semantic_verification").contains("jump_prefix"),rows.at("bare").dump());
+    string code = "using u64=unsigned long long; using u32=unsigned;\n";
+    code += string("constexpr bool loaded=") + (loaded ? "true" : "false") + ";\n";
+    code += R"(
+struct State { u64 x0=0,x1=~3ull,x7=9,x30=51; };
+struct Env {
+  u64 base,bias;
+  unsigned mode,services=0,jumps=0,redirects=0,queries=0;
+  u64 image_load_bias() { ++queries; return bias; }
+  struct Reply { bool resumed; u64 destination; };
+  Reply supervisor_with_resume(State& s,u64 pc,unsigned immediate) {
+    if (++services!=1 || mode<2 || pc!=base || immediate!=15) throw 1;
+    s.x7=73;
+    return {mode!=3,mode==4 ? 123 : pc+4};
+  }
+  void redirect(State&,u64 pc,u64 target) {
+    if (++redirects!=1 || mode!=4 || pc!=base || target!=123) throw 2;
+  }
+  void before_jump(State& s,u64 pc,u64 target) {
+    if (++jumps!=1 || pc!=base+(mode==0 ? 12 : mode==1 ? 8 : 4) ||
+        target!=(mode==0 ? 51 : mode==1 ? 4 : 73) || s.x30!=51 ||
+        s.x7!=(mode==0 ? 9 : target)) throw 3;
+  }
+};
+)";
+    for (const string name : {"compute","service_then_jump"}) {
+      const bool service = name != "compute";
+      const auto& row = rows.at(name);
+      const auto& proof = row.at("semantic_verification").at("jump_prefix");
+      const auto& stops = proof.at("jump_boundaries");
+      Require(!row.contains("source") && !row.contains("open_adapter") &&
+              row.at("call_summary").at("calls").empty() &&
+              proof.at("requests")==0 && proof.at("tails")==0 && !proof.at("global_dispatch").get<bool>() &&
+              proof.contains("binding")==loaded && proof.value("supervisor_sites",0)==int(service) &&
+              proof.at("register_exits")==stops.size() && stops.size()==(service ? 1 : 2) &&
+              stops[0].at("byte_offset")== (service ? 4 : 8) && stops[0].at("target_register")==7 &&
+              (service || (stops[1].at("byte_offset")==12 && stops[1].at("target_register")==30)) &&
+              !std::ranges::count(proof.at("requires"),"call_with_resume"),row.dump());
+      code += "constexpr u64 " + name + "_va=" + row.at("va").dump() + "ull;\n";
+      code += "void " + name + "(State& s, Env& env){\n" +
+              Read(fs::path(dir)/proof.at("path").get<string>()) + "}\n";
+    }
+    Write("jump-host.cc",code + R"(
+int main() {
+  for (unsigned mode=0;mode<5;++mode) {
+    const auto linked=mode<2 ? compute_va : service_then_jump_va;
+    const u64 biases[]{0,0x200000000ull,(~0ull-linked-(mode<2 ? 16 : 8))&~3ull};
+    for (auto bias : biases) {
+      if (!loaded && bias) continue;
+      State s;
+      s.x0=mode;
+      Env env{linked+bias,bias,mode};
+      (mode<2 ? compute : service_then_jump)(s,env);
+      if (env.queries!=unsigned(loaded) || env.services!=(mode>=2) ||
+          env.jumps!=(mode<3) || env.redirects!=(mode==4)) return 1;
+    }
+  }
+}
+)");
+    RunChecked({"ccache",compiler,"-std=c++20","-O2","-c","jump-host.cc","-o","jump-host.o"});
+    RunChecked({compiler,"jump-host.o","-o","jump-host"});
+    RunChecked({"./jump-host"});
+  }
+}
+
 void RegisterHandoffs(const string& cli, const string& compiler) {
   Assemble("handoffs", Function("after_call", "blr x30\ncbz x0,1f\nbr x7\n1: br x8") +
                        Function("mixed_exit", "cbz x0,2f\nbr x7\n2: blr x30"));
@@ -7658,6 +7732,7 @@ int main(int argc, char** argv) try {
   RecordOptions(cli);
   VariantCallingConvention(cli);
   OverlappingEntryWindows(cli);
+  CallFreeHandoffs(cli, argv[2]);
   RegisterHandoffs(cli, argv[2]);
   IncompleteEntryRegions(cli, argv[2]);
   SupervisorRegions(cli, argv[2]);

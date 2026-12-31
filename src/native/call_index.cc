@@ -2453,7 +2453,7 @@ void CallIndex::ReadControl(std::size_t index, Flow& flow,
   const bool restricted = (range ? ends_call || ends_service : services || prefix || jumps) &&
       !evidence.reading_window && evidence.reading_stops.empty() &&
       !flow.has_register_jumps;
-  if (!summary.calls.empty() && !summary.reading_explicit_return &&
+  if ((!summary.calls.empty() || (jumps && !range)) && !summary.reading_explicit_return &&
       (!summary.open_control || (restricted && !summary.reading_no_local_exit)) &&
       (model_ == AddressModel::kFixed || (rebased && !functions_[index].fragmented_instructions))) {
     if (rebased) layout.open_image_function = index;
@@ -2528,7 +2528,9 @@ void CallIndex::ReadControl(std::size_t index, Flow& flow,
         return binding.destination && !binding.dead && !binding.discard_result &&
                (binding.local || binding.initialize || binding.declares_mutable);
       })) {
-    evidence.reading_jumps.clear();
+    // A call-free executable prefix still owns its physical BR witnesses
+    // even when the entry fragment already supplies the whole reading.
+    if (evidence.open_body.empty()) evidence.reading_jumps.clear();
     return;
   }
   // A taken edge may target the same PC without being a call response.
@@ -2562,7 +2564,7 @@ void CallIndex::ReadControl(std::size_t index, Flow& flow,
   } else {
     evidence.reading_inputs.clear();
     evidence.reading_positions.clear();
-    evidence.reading_jumps.clear();
+    if (evidence.open_body.empty()) evidence.reading_jumps.clear();
     evidence.reading_stops.clear();
   }
 }

@@ -250,7 +250,7 @@ artifact::OpenPathEvidence VerifyOpenPaths(std::span<const Point> graph, std::sp
   const bool complete = interaction_closed && result.matched == result.reachable &&
                         !result.unresolved_local_exits && result.ordered_fault_steps == result.memory_steps;
   result.leaf_interactions_closed = complete && !result.requests && !result.register_exits;
-  result.interaction_closed = complete && (!result.supervisor_sites || result.requests);
+  result.interaction_closed = complete && (!result.supervisor_sites || result.requests || result.register_exits);
   return valid && (!emitted_handoff || result.range_bytes) ? result : artifact::OpenPathEvidence{};
 }
 }  // namespace abcd::native
