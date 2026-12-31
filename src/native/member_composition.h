@@ -51,12 +51,21 @@ inline bool ValidUses(const artifact::AddressMember& member) {
          (!(uses.sign_to_64 || uses.zero_to_64) || (member.read && member.bits < 64));
 }
 
+// Describe the loaded datum, independently of the address index. The
+// result width belongs to the instruction, not the storage or its users.
+inline artifact::AddressMember ReadingMember(const Operation& op) {
+  const bool read = op.op == Op::kLoad;
+  artifact::AddressMember field{op.AccessDisplacement(), op.memory.bits, read, !read};
+  if (read && op.GeneralData())
+    field.uses = artifact::MemberUses::Read(op.memory.bits, op.bits, op.memory.sign);
+  return field;
+}
+
 // Both lanes come from the same original memory event. Validate the
 // complete footprint before publishing either interval.
 template<class Visit>
 bool VisitReadingMembers(const Operation& op, std::array<bool, 2> addresses, Visit visit) {
-  const bool read = op.op == Op::kLoad;
-  artifact::AddressMember field{op.AccessDisplacement(), op.memory.bits, read, !read};
+  auto field = ReadingMember(op);
   field.uses.address = addresses[0] || addresses[1];
   if (!ValidUses(field) || !ir::MemoryRange::Project(field.displacement, op.TransferSequence()))
     return false;

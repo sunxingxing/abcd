@@ -102,7 +102,9 @@ void Check(const Case& test, const string& cli, const string& clang, const strin
                 {{"displacement", 0}, {"bits", 32}, {"read", true}, {"write", false}},
                 {{"displacement", 4}, {"bits", 32}, {"read", false}, {"write", true}}}) &&
             bases.at(1).at("register") == 1 && bases.at(1).at("fixed_access").at("displacement") == 2 &&
-            bases.at(1).at("fixed_access").at("bits") == 16 && bases.at(2).at("register") == 2 &&
+            bases.at(1).at("fixed_access").at("bits") == 16 &&
+            bases.at(1).at("fixed_access").at("uses") == Json{{"zero_to_32", true}} &&
+            bases.at(2).at("register") == 2 &&
             bases.at(2).at("indexed") && bases.at(2).at("strides_bytes") == Json::array({8}) &&
             !row.contains("address_inputs") &&
             (!row.contains("call_summary") || !row.at("call_summary").contains("entry_bases")), row.dump());

@@ -237,13 +237,41 @@ void IndexedPointee(const string& cli, const string& clang, const string& linker
           target.at("index_register") == 2 && target.at("index_bits") == 32 &&
           target.at("sign_extend") && target.at("stride_bytes") == 8 &&
           target.at("index_role") == "physical" && !target.contains("index_offset"), target.dump());
-  if (mixed)
-    Require(node.at("pointee_accesses") == Json::array({Field(4, 16)}) &&
+  if (mixed) {
+    auto half = Field(4, 16);
+    half["uses"]["zero_to_32"] = true;
+    Require(node.at("pointee_accesses") == Json::array({half}) &&
             sites[0].at("offset") == 8 && sites[0].at("bits") == 32 && sites[0].at("write") &&
             sites[0].at("index_bits") == 64 && sites[0].at("stride_bytes") == 1 &&
             !sites[1].contains("index_register") && sites[1].at("offset") == 12, node.dump());
+  }
   const auto text = Read("out/" + row.at("reading").at("path").get<string>());
   Require(text.find("through pointer loaded at +0 + i32(reg2) * 8 (index at access)") != string::npos, text);
+}
+
+void ReadingExtensions(const string& cli, const string& clang, const string& linker, bool big) {
+  cli_fixture::Workspace workspace;
+  const auto row = Export(cli, clang, linker,
+      "ldr x8,[x0]; ldrsb w4,[x8]; ldrb w5,[x8]; ldrsb x6,[x8]; strb w5,[x8]; "
+      "ldpsw x4,x5,[x8,#8]; ldr h0,[x8,#16]; ldrsh x4,[x8,w2,uxtw #1]; "
+      "ldr x9,[x8,#24]; blr x9; ret", big);
+  const auto& node = row.at("call_summary").at("target_base_loads")[0];
+  const auto& sites = node.at("pointee_sites");
+  const Json s32{{"sign_to_32", true}}, s64{{"sign_to_64", true}}, z32{{"zero_to_32", true}};
+  Require(sites.size() == 9 && sites[0].at("uses") == s32 && sites[1].at("uses") == z32 &&
+          sites[2].at("uses") == s64 && !sites[3].contains("uses") &&
+          sites[4].at("uses") == s64 && sites[5].at("uses") == s64 &&
+          !sites[6].contains("uses") && sites[7].at("uses") == s64 &&
+          !sites[7].at("sign_extend") && !sites[8].contains("uses"), node.dump());
+  auto mixed = Field(0, 8, true, true);
+  mixed["uses"] = {{"sign_to_32", true}, {"sign_to_64", true}, {"zero_to_32", true}};
+  auto first = Field(8, 32), second = Field(12, 32);
+  first["uses"] = second["uses"] = s64;
+  Require(node.at("pointee_accesses") ==
+          Json::array({mixed, first, second, Field(16, 16), Field(24, 64)}), node.dump());
+  const auto text = Read("out/" + row.at("reading").at("path").get<string>());
+  Require(text.find("+0:8RW (sign-extend to 32, sign-extend to 64, zero-extend to 32)") != string::npos &&
+          text.find("+0:16R (sign-extend to 64)") != string::npos, text);
 }
 
 void PointeeAfterCall(const string& cli, const string& clang, const string& linker) {
@@ -1465,6 +1493,7 @@ int main(int argc, char** argv) try {
   for (bool big : {false, true}) PairBases(argv[1], argv[2], argv[3], big);
   for (unsigned part : {0u, 1u}) NestedPair(argv[1], argv[2], argv[3], part);
   for (bool big : {false, true}) UpdatingChain(argv[1], argv[2], argv[3], big);
+  for (bool big : {false, true}) ReadingExtensions(argv[1], argv[2], argv[3], big);
   LoadBoundary(argv[1], argv[2], argv[3], "mov x4,#4096; ",
                {{"kind", "constant"}, {"byte_offset", 0}, {"absolute", 4096}});
   LoadBoundary(argv[1], argv[2], argv[3], "ldr x4,[x0]; cbz x3,1f; ldr x4,[x0]; 1: ", nullptr);

@@ -914,6 +914,19 @@ void WriteObservedFields(std::ostream& out, const Json& members, const artifact:
     out << offset << ':' << member.at("bits").get<unsigned>();
     if (member.at("read").get<bool>()) out << 'R';
     if (member.at("write").get<bool>()) out << 'W';
+    if (const auto uses = member.find("uses"); uses != member.end()) {
+      bool first = true;
+      const auto extension = [&](const char* key, const char* label) {
+        if (!uses->value(key, false)) return;
+        out << (first ? " (" : ", ") << label;
+        first = false;
+      };
+      extension("sign_to_32", "sign-extend to 32");
+      extension("sign_to_64", "sign-extend to 64");
+      extension("zero_to_32", "zero-extend to 32");
+      extension("zero_to_64", "zero-extend to 64");
+      if (!first) out << ')';
+    }
   };
   if (single) {
     write(members);

@@ -4864,8 +4864,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       const auto reg = static_cast<unsigned>(std::countr_zero(single));
       const auto site = fixed_sites[reg];
       const auto& op = *flow_.graph[site].operation;
-      artifact::AddressMember member{op.AccessDisplacement(), op.memory.bits,
-                                     op.ReadsMemory(), op.WritesMemory()};
+      auto member = detail::ReadingMember(op);
       member.uses.address = plan[site].loaded_address;
       origins->fixed_accesses.push_back({reg, member});
     }
