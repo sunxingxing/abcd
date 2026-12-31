@@ -57,6 +57,29 @@ class Fixture {
   }
   ValueProgram graph;
 };
+void DeferredGuardRetry() {
+  const abc::EntityOffset method{43};
+  TreeLocation capture, owner;
+  capture.method = owner.method = method;
+  capture.operation = OpId{1};
+  owner.operation = OpId{7};
+  owner.pc = abc::CodeOffset{30};
+  owner.working_pc = abc::CodeOffset{24};
+  const TreeFailureEvidence evidence{TreeObligation::kDeferredDeclaration, capture, owner};
+  Check(GuardedStoreRetry(method, evidence) == std::pair{43u, 24u});
+  Check(!GuardedStoreRetry(abc::EntityOffset{77}, evidence));
+  for (unsigned change : {0u, 1u, 2u, 3u, 4u, 5u}) {
+    auto bad = evidence;
+    if (change == 0) bad.expected_owner.reset();
+    if (change == 1) bad.expected_owner->working_pc.reset();
+    if (change == 2) bad.expected_owner->method = abc::EntityOffset{78};
+    if (change == 3) bad.location.operation.reset();
+    if (change == 4) bad.expected_owner->operation.reset();
+    if (change == 5) bad.obligation = TreeObligation::kStructure;
+    Check(!GuardedStoreRetry(method, bad));
+  }
+}
+
 void IndependentReceiverReplay() {
   const abc::EntityOffset loop{7}, call{12};
   const std::uint32_t iterators[]{7};
@@ -380,6 +403,7 @@ void JoinedReference(bool wrong_receiver, unsigned copies) {
 
 int main() {
   ReceiverFlow();
+  DeferredGuardRetry();
   IndependentReceiverReplay();
   ArraySelectionRetry();
   ScopedReceiverReplay();
