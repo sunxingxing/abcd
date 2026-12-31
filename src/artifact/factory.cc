@@ -49,7 +49,7 @@ void ProjectTerminalImport(const ModuleInfo& module, std::size_t bytes, Recovery
     witnessed |= site.call_offset == call.offset;
   }
   if (!witnessed) return;
-  auto& view = evidence.conditional_body.emplace();
+  auto& view = evidence.conditional_body.emplace(RecoveryEvidence::ConditionalBody{});
   view.fragment = false;
   view.nonreturning_import_offset = call.offset;
   view.text = evidence.reading;
