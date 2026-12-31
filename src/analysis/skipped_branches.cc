@@ -15,6 +15,7 @@
 #include "abcd/abc/control_transfer.h"
 #include "abcd/abc/register_access.h"
 #include "abcd/analysis/branch_condition.h"
+#include "abcd/analysis/lexical.h"
 #include "abcd/analysis/non_executable.h"
 
 namespace abcd::analysis {
@@ -328,6 +329,15 @@ std::optional<ClosureLoop> FindClosureLoop(const abc::MethodBody& body) {
       initial = i + 3;
     }
     if (!code[header].decoded.accumulator_write || code[header].decoded.accumulator_read) return {};
+    // If both arms push a new lexical frame and the method never pops,
+    // the joined backedge cannot preserve the initial environment depth.
+    // Retain the original predicates for the later reachability proof.
+    const auto pushes = [&](std::size_t at) {
+      return std::holds_alternative<PushEnvironment>(LiftLexicalInstruction(code[at].decoded, 0));
+    };
+    if (pushes(header) && pushes(first) && std::ranges::none_of(code, [](const auto& site) {
+          return std::holds_alternative<PopEnvironment>(LiftLexicalInstruction(site.decoded, 0));
+        })) return {};
     return ClosureLoop{i, header, back, initial};
   }
   return {};

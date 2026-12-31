@@ -137,6 +137,8 @@ void CheckCallable(const FunctionTree& tree) {
         (tree.concurrent->Async() && tree.concurrent->Async()->approximate_prelude), Error::kOwnership);
   RequireTree(tree.assumed_parent_reads.empty() || (!tree.concurrent &&
       tree.identity.contract == SourceContract::kLanguageSourceV10), Error::kUnsupportedSyntax);
+  RequireTree(!tree.approximate_import_branch || (tree.identity.contract == SourceContract::kLanguageSourceV10 &&
+      !tree.concurrent && tree.module_domain == analysis::ModuleDomain::kOrdinary), Error::kUnsupportedSyntax);
   RequireTree(!tree.approximate_resume || (IsAsyncCallable(tree.callable) && !tree.concurrent &&
       tree.identity.contract == SourceContract::kLanguageSourceV10), Error::kUnsupportedSyntax);
   RequireTree(!tree.approximate_async_prelude || (IsAsyncCallable(tree.callable) &&

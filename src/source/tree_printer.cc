@@ -2697,6 +2697,11 @@ class TreePrinter {
       }
       Append(". Assumes the parent slot used for the same property. Actual invalid-slot behavior is unknown. */ ");
     }
+    if (Tree().approximate_import_branch) {
+      Result().approximate = true;
+      Append("/* 近似恢复 (APPROXIMATE): branch selection assumes the eager package import resolves to "
+             "the unique constant export in this ABC without hot replacement. Other resolutions may take a different path. */ ");
+    }
     if (Tree().approximate_resume) {
       Result().approximate = true;
       Append("/* 近似恢复 (APPROXIMATE): await uses NEXT (2) on fulfillment and THROW (1) on rejection. "

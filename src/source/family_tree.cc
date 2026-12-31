@@ -1383,6 +1383,7 @@ class FamilyTrees {
         Require(constructed.tree.names[name->value] == context.Name(),
             FamilyTreeError::kContext);
       } else Require(!constructed.tree.inferred_name, FamilyTreeError::kContext);
+      if (!phase) constructed.tree.approximate_import_branch = function.Normal().input.AssumesLocalImport();
       if (!phase && function.Normal().delayed_instance_call) {
         Require(i == 0 && constructed.flow && constructed.tree.recovery_issues.empty() &&
             context.Callable() == CallableKind::kBaseConstructor, FamilyTreeError::kContext);

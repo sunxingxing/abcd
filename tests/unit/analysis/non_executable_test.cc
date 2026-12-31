@@ -92,6 +92,13 @@ void CheckClosureLoopEntry() {
       reads[index] = Byte(Op::kSTA_V8);
       Check(!analysis::CopyWithSkippedBranches(test::Body(reads)));
     }
+    auto growing = bytes;
+    growing[header] = growing[header + 12] = Byte(Op::kNEWLEXENV_IMM8);
+    auto unjoined = test::Body(growing);
+    Check(!analysis::CopyWithSkippedBranches(unjoined));
+    analysis::ProjectSkippedBranches(unjoined);
+    Check(unjoined.instructions.size() == original.instructions.size() &&
+          unjoined.instructions[1].branch_target == original.instructions[1].branch_target);
     auto caught = original;
     caught.handlers.emplace_back();
     Check(!analysis::CopyWithSkippedBranches(caught));
