@@ -5894,6 +5894,9 @@ if(BUILD_TESTING)
     find_program(ABCD_NATIVE_CLANG NAMES clang)
     find_program(ABCD_NATIVE_LLD NAMES ld.lld)
     if(ABCD_NATIVE_CLANG AND ABCD_NATIVE_LLD AND NOT CMAKE_CROSSCOMPILING)
+      add_test(NAME native_loader_reading_test COMMAND ${Python3_EXECUTABLE}
+        -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/native/loader_reading.py
+        $<TARGET_FILE:abc_structure> ${ABCD_NATIVE_CLANG} ${ABCD_NATIVE_LLD})
       add_test(NAME native_indirect_load_test COMMAND ${Python3_EXECUTABLE}
         -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/native/indirect_load.py
         $<TARGET_FILE:abc_structure> ${ABCD_NATIVE_CLANG} ${ABCD_NATIVE_LLD})
