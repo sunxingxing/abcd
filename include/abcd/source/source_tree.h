@@ -338,7 +338,9 @@ struct ObjectExpr {
 // its own effect and no key; it is never inferred from the spelling __proto__.
 // Array aggregates reuse the ordered property arena with canonical decimal keys;
 // keys must equal positions including elisions and are implicit in array syntax.
-enum class ObjectPropertyEffect : std::uint8_t { kDefine, kSetPrototype };
+// An empty buffer accessor reserves its key before a computed getter. The
+// undefined child represents an absent component, never a synthesized method.
+enum class ObjectPropertyEffect : std::uint8_t { kDefine, kSetPrototype, kEmptyAccessor };
 enum class ObjectPropertyKind : std::uint8_t { kData, kMethod, kGetter, kSetter };
 enum class PropertyKeyCoercion : std::uint8_t { kBeforeValue, kAfterValue, kPortableAfterValue };
 constexpr bool CoercesKeyAfterValue(PropertyKeyCoercion coercion) {

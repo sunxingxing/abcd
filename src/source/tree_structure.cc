@@ -49,6 +49,7 @@ struct SyntaxFrame {
   bool module_tail = false;
   bool inside_async_iteration = false;
   std::uint32_t elisions = 0;
+  bool seed_getter = false;
 };
 bool ValidUnary(TreeUnary operation) {
   switch (operation) {
@@ -904,6 +905,8 @@ class StructureCheck {
       if (const auto* object = std::get_if<ObjectExpr>(&syntax)) {
         if (frame.next_child == object->properties.count * std::uint64_t{2}) {
           RequireTree(frame.elisions == object->elisions, Error::kOwnership);
+          if (object->properties.count && tree_.properties[object->properties.first].effect ==
+              ObjectPropertyEffect::kEmptyAccessor) RequireTree(frame.seed_getter, Error::kUnsupportedSyntax);
           return {};
         }
         const auto ordinal = frame.next_child / 2;
@@ -921,7 +924,25 @@ class StructureCheck {
         else if (!property.computed_key) RequireTree(object->kind==AggregateKind::kObject &&
             (property.effect == ObjectPropertyEffect::kSetPrototype || ObjectSpreads(tree_.identity.contract)) &&
             property.name_setting==analysis::PropertyNameSetting::kNone,Error::kUnsupportedSyntax);
-        RequireTree(property.effect == ObjectPropertyEffect::kDefine ||
+        if (property.effect == ObjectPropertyEffect::kEmptyAccessor) {
+          RequireTree(!ordinal && !object->buffered && object->kind == AggregateKind::kObject &&
+              tree_.identity.contract == SourceContract::kLanguageSourceV10 && property.key &&
+              !property.computed_key && property.kind == ObjectPropertyKind::kData &&
+              property.name_setting == analysis::PropertyNameSetting::kNone &&
+              property.value.value < tree_.expressions.size(), Error::kUnsupportedSyntax);
+          const auto* literal = std::get_if<TreeLiteral>(&tree_.expressions[property.value.value].expression);
+          RequireTree(literal && std::holds_alternative<UndefinedLiteral>(*literal), Error::kUnsupportedSyntax);
+        } else if (tree_.properties[object->properties.first].effect == ObjectPropertyEffect::kEmptyAccessor) {
+          const auto seed = *tree_.properties[object->properties.first].key;
+          if (property.computed_key) {
+            RequireTree(!frame.seed_getter && property.kind == ObjectPropertyKind::kGetter, Error::kUnsupportedSyntax);
+            frame.seed_getter = true;
+          } else {
+            RequireTree(property.kind == ObjectPropertyKind::kData && property.key &&
+                tree_.names[seed.value] != tree_.names[property.key->value], Error::kUnsupportedSyntax);
+          }
+        }
+        RequireTree(property.effect == ObjectPropertyEffect::kDefine || property.effect == ObjectPropertyEffect::kEmptyAccessor ||
             (property.effect == ObjectPropertyEffect::kSetPrototype && !property.key && object->kind == AggregateKind::kObject), Error::kUnsupportedSyntax);
         RequireTree(property.key_coercion == PropertyKeyCoercion::kBeforeValue ||
             (CoercesKeyAfterValue(property.key_coercion) && property.computed_key &&

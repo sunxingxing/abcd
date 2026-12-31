@@ -242,7 +242,7 @@ int main() {
   test::Check(unlink(other_path) == 0);
   const auto member_graph = [&](std::uint32_t slot, unsigned installations,
                                 bool wrong_key, bool escape,
-                                bool aliases = false) {
+                                bool aliases = false, bool invoked = false) {
     std::vector<std::uint8_t> code;
     const auto op = [&](abc::Opcode opcode) {
       code.push_back(static_cast<std::uint8_t>(opcode));
@@ -259,6 +259,12 @@ int main() {
       op(abc::Opcode::kSTA_V8);
       code.push_back(r);
     };
+    if (invoked) {
+      op(abc::Opcode::kTRYLDGLOBALBYNAME_IMM8_ID16);
+      code.push_back(0); word(10); save(2);
+      op(abc::Opcode::kLDOBJBYNAME_IMM8_ID16);
+      code.push_back(0); word(10); save(3);
+    }
     op(abc::Opcode::kCREATEOBJECTWITHBUFFER_IMM8_ID16);
     code.push_back(0);
     word(slot);
@@ -267,8 +273,14 @@ int main() {
       op(abc::Opcode::kSTMODULEVAR_IMM8);
       code.push_back(0);
     }
-    op(abc::Opcode::kLDA_STR_ID16);
-    word(wrong_key ? 9 : 10);
+    if (invoked) {
+      load(3);
+      op(abc::Opcode::kCALLTHIS0_IMM8_V8);
+      code.insert(code.end(), {0, 2});
+    } else {
+      op(abc::Opcode::kLDA_STR_ID16);
+      word(wrong_key ? 9 : 10);
+    }
     save(1);
     for (unsigned i = 0; i < installations; ++i) {
       const bool setter = i % 2;
@@ -335,6 +347,18 @@ int main() {
   test::Check(std::holds_alternative<source::ObjectDescriptorReadFailure>(
       source::ReadObjectDescriptors(member_graph(kAccessorSlot, 1, false, true),
                                     constants)));
+  const auto invoked = [&](std::uint32_t slot, bool escape = false) {
+    return source::ReadObjectDescriptors(member_graph(slot, 1, false, escape, false, true), constants);
+  };
+  const auto seeded = std::get<source::ObjectDescriptorPlan>(invoked(kAccessorSlot));
+  test::Check(seeded.sites.size() == 1 && seeded.state.properties.size() == 2 &&
+      seeded.property_order.events.size() == 2 &&
+      seeded.property_order.events[0].value == 0 && seeded.property_order.events[1].value == 1 &&
+      std::holds_alternative<source::BufferPropertyIndex>(seeded.state.events[0].value) &&
+      std::holds_alternative<source::ComputedObjectMethod>(seeded.state.events[1].value));
+  test::Check(std::holds_alternative<source::ObjectDescriptorReadFailure>(invoked(kAccessorSlot, true)));
+  test::Check(std::holds_alternative<source::ObjectDescriptorReadFailure>(invoked(kAccessorSlot + 1)));
+  test::Check(std::holds_alternative<source::ObjectDescriptorReadFailure>(invoked(0)));
   const auto alias_graph = member_graph(kAccessorSlot, 3, false, false, true);
   const auto alias_plan = std::get<source::ObjectDescriptorPlan>(
       source::ReadObjectDescriptors(alias_graph, constants));

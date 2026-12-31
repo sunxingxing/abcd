@@ -3079,6 +3079,24 @@ class TreePrinter {
   void Run(EndParameter end) { Result().parameters[end.index].end = written_; }
   void Expression(ObjectExpr node, bool grouped = true) {
     const bool array = node.kind == AggregateKind::kArray;
+    if (node.properties.count) {
+      const auto& first = Tree().properties[node.properties.first];
+      if (first.effect == ObjectPropertyEffect::kEmptyAccessor) {
+        // Keep the actual literal as the getter's home. A data slot reserves
+        // the original insertion order until the dynamic key is known. Only
+        // an unmatched slot needs a descriptor change, never a new function.
+        Result().approximate = true;
+        Append("/* APPROXIMATE: assumes standard Object intrinsics and private construction. "
+               "Getter naming and key coercion timing may differ. */ "
+               "((o, k) => { const c = ({}).constructor; "
+               "const d = { __proto__: null, ...c.getOwnPropertyDescriptor(o, k) }; "
+               "if ('value' in d) c.defineProperty(o, k, { __proto__: null, get: void 0, set: void 0 }); "
+               "return o; })(");
+        Push(std::string_view(")"));
+        Push(QuotedKey{*first.key});
+        Push(std::string_view(", "));
+      }
+    }
     constexpr std::uint32_t kInlineObjectProperties = 3;
     bool multiline = !array && node.properties.count > kInlineObjectProperties;
     // Layout follows typed literal nesting, never sample names or printed text. Scan each owned

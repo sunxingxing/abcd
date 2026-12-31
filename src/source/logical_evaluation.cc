@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "accessor_key_call.h"
 #include "../analysis/value_operation.h"
 #include "phase_composition.h"
 #include "execution_index.h"
@@ -2027,7 +2028,7 @@ class Domain {
           continue;
         }
         if (const auto owner = ObjectMemberOwner(id)) {
-          if (!AppendObjectMember(id, *owner, serial)) return false;
+          if (!AppendObjectMember(id, *owner, serial, &selected)) return false;
           continue;
         }
         const bool field = object_ && definition < object_->definitions.size() && id == object_->definitions[definition];
@@ -2188,7 +2189,7 @@ class Domain {
           continue;
         }
         if (const auto owner = ObjectMemberOwner(id)) {
-          Require(AppendObjectMember(id, *owner, serial));
+          Require(AppendObjectMember(id, *owner, serial, nullptr, &consumed));
           continue;
         }
         const bool field = object_ && definition < object_->definitions.size() && id == object_->definitions[definition];
@@ -2538,6 +2539,7 @@ class Domain {
           if (producer && Inside(*producer) && (Candidate(id, use, *producer, false) ||
               plan_.operations[producer->value].consumer == input)) Needed(*producer);
         }
+        if (const auto owner = ObjectMemberOwner(id)) if (const auto pair = GetterKey(id, *owner)) Needed(pair->first);
         if (!index_.needed[id.value]) continue;
         for (std::uint32_t k = 0; HasInputs(id, field) && k < op.use_count; ++k) {
           const UseId use{op.first_use.value + k}; const auto& occurrence = graph_.uses[use.value];
@@ -2582,7 +2584,39 @@ class Domain {
     return owner && index_.needed[owner->value] && Inside(*owner) &&
         analysis::IsValueOperation<ValueObjectAllocation>(graph_.ops[owner->value].operation) ? owner : std::nullopt;
   }
-  bool AppendObjectMember(OpId id, OpId owner, std::size_t& serial) {
+  std::optional<std::pair<OpId, UseId>> GetterKey(OpId id, OpId owner) const {
+    const auto& method = graph_.ops[id.value];
+    if (linear_ || !object_ || !method.result || !std::holds_alternative<ValueFunctionCreation>(method.operation)) return {};
+    const auto use = graph_.values[method.result->value].first_use;
+    if (!use) return {};
+    const auto& occurrence = graph_.uses[use->value];
+    const auto* install = std::get_if<OpId>(&occurrence.owner);
+    if (!install || occurrence.next || occurrence.role != OperandRole::kGetter ||
+        ObjectMemberOwner(*install) != owner || graph_.ops[install->value].block != method.block) return {};
+    const UseId key{graph_.ops[install->value].first_use.value + 1};
+    auto call = AccessorKeyCall(graph_, key);
+    if (!call || !Inside(*call) || graph_.ops[call->value].block != method.block) return {};
+    return std::pair{*call, key};
+  }
+  bool AppendObjectMember(OpId id, OpId owner, std::size_t& serial,
+      std::vector<std::pair<OpId, UseId>>* selected = nullptr,
+      std::vector<std::uint8_t>* consumed = nullptr) {
+    if (const auto pair = GetterKey(id, owner)) {
+      const auto [call, key] = *pair;
+      auto& object = intervals_[owner.value];
+      const auto interval = intervals_[call.value];
+      if (!interval.count || interval.end != serial || interval.count > serial ||
+          object.end != serial - interval.count || !index_.needed[call.value]) return false;
+      const auto& placement = plan_.operations[call.value];
+      if (placement.kind == EvaluationKind::kRoot && selected) selected->emplace_back(call, key);
+      else if (placement.kind != EvaluationKind::kInline || placement.consumer != key) return false;
+      if (consumed) {
+        if ((*consumed)[call.value]) return false;
+        (*consumed)[call.value] = 1;
+      }
+      object.end = serial;
+      object.count += interval.count;
+    }
     // The checked member projection owns the method creation and its install.
     // Extend that object's existing interval at the actual operation, so this
     // effect is retained and cannot cross an unrelated event or selection.
@@ -4128,6 +4162,18 @@ const OpEvaluation* PhaseTransportOrigin(const ValueProgram& graph, const Evalua
       ? &*selection->transport_origin : nullptr;
 }
 }  // namespace
+static bool ProjectedGetterInput(const ValueProgram& graph, const EvaluationPlan& plan, OpId producer, UseId key) {
+  if (plan.object_definitions.empty() || key.value >= graph.uses.size()) return false;
+  const auto* install = std::get_if<OpId>(&graph.uses[key.value].owner);
+  if (!install || install->value >= plan.operations.size() ||
+      plan.operations[install->value].kind != EvaluationKind::kMemberProjection) return false;
+  const auto owners = EvaluationMemberOwners(plan);
+  if (install->value >= owners.size() || !owners[install->value]) return false;
+  const auto object = *owners[install->value];
+  return object.value < plan.logical_objects.size() && plan.logical_objects[object.value] &&
+      object.value < graph.ops.size() && std::holds_alternative<ValueObjectAllocation>(graph.ops[object.value].operation) &&
+      AccessorKeyCall(graph, key) == producer;
+}
 bool CrossLogicalInline(const ValueProgram& graph, const EvaluationPlan& plan, OpId producer) {
   const auto& placement = plan.operations[producer.value];
   if (placement.kind != EvaluationKind::kInline || !placement.consumer ||
@@ -4142,6 +4188,7 @@ bool CrossLogicalInline(const ValueProgram& graph, const EvaluationPlan& plan, O
         (producer.value < plan.phase_references.size() && plan.phase_references[producer.value]);
   }
   const auto* owner = std::get_if<OpId>(&graph.uses[placement.consumer->value].owner);
+  if (ProjectedGetterInput(graph, plan, producer, *placement.consumer)) return true;
   return owner && owner->value < graph.ops.size() && (graph.ops[owner->value].block != graph.ops[producer.value].block ||
       ArrayReferenceOperand(graph, plan, *placement.consumer));
 }
@@ -4172,6 +4219,7 @@ OpEvaluation BeforeLogicalFusion(const ValueProgram& graph, const EvaluationPlan
   if (placement.kind != EvaluationKind::kInline && !plan.result_saved) return placement;
   if (CrossLogicalInline(graph, plan, id)) {
     auto temporary = TemporaryReason::kCrossRegionValue;
+    if (ProjectedGetterInput(graph, plan, id, *placement.consumer)) return {EvaluationKind::kRoot, {}, {}};
     if (plan.flow == EvaluationFlow::kPhased && plan.literals &&
         operation < plan.phase_references.size() && plan.phase_references[operation] &&
         PhaseCorridors::Aggregate(graph.ops[operation].operation)) {

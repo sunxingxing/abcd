@@ -116,7 +116,7 @@ static std::variant<MemberDefinitionSites, MemberDefinitionError> DiscoverMember
           if (!key_op) continue;
           const auto* name = std::get_if<ValueString>(&graph.ops[key_op->value].operation);
           if (name && name->kind == PoolTextKind::kString) key = name->string;
-          else if (receiver == DefinitionReceiver::kClass && AccessorKeyCall(graph, {op.first_use.value + 1})) {
+          else if (AccessorKeyCall(graph, {op.first_use.value + 1})) {
             key = ComputedMemberKey{UseId{op.first_use.value + 1}};
             called_key = true;
           } else continue;
@@ -195,7 +195,9 @@ static std::variant<MemberDefinitionSites, MemberDefinitionError> DiscoverMember
         methods[n] = method_id;
       }
       if (!valid || (!methods[0] && !methods[1])) continue;
-      if (called_key && (!prototype || (methods[0] && methods[1]) ||
+      if (called_key && receiver == DefinitionReceiver::kObject &&
+          (!methods[0] || methods[1] || !std::get<ValueObjectAllocation>(graph.ops[owner->value].operation).literal)) continue;
+      if (called_key && receiver == DefinitionReceiver::kClass && (!prototype || (methods[0] && methods[1]) ||
           std::get<ValueClassCreation>(graph.ops[owner->value].operation).kind != abc::ClassKind::kOrdinary)) continue;
       // A computed accessor must evaluate its key exactly once. A paired
       // descriptor cannot be expanded into two computed declarations.

@@ -3,6 +3,7 @@
 
 #include "literal_plan.h"
 #include "object_descriptor_file.h"
+#include "accessor_key_call.h"
 
 #include <algorithm>
 #include <bit>
@@ -119,14 +120,39 @@ class Reader {
     }
     std::vector<ObjectDescriptorUpdate> updates;
     Reserve(updates, count);
+    // A false name flag does not prove that a call returns the buffered
+    // key. Keep the seed as an independent occurrence in the original
+    // order. Restrict this form to a single private getter installation.
+    std::vector<bool> seeded;
+    for (const auto& site : result.sites) {
+      const auto* key = std::get_if<ComputedMemberKey>(&site.key);
+      if (!key || !AccessorKeyCall(graph, key->use)) continue;
+      if (seeded.empty()) seeded.resize(graph.ops.size());
+      if (seeded[site.creation.value]) Fail(Error::kInput);
+      seeded[site.creation.value] = true;
+    }
+    if (!seeded.empty()) {
+      for (const auto& site : result.sites) {
+        if (!seeded[site.creation.value]) continue;
+        const auto* key = std::get_if<ComputedMemberKey>(&site.key);
+        if (!key || !AccessorKeyCall(graph, key->use)) Fail(Error::kInput);
+      }
+      for (const auto& field : result.projection.data_definitions)
+        if (seeded[field.allocation.value]) Fail(Error::kInput);
+    }
     for (const auto& object : result.buffers) {
+      const bool seed = !seeded.empty() && seeded[object.allocation.value];
+      if (seed && (!object.buffer || object.buffer->keys.empty() || !IsBufferAccessor(*object.buffer, 0)))
+        Fail(Error::kInput);
       if (!object.buffer) continue;
       const auto& buffer = *object.buffer;
       for (std::size_t key = 0; key < buffer.keys.size(); ++key) {
         if (key > UINT32_MAX) Fail(Error::kResourceLimit);
         const BufferPropertyIndex index{static_cast<std::uint32_t>(key)};
         ObjectDescriptorValue value = index;
-        if (IsBufferAccessor(buffer, key)) value = AccessorDefinition{};
+        if (seed) {
+          if ((key && IsBufferAccessor(buffer, key)) || IsBufferMethod(buffer, key)) Fail(Error::kInput);
+        } else if (IsBufferAccessor(buffer, key)) value = AccessorDefinition{};
         updates.push_back({object.allocation, buffer.keys[key], index, value});
       }
     }

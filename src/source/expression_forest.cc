@@ -1241,6 +1241,15 @@ class ForestBuilder {
       if (const auto* buffered = std::get_if<BufferPropertyIndex>(&event.value)) {
         const auto* buffer = std::get_if<AggregateConstant>(&constants_.operations[allocation.value]);
         Require(buffer && buffered->value < buffer->count, Error::kConstant);
+        const auto& seed = constants_.properties[buffer->first + buffered->value];
+        if (std::holds_alternative<BufferedAccessorConstant>(seed.value)) {
+          Require(!buffered->value && start == forest_.properties.size() &&
+              seed.key.value < names_.size() && names_[seed.key.value] == descriptor.key, Error::kConstant);
+          DataProperty slot{seed.key, Literal(UndefinedLiteral{}, origin), origin};
+          slot.effect = ObjectPropertyEffect::kEmptyAccessor;
+          forest_.properties.push_back(slot);
+          continue;
+        }
         auto property = BufferedProperty(allocation, buffered->value,
             constants_.properties[buffer->first + buffered->value], origin);
         Require(property.key && property.key->value < names_.size() && names_[property.key->value] == descriptor.key, Error::kConstant);

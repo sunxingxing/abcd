@@ -127,6 +127,16 @@ void VerifyObjectPropertyConstants(const analysis::ValueProgram& graph,
       Require(expected.key.value < constants.name_count &&
               expected.key.value < tree.names.size());
       Require(tree.names[expected.key.value] == descriptor.key);
+      if (std::holds_alternative<BufferedAccessorConstant>(expected.value)) {
+        Require(!ordinal->value && !cursors[allocation.value]);
+        const auto& slot = property(ObjectPropertyKind::kData, analysis::PropertyNameSetting::kNone,
+            ObjectPropertyEffect::kEmptyAccessor);
+        const auto& value = tree.expressions[slot.value.value];
+        Require(slot.origin.value == graph.ops[allocation.value].origin.value && value.origin == slot.origin);
+        const auto* absent = std::get_if<TreeLiteral>(&value.expression);
+        Require(absent && std::holds_alternative<UndefinedLiteral>(*absent));
+        continue;
+      }
       if (const auto* value = std::get_if<TreeLiteral>(&expected.value)) {
         const auto& actual = property(ObjectPropertyKind::kData);
         Require(actual.origin.value ==
