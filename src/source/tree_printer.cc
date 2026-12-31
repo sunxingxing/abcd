@@ -2732,6 +2732,7 @@ class TreePrinter {
         Append(std::to_string(binding.frame_slot_range->pc.value));
         Append(" exceeds an alternate frame's slot capacity. Reads, writes and closures use the ordinary frame. */ ");
       } else {
+        if (binding.approximation_at_join) Append(". Alternate lexical write destinations are not reproduced");
         Append(". Alternate physical-frame reads, including native out-of-range/internal-frame "
                "behavior, are not reproduced. */ ");
       }

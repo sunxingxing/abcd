@@ -20,6 +20,65 @@ using namespace abcd::source;
 using test::Check;
 
 namespace {
+void CheckedModuleAssignment(bool copies) {
+  using namespace analysis;
+  using Op = abc::Opcode;
+  const auto byte = [](Op op) { return static_cast<std::uint8_t>(op); };
+  constexpr auto guard = static_cast<std::uint16_t>(Op::kTHROW_UNDEFINEDIFHOLEWITHNAME_PREF_ID16);
+  std::vector<std::uint8_t> code{byte(Op::kLDLEXVAR_IMM4_IMM4), 0x21};
+  if (copies) code.insert(code.end(), {byte(Op::kSTA_V8), 1});
+  code.insert(code.end(), {static_cast<std::uint8_t>(guard), static_cast<std::uint8_t>(guard >> 8), 0, 0,
+      byte(Op::kLDA_V8), 3, byte(Op::kSTLEXVAR_IMM4_IMM4), 0x21, byte(Op::kRETURNUNDEFINED)});
+  auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(test::Body(code), abc::ProfileId::kDynamic1301, 5));
+  EnvironmentCaptureTransitions paths;
+  using State = EnvironmentCaptureObservation::State;
+  for (std::uint32_t i = 0; i < flow.nodes.size(); ++i) {
+    const auto& node = flow.nodes[i];
+    const auto& op = flow.instructions[node.instruction.value].operation;
+    if (node.phase == ExceptionPhase::kBefore &&
+        (std::holds_alternative<LexicalLoad>(op) || std::holds_alternative<LexicalStore>(op)))
+      paths.sites.push_back({{i}, {{1, {0}}, 0, State::kFixed}, {{0, {0}}, 0, State::kFixed}});
+  }
+  Check(paths.sites.size() == 2);
+  EntryFrameCount entry{1, EntryFrameCoverage::kModuleChain};
+  const auto probe = [&] { return GuardedModuleStoreGap(flow, paths, 1, entry, paths.sites[0].phase); };
+  const auto gap = probe();
+  Check(gap && gap->approximate_from_join && gap->kind == PhasedCaptureGapKind::kFrameSelection &&
+      gap->address.slot.value == 2 && gap->working_pc.value == 0);
+  entry.coverage = EntryFrameCoverage::kKnownPrefix;
+  Check(!probe());
+  entry.coverage = EntryFrameCoverage::kModuleChain;
+  entry.value = 2;
+  Check(!probe()); // Two distinct real destinations.
+  entry.value = 1;
+  paths.exact = false;
+  Check(!probe());
+  paths.exact = true;
+  auto& write = paths.sites.back();
+  write.after_transition.state = State::kVarying;
+  Check(!probe());
+  write.after_transition.state = State::kFixed;
+  write.after_transition.chain.outer = {1};
+  Check(!probe());
+  write.after_transition.chain.outer = {0};
+  auto& store = std::get<LexicalStore>(flow.instructions[flow.nodes[write.phase.value].instruction.value].operation);
+  ++store.address.slot.value;
+  Check(!probe());
+  --store.address.slot.value;
+  for (auto& insn : flow.instructions) {
+    if (auto* check = std::get_if<HoleGuard>(&insn.operation)) {
+      check->value = abc::RegisterId{1};
+      Check(!probe());
+      check->value = Accumulator{};
+    }
+  }
+  Check(probe().has_value());
+  auto& bypass = flow.nodes.back();
+  bypass.successors[0] = {write.phase, ExceptionArcKind::kNormal};
+  bypass.successor_count = 1;
+  Check(!probe());
+}
+
 void ShiftedClassClosure() {
   using namespace analysis;
   using State = EnvironmentCaptureObservation::State;
@@ -778,6 +837,8 @@ void RetainFailedFrameRefinement() {
 }  // namespace
 
 int main() {
+  CheckedModuleAssignment(false);
+  CheckedModuleAssignment(true);
   ShiftedClassClosure();
   MeasuredClosureGap();
   ShiftedClosureRead();
