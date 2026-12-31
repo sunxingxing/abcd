@@ -709,6 +709,16 @@ class Construction {
         const UseId use{op.first_use.value + n};
         Require(!CheckEvaluationUse(g_, g_.uses[use.value], shape, n), Error::kOperand);
         if (Receiver(use)) continue;
+        // The template proof owns the raw, cooked and carrier arrays. Their
+        // construction may interleave, so do not nest the carrier alone.
+        if (evaluation_ && IsTemplateObject(op)) {
+          if (const auto* site = TemplateSite(*evaluation_, id)) {
+            Require(op.use_count == 1 && plan.nested[id.value] == site->argument &&
+                use.value < evaluation_->templates->hidden.size() && TemplateHidden(*evaluation_, use),
+                Error::kCorrespondence);
+            continue;
+          }
+        }
         Require((!shape.NeedsSnapshot(g_.uses[use.value].role) &&
             !PredicateSnapshot(g_, op, g_.uses[use.value].operand)) ||
             Early(g_.uses[use.value].operand, *operand_arrays_[id.value]), Error::kOperand);
@@ -884,6 +894,19 @@ class Construction {
         continue;
       }
       if (const auto* commit = std::get_if<Commit>(&item)) {
+        if (evaluation_ && IsTemplateObject(g_.ops[commit->operation.value])) {
+          // Replay every verified event at its original effect and catch port
+          // before consuming the template object as the tag argument.
+          if (const auto* site = TemplateSite(*evaluation_, commit->operation)) {
+            Require(!site->events.empty(), Error::kCorrespondence);
+            for (const auto event : site->events) {
+              Require(event.value < g_.ops.size() && event.value < evaluation_->templates->owners.size() &&
+                  evaluation_->templates->owners[event.value] == site->operation && !plan.nested[event.value],
+                  Error::kCorrespondence);
+              replay(event);
+            }
+          }
+        }
         replay(commit->operation);
         if (!postfix_.empty() && postfix_[commit->operation.value]) {
           const auto& cell = *postfix_[commit->operation.value];
