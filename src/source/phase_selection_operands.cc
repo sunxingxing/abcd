@@ -2305,7 +2305,24 @@ class OperandSelections {
   }
   bool PredicateReference(OpId id, OpId next, OpId branch, OpId execution,
       EvaluationKind expected, InlineReferences* inline_calls) {
-    if (!inline_calls || inline_calls->groups.empty() || !inline_calls->groups[next.value]) return false;
+    if (!inline_calls || inline_calls->groups.empty()) return false;
+    if (!inline_calls->groups[next.value]) {
+      // The predicate can await a selected call or read its result. The
+      // callee still belongs to that direct inline invocation. Require the
+      // original callee and argument proof through ReferenceCommit and the
+      // same publication dependency as a bare predicate invocation.
+      const auto& root = graph_.ops[next.value];
+      if (BeforeLogicalFusion(graph_, plan_, next.value).kind != expected || root.use_count != 1 ||
+          (!std::holds_alternative<ValueNamedRead>(root.operation) &&
+           !(std::holds_alternative<ValueAwait>(root.operation) && corridors_.EmbeddableSuspension(next))))
+        return false;
+      const auto call = EvaluationProducer(graph_, plan_, root.first_use);
+      if (!call || !inline_calls->groups[call->value] || roots_[call->value] != next) return false;
+      const auto placement = BeforeLogicalFusion(graph_, plan_, call->value);
+      if (placement.kind != EvaluationKind::kInline || placement.consumer != root.first_use) return false;
+      next = *call;
+      expected = EvaluationKind::kInline;
+    }
     const auto reference = ReferenceCommit(id, execution, graph_.ops[branch.value].block,
         expected, inline_calls->groups);
     if (!reference || reference->call != next) return false;

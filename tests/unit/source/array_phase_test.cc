@@ -12,6 +12,7 @@
 #include "analysis/ssa_fixture.h"
 #include "analysis/guarded_fixture.h"
 #include "abcd/source/tree_printer.h"
+#include <algorithm>
 #include <sstream>
 using namespace abcd;
 using namespace abcd::analysis;
@@ -20,11 +21,14 @@ template<class T, class... V> T Take(std::variant<V...> result, const char* stag
   if (!std::holds_alternative<T>(result)) { std::cerr << stage << " variant " << result.index() << "\n"; std::abort(); }
   return std::get<T>(std::move(result));
 }
-enum class CatchSelection { kNone, kUniform, kChanged, kBeforeSpread, kAfterSpread,
+enum class CatchSelection { kNone, kLexicalCall, kLexicalCallChanged, kUniform, kChanged, kBeforeSpread, kAfterSpread,
                             kSavedPredicate, kSavedPredicateChanged, kPattern,
                             kModuleCall, kModuleChanged, kFallback, kFallbackChanged,
                             kSpreadPredicate, kSpreadPredicateChanged, kGuard, kGuardChanged, kGuardCompare, kGuardCompareChanged,
                             kNested, kNestedPublished, kReceiver, kOtherReceiver, kField, kFieldPublished };
+bool LexicalCall(CatchSelection mode) {
+  return mode == CatchSelection::kLexicalCall || mode == CatchSelection::kLexicalCallChanged;
+}
 bool SpreadPredicate(CatchSelection mode) {
   return mode == CatchSelection::kSpreadPredicate || mode == CatchSelection::kSpreadPredicateChanged;
 }
@@ -60,6 +64,28 @@ std::vector<std::uint8_t> SelectedArray(CatchSelection mode) {
   constexpr std::uint8_t array = 0, cursor = 1, saved = 2, predicate = 3;
   const std::uint8_t source = Nested(mode) || ModuleCall(mode) || GuardCompare(mode) ? 5 : 4;
   const auto choose = [&](std::uint8_t test, std::uint8_t slot) {
+    if (LexicalCall(mode)) {
+      // [capture(source, source.read || source.read, source).read ? [] : undefined, ...source]
+      emit(Opcode::kLDLEXVAR_IMM4_IMM4, {0});
+      emit(Opcode::kSTA_V8, {cursor});
+      emit(Opcode::kLDA_V8, {source});
+      emit(Opcode::kLDOBJBYNAME_IMM8_ID16, {1, 0, 0});
+      emit(Opcode::kSTA_V8, {predicate});
+      emit(Opcode::kISTRUE);
+      emit(Opcode::kJNEZ_IMM8, {10});
+      emit(Opcode::kLDA_V8, {source});
+      emit(Opcode::kLDOBJBYNAME_IMM8_ID16, {2, 0, 0});
+      emit(Opcode::kSTA_V8, {predicate});
+      emit(Opcode::kLDA_V8, {cursor});
+      emit(Opcode::kCALLARGS3_IMM8_V8_V8_V8, {3, source, predicate, source});
+      emit(Opcode::kLDOBJBYNAME_IMM8_ID16, {4, 0, 0});
+      emit(Opcode::kISTRUE);
+      emit(Opcode::kJEQZ_IMM8, {6});
+      emit(Opcode::kCREATEEMPTYARRAY_IMM8, {5});
+      emit(Opcode::kJMP_IMM8, {3});
+      emit(Opcode::kLDUNDEFINED);
+      return;
+    }
     if (ModuleCall(mode)) {
       // [module(source(source ? source.read : undefined)).read || [], ...source]
       constexpr std::uint8_t callee = 4;
@@ -261,7 +287,8 @@ std::vector<std::uint8_t> SelectedArray(CatchSelection mode) {
   }
   choose(retained ? predicate : source, 1);
   emit(Opcode::kSTOWNBYINDEX_IMM8_V8_IMM16, {2, array, 0, 0});
-  if (mode == CatchSelection::kModuleChanged || mode == CatchSelection::kFallbackChanged || mode == CatchSelection::kChanged ||
+  if (mode == CatchSelection::kLexicalCallChanged ||
+      mode == CatchSelection::kModuleChanged || mode == CatchSelection::kFallbackChanged || mode == CatchSelection::kChanged ||
       mode == CatchSelection::kSavedPredicateChanged ||
       mode == CatchSelection::kGuardChanged) {
     emit(Opcode::kLDAI_IMM32, {2, 0, 0, 0});
@@ -423,7 +450,8 @@ void Run(bool observe, bool outside = false, bool rhs = false, bool staging = fa
     for (std::size_t i = 0; i < graph.ops.size(); ++i)
       if (std::holds_alternative<ValueOwnWrite>(graph.ops[i].operation)) constants[i] = NameId{1};
   }
-  if (Receiver(selection) || ModuleCall(selection) || Guarded(selection) || selection == CatchSelection::kFallback ||
+  if (LexicalCall(selection) || Receiver(selection) || ModuleCall(selection) || Guarded(selection) ||
+      selection == CatchSelection::kFallback ||
       selection == CatchSelection::kFallbackChanged) {
     names.push_back(u"capture");
     names.push_back(u"read");
@@ -440,7 +468,7 @@ void Run(bool observe, bool outside = false, bool rhs = false, bool staging = fa
   }
   const ExpressionConstants resolved{constants,names.size()};
   const auto guards = Take<GuardedReads>(ProveGuardedReads(graph), "guards");
-  const auto result = Guarded(selection) ?
+  const auto result = LexicalCall(selection) || Guarded(selection) ?
       BuildPhasedEvaluationPlan(graph, IncomingCells::kConditional, {}, {}, {}, {}, ClosureWrites::kLanguage,
           {contract, resolved, names}, guards.reads) :
       BuildPhasedEvaluationPlan(graph,IncomingCells::kReject,{},bindings,{},{},ClosureWrites::kUnknown,
@@ -464,7 +492,7 @@ void Run(bool observe, bool outside = false, bool rhs = false, bool staging = fa
     test::Check(std::get<EvaluationFailure>(result).kind == EvaluationError::kCatchState);
     return;
   }
-  if (selection == CatchSelection::kModuleChanged ||
+  if (selection == CatchSelection::kLexicalCallChanged || selection == CatchSelection::kModuleChanged ||
       selection == CatchSelection::kFallbackChanged || selection == CatchSelection::kChanged ||
       selection == CatchSelection::kSavedPredicateChanged ||
       selection == CatchSelection::kGuardChanged) {
@@ -484,6 +512,19 @@ void Run(bool observe, bool outside = false, bool rhs = false, bool staging = fa
   if(const auto* error=std::get_if<EvaluationFailure>(&result))std::cerr<<"eval "<<unsigned(error->kind)<<'\n';
   test::Check(std::holds_alternative<EvaluationPlan>(result));
   const auto& evaluation=std::get<EvaluationPlan>(result);
+  if (LexicalCall(selection)) {
+    test::Check(evaluation.phase_selections.size() == 2 && HasArraySelections(evaluation));
+    // The inner selection owns its callee. Moving the same read into the
+    // outer predicate would duplicate it before the selected argument.
+    const auto inner = std::ranges::find_if(evaluation.phase_selections, [](const auto& selected) {
+      return std::holds_alternative<PhaseCallReference>(selected.owner);
+    });
+    test::Check(inner != evaluation.phase_selections.end());
+    const auto& reference = std::get<PhaseCallReference>(inner->owner);
+    test::Check(std::holds_alternative<ValueLexicalLoad>(graph.ops[reference.callee.value].operation));
+    test::Check(evaluation.phase_references.at(reference.callee.value) == graph.ops[reference.call.value].first_use);
+    test::Check(!evaluation.phase_prefixes.at(reference.callee.value));
+  }
   if (Receiver(selection)) {
     std::size_t members = 0;
     for (const auto& use : graph.uses)
@@ -520,7 +561,7 @@ void Run(bool observe, bool outside = false, bool rhs = false, bool staging = fa
   syntax.identity.contract=contract;syntax.names=names;
   syntax.parameters={{NameId{0},NameEvidence::kDebugRange}};
   if (ModuleCall(selection)) syntax.modules = {{{{1}, {0}}, {1}, ModuleAccess::kReadOnly, NameEvidence::kSynthesized}};
-  if (Guarded(selection)) {
+  if (LexicalCall(selection) || Guarded(selection)) {
     syntax.owner = {2};
     syntax.captures.push_back({CellId{0}, {{1}, {0}}, {1}});
   }
@@ -560,6 +601,8 @@ void Run(bool observe, bool outside = false, bool rhs = false, bool staging = fa
   test::Check(std::holds_alternative<TreeSemanticError>(VerifyExceptionTreeSemantics(graph,context,evaluation,changed,resolved)));
 }
 int main() {
+  Run(false, false, false, false, CatchSelection::kLexicalCall);
+  Run(false, false, false, false, CatchSelection::kLexicalCallChanged);
   Run(false, false, false, false, CatchSelection::kSpreadPredicate);
   Run(false, false, false, false, CatchSelection::kSpreadPredicateChanged);
   Run(false, false, false, false, CatchSelection::kGuardCompare);
