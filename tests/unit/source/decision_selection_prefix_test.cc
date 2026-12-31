@@ -113,8 +113,88 @@ std::pair<std::uint64_t, std::size_t> Run(unsigned count, bool copies = false, b
   }
   return {built.tree.expressions.size(), built.tree.statements.size()};
 }
+void SavedBinaryArgument() {
+  // o.outer(o.first ? (saved = o - o, o.test ? o.inner(saved) : o.no) : o.other)
+  using abc::Opcode;
+  std::vector<std::uint8_t> bytes;
+  const auto emit = [&](Opcode code, std::initializer_list<std::uint8_t> operands = {}) {
+    bytes.push_back(static_cast<std::uint8_t>(code));
+    bytes.insert(bytes.end(), operands);
+  };
+  constexpr std::uint8_t saved = 0, callee = 1, arg = 2, object = 3;
+  const auto read = [&](std::uint8_t name) {
+    emit(Opcode::kLDA_V8, {object});
+    emit(Opcode::kLDOBJBYNAME_IMM8_ID16, {0, name, 0});
+  };
+  const auto jump = [&](Opcode code) {
+    const auto pc = bytes.size();
+    emit(code, {0});
+    return pc;
+  };
+  const auto bind = [&](std::size_t pc) {
+    Check(bytes.size() - pc < 128);
+    bytes[pc + 1] = static_cast<std::uint8_t>(bytes.size() - pc);
+  };
+  read(0);
+  emit(Opcode::kSTA_V8, {callee});
+  read(1);
+  emit(Opcode::kISTRUE);
+  const auto other = jump(Opcode::kJEQZ_IMM8);
+  emit(Opcode::kLDA_V8, {object});
+  emit(Opcode::kSUB2_IMM8_V8, {0, object});
+  emit(Opcode::kSTA_V8, {saved});
+  read(2);
+  emit(Opcode::kISTRUE);
+  const auto fallback = jump(Opcode::kJEQZ_IMM8);
+  read(3);
+  emit(Opcode::kCALLTHIS1_IMM8_V8_V8, {0, object, saved});
+  const auto yes = jump(Opcode::kJMP_IMM8);
+  bind(fallback);
+  read(4);
+  const auto no = jump(Opcode::kJMP_IMM8);
+  bind(other);
+  read(5);
+  bind(yes);
+  bind(no);
+  emit(Opcode::kSTA_V8, {arg});
+  emit(Opcode::kLDA_V8, {callee});
+  emit(Opcode::kCALLTHIS1_IMM8_V8_V8, {0, object, arg});
+  emit(Opcode::kRETURN);
+  const auto body = test::Body(bytes);
+  const auto frame = Take<abc::FrameLayout>(abc::BuildFrameLayout(3, 1, {}));
+  RouteInputIdentity identity; identity.profile = abc::ProfileId::kDynamic1206;
+  const auto input = Take<FunctionInput>(FunctionInput::Build(identity, {300}, {100}, body, frame, InputCaptureMode::kClosed));
+  const auto values = Take<FunctionValues>(BuildFunctionValues(input, body, frame));
+  const auto& graph = values.graph;
+  const auto control = Take<ControlPlan>(BuildControlPlan(graph));
+  const auto evaluation = Take<EvaluationPlan>(BuildEvaluationPlan(graph));
+  FunctionSyntax syntax{}; syntax.identity = identity; syntax.method = input.Method(); syntax.owner = {0};
+  syntax.callable = CallableKind::kFunction; syntax.strictness = Strictness::kStrict;
+  syntax.names = {u"o", u"outer", u"first", u"test", u"inner", u"no", u"other"};
+  syntax.parameters = {{NameId{0}, NameEvidence::kDebugRange}};
+  std::vector<ExpressionConstant> constants(graph.ops.size());
+  for (std::size_t i = 0; i < graph.ops.size(); ++i)
+    if (const auto* r = std::get_if<ValueNamedRead>(&graph.ops[i].operation)) constants[i] = NameId{r->name.value + 1};
+  const ExpressionConstants resolved{constants, syntax.names.size(), 0};
+  const auto built = Take<ConstructedFunction>(BuildFunctionTree(graph, control, evaluation, syntax, resolved));
+  Take<TreeSemantics>(VerifyTreeSemantics(graph, control, evaluation, built.tree, resolved));
+  auto bad = built.tree;
+  unsigned prefixes = 0;
+  for (auto& expression : bad.expressions) {
+    auto* sequence = std::get_if<SequenceExpr>(&expression.expression);
+    if (!sequence) continue;
+    const auto* store = std::get_if<AssignmentExpr>(&bad.expressions[sequence->left.value].expression);
+    if (!store || !std::holds_alternative<BinaryExpr>(bad.expressions[store->value.value].expression)) continue;
+    ++prefixes;
+    std::swap(sequence->left, sequence->right);
+  }
+  Check(prefixes == 1);
+  Check(!std::holds_alternative<TreeStructureError>(VerifyTreeStructure(bad)));
+  Check(!std::holds_alternative<TreeSemantics>(VerifyTreeSemantics(graph, control, evaluation, bad, resolved)));
+}
 }
 int main() {
+  SavedBinaryArgument();
   for (bool copies : {false, true}) for (bool split : {false, true}) for (bool reverse : {false, true}) for (unsigned saved : {0U, 1U}) for (bool statement : {false, true}) Run(1, copies, split, reverse, saved, statement);
   std::pair<std::uint64_t, std::size_t> previous{};
   for (unsigned n : {200, 201, 400, 800}) {
