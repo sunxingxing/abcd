@@ -24,7 +24,7 @@ template<class T, class... U> T Take(std::variant<U...> value,
   if (auto* result=std::get_if<T>(&value)) return std::move(*result);
   std::cerr << "unexpected variant at " << at.line() << " index " << value.index() << '\n'; std::abort();
 }
-void Run(unsigned count, bool split, bool copy = false) {
+void Run(unsigned count, bool split, bool copy = false, bool decision = false) {
   std::vector<std::uint8_t> code;
   const auto opcode = [&](abc::Opcode op) {
     const auto value = static_cast<unsigned>(op);
@@ -42,7 +42,27 @@ void Run(unsigned count, bool split, bool copy = false) {
     }
     opcode(abc::Opcode::kWIDE_STLEXVAR_PREF_IMM16_IMM16); word(0); word(i);
   }
-  opcode(abc::Opcode::kRETURNUNDEFINED);
+  if (decision) {
+    // The first and last tests share one arm. A conditional side effect
+    // between them forces suspension while the deferred cell stays in scope.
+    const auto test = [&] {
+      opcode(abc::Opcode::kLDA_V8); code.push_back(copy ? 1 : 0);
+      opcode(abc::Opcode::kISTRUE);
+      const auto pc = code.size();
+      opcode(abc::Opcode::kJNEZ_IMM8); code.push_back(0);
+      return pc;
+    };
+    const auto target = [&](std::size_t at) { code[at + 1] = code.size() - at; };
+    const auto first = test();
+    const auto skip = test();
+    opcode(abc::Opcode::kDEBUGGER);
+    target(skip);
+    const auto last = test();
+    opcode(abc::Opcode::kRETURNUNDEFINED);
+    target(first); target(last);
+    opcode(abc::Opcode::kLDTRUE);
+    opcode(abc::Opcode::kRETURN);
+  } else opcode(abc::Opcode::kRETURNUNDEFINED);
   const auto body = test::Body(code);
   const auto frame = Take<abc::FrameLayout>(abc::BuildFrameLayout(copy ? 1 : 0, 1, {false,false,false,false}));
   RouteInputIdentity identity; identity.profile=abc::ProfileId::kDynamic1206; identity.abc_version={12,0,6,0};
@@ -74,6 +94,20 @@ void Run(unsigned count, bool split, bool copy = false) {
   auto tree=Take<ConstructedFunction>(std::move(built)).tree;
   auto checked=VerifyTreeSemantics(graph,control,evaluation,tree,expressions);
   Check(std::holds_alternative<TreeSemantics>(checked));
+  if (decision) {
+    const auto gate = std::ranges::find_if(control.nodes, [](const auto& node) {
+      return node.decision && node.decision->prefix == DecisionPrefix::kRegion;
+    });
+    Check(gate != control.nodes.end() && gate->decision->predicate);
+    const auto owner = control.nodes[gate->decision->predicate->value].block;
+    auto missing = tree;
+    const auto removed = std::erase_if(missing.operations, [&](const auto& placement) {
+      const auto& op = graph.ops[placement.operation.value];
+      return op.block == owner && std::holds_alternative<ValueBranch>(op.operation);
+    });
+    Check(removed == 1);
+    Check(!std::holds_alternative<TreeSemantics>(VerifyTreeSemantics(graph,control,evaluation,missing,expressions)));
+  }
   auto flow=Take<TreeSemantics>(std::move(checked)).flow;
   CaptureCells request{};request.identity=identity;request.parent={300};request.child={400};
   request.parent_revision=graph.revision;request.parent_cfg=graph.cfg_revision;request.deferred=deferred;
@@ -205,6 +239,7 @@ void FilePreparation(const char* path) {
 }
 int main(int argc,char** argv) {
   for (auto size:{1U,200U,201U,400U,800U}) { Run(size,false);Run(size,true);Run(size,true,true); }
+  Run(1,false,false,true); Run(1,true,true,true);
   WorkingActivation();
   Check(argc==2);FilePreparation(argv[1]);
 }

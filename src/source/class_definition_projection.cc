@@ -216,7 +216,9 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
       };
       std::vector<Home> homes; reserve(homes, requested.size());
       std::vector<Definition> entries; reserve(entries, requested.size() + graph.ops.size());
-      struct ComputedHomes { bool prototype = false; bool constructor = false; };
+      struct ComputedHomes {
+        std::optional<std::uint32_t> prototype, constructor;
+      };
       std::vector<ComputedHomes> computed_homes;
       for (const auto& site : requested) {
         const auto home = identities.canonical[site.home.value];
@@ -231,8 +233,9 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
             computed_homes.resize(graph.ops.size());
           }
           auto& computed = computed_homes[site.creation.value];
-          if (site.prototype) computed.prototype = true;
-          else computed.constructor = true;
+          auto& last = site.prototype ? computed.prototype : computed.constructor;
+          const auto position = order->position[site.definition.value];
+          if (!last || *last < position) last = position;
         }
       }
       std::sort(homes.begin(), homes.end(), [&](const auto& a, const auto& b) {
@@ -258,12 +261,16 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
         const auto found = std::lower_bound(homes.begin(), homes.end(), home,
             [&](const auto& a, auto b) { return a.value < b; });
         if (found == homes.end() || found->value != home) continue;
-        // A computed key can alias a named key on the same object, including
-        // when two independent reads supplied its fixed class prototype.
+        // A computed prefix may already own any subset of the named keys.
+        // The first-key order check below is invariant under deleting that
+        // subset. Never move a first definition across a computed member,
+        // including one installed through another read of the same prototype.
+        // The corridor below proves the actual execution order.
         if (!computed_homes.empty()) {
           const auto& computed = computed_homes[found->creation.value];
-          if (found->placement == abc::ClassPlacement::kPrototype ? computed.prototype : computed.constructor)
-            continue;
+          const auto last = found->placement == abc::ClassPlacement::kPrototype
+              ? computed.prototype : computed.constructor;
+          if (last && order->position[i] <= *last) continue;
         }
         entries.push_back({OpId{static_cast<std::uint32_t>(i)}, found->creation,
                            home, found->placement, write->name, false, false});

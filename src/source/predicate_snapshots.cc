@@ -145,7 +145,13 @@ class ProjectedChildren {
     }
     if (!plan.literals) return;
     for (const auto& object : plan.literals->objects) {
-      if (object.form != LiteralForm::kExpression) continue;
+      // A staged object folded into a selection now evaluates its fields
+      // inside that arm. Visiting them as independent roots can put a field
+      // read before its enclosing predicate saves the value. Retained commits
+      // still evaluate their inputs at the original statement sites.
+      if (object.form != LiteralForm::kExpression &&
+          (plan.logical_objects.empty() || !plan.logical_objects[object.allocation.value] ||
+           RetainedLiteralAllocation(plan, object.allocation))) continue;
       const auto first = count;
       for (std::uint32_t i = 0; i < object.count; ++i)
         attach(object.allocation, plan.literals->definitions[object.first + i]);

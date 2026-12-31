@@ -2304,7 +2304,13 @@ class TreeBuilder {
       const auto& block = DecisionBlock(*part);
       const TreeOriginId here{graph_.ops[branch.value].origin.value};
       RequireDecision(forest_.operations[branch.value].has_value(), DecisionPrefixError::kStatementExpression, Error::kOwnership);
-      if (exceptions_ && !first_gate) tree_.operations.push_back({branch, *forest_.operations[branch.value]});
+      // A suspended region resumes directly at this gate. Place its original
+      // predicate block here on both resume and ordinary fallthrough. Phased
+      // control has already emitted the Before operations before Commit.
+      if (!first_gate) {
+        if (exceptions_) tree_.operations.push_back({branch, *forest_.operations[branch.value]});
+        else EmitBlock(*part, gates, true);
+      }
       const auto selected = DecisionScopeBlock(gates, here);
       const analysis::EdgeId accepted{block.first_edge.value + (selected_taken ? 0U : 1U)};
       const analysis::EdgeId rejected{block.first_edge.value + (selected_taken ? 1U : 0U)};
@@ -2351,7 +2357,6 @@ class TreeBuilder {
       selected_taken = part->decision->shared_on_taken;
       part = &control_.nodes[predicate.value];
       branch = DecisionPredicate(*part);
-      if (!exceptions_) EmitBlock(*part, gates, true);
     }
 
   }

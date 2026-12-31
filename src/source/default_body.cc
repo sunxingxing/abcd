@@ -3,6 +3,7 @@
 
 #include "../analysis/method_analysis_context.h"
 #include "default_body.h"
+#include "class_tree_context.h"
 #include "parameter_expression.h"
 
 #include <limits>
@@ -392,7 +393,8 @@ std::variant<DefaultBody, DefaultBodyError> DefaultBody::BuildDeadUndefined(
   } catch (const std::length_error&) { return Error::kResourceLimit; }
 }
 std::variant<DefaultBody, DefaultBodyError> DefaultBody::BuildLengthMarker(
-    const analysis::ValueProgram& original, const ParameterPlan& parameters, std::uint32_t length, const RetainedCellParameterDefault* retained) {
+    const analysis::ValueProgram& original, const ParameterPlan& parameters, std::uint32_t length, const RetainedCellParameterDefault* retained,
+    const ClassTreeContext* owner) {
 
   using namespace analysis;
   try {
@@ -411,8 +413,10 @@ std::variant<DefaultBody, DefaultBodyError> DefaultBody::BuildLengthMarker(
     // justify this for an implicit forwarding constructor.
     const auto entry = parameters.formals[length].entry;
     bool tested = false;
+    bool has_rest = false;
     for (const auto& op : original.ops) {
       if (op.life != ValueLife::kLive) continue;
+      has_rest |= std::holds_alternative<ValueRestArguments>(op.operation);
       if (const auto* rest = std::get_if<ValueRestArguments>(&op.operation);
           rest && length < rest->first_argument &&
           static_cast<std::size_t>(rest->first_argument) + 1 == parameters.formals.size())
@@ -427,7 +431,13 @@ std::variant<DefaultBody, DefaultBodyError> DefaultBody::BuildLengthMarker(
       const auto formal = [&](const ValueOperand& v) { const auto* value = std::get_if<ValueId>(&v); return value && *value == entry; };
       tested |= (undefined(left) && formal(right)) || (formal(left) && undefined(right));
     }
-    Require(tested, Error::kShape);
+    // Class methods inherit strict mode, so arguments is unmapped even with
+    // simple formals. An inert undefined initializer preserves every incoming
+    // value and the creation site's length without inferring a source default.
+    const bool strict_method = !has_rest && owner && owner->Mode() == Strictness::kStrict &&
+        owner->Callable() == CallableKind::kMethod && owner->MemberKind() == abc::ClassMethodKind::kOrdinary &&
+        owner->Length() == length && owner->Frame().parameters == parameters.formals.size();
+    Require(tested || strict_method, Error::kShape);
     return MakeLengthMarker(original, static_cast<std::uint32_t>(parameters.formals.size()), length);
   } catch (Error error) { return error;
   } catch (const std::bad_alloc&) { return Error::kResourceLimit;

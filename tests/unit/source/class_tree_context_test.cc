@@ -54,7 +54,7 @@ void Check(bool condition, std::source_location at = std::source_location::curre
   if (!condition) { std::cerr << "class tree context check " << at.line() << '\n'; std::abort(); }
 }
 enum class RestEncoding { kNone, kNarrow, kWide, kLeading, kUnused, kReassigned, kPhysicalRead, kRepeated, kSnapshot, kWrongIndex, kReordered, kGap, kRelocated, kLoop, kCaught, kCaughtReordered, kCaughtGap, kCaughtRelocated, kCaughtSplit, kCaughtLoop };
-enum class DefaultEncoding { kNone, kInteger, kNegation };
+enum class DefaultEncoding { kNone, kInteger, kNegation, kReflectedLength };
 enum class GeneratorEncoding { kTagged, kExplicitTagged, kExplicitOrdinary };
 enum class YieldValuePlacement { kAdjacentStore, kEarlierStore, kFrameArgument };
 enum class ExceptionShape {
@@ -78,7 +78,8 @@ void Run(DefaultEncoding encoding = DefaultEncoding::kNone, bool global_typeof =
   const bool rest_loop=rest==RestEncoding::kLoop||rest==RestEncoding::kCaughtLoop;
   const bool array_buffer = exception == ExceptionShape::kBufferedArrayLexical;
   const bool buffered = exception == ExceptionShape::kBufferedLexical || array_buffer;
-  const bool defaults = encoding != DefaultEncoding::kNone;
+  const bool marker = encoding == DefaultEncoding::kReflectedLength;
+  const bool defaults = !marker && encoding != DefaultEncoding::kNone;
   const bool generator = exception == ExceptionShape::kGeneratorYield || exception == ExceptionShape::kGeneratorCatch;
   const bool generator_catch = exception == ExceptionShape::kGeneratorCatch;
   const bool hosted_iterator = exception == ExceptionShape::kIteratorHostAcquire || exception == ExceptionShape::kIteratorHostCheck;
@@ -106,7 +107,7 @@ void Run(DefaultEncoding encoding = DefaultEncoding::kNone, bool global_typeof =
   word(kLiteral + 10, kMember);
   bytes[kLiteral + 14] = static_cast<std::uint8_t>(abc::LiteralTag::kMethodAffiliate);
   const bool has_rest = rest != RestEncoding::kNone;
-  const std::uint8_t encoded_length = has_rest ? ((rest == RestEncoding::kLeading || rest_loop || rest_caught) ? 1 : 0) : (defaults ? 0 : 1);
+  const std::uint8_t encoded_length = has_rest ? ((rest == RestEncoding::kLeading || rest_loop || rest_caught) ? 1 : 0) : (defaults || marker ? 0 : 1);
   bytes[kLiteral + 15] = encoded_length;
   bytes[kLiteral + 17] = static_cast<std::uint8_t>(abc::LiteralTag::kInteger);
   word(kLiteral + 18, static_member ? 0 : 1);
@@ -781,6 +782,23 @@ void Run(DefaultEncoding encoding = DefaultEncoding::kNone, bool global_typeof =
     later->omission_refusal=std::make_shared<PhasedOmissionRefusal>(PhasedInputFailure{input});Check(!gap.InputGap());
   }
 
+  if (marker) {
+    // The entire method is a parameter read and return, with no default test.
+    const FamilyDestination destination{Strictness::kStrict, nullptr, FunctionFragment::kClassMember};
+    auto prepared = PreparedFamily::PrepareClass(file, header, index, lookup, roles,
+        functions, sites, range.first, identity, destination);
+    Check(std::holds_alternative<PreparedFamily>(prepared));
+    const auto& ready = std::get<PreparedFamily>(prepared);
+    const auto& root = ready.Family().members.front();
+    Check(root.abi && root.abi->length == 0 && root.tree.parameters.size() == 1);
+    Check(root.tree.parameters[0].initializer && root.tree.recovery_issues.empty());
+    std::ostringstream output;
+    Check(std::holds_alternative<PrintedFamilyDraft>(ready.PrintDraft(destination, output)));
+    Check(output.view().starts_with("run(arg0 = void 0) {") &&
+          output.view().find("return arg0;") != std::string_view::npos);
+    Check(unlink(path) == 0);
+    return;
+  }
   if (has_rest) {
     auto prepared = PreparedFamily::PrepareClass(file, header, index, lookup, roles,
         functions, sites, range.first, identity, {Strictness::kStrict, nullptr, FunctionFragment::kClassMember});
@@ -1767,6 +1785,7 @@ int main(int argc, char** argv) {
   Run(DefaultEncoding::kNone, false, false, false, nullptr, ExceptionShape::kModule);
   Run(DefaultEncoding::kNone, false, false, false, nullptr, ExceptionShape::kForwarder);
   Run(DefaultEncoding::kNone, false, false, false, nullptr, ExceptionShape::kBranch);
+  Run(DefaultEncoding::kReflectedLength);
   Run(); Run(DefaultEncoding::kInteger); Run(DefaultEncoding::kNegation);
   Run(DefaultEncoding::kNone, true);
   Run(DefaultEncoding::kNone, false, true);

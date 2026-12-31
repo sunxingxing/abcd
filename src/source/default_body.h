@@ -13,6 +13,7 @@
 #include "parameter_expression.h"
 
 namespace abcd::source {
+class ClassTreeContext;
 struct FunctionBinding;
 struct DefaultCaptureBindings {
   const CellPlan& cells;
@@ -101,9 +102,11 @@ class DefaultBody {
       const analysis::ValueProgram& original, const analysis::ValueEnvironments& environments,
       const CellPlan& cells, const ParameterPlan& parameters, const CellDefaults& candidates,
       std::uint32_t length);
-  // Keep a live undefined test in the body and retain its signature length.
+  // Retain reflected length without moving body code. A strict ordinary class
+  // method may have no surviving undefined test.
   [[nodiscard]] static std::variant<DefaultBody, DefaultBodyError> BuildLengthMarker(
-      const analysis::ValueProgram& original, const ParameterPlan& parameters, std::uint32_t length, const RetainedCellParameterDefault* retained = nullptr);
+      const analysis::ValueProgram& original, const ParameterPlan& parameters, std::uint32_t length,
+      const RetainedCellParameterDefault* retained = nullptr, const ClassTreeContext* owner = nullptr);
 
   // Bind a removed entry comparison to the inert signature default. The
   // optional original cell plan certifies retained argument-snapshot stores.

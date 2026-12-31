@@ -933,7 +933,7 @@ void VerifyResumeRegisters(const abc::MethodBody& body, const abc::FrameLayout& 
   };
   enum Fact : std::uint8_t {
     kReturnConstant = 1, kThrowConstant = 2, kErased = 4, kRetainedUse = 8,
-    kResumeModeDefinition = 16, kCleanupRead = 32, kErasedCopyCandidate = 64
+    kResumeModeDefinition = 16, kCleanupRead = 32, kErasedCopyCandidate = 64, kReplayCopy = 128
   };
   const auto queue = [&](SsaValueId id, Fact fact) {
     if (visited[id.value] & fact) return;
@@ -1111,6 +1111,7 @@ void VerifyResumeRegisters(const abc::MethodBody& body, const abc::FrameLayout& 
           !dominance->Dominates({node(site, ExceptionPhase::kCommit).value},
               {node(cleanup - body.instructions.begin(), ExceptionPhase::kBefore).value})) return false;
     }
+    visited[value.value] |= kReplayCopy;
     carried = true;
     retained[site] = 1;
     return true;
@@ -1174,6 +1175,14 @@ void VerifyResumeRegisters(const abc::MethodBody& body, const abc::FrameLayout& 
   // Compare projected register versions with the original SSA before each
   // demanded copy. A later scratch reuse need not invalidate a saved value.
   // A join inside the fold needs an independent path-equivalence proof.
+  // Retained resume sites include nested yields and their accumulator
+  // protocol. Only carry() proved a register-to-register replay. Use the
+  // original committed SSA definition for both replay and escape checks.
+  const auto replay_copy = [&](std::size_t site) -> std::optional<SsaValueId> {
+    const auto id = ssa->Write(node(site, ExceptionPhase::kCommit));
+    if (!id || !(visited[id->value] & kReplayCopy)) return {};
+    return id;
+  };
   std::map<SsaValueId, const GeneratorDelegate*> escaping;
   for (const auto& item : delegates) {
     std::optional<abc::RegisterId> spill;
@@ -1188,6 +1197,8 @@ void VerifyResumeRegisters(const abc::MethodBody& body, const abc::FrameLayout& 
       }
       if (protocol[i] == ProtocolPart::kDelegateSave) spill = Reg(body.instructions[i]);
       if (i == item.begin || !retained[i] || protocol[i] != ProtocolPart::kResume) continue;
+      const auto copy = replay_copy(i);
+      if (!copy) continue;
       replay = true;
       failure = {Error::kKind, Check::kErasedDefinition, body.instructions[i].offset};
       const auto input = ssa->Reads(node(i, ExceptionPhase::kBefore)).front().value;
@@ -1201,14 +1212,14 @@ void VerifyResumeRegisters(const abc::MethodBody& body, const abc::FrameLayout& 
         Require(previous != latest.end() && previous->second == input);
       else
         Require(previous == latest.end());
-      const auto output = *ssa->Write(node(i, ExceptionPhase::kCommit));
+      const auto output = *copy;
       const auto destination = std::get<abc::RegisterId>(values[output.value].slot);
       Require(source != spill && destination != spill);
       latest.insert_or_assign(destination.value, output);
     }
     if (replay && escapes) {
       for (auto i = item.begin + 1; i < item.end; ++i)
-        if (retained[i] && protocol[i] == ProtocolPart::kResume) escaping.emplace(*ssa->Write(node(i, ExceptionPhase::kCommit)), &item);
+        if (const auto copy = replay_copy(i)) escaping.emplace(*copy, &item);
     }
   }
   if (escaping.empty()) return;

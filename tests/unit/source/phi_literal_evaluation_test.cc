@@ -19,9 +19,10 @@ namespace {
 using namespace abcd;
 using namespace abcd::analysis;
 using namespace abcd::source;
+enum class Condition { kParameter, kOptionalRead, kRetainedField };
 enum class Barrier { kNone, kLoopBeforeAllocation, kBeforeAllocation, kBeforeField, kBeforeExit, kObserveAfterField };
 ValueProgram Graph(unsigned count=1,bool copies=false,bool split=false,unsigned shift=0,
-    Barrier barrier=Barrier::kNone,bool retained=false,bool optional_field=false,bool optional_condition=false) {
+    Barrier barrier=Barrier::kNone,bool retained=false,bool optional_field=false,Condition condition=Condition::kParameter) {
   std::vector<std::uint8_t> bytes;
   const auto reg=[&](unsigned n){return static_cast<std::uint8_t>(n+shift);};
   const auto emit=[&](abc::Opcode op){const auto n=static_cast<unsigned>(op);bytes.push_back(n);if(n>UINT8_MAX)bytes.push_back(n>>8);};
@@ -43,7 +44,9 @@ ValueProgram Graph(unsigned count=1,bool copies=false,bool split=false,unsigned 
   for(unsigned i=0;i<count;++i) {
     load(4);emit(abc::Opcode::kLDOBJBYNAME_IMM8_ID16);bytes.insert(bytes.end(),{0,0,0});save(0);
     if(retained){load(5);emit(abc::Opcode::kLDOBJBYNAME_IMM8_ID16);bytes.insert(bytes.end(),{0,1,0});save(2);}
-    if(optional_condition)optional_read(6,3);else load(6);emit(abc::Opcode::kISTRUE);
+    if (condition == Condition::kOptionalRead) optional_read(6,3);
+    else load(condition == Condition::kRetainedField ? 2 : 6);
+    emit(abc::Opcode::kISTRUE);
     if(barrier==Barrier::kLoopBeforeAllocation)save(3);
     const auto skip=branch(abc::Opcode::kJEQZ_IMM16);
     if(barrier==Barrier::kLoopBeforeAllocation) {
@@ -234,8 +237,29 @@ void Variations() {
   for(const auto barrier:{Barrier::kBeforeField,Barrier::kBeforeExit,Barrier::kObserveAfterField})
     for(bool split:{false,true})Plan(Graph(1,true,split,7,barrier),0);
 }
+void PredicateFieldRead() {
+  // The conditional saves a property read. Its selected object uses the
+  // same value again in a nullish field expression.
+  const auto graph = Graph(1, false, false, 0, Barrier::kNone, true, false, Condition::kRetainedField);
+  auto plan = Plan(graph, 1);
+  for (auto& placement : plan.operations) {
+    if (placement.kind != EvaluationKind::kPredicateSnapshot || !placement.consumer) continue;
+    const auto* owner = std::get_if<OpId>(&graph.uses[placement.consumer->value].owner);
+    if (!owner || !std::holds_alternative<ValueUnary>(graph.ops[owner->value].operation)) continue;
+    // Moving the save into the field leaves the predicate uninitialized.
+    const auto value = graph.uses[placement.consumer->value].operand;
+    for (std::uint32_t i = placement.consumer->value + 1; i < graph.uses.size(); ++i) {
+      const auto& use = graph.uses[i];
+      if (use.life != ValueLife::kLive || use.operand != value || !std::holds_alternative<OpId>(use.owner)) continue;
+      placement.consumer = UseId{i};
+      test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph, plan)));
+      return;
+    }
+  }
+  test::Check(false);
+}
 void JointConstructions() {
-  for(bool condition:{false,true})for(bool copies:{false,true})for(bool split:{false,true})for(unsigned shift:{0,7}) {
+  for(auto condition:{Condition::kParameter,Condition::kOptionalRead})for(bool copies:{false,true})for(bool split:{false,true})for(unsigned shift:{0,7}) {
     const auto graph=Graph(1,copies,split,shift,Barrier::kNone,false,true,condition);
     const auto plan=Plan(graph,1);
     test::Check(plan.joint_selection_uses.size()==1 && plan.construction_selections.size()==1);
@@ -251,7 +275,7 @@ void JointConstructions() {
   }
   std::uint64_t previous=0;
   for(unsigned count:{200,201,400,800}) {
-    const auto graph=Graph(count,false,true,0,Barrier::kNone,false,true,true);
+    const auto graph=Graph(count,false,true,0,Barrier::kNone,false,true,Condition::kOptionalRead);
     const auto plan=Plan(graph,count);
     test::Check(plan.joint_selection_uses.size()==count && plan.construction_selections.size()==count);
     test::Check(std::ranges::all_of(plan.joint_selection_uses, [](const auto& proof) {
@@ -303,7 +327,7 @@ void SelectionTraversalAndRollback() {
 }
 
 void PrefixDependencies() {
-  const auto graph=Graph(1,true,true,7,Barrier::kNone,false,true,true);
+  const auto graph=Graph(1,true,true,7,Barrier::kNone,false,true,Condition::kOptionalRead);
   const auto plan=Plan(graph,1);
   const auto control=std::get<ControlPlan>(BuildControlPlan(graph));
   const auto regions=FindSelectionExpressions(graph,control,plan);
@@ -619,4 +643,4 @@ void Scale() {
   }
 }
 }
-int main(){OrdinarySequences();CallLiteralArms();ConstructionForests();ExpressionArms();SelectionTraversalAndRollback();PrefixDependencies();JointConstructions();Variations();PureControlBarrier();CheckCoverageIndexes();Scale();}
+int main(){PredicateFieldRead();OrdinarySequences();CallLiteralArms();ConstructionForests();ExpressionArms();SelectionTraversalAndRollback();PrefixDependencies();JointConstructions();Variations();PureControlBarrier();CheckCoverageIndexes();Scale();}

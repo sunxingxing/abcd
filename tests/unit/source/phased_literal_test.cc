@@ -607,7 +607,7 @@ std::uint64_t Run(abc::ProfileId profile, Shape shape = Shape::kReturn,
       test::Check(joined && allocation != graph.ops.end() && joined->block != allocation->block);
       test::Check(ValueAvailableAt(graph, availability.dominators, value,
           allocation->block, allocation->order) == early_phi);
-      if (early_phi && forward_phi) test::Check(!ReplaceUse(graph, stored, value));
+      if (forward_phi) test::Check(!ReplaceUse(graph, stored, value));
     }
   }
   if (all_path) {
@@ -651,6 +651,14 @@ std::uint64_t Run(abc::ProfileId profile, Shape shape = Shape::kReturn,
     auto forged = staged;
     forged.literals->objects[object - staged.literals->objects.begin()].form = LiteralForm::kExpression;
     test::Check(std::holds_alternative<EvaluationFailure>(VerifyPhasedEvaluationPlan(graph, forged)));
+    if (late_phi && forward_phi) {
+      // Forwarding proves placement independently of the register copies.
+      // The rewritten operand is not the original bytecode's SSA slot.
+      const auto original = BuildExceptionPlan(body, graph, input);
+      test::Check(std::get_if<ExceptionPlanError>(&original) &&
+                  std::get<ExceptionPlanError>(original) == ExceptionPlanError::kInput);
+      return staged.operations.size();
+    }
     const auto regions = std::get<ExceptionPlan>(BuildExceptionPlan(body, graph, input));
     const auto control = std::get<ExceptionControl>(BuildExceptionControl(body, graph, input, regions));
     FunctionSyntax syntax{};
@@ -1250,6 +1258,8 @@ int main(int argc, char** argv) {
       Run(profile, Shape::kEarlyPhi, count, 2, abc::Opcode::kSTOWNBYNAME_IMM8_ID16_V8,
           abc::Opcode::kNEG_IMM8, false, false);
       Run(profile, Shape::kLatePhi, count, 2);
+      Run(profile, Shape::kLatePhi, count, 2, abc::Opcode::kSTOWNBYNAME_IMM8_ID16_V8,
+          abc::Opcode::kNEG_IMM8, false, false);
     }
     for (const auto shape : {Shape::kStaged, Shape::kStagedObserve, Shape::kStagedCatchObserve, Shape::kReturn, Shape::kCatch, Shape::kObserve, Shape::kLate, Shape::kBranch,
                              Shape::kCatchObserve, Shape::kNested, Shape::kNestedCatch, Shape::kNestedCatchObserve,

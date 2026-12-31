@@ -577,12 +577,7 @@ class ForestBuilder {
           return;
         }
         if (const auto cell = AbsorbedCellPostfix(graph_, evaluation_, {static_cast<std::uint32_t>(i)})) {
-          // Native `x++` on the captured binding performs the absorbed load,
-          // conversion, update and store; its value is the converted old value.
-          const bool decrement = std::get<analysis::ValueUnary>(graph_.ops[cell->update.value].operation).op ==
-              analysis::UnaryOperator::kDecrement;
-          forest_.operations[i] = Add(UpdateExpr{CellSymbol(cell->load), decrement ? UpdateDirection::kDecrement :
-              UpdateDirection::kIncrement, UpdateResult::kPostfix}, origin);
+          forest_.operations[i] = LowerCellPostfix(*cell, origin);
           return;
         }
         std::array<ExprId, kFixedExpressionOperands> operands{};
@@ -1135,6 +1130,14 @@ class ForestBuilder {
     }
     return Add(TemplateObjectExpr{std::move(quasis)}, origin);
   }
+  // The same native binding update represents the conversion in both
+  // ordinary expressions and the eager operand forest of an array.
+  ExprId LowerCellPostfix(const CellPostfix& cell, TreeOriginId origin) {
+    const bool decrement = std::get<analysis::ValueUnary>(graph_.ops[cell.update.value].operation).op ==
+        analysis::UnaryOperator::kDecrement;
+    return Add(UpdateExpr{CellSymbol(cell.load), decrement ? UpdateDirection::kDecrement :
+        UpdateDirection::kIncrement, UpdateResult::kPostfix}, origin);
+  }
   void LowerNested(analysis::OpId id) {
     if (const auto* arrays = ArrayInitializations(evaluation_)) {
       if (const auto* mutation = arrays->Mutation(id)) {
@@ -1147,6 +1150,8 @@ class ForestBuilder {
     Require(!forest_.operations[i], Error::kOwnership);
     if (const auto* site = TemplateSite(evaluation_, id))
       forest_.operations[i] = TemplateExpression(*site, origin);
+    else if (const auto cell = AbsorbedCellPostfix(graph_, evaluation_, id))
+      forest_.operations[i] = LowerCellPostfix(*cell, origin);
     else if (GuardedInput(evaluation_, id)) CheckedLoad(id, origin);
     else if (const auto* array = ArrayLiteralFor(evaluation_, id)) forest_.operations[i] = Array(*array, origin);
     else if (const auto* object = ObjectAt(id)) forest_.operations[i] = Object(*object, origin);
@@ -1633,6 +1638,15 @@ class ForestBuilder {
             std::holds_alternative<ThisExpr>(node.expression), Error::kOwnership);
     return Add(node.expression, node.origin);
   }
+  ExprId SelectionValue(analysis::OpId branch) const {
+    // Before a projected selection binds both arms, the branch slot may
+    // contain only its predicate (for example when one arm owns a try).
+    // Let statement planning retain the original control and phi copies.
+    Require(branch.value < selection_indices_.size() && selection_indices_[branch.value] &&
+        selection_built_[*selection_indices_[branch.value]] && forest_.operations[branch.value],
+        Error::kUnavailableValue);
+    return *forest_.operations[branch.value];
+  }
   ExprId Operand(const analysis::ValueOperand& operand, TreeOriginId origin) {
     const auto resolved = source_operands_.Resolve(operand);
     return std::visit([&](const auto& value) -> ExprId {
@@ -1649,9 +1663,7 @@ class ForestBuilder {
           return Add(SymbolExpr{*symbol}, origin);
         }
         if (!evaluation_.logical_values.empty() && evaluation_.logical_values[value.value] && !SavedSelection(evaluation_, value)) {
-          const auto branch = *evaluation_.logical_values[value.value];
-          Require(forest_.operations[branch.value].has_value(), Error::kUnavailableValue);
-          return *forest_.operations[branch.value];
+          return SelectionValue(*evaluation_.logical_values[value.value]);
         }
         const auto& binding = forest_.bindings.values[value.value];
         if (const auto* symbol = std::get_if<SymbolId>(&binding))
@@ -1695,8 +1707,8 @@ class ForestBuilder {
       const auto branch = *evaluation_.logical_values[value->value];
       if (evaluation_.operations[branch.value].consumer == use) {
         const auto* symbol = std::get_if<SymbolId>(&forest_.bindings.values[value->value]);
-        Require(symbol && forest_.operations[branch.value], Error::kBinding);
-        return Add(AssignmentExpr{SymbolTarget{*symbol}, *forest_.operations[branch.value]},
+        Require(symbol != nullptr, Error::kBinding);
+        return Add(AssignmentExpr{SymbolTarget{*symbol}, SelectionValue(branch)},
             TreeOriginId{graph_.ops[branch.value].origin.value});
       }
     }

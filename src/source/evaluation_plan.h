@@ -830,6 +830,17 @@ inline std::optional<CellPostfix> CellPostfixAt(const analysis::ValueProgram& gr
         graph.ops[update->value].order < graph.ops[store->value].order)) return {};
   return CellPostfix{*load, conversion, *update, *store};
 }
+// The normal array replay owns the converted old value at its exact
+// consumer. Only a proved native postfix absorbs the late lexical read
+// instead of giving it a second, independently nested source expression.
+inline std::optional<CellPostfix> ArrayCellPostfix(const analysis::ValueProgram& graph,
+    const EvaluationPlan& plan, analysis::OpId id) {
+  const auto* arrays = ArrayInitializations(plan);
+  if (plan.flow != EvaluationFlow::kNormal || !arrays || !arrays->nested[id.value]) return {};
+  const auto cell = CellPostfixAt(graph, plan, id);
+  if (!cell || arrays->nested[cell->load.value]) return {};
+  return cell;
+}
 // A conversion whose load, update and store were absorbed into native `x++`.
 inline std::optional<CellPostfix> AbsorbedCellPostfix(const analysis::ValueProgram& graph,
     const EvaluationPlan& plan, analysis::OpId conversion) {
@@ -862,7 +873,8 @@ inline std::optional<CellPostfix> CellPostfixOwning(const analysis::ValueProgram
     for (auto at = graph.values[op.result->value].first_use; at && !conversion; at = graph.uses[at->value].next) {
       const auto* owner = std::get_if<OpId>(&graph.uses[at->value].owner);
       if (graph.uses[at->value].life == ValueLife::kLive && owner &&
-          plan.operations[owner->value].kind != EvaluationKind::kAlias) conversion = *owner;
+          plan.operations[owner->value].kind != EvaluationKind::kAlias &&
+          plan.operations[owner->value].kind != EvaluationKind::kCellGuard) conversion = *owner;
     }
   } else if (analysis::IsValueOperation<ValueUnary>(op.operation) && op.use_count == 1) {
     conversion = producer(op.first_use);

@@ -360,6 +360,7 @@ void RepeatImmediate(LiteralPlan& plan, analysis::OpId producer) {
 }
 
 struct LiteralStaging {
+  bool reached_verification = false;
   void Preserve(analysis::OpId allocation, std::size_t operations) {
     if (allocations.empty()) allocations.resize(operations);
     allocations[allocation.value] = 1;
@@ -1432,6 +1433,14 @@ std::variant<LiteralPlan, LiteralError> BuildLiterals(
         const analysis::UseId rhs{definition.first_use.value + ordinal};
         const auto operand = path.Resolve(graph.uses[rhs.value].operand);
         const auto* value = std::get_if<analysis::ValueId>(&operand);
+        // A Phi after allocation has no producer operation to nest. Keep its
+        // write at the original commit, then independently verify staged
+        // ownership, path ordering and visibility on the rebuilt plan.
+        if (staging && value && std::holds_alternative<analysis::PhiDefinition>(graph.values[value->value].origin) &&
+            !path.Available(*value, graph.ops[object.allocation.value])) {
+          staging->Preserve(object.allocation, graph.ops.size());
+          continue;
+        }
         const auto* result = value ? std::get_if<analysis::OpResult>(&graph.values[value->value].origin) : nullptr;
         if (!result || !(Aggregate(graph.ops[result->op.value].operation) || LiteralExpression(graph, graph.ops[result->op.value], result->op.value, guards, contract,
             ordinal == StoredOrdinal(definition))) ||
@@ -1502,6 +1511,7 @@ std::variant<LiteralPlan, LiteralError> BuildLiterals(
       staging->Close(allocation);
       return Error::kObserved;
     }
+    if (staging) staging->reached_verification = true;
     const auto verified = VerifyLiterals(graph, plan, evaluation, guards, projected,
         receiver_guards, cells, failure, contract, staging, &plan.late_computed_keys, &path);
     if (const auto* error = std::get_if<Error>(&verified)) {
@@ -1522,7 +1532,7 @@ std::variant<LiteralPlan, LiteralError> BuildWithStaging(
     EvaluationInputSite* failure, SourceContract contract,
     std::span<const std::optional<std::uint32_t>> buffers) {
   try {
-    // Both forms change only the source plan. The immutable value graph,
+    // Rebuilding changes only the source plan. The immutable value graph,
     // checked aliases, dominance and effect order are the same through this
     // build and verification. A standalone verifier still checks its inputs.
     const auto dominators = Flow(graph, evaluation, cells);
@@ -1533,8 +1543,22 @@ std::variant<LiteralPlan, LiteralError> BuildWithStaging(
     const auto* error = std::get_if<LiteralError>(&result);
     if (error && *error == LiteralError::kObserved && !staging.allocations.empty()) {
       if (failure) *failure = {};
+      // A shared producer or late Phi can force staging before interval
+      // verification runs. Let that verification collect independent effect
+      // and catch barriers once, even in the presence of such a producer.
+      LiteralStaging barriers;
       result = BuildLiterals(graph, evaluation, path, guards, projected,
-          receiver_guards, cells, failure, contract, buffers, nullptr, staging.allocations);
+          receiver_guards, cells, failure, contract, buffers,
+          staging.reached_verification ? nullptr : &barriers, staging.allocations);
+      const auto* retry = std::get_if<LiteralError>(&result);
+      if (retry && *retry == LiteralError::kObserved && barriers.reached_verification &&
+          !barriers.allocations.empty()) {
+        for (std::size_t i = 0; i < staging.allocations.size(); ++i)
+          staging.allocations[i] |= barriers.allocations[i];
+        if (failure) *failure = {};
+        result = BuildLiterals(graph, evaluation, path, guards, projected,
+            receiver_guards, cells, failure, contract, buffers, nullptr, staging.allocations);
+      }
     }
     return result;
   } catch (Error error) { return error; }

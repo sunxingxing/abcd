@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "../../../src/source/module_aliases.h"
+#include "../../../src/source/rest_ownership.h"
 #include "../../../src/source/function_tree.h"
 #include "../../../src/source/tree_semantics.h"
 #include "analysis/ssa_fixture.h"
@@ -118,6 +119,51 @@ Function Make(const Fixture& fixture, std::span<const Access> accesses,
 auto Bind(const Fixture& fixture, const Function& function, NameId name = kFirstName) {
   return BindModuleAliases(*fixture.file, fixture.header, fixture.index, function.input,
       function.values, *fixture.context, kOwner, name);
+}
+void NormalRestPrefix(const Fixture& fixture, bool local, bool split) {
+  const auto frame = std::get<abc::FrameLayout>(
+      abc::BuildFrameLayout(1, 4, {true, true, true, true}));
+  const auto byte = [](abc::Opcode opcode) { return static_cast<std::uint8_t>(opcode); };
+  constexpr auto guard = abc::Opcode::kTHROW_UNDEFINEDIFHOLEWITHNAME_PREF_ID16;
+  std::vector<std::uint8_t> code{
+      byte(local ? abc::Opcode::kLDLOCALMODULEVAR_IMM8 : abc::Opcode::kLDEXTERNALMODULEVAR_IMM8), 0};
+  if (split) code.insert(code.begin(), {byte(abc::Opcode::kJMP_IMM8), 2});
+  code.insert(code.end(), {byte(guard), static_cast<std::uint8_t>(static_cast<std::uint16_t>(guard) >> kByteBits),
+      static_cast<std::uint8_t>(local ? 2 : 0), 0, byte(abc::Opcode::kCOPYRESTARGS_IMM8), 0,
+      byte(abc::Opcode::kRETURN)});
+  const auto body = test::Body(code);
+  RouteInputIdentity identity;
+  identity.profile = fixture.header.profile;
+  identity.abc_version = fixture.header.version;
+  identity.file_size = fixture.header.file_size;
+  auto checked = FunctionInput::Build(
+      identity, kMethod, kRecord, body, frame, InputCaptureMode::kClosed);
+  test::Check(std::holds_alternative<FunctionInput>(checked));
+  auto input = std::get<FunctionInput>(std::move(checked));
+  auto imported = BuildFunctionValues(input, body, frame);
+  test::Check(std::holds_alternative<FunctionValues>(imported));
+  auto values = std::get<FunctionValues>(std::move(imported));
+  const Function function{std::move(input), std::move(values)};
+  const auto& graph = function.values.graph;
+  const auto result = Bind(fixture, function, NameId{});
+  test::Check(std::holds_alternative<ModuleAliases>(result));
+  const auto& bound = std::get<ModuleAliases>(result);
+  const auto prove = [&](const ModuleAliases* evidence) {
+    return ProveRestOwnership(graph, body, frame, 0, nullptr, nullptr, nullptr,
+                              {Strictness::kStrict, nullptr, evidence});
+  };
+  test::Check(std::holds_alternative<RestOwnershipError>(prove(nullptr)));
+  const auto verified = prove(&bound);
+  test::Check(std::holds_alternative<RestOwnership>(verified));
+  const auto& proof = std::get<RestOwnership>(verified);
+  test::Check(proof.declarations.size() == 2 &&
+              proof.declarations[0].role == RestDeclarationRole::kModuleRead &&
+              proof.declarations[1].role == RestDeclarationRole::kModuleGuard);
+  test::Check(std::holds_alternative<RestOwnership>(VerifyRestOwnership(
+      graph, body, frame, 0, proof, nullptr, nullptr, {Strictness::kStrict, nullptr, &bound})));
+  auto changed = bound;
+  ++changed.revision.value;
+  test::Check(std::holds_alternative<RestOwnershipError>(prove(&changed)));
 }
 FunctionTree BuildAliasTree(const Function& function, const ModuleAliases& bound, const EvaluationPlan& evaluation) {
   const auto& graph = function.values.graph;
@@ -244,6 +290,10 @@ int main() {
   }
   Phased(anonymous, 1, true, true);
   const Fixture fixture;
+  for (const bool local : {false, true}) {
+    NormalRestPrefix(fixture, local, false);
+    NormalRestPrefix(fixture, local, true);
+  }
   const auto module = fixture.context->ForOwner(*fixture.file, fixture.context->record());
   const auto slots = [&](const RecordModuleContext& context) {
     return RecordModuleNames::LocalSlots(context, *fixture.file, fixture.header, *module);

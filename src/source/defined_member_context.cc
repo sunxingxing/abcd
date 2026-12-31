@@ -18,7 +18,7 @@ std::optional<ClassContextError> ValidateClassAccessorSignature(
   // Native accessor syntax has a synchronous callable and fixed arity.
   if (const auto arity = ClassAccessorArity(kind)) {
     if (context.Callable() != CallableKind::kMethod) return ClassContextError::kKind;
-    if (context.Frame().parameters != *arity || context.Site().creation.length.value != *arity)
+    if (context.Frame().parameters != *arity || context.Site().creation.length.value > *arity)
       return ClassContextError::kSignature;
   }
   return {};

@@ -638,8 +638,13 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
     }
     if (const auto* arrays = ArrayInitializations(plan)) {
       for (std::size_t i = 0; i < arrays->nested.size(); ++i) {
-        if (arrays->nested[i]) plan.operations[i] = {EvaluationKind::kNestedLiteral, arrays->nested[i], {}};
-        else if (arrays->Mutation({static_cast<std::uint32_t>(i)}))
+        if (arrays->nested[i]) {
+          plan.operations[i] = {EvaluationKind::kNestedLiteral, arrays->nested[i], {}};
+          if (const auto cell = ArrayCellPostfix(graph, plan, {static_cast<std::uint32_t>(i)})) {
+            for (const auto part : {cell->load, cell->update, cell->store})
+              plan.operations[part.value] = {EvaluationKind::kCellUpdate, {}, {}};
+          }
+        } else if (arrays->Mutation({static_cast<std::uint32_t>(i)}))
           plan.operations[i] = {EvaluationKind::kInitializer, {}, {}};
       }
       for (const auto& array : arrays->arrays) {
@@ -1451,7 +1456,8 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
           if (!source || plan.operations[source->value].kind != EvaluationKind::kInline) postfix_unplaced->push_back(id);
         } else if (const auto cell = CellPostfixAt(graph, plan, id);
             cell && plan.operations[cell->update.value].kind == EvaluationKind::kCellUpdate &&
-            plan.operations[i].kind != EvaluationKind::kInline) postfix_unplaced->push_back(cell->update);
+            plan.operations[i].kind != EvaluationKind::kInline && !ArrayCellPostfix(graph, plan, id))
+          postfix_unplaced->push_back(cell->update);
       }
     }
     if (flow == EvaluationFlow::kNormal && plan.literals) {
