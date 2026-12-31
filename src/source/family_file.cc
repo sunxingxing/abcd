@@ -91,7 +91,7 @@ class FamilyReader {
     const auto& entry = index_.methods[root.value];
     common_js_carry_ = classes == FamilyClassMode::kRetainDescendants &&
         lexical_bindings == LexicalBindingMode::kStrict &&
-        CommonJsCarryRoot(owner, modules_, file_, entry.owner_offset);
+        CommonJsCarryRoot(owner, modules_, file_, entry.owner_offset, destination);
     if (destination == FamilySourceDestination::kCommonJs && common_js_carry_) result_.destination = destination;
     if (IsModuleFamilyDestination(destination) &&
         identity_.contract == SourceContract::kLanguageSourceV10 && modules_ &&
@@ -1035,7 +1035,7 @@ class FamilyReader {
       std::optional<PhasedModuleBinding> modules;
       if (modules_) modules.emplace(PhasedModuleBinding{file_, header_, index_, *modules_, module_owner_});
       const auto carry = IsModuleFamilyDestination(result_.destination) ||
-          (common_js_carry_ && occurrence && modules_->CommonJsOwner(file_, index_.methods[position.value].owner_offset))
+          (common_js_carry_ && (occurrence || owner->ClassContext()) && modules_->CommonJsOwner(file_, index_.methods[position.value].owner_offset))
           ? analysis::EnvironmentCarryMode::kTopologyOnly : analysis::EnvironmentCarryMode::kReject;
       const auto callable = owner->Callable();
       const bool module_partial = class_mode_ == FamilyClassMode::kRetainRoot &&

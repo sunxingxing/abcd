@@ -346,6 +346,15 @@ class TreePrinter {
       : family_(&family), class_root_(member), class_key_(key), output_(&output), scope_(scope), private_scope_(private_scope),
         inherited_concurrent_(concurrent), enclosing_names_(prepared) {}
   std::size_t PrintClassKey(ExprId expression, std::size_t offset) {
+    if (!cached_class_keys_.empty()) {
+      if (cached_class_index_ >= cached_class_keys_.size() || cached_class_keys_[cached_class_index_] != expression)
+        throw Error::kUnsupportedContext;
+      const auto start = written_;
+      Append("["); GeneratorMethodName("classKeys"); Append("["); Numeric(++cached_class_index_); Append("]]");
+      const auto bytes = written_ - start;
+      written_ = start;
+      return bytes;
+    }
     const auto& node = Tree().expressions[expression.value].expression;
     const auto* key = std::get_if<UnaryExpr>(&node);
     if ((key ? key->operation != TreeUnary::kClassKey : !std::holds_alternative<SymbolExpr>(node)) || offset > std::numeric_limits<std::size_t>::max() - written_)
@@ -2320,6 +2329,37 @@ class TreePrinter {
         if (form == ClassPrintForm::kExpression) { Append("({["); Quoted(node.definition->name); Append("]: "); }
         Append("class extends ");
       }
+      if (node.key_timing == ClassKeyTiming::kSaved) {
+        if (!ClassStackAvailable()) throw Error::kResourceLimit;
+        if (current_ >= class_key_cache_.size() || !class_key_cache_[current_] || !cached_class_keys_.empty() ||
+            !node.keys.count || !scope_ || scope_->family_destination != FamilySourceDestination::kCommonJs)
+          throw Error::kUnsupportedContext;
+        // Finish all conversions before superclass validation can run a Proxy trap. Assign
+        // the entire tuple last, so a nested class in an operand cannot overwrite a key.
+        Result().javascript_only = true;
+        Append("("); GeneratorMethodName("classKeys"); Append(" = [");
+        const auto keys = std::span(Tree().arguments).subspan(node.keys.first, node.keys.count);
+        const auto operand = [&](ExprId id) {
+          const auto pending = actions_.size(), owner = current_, depth = depth_;
+          Push(ExpressionOperand{id, {ExpressionGrammar::kAssignmentValue}});
+          Drain(pending);
+          current_ = owner;
+          depth_ = depth;
+        };
+        operand(*node.heritage);
+        for (const auto id : keys) {
+          const auto* key = std::get_if<UnaryExpr>(&Tree().expressions[id.value].expression);
+          if (!key || key->operation != TreeUnary::kSavedPropertyKey) throw Error::kUnsupportedContext;
+          Append(", "); operand(id);
+        }
+        Append("], "); GeneratorMethodName("classKeys"); Append("[0])");
+        cached_class_keys_ = keys;
+        Run(DerivedClassBody{node.definition, expression, form, false});
+        if (cached_class_index_ != keys.size()) throw Error::kUnsupportedContext;
+        cached_class_keys_ = {};
+        cached_class_index_ = 0;
+        return;
+      }
       const auto& base = Tree().expressions[node.heritage->value].expression;
       const auto* global = std::get_if<GlobalNameExpr>(&base);
       const auto* symbol = std::get_if<SymbolExpr>(&base);
@@ -3854,6 +3894,17 @@ class TreePrinter {
     }
     if(at.id==Tree().body && Tree().sendable) {
       Run(Indent{at.depth+1});Append("\"use sendable\";\n");
+    }
+    if (at.id == Tree().body && scope_ && scope_->family_destination == FamilySourceDestination::kCommonJs &&
+        std::ranges::any_of(Tree().expressions, [](const auto& item) {
+          const auto* cls = std::get_if<ClassExpr>(&item.expression);
+          return cls && cls->key_timing == ClassKeyTiming::kSaved;
+        })) {
+      if (ProgramBody() || StaticBody() || Tree().sendable || Tree().concurrent || Tree().generator_invocation_end ||
+          Tree().identity.contract != SourceContract::kLanguageSourceV10) throw Error::kUnsupportedContext;
+      Run(Indent{at.depth + 1}); Append("let "); GeneratorMethodName("classKeys"); Append(";\n");
+      if (class_key_cache_.size() <= current_) class_key_cache_.resize(current_ + 1);
+      class_key_cache_[current_] = true;
     }
     if (at.id == Tree().body && CloseSelection()) {
       Run(Indent{at.depth + 1});
@@ -6429,6 +6480,9 @@ class TreePrinter {
   PrintedFunction result_;
   PrintedFamilyDraft draft_;
   std::size_t current_ = 0;
+  std::vector<bool> class_key_cache_;
+  std::span<const ExprId> cached_class_keys_;
+  std::size_t cached_class_index_ = 0;
   std::size_t depth_ = 0;
   std::size_t written_ = 0;
   bool generator_method_body_ = false;

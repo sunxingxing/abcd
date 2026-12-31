@@ -496,7 +496,7 @@ class FamilyTrees {
     bool carrying = false;
     const bool common_js_root = recovery_ == RecoveryMode::kCompleteOnly &&
         family.lexical_bindings == LexicalBindingMode::kStrict &&
-        CommonJsCarryRoot(root, modules_, file_, family.members.front().function.Record());
+        CommonJsCarryRoot(root, modules_, file_, family.members.front().function.Record(), family.destination);
     Reserve(trees, family.members.size());
     std::optional<ClassRootWriteInput> root_writes;
     if (external && (family.root_capture || (root && root->InitializerSite())))
@@ -600,7 +600,7 @@ class FamilyTrees {
       const auto& graph = function.Graph();
       analysis::MethodAnalysisContext method_analysis(graph);
       const bool has_carried_topology = graph.environment_renewal && graph.environment_renewal->CarriedTopology();
-      const bool common_js_carry = i != 0 && common_js_root &&
+      const bool common_js_carry = common_js_root && (i != 0 || root->ClassContext()) &&
           function.Record() == family.members.front().function.Record();
       Require(!has_carried_topology || IsModuleFamilyDestination(family.destination) || common_js_carry,
           FamilyTreeError::kContext);

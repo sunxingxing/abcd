@@ -288,7 +288,7 @@ struct ArgumentSnapshotExpr { FunctionOwnerId owner; ArgumentRange slots; Argume
 struct CaptureRange { std::uint32_t first; std::uint32_t count; };
 struct FunctionExpr { FunctionOwnerId child; CaptureRange captures; };
 struct ClassTree;
-enum class ClassKeyTiming : std::uint8_t { kPortable, kArk };
+enum class ClassKeyTiming : std::uint8_t { kPortable, kArk, kSaved };
 // An owned source class definition, bound to this exact creation occurrence.
 // The adapter consumes absent heritage as an internal Hole, never a JS value.
 struct ClassExpr {
@@ -297,7 +297,7 @@ struct ClassExpr {
   // Absence means no extends; a present null expression means extends null.
   std::optional<ExprId> heritage;
   // Native computed member names own one ToPropertyKey event each. The
-  // corresponding kClassKey nodes appear in source evaluation order.
+  // corresponding kClassKey or kSavedPropertyKey nodes appear in source evaluation order.
   ArgumentRange keys{};
   ClassKeyTiming key_timing = ClassKeyTiming::kPortable;
 };

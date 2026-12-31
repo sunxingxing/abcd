@@ -91,6 +91,8 @@ ClassKeyOperands::ClassKeyOperands(const analysis::ValueProgram& graph, const Ev
     if (!placement.Refused() || ark_timing) {
       ranges_[creation.value] = {begin, end - begin};
       placements_[creation.value].ark_timing = ark_timing;
+      placements_[creation.value].save_heritage = ark_timing && placement.heritage_order &&
+          !placement.static_installation_order && plan.call_spread_contract == SourceContract::kLanguageSourceV10;
       for (auto i = begin; i < end; ++i) {
         const auto& key = keys_[i];
         conversions_[key.conversion.value] = &key;
@@ -107,7 +109,7 @@ const ClassKeyPlacement* ClassKeyOperands::Refusal(analysis::OpId operation,
   for (const auto& key : keys_) {
     if (key.conversion != operation && key.definition != operation) continue;
     const auto& placement = placements_[key.creation.value];
-    const bool can_recompile = placement.ark_timing && CanEmitClassKeyTiming(ClassKeyTiming::kArk, destination);
+    const bool can_recompile = placement.ark_timing && CanEmitClassKeyTiming(Timing(key.creation, destination), destination);
     return placement.Refused() && !can_recompile ? &placement : nullptr;
   }
   return nullptr;

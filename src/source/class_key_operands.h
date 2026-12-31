@@ -16,6 +16,7 @@ namespace abcd::source {
 enum class ClassKeyDiagnostics : std::uint8_t { kOmit, kRetain };
 
 constexpr bool CanEmitClassKeyTiming(ClassKeyTiming timing, FamilySourceDestination destination) {
+  if (timing == ClassKeyTiming::kSaved) return destination == FamilySourceDestination::kCommonJs;
   return timing == ClassKeyTiming::kPortable ||
       IsModuleFamilyDestination(destination) || destination == FamilySourceDestination::kArkTsScript;
 }
@@ -36,7 +37,9 @@ class ClassKeyOperands {
   bool Definition(analysis::OpId id) const {
     return !placements_.empty() && placements_[id.value].definition;
   }
-  ClassKeyTiming Timing(analysis::OpId id) const {
+  ClassKeyTiming Timing(analysis::OpId id, FamilySourceDestination destination) const {
+    if (destination == FamilySourceDestination::kCommonJs && !placements_.empty() &&
+        placements_[id.value].save_heritage) return ClassKeyTiming::kSaved;
     return !placements_.empty() && placements_[id.value].ark_timing ?
         ClassKeyTiming::kArk : ClassKeyTiming::kPortable;
   }

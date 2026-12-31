@@ -3,6 +3,7 @@
 
 #include "../../support/source/invocation_values.h"
 #include "../../../src/source/class_tree_context.h"
+#include "../../../src/source/commonjs_carry.h"
 #include "../../../src/source/runtime_name.h"
 #include "../../../src/source/class_tree.h"
 #include "../../../src/source/prepared_family.h"
@@ -129,10 +130,14 @@ void Run(DefaultEncoding encoding = DefaultEncoding::kNone, bool global_typeof =
     word(kObjectBuffer + 10, 42);
   }
   constexpr std::uint32_t kModuleType = 520, kModuleField = 530, kRequest = 548, kModule = 560;
+  constexpr std::uint32_t kCommonField = 650;
   if (exception == ExceptionShape::kModule) {
     constexpr std::uint8_t kI32 = 5, kAscii = 1;
     bytes[kModuleType] = kI32;
     constexpr std::string_view kModuleFieldName = "moduleRecordIdx", kRequestName = "dep";
+    constexpr std::string_view kCommonFieldName = "isCommonjs";
+    bytes[kCommonField] = (kCommonFieldName.size() << 1) | kAscii;
+    std::copy(kCommonFieldName.begin(), kCommonFieldName.end(), bytes.begin() + kCommonField + 1);
     bytes[kModuleField] = (kModuleFieldName.size() << 1) | kAscii;
     std::copy(kModuleFieldName.begin(), kModuleFieldName.end(), bytes.begin() + kModuleField + 1);
     bytes[kRequest] = (kRequestName.size() << 1) | kAscii;
@@ -1171,6 +1176,19 @@ void Run(DefaultEncoding encoding = DefaultEncoding::kNone, bool global_typeof =
           abc::FieldValue{abc::FieldValueEncoding::kSignedLeb, kModule}});
       const auto module_context = std::get<RecordModuleContext>(ReadRecordModuleContext(
           file, header, module_index, record, abc::FilePackaging::kMerged));
+      if (!snapshot) {
+        auto common_index = module_index;
+        common_index.fields.back().name_offset = {kCommonField};
+        common_index.fields.back().value->bits = 1;
+        const auto common = std::get<RecordModuleContext>(ReadRecordModuleContext(
+            file, header, common_index, record, abc::FilePackaging::kMerged));
+        constexpr auto destination = FamilySourceDestination::kCommonJs;
+        Check(CommonJsCarryRoot(&owner, &common, file, record.offset, destination));
+        Check(!CommonJsCarryRoot(&owner, &module_context, file, record.offset, destination));
+        Check(!CommonJsCarryRoot(&owner, &common, file, record.offset));
+        Check(!CommonJsCarryRoot(&owner, &common, file, {kOwner + 1}, destination));
+        Check(!CommonJsCarryRoot(&owner, &common, file, record.offset, FamilySourceDestination::kArkTsModule));
+      }
       GlobalScope module_scope{};
       auto enclosure = std::get<ModuleEnclosure>(ModuleEnclosure::Build(
           file, header, module_context, identity, {1}));

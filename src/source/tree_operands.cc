@@ -634,10 +634,13 @@ class OperandCheck {
             range.first < tree_.properties.size() && tree_.properties.size() - range.first >= 2, Error::kOperand);
         const auto& prefix = tree_.properties[range.first];
         const auto& field = tree_.properties[range.first + 1];
+        const auto* copy = std::get_if<analysis::ValueCopyProperties>(&op.operation);
+        const auto effect = copy && copy->kind == analysis::ObjectMutationKind::kSetPrototype
+            ? ObjectPropertyEffect::kSetPrototype : ObjectPropertyEffect::kDefine;
         for (auto* item : {&prefix, &field})
           RequireMeaning(item->kind == ObjectPropertyKind::kData && !item->elisions_before &&
               item->name_setting == analysis::PropertyNameSetting::kNone &&
-              item->effect == ObjectPropertyEffect::kDefine && item->origin.value == op.origin.value, Error::kOperator);
+              item->effect == (item == &field ? effect : ObjectPropertyEffect::kDefine) && item->origin.value == op.origin.value, Error::kOperator);
         RequireMeaning(!prefix.key && !prefix.computed_key &&
             prefix.key_coercion == PropertyKeyCoercion::kBeforeValue &&
             Node<SymbolExpr>(prefix.value).symbol == target->symbol, Error::kOperand);
@@ -1416,7 +1419,7 @@ class OperandCheck {
           }
           if (projected) {
             RequireMeaning(constants_.destination == FamilySourceDestination::kCommonJs &&
-                tree_.identity.contract == SourceContract::kLanguageSourceV10 && constants_.host_operations.Empty() &&
+                tree_.identity.contract == SourceContract::kLanguageSourceV10 && CommonJsConstructHosts(constants_.host_operations) &&
                 CanRecompileConstructSpread(evaluation_, op, result->op), Error::kOperand);
             InputAt(1, array_arguments->array);
             return;
@@ -1605,7 +1608,7 @@ class OperandCheck {
           }
           if (created.heritage) InputAt(0, *created.heritage);
           const auto keys = class_keys_ ? class_keys_->ForClass(current_) : std::span<const ClassKeyEvaluation>{};
-          const auto timing = class_keys_ ? class_keys_->Timing(current_) : ClassKeyTiming::kPortable;
+          const auto timing = class_keys_ ? class_keys_->Timing(current_, constants_.destination) : ClassKeyTiming::kPortable;
           std::size_t expected = keys.size();
           for (const auto& member : definition.definitions) {
             if (!DirectClassKey(graph_, member.site)) continue;
@@ -2708,8 +2711,9 @@ class OperandCheck {
     switch (operation) {
       case U::kTemplateObject: throw Error::kUnsupportedOperation;
       case U::kToPropertyKey: {
-        const bool native = class_keys_ && class_keys_->Conversion(current_);
-        RequireMeaning(native || IsSavedClassKey(graph_, current_), Error::kUnsupportedOperation);
+        const auto* key = class_keys_ ? class_keys_->Conversion(current_) : nullptr;
+        const bool native = key && class_keys_->Timing(key->creation, constants_.destination) != ClassKeyTiming::kSaved;
+        RequireMeaning(key || IsSavedClassKey(graph_, current_), Error::kUnsupportedOperation);
         Input(operand, UnaryInput(expression, native ? TreeUnary::kClassKey : TreeUnary::kSavedPropertyKey), occurrence);
         return expression;
       }

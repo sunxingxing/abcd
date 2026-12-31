@@ -12,11 +12,68 @@
 #include "../../../src/source/tree_semantics.h"
 #include "abcd/analysis/exception_captures.h"
 #include "analysis/ssa_fixture.h"
+#include "abcd/analysis/value_import.h"
+#include "abcd/analysis/value_simplify.h"
 using namespace abcd;
 using namespace abcd::analysis;
 using namespace abcd::source;
 using test::Check;
 namespace {
+// sink.put(source.read(counter.index++)): the first property read must still
+// precede the snapshot used by both the inner callee and its receiver.
+void NestedReceiverUpdate(ReceiverUses mode) {
+  using O = abc::Opcode;
+  std::vector<std::uint8_t> bytes;
+  const auto emit = [&](O opcode, std::initializer_list<std::uint8_t> args) {
+    const auto wire = static_cast<std::uint16_t>(opcode);
+    bytes.push_back(wire);
+    if (wire >> 8) bytes.push_back(wire >> 8);
+    bytes.insert(bytes.end(), args);
+  };
+  emit(O::kLDA_V8, {5});
+  emit(O::kLDOBJBYNAME_IMM8_ID16, {0, 0, 0});
+  emit(O::kSTA_V8, {0});
+  emit(O::kTRYLDGLOBALBYNAME_IMM8_ID16, {0, 1, 0});
+  emit(O::kSTA_V8, {1});
+  emit(O::kLDOBJBYNAME_IMM8_ID16, {0, 2, 0});
+  emit(O::kSTA_V8, {2});
+  emit(O::kTRYLDGLOBALBYNAME_IMM8_ID16, {0, 3, 0});
+  emit(O::kSTA_V8, {3});
+  emit(O::kLDOBJBYNAME_IMM8_ID16, {0, 4, 0});
+  emit(O::kTONUMERIC_IMM8, {0});
+  emit(O::kSTA_V8, {4});
+  emit(O::kINC_IMM8, {0});
+  emit(O::kSTOBJBYNAME_IMM8_ID16_V8, {0, 4, 0, 3});
+  emit(O::kLDA_V8, {2});
+  emit(O::kCALLTHIS1_IMM8_V8_V8, {0, 1, 4});
+  emit(O::kSTA_V8, {1});
+  emit(O::kLDA_V8, {0});
+  emit(O::kCALLTHIS1_IMM8_V8_V8, {0, 5, 1});
+  emit(O::kRETURN, {});
+  const auto body = test::Body(bytes);
+  const auto method = std::get<SemanticMethod>(
+      BuildSemanticMethod(body, abc::ProfileId::kDynamic1206, 6));
+  const auto proof = std::get<SemanticProof>(VerifySemanticSource(body, method, 5, 1,
+      CapturedValues::kReject, {}, ClosureWrites::kUnknown, {}, CallResultValues::kLanguage,
+      FrameReceiver::kUnknown, nullptr, ArithmeticSemantics::kSourceNumeric, GlobalReadValues::kLanguage));
+  const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(5, 1, {}));
+  auto graph = std::get<ValueProgram>(ImportNormalValues(body, method, proof, frame));
+  Check(!std::holds_alternative<ValueSimplifyError>(SimplifyValues(graph, graph.revision)));
+  const auto built = BuildEvaluationPlan(graph, IncomingCells::kReject, {}, {}, {}, {},
+      ClosureWrites::kUnknown, {}, {}, {}, nullptr, {}, {}, nullptr, {}, {}, {},
+      EvaluationPlan::CellCoverage::kAccesses, mode);
+  Check(std::holds_alternative<EvaluationPlan>(built));
+  auto plan = std::get<EvaluationPlan>(built);
+  Check(std::holds_alternative<std::uint64_t>(VerifyEvaluationPlan(graph, plan)));
+  if (mode == ReceiverUses::kExplicit) {
+    Check(MemberUpdates(plan).updates.size() == 1);
+    const auto callee = MemberUpdates(plan).updates.front().callee;
+    Check(callee.value < plan.snapshot_operands.size() && plan.snapshot_operands[callee.value]);
+    // Removing this dependency would replay the global read before sink.put.
+    plan.snapshot_operands[callee.value] = 0;
+    Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph, plan)));
+  }
+}
 template <class F>
 auto Graph(unsigned count, bool postfix, bool computed, bool copies, bool split,
            bool rename, bool nested, F&& inspect) {
@@ -409,6 +466,8 @@ void Run(unsigned count, bool postfix = false, bool computed = false,
 }
 }  // namespace
 int main() {
+  NestedReceiverUpdate(ReceiverUses::kMemberReference);
+  NestedReceiverUpdate(ReceiverUses::kExplicit);
   static_assert(sizeof(MemberMutationExpr) <= sizeof(CallExpr));
   Run(1, false, false, false, false, false, true);
   Run(1, true, true, true, true, true, true);

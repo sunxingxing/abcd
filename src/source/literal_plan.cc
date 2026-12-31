@@ -14,6 +14,7 @@
 #include "evaluation_aliases.h"
 #include "evaluation_liveness.h"
 #include "evaluation_plan.h"
+#include "private_literal_steps.h"
 #include "expression_observation.h"
 #include "phase_corridor.h"
 #include "effect_order.h"
@@ -1010,6 +1011,16 @@ void VerifyStaged(const analysis::ValueProgram& graph, const LiteralPlan& plan,
     for (std::uint32_t i = 0; i < object.count; ++i) {
       const auto id = plan.definitions[object.first + i]; const auto& op = graph.ops[id.value];
       const auto* indexed = std::get_if<analysis::ValueIndexedWrite>(&op.operation);
+      // A split null-prototype literal can use ordinary assignment only
+      // after the prototype setter committed. A catch or branch bypassing
+      // that operation must not inherit the null-prototype assumption.
+      if (i) {
+        const auto& first = graph.ops[plan.definitions[object.first].value];
+        const auto* copy = std::get_if<analysis::ValueCopyProperties>(&first.operation);
+        if (buffer && !buffer->literal && copy && copy->kind == analysis::ObjectMutationKind::kSetPrototype &&
+            first.use_count == 2 && IsNullPrototypeValue(graph, path.Resolve(graph.uses[first.first_use.value + 1].operand)))
+          Require(path.Before(first, op), Error::kDefinition);
+      }
       Require(
           object.indexed_first
               ? indexed != nullptr

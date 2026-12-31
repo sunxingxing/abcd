@@ -668,7 +668,10 @@ MemberUpdatePlan DiscoverUpdates(const ValueProgram& g, const EvaluationPlan& p,
       motion[update.call.value] = ReferenceMotion::kActive;
       // A selection between GetValue and Call needs its checked branch
       // interval. Only the straight-line sequence owns a move here.
-      if (sequence.Before(update.callee, update.call))
+      // Explicit calls can retain their original callee read. Let snapshot
+      // planning move it together with a later saved receiver, or keep both
+      // reads at their roots. Forcing only this read inline breaks replay.
+      if (p.receiver_uses != ReceiverUses::kExplicit && sequence.Before(update.callee, update.call))
         out.reference_moves[update.callee.value] = g.ops[update.call.value].first_use;
     }
     // The eager forest identifies the actual use to move. Only values first

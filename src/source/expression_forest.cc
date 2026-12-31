@@ -1004,7 +1004,7 @@ class ForestBuilder {
     }
     forest_.operations[i] = Add(ClassExpr{*definition, absent ? std::nullopt :
         std::optional{Operand(graph_.uses[op.first_use.value].operand, origin)}, keys,
-        class_keys_ ? class_keys_->Timing(creation_id) : ClassKeyTiming::kPortable}, origin);
+        class_keys_ ? class_keys_->Timing(creation_id, constants_.destination) : ClassKeyTiming::kPortable}, origin);
   }
   struct DeferredNested { analysis::OpId after, operation; std::size_t order; };
   std::size_t NestedTrees(std::pmr::vector<DeferredNested>& deferred) {
@@ -1892,9 +1892,12 @@ class ForestBuilder {
           ? PropertyKeyCoercion::kBeforeValue : PropertyKeyCoercion::kPortableAfterValue;
       const auto first = static_cast<std::uint32_t>(forest_.properties.size());
       forest_.properties.push_back({{}, operands[0], origin});
+      const auto* copy = std::get_if<analysis::ValueCopyProperties>(&op.operation);
+      const auto effect = copy && copy->kind == analysis::ObjectMutationKind::kSetPrototype
+          ? ObjectPropertyEffect::kSetPrototype : ObjectPropertyEffect::kDefine;
       forest_.properties.push_back({name ? std::optional{*name} : std::nullopt,
           operands[computed ? 2 : 1], origin, analysis::PropertyNameSetting::kNone,
-          ObjectPropertyEffect::kDefine, computed ? std::optional{operands[1]} : std::nullopt,
+          effect, computed ? std::optional{operands[1]} : std::nullopt,
           ObjectPropertyKind::kData, coercion});
       const auto replacement = Add(ObjectExpr{{first, 2}}, origin);
       return Add(AssignmentExpr{SymbolTarget{symbol}, replacement}, origin);
@@ -1972,10 +1975,11 @@ class ForestBuilder {
         using U = analysis::UnaryOperator;
         if (operation.op == U::kToPropertyKey) {
           const auto* key = class_keys_ ? class_keys_->Conversion(id) : nullptr;
-          Require(key ? CanEmitClassKeyTiming(class_keys_->Timing(key->creation), constants_.destination) :
+          Require(key ? CanEmitClassKeyTiming(class_keys_->Timing(key->creation, constants_.destination), constants_.destination) :
               IsSavedClassKey(graph_, id),
               Error::kUnsupportedOperation);
-          return Add(UnaryExpr{key ? TreeUnary::kClassKey : TreeUnary::kSavedPropertyKey, operands[0]}, origin);
+          const bool native = key && class_keys_->Timing(key->creation, constants_.destination) != ClassKeyTiming::kSaved;
+          return Add(UnaryExpr{native ? TreeUnary::kClassKey : TreeUnary::kSavedPropertyKey, operands[0]}, origin);
         }
         if (NumericScratch(graph_, evaluation_, id)) {
           Require(id.value < forest_.bindings.updates.size() && forest_.bindings.updates[id.value], Error::kBinding);

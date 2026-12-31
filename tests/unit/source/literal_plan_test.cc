@@ -7,6 +7,7 @@
 #include "../../../src/source/function_tree.h"
 #include "../../../src/source/tree_semantics.h"
 #include "../../../src/source/tree_structure.h"
+#include <algorithm>
 
 #include <cstdlib>
 #include <source_location>
@@ -274,6 +275,83 @@ void IndexedActivations() {
     Check(
         std::holds_alternative<LiteralError>(VerifyLiteralPlan(changed, plan)));
   }
+}
+void StagedNullPrototype() {
+  const auto make = [](SpecialValue prototype, bool bypass = false) {
+    Fixture f;
+    auto& g = f.graph;
+    g.values.push_back({EntryDefinition{ParameterEntry{0}}, ValueKinds::Language(), {}});
+    const auto effects = [&](LanguageEffect effect) {
+      auto& op = g.ops.back();
+      op.normal = op.before_throw = effect;
+      op.exceptional = ExceptionalCompletion::kMayThrow;
+    };
+    f.Add(ValueObjectAllocation{}, true, {});
+    effects(LanguageEffect::kAllocation);
+    f.Add(ValueCopy{}, true, {{OperandRole::kInput, prototype}});
+    const auto set_prototype = [&] {
+      f.Add(ValueCopyProperties{ObjectMutationKind::kSetPrototype}, true,
+          {{OperandRole::kBase, ValueId{1}}, {OperandRole::kStoredValue, ValueId{2}}});
+      effects(LanguageEffect::kHeapWrite | LanguageEffect::kUserCode);
+    };
+    if (!bypass) set_prototype();
+    // A conditional getter prevents folding the definitions into one literal.
+    f.Add(ValueBranch{UnaryOperator::kToBoolean}, false, {{OperandRole::kCondition, ValueId{0}}});
+    if (bypass) set_prototype();
+    f.Add(ValueNamedRead{{2}}, true, {{OperandRole::kBase, ValueId{0}}});
+    effects(LanguageEffect::kHeapRead | LanguageEffect::kUserCode);
+    f.Add(ValueOwnWrite{OwnWriteKind::kDefineField, {0}, 0}, false,
+        {{OperandRole::kBase, ValueId{1}}, {OperandRole::kStoredValue, ValueId{0}}});
+    effects(LanguageEffect::kHeapWrite | LanguageEffect::kUserCode);
+    f.Add(ValueReturn{}, false, {{OperandRole::kReturnValue, ValueId{1}}});
+    g.blocks = {{{0}, 4, {0}, 2}, {{4}, 1, {2}, 1}, {{5}, 2, {3}, 0}};
+    g.edges = {{{0}, {2}, FlowEdgeKind::kTaken, 0}, {{0}, {1}, FlowEdgeKind::kFallthrough, 1},
+        {{1}, {2}, FlowEdgeKind::kFallthrough, 0}};
+    g.ops[4].block = {1}; g.ops[4].order = 0;
+    if (bypass) {
+      g.blocks[0].op_count = 3;
+      g.blocks[1] = {{3}, 2, {2}, 1};
+      g.ops[3].block = {1}; g.ops[3].order = 0;
+      g.ops[4].order = 1;
+    }
+    g.ops[5].block = {2}; g.ops[5].order = 0;
+    g.ops[6].block = {2}; g.ops[6].order = 1;
+    return std::move(f.graph);
+  };
+  constexpr auto contract = SourceContract::kLanguageSourceV10;
+  auto graph = make(SpecialValue::kNull);
+  std::vector<ExpressionConstant> constants(graph.ops.size());
+  constants[4] = NameId{2};
+  constants[5] = NameId{1};
+  const ExpressionConstants resolved{constants, 3};
+  const auto plan = [&](const ValueProgram& input) {
+    return BuildEvaluationPlan(input, IncomingCells::kReject, {}, {}, {}, {},
+        ClosureWrites::kUnknown, {}, {}, {}, nullptr, {}, {contract, resolved, {}});
+  };
+  const auto result = plan(graph);
+  Check(std::holds_alternative<EvaluationPlan>(result));
+  const auto& evaluation = std::get<EvaluationPlan>(result);
+  Check(evaluation.operations[2].kind == EvaluationKind::kRoot);
+  const auto control = std::get<ControlPlan>(BuildControlPlan(graph));
+  FunctionSyntax syntax{};
+  syntax.callable = CallableKind::kFunction;
+  syntax.strictness = Strictness::kStrict;
+  syntax.identity.contract = contract;
+  syntax.names = {u"value", u"field", u"probe"};
+  syntax.parameters.push_back({NameId{0}, NameEvidence::kDebugRange});
+  const auto built = BuildFunctionTree(graph, control, evaluation, syntax, resolved);
+  Check(std::holds_alternative<ConstructedFunction>(built));
+  auto tree = std::get<ConstructedFunction>(built).tree;
+  Check(std::holds_alternative<TreeSemantics>(VerifyTreeSemantics(graph, control, evaluation, tree, resolved)));
+  std::ostringstream output;
+  Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(tree, output)));
+  Check(output.str().find("__proto__: null") != std::string::npos);
+  auto property = std::ranges::find(tree.properties, ObjectPropertyEffect::kSetPrototype, &DataProperty::effect);
+  Check(property != tree.properties.end());
+  property->effect = ObjectPropertyEffect::kDefine;
+  Check(std::holds_alternative<TreeSemanticError>(VerifyTreeSemantics(graph, control, evaluation, tree, resolved)));
+  Check(std::holds_alternative<EvaluationFailure>(plan(make(SpecialValue::kUndefined))));
+  Check(std::holds_alternative<EvaluationFailure>(plan(make(SpecialValue::kNull, true))));
 }
 void StagedBuffer(bool print = false) {
   auto graph = StagedGraph();
@@ -1456,6 +1534,7 @@ void ObjectSpreads(bool prototype = false) {
 }
 }  // namespace
 int main(int argc, char** argv) {
+  if (argc == 1) StagedNullPrototype();
   if (argc == 2 && std::string_view(argv[1]) == "--sparse-array-source") { SparseArrayGaps(true); return 0; }
   if(argc==2 && std::string_view(argv[1])=="--object-prototypes"){ObjectSpreads(true);return 0;}
   if(argc==2 && std::string_view(argv[1])=="--object-spreads"){ObjectSpreads();return 0;}

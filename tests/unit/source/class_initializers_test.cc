@@ -674,11 +674,19 @@ void DerivedClassKeys(bool dynamic, bool prototype) {
   test::Check(plan.class_projection.key_evaluations.size() == 2);
   for (const auto& key : plan.class_projection.key_evaluations) {
     const auto* refusal = keys.Refusal(key.conversion, FamilySourceDestination::kCommonJs);
-    if (dynamic || !prototype) {
+    constexpr auto js = FamilySourceDestination::kCommonJs;
+    if (dynamic && prototype) {
+      test::Check(!refusal && keys.Timing(key.creation, js) == ClassKeyTiming::kSaved);
+      test::Check(keys.Timing(key.creation, FamilySourceDestination::kArkTsModule) == ClassKeyTiming::kArk);
+      auto legacy = plan;
+      legacy.call_spread_contract = SourceContract::kLanguageSourceV9;
+      const ClassKeyOperands unsupported(graph, legacy, ClassKeyDiagnostics::kRetain);
+      test::Check(unsupported.Refusal(key.conversion, js));
+    } else if (!prototype) {
       test::Check(refusal && refusal->heritage_order == dynamic &&
           refusal->static_installation_order == !prototype);
     } else {
-      test::Check(!refusal && keys.Timing(key.creation) == ClassKeyTiming::kPortable);
+      test::Check(!refusal && keys.Timing(key.creation, js) == ClassKeyTiming::kPortable);
     }
   }
 }
@@ -1598,6 +1606,7 @@ int main(int argc, char** argv) {
     DerivedClassKeys(false, true);
     DerivedClassKeys(true, true);
     DerivedClassKeys(false, false);
+    DerivedClassKeys(true, false);
     PhasedPrototypeObservations();
     for (const auto profile : {abc::ProfileId::kDynamic1206, abc::ProfileId::kDynamic1301}) {
       for (const auto copies : {0U, 1U, 200U, 201U})

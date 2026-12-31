@@ -84,6 +84,13 @@ class CallArgumentUses {
   const EvaluationPlan& evaluation_;
   std::vector<std::uint8_t> counts_;
 };
+// A CommonJS retry can project explicit receivers through Reflect.apply.
+// That capability says nothing about constructor dispatch. All other
+// host operations still require their own destination proof.
+[[nodiscard]] inline bool CommonJsConstructHosts(HostOperationSet host) {
+  host.Remove(HostOperation::kCallReceiver);
+  return host.Empty();
+}
 // Requires the common private array and evaluation proofs. The pinned dynamic
 // frontend re-creates the private array and emits NEWOBJAPPLY only if the
 // argument list itself contains a spread. A saved array would need a new
