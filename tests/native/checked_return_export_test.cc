@@ -630,6 +630,28 @@ Files Export(const string& cli, const string& image, const Examples& examples, b
               row.at("semantic_verification").at("strict") == false, row.dump());
       paths.insert(id + ".open.inc");
     }
+    const auto& verification = row.at("semantic_verification");
+    if (test.name == "guarded") Require(verification.contains("state_leaf"), row.dump());
+    if (test.name == "with_table") {
+      const auto& prefix = verification.at("unwind_prefix");
+      const auto path = id + ".unwind-prefix.inc";
+      Require(!verification.contains("state_leaf") && !row.contains("open_adapter") &&
+              prefix.at("requests") == 0 && prefix.at("handlers_verified") == false &&
+              prefix.at("global_dispatch") == false && prefix.at("path") == path &&
+              Read(fs::path(directory) / path).find("env.return_to(s,") != string::npos, row.dump());
+      paths.insert(path);
+    }
+    if (verification.contains("state_leaf")) {
+      const auto& leaf = verification.at("state_leaf");
+      const auto path = id + ".state-leaf.inc";
+      Require(!test.refusal.empty() && test.stop_target.empty() && !row.contains("open_adapter") &&
+              verification.at("strict") == false && !verification.contains("call_boundary") &&
+              leaf.at("path") == path && leaf.at("scope") == "leaf_machine_state" &&
+              leaf.at("global_dispatch") == false && leaf.at("requests") == 0 &&
+              leaf.at("tails") == 0 && leaf.at("return_sites").get<unsigned>() > 0 &&
+              Read(fs::path(directory) / path).find("env.return_to(s,") != string::npos, row.dump());
+      paths.insert(path);
+    }
     Require(!row.contains("observations") && !row.contains("diagnostic_only") &&
                 !row.contains("body_interface") &&
                 row.contains("checked_return") == !test.registers.empty() &&

@@ -494,7 +494,7 @@ void DirectCalls() {
   boundary({kNop, kNop}, 0);
   boundary({0xb4000040, word}, 1, "external_target");  // separate taken and resume exits
   boundary({0xb4000040, 0x14000002, 0xffffffff, word}, 0);  // invalid sibling
-  enum class Scope { kNone, kUnwindPrefix, kServiceAdapter, kJumpPrefix, kRangePrefix };
+  enum class Scope { kNone, kUnwindPrefix, kServiceAdapter, kJumpPrefix, kRangePrefix, kStateLeaf };
   auto prefix = [&](std::initializer_list<unsigned> words, bool handlers = false,
                     Scope expected = Scope::kNone, native::ScalarConvention reading = {0, 32}) {
     const auto bytes = Code(words);
@@ -511,6 +511,7 @@ void DirectCalls() {
     CHECK(!facts.verification.closed && facts.open_body.empty() == (expected == Scope::kNone));
     const auto relation = facts.VisitCalls([](const auto&) {});
     CHECK(!relation.dispatch && !relation.CanChain());
+    CHECK(relation.state_leaf == (expected == Scope::kStateLeaf));
     CHECK(relation.unwind_prefix == (expected == Scope::kUnwindPrefix));
     CHECK(relation.jump_prefix == (expected == Scope::kJumpPrefix));
     CHECK(relation.range_prefix == (expected == Scope::kRangePrefix ||
@@ -572,6 +573,35 @@ void DirectCalls() {
     }
   }
   constexpr unsigned service = 0xd4000001, call_zero = 0xd63f03e0;
+  for (auto write : {0xaa0003f2u, 0xaa0003f3u, 0xaa0003feu}) {
+    const auto state = prefix({write, kRet}, false, Scope::kStateLeaf);
+    CHECK(state.summary.calls.empty() && state.verification.open_paths.CoversReturningLeaf());
+    CHECK(state.open_body.find("env.return_to(s, u64(s.x30))") != std::string::npos);
+    auto reject = [&](auto mutate) {
+      auto changed = state;
+      mutate(changed);
+      const auto proof = changed.VisitCalls([](const auto&) {});
+      CHECK(!proof.state_leaf && !proof.normal && !proof.modular && !proof.CanChain());
+      CHECK(!proof.range_prefix && !proof.jump_prefix && !proof.unwind_prefix);
+    };
+    reject([](auto& e) { e.verification.open_paths.returns = 0; });
+    reject([](auto& e) { e.verification.open_paths.requests = 1; });
+    reject([](auto& e) { e.verification.open_paths.memory_steps = 1; });
+    reject([](auto& e) { e.verification.open_paths.terminal_supervisor = true; });
+    reject([](auto& e) { e.verification.open_paths.leaf_interactions_closed = false; });
+    reject([](auto& e) { e.verification.open_completions_verified = false; });
+    reject([](auto& e) { e.verification.unique_open_entry = false; });
+    reject([](auto& e) { e.verification.open_binding->bytes = 4; });
+    reject([](auto& e) { e.verification.open_resume = OpenResumeProof::kTailOnly; });
+    reject([](auto& e) { e.summary.reading_explicit_return = true; });
+    reject([](auto& e) { e.summary.reading_omits_handlers = true; });
+    reject([](auto& e) { e.summary.has_return_site = false; });
+  }
+  const auto state_service = prefix({0xaa0003f3, service, kRet}, false, Scope::kStateLeaf);
+  CHECK(state_service.verification.open_paths.supervisor_sites == 1);
+  CHECK(!state_service.verification.open_paths.interaction_closed);
+  prefix({0xaa0003f3, 0xd4000022, kRet});
+  prefix({0xaa0003f3, kRet}, true, Scope::kUnwindPrefix);
   const auto requests = [&](std::initializer_list<unsigned> words, bool present, bool selector) {
     native::Flow flow;
     const auto bytes = Code(words);

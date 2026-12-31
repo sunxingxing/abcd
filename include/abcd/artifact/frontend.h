@@ -935,6 +935,9 @@ struct OpenPathEvidence {
            (!terminal_supervisor || supervisor_sites) &&
            !unresolved_local_exits && ordered_fault_steps == memory_steps;
   }
+  bool CoversReturningLeaf() const {
+    return !range_bytes && !terminal_supervisor && returns && CoversLeaf();
+  }
 };
 // One emission's verified continuation protocol. Missing evidence cannot
 // stand in for a body whose every transfer was witnessed as a tail.
@@ -1170,6 +1173,8 @@ struct RecoveryEvidence {
     bool unwind_prefix = false;
     bool range_prefix = false;
     bool jump_prefix = false;
+    // Machine-state return only. No caller preservation or call signature.
+    bool state_leaf = false;
     bool dispatch = false;
     // Relative to equal entry states, common local primitives and a
     // shared environment. Never an unconditional ABI guarantee.
@@ -1246,6 +1251,22 @@ struct RecoveryEvidence {
       prior_jump = &jump;
     }
     if (range != summary.incomplete_continuation) return result;
+    if (summary.calls.empty() && !jumps) {
+      // A supervisor request in a leaf has its own continuation protocol.
+      // Never reuse this evidence for a tail transfer or a dispatch hit.
+      if (!located || !paths.CoversReturningLeaf() || !summary.has_return_site ||
+          summary.reading_explicit_return || summary.reading_no_local_exit ||
+          !summary.reading_control_available || reading_window || !reading_stops.empty() ||
+          prefix != summary.reading_omits_handlers || services != summary.reading_environment_boundary ||
+          (services || prefix) != summary.open_control || open_body.empty() ||
+          verification.closed || !verification.unique_open_entry || !verification.open_control_verified ||
+          !verification.open_requests_verified || prefix == verification.open_completions_verified ||
+          verification.open_resume != OpenResumeProof::kNoCalls) return result;
+      result.state_leaf = !prefix;
+      result.unwind_prefix = prefix;
+      if (bound) result.maximum_bias = limit;
+      return result;
+    }
     if (paths.terminal_supervisor && (!range || !services)) return result;
     if (range && (summary.calls.empty() || !located ||
                   binding->bytes != paths.range_bytes)) return result;

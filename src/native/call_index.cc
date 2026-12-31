@@ -2453,7 +2453,10 @@ void CallIndex::ReadControl(std::size_t index, Flow& flow,
   const bool restricted = (range ? ends_call || ends_service : services || prefix || jumps) &&
       !evidence.reading_window && evidence.reading_stops.empty() &&
       !flow.has_register_jumps;
-  if ((!summary.calls.empty() || (jumps && !range)) && !summary.reading_explicit_return &&
+  const bool leaf = summary.calls.empty() && !jumps && !range && summary.has_return_site &&
+      !summary.reading_no_local_exit && !evidence.reading_window && evidence.reading_stops.empty() &&
+      !functions_[index].fragmented_instructions;
+  if ((!summary.calls.empty() || (jumps && !range) || leaf) && !summary.reading_explicit_return &&
       (!summary.open_control || (restricted && !summary.reading_no_local_exit)) &&
       (model_ == AddressModel::kFixed || (rebased && !functions_[index].fragmented_instructions))) {
     if (rebased) layout.open_image_function = index;
@@ -2466,10 +2469,11 @@ void CallIndex::ReadControl(std::size_t index, Flow& flow,
                                    nullptr, nullptr, &open});
     const bool control_verified = std::holds_alternative<Source>(adapter) && VerifyOpenControl(flow.graph, layout);
     if (auto* source = std::get_if<Source>(&adapter);
-        source && (!restricted || (control_verified && services == (open.paths.supervisor_sites != 0) &&
+        source && ((!restricted && !leaf) || (control_verified && services == (open.paths.supervisor_sites != 0) &&
             range == (open.paths.range_bytes != 0) &&
             open.paths.register_exits == evidence.reading_jumps.size() &&
-            ends_service == open.paths.terminal_supervisor && open.paths.interaction_closed &&
+            ends_service == open.paths.terminal_supervisor &&
+            (leaf ? open.paths.CoversReturningLeaf() : open.paths.interaction_closed) &&
             open.requests_verified && open.completions_verified &&
             open.resume != artifact::OpenResumeProof::kUnverified))) {
       // An unresolved register target can stop recovery before Resolve

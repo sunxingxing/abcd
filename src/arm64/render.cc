@@ -4515,7 +4515,8 @@ native::Result Render(const native::StructuredFunction& function) {
           // settled path proof after all backedge withdrawals.
           const auto& paths = open->paths;
           if (open->completions_verified && plan.reading_calls.empty() &&
-              !forwarded_tails && !guarded_resumes && paths.CoversJumpPrefix())
+              !forwarded_tails && !guarded_resumes &&
+              (paths.CoversJumpPrefix() || paths.CoversReturningLeaf()))
             open->resume = artifact::OpenResumeProof::kNoCalls;
           else if (open->completions_verified && paths.Covers(plan.reading_calls.size()) &&
               forwarded_tails == paths.tails && guarded_resumes == paths.requests - paths.tails)

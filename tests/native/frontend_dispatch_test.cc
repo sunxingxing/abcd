@@ -7051,6 +7051,90 @@ void OverlappingEntryWindows(const string& cli) {
   }
 }
 
+void ReturningStateLeaves(const string& cli, const string& compiler) {
+  Assemble("leaves", Function("loaded_link", "ldr x19,[x0]\nmov x30,x19\nret") +
+                     Function("saved_service", "mov x19,x0\nsvc #7\nret") +
+                     Function("platform_write", "mov w18,w0\nret") +
+                     Function("ordinary_leaf", "add x0,x0,#1\nret"));
+  RunChecked({"aarch64-linux-gnu-ld","-e","loaded_link","leaves.o","-o","leaves"});
+  RunChecked({"aarch64-linux-gnu-ld","-shared","leaves.o","-o","leaves.so"});
+  for (bool loaded : {false, true}) {
+    const string dir = loaded ? "leaves-loaded" : "leaves-fixed";
+    const auto rows = PartialExport(cli,loaded ? "leaves.so" : "leaves",dir);
+    const auto& ordinary = rows.at("ordinary_leaf");
+    Require(ordinary.contains("source") && !ordinary.at("semantic_verification").contains("state_leaf"),
+            ordinary.dump());
+    string code = "using u64=unsigned long long; using u32=unsigned;\n";
+    code += string("constexpr u64 bias=") + (loaded ? "0x300000000ull" : "0") + ";\n";
+    code += R"(
+struct State {
+  unsigned mode;
+  u64 x0=0x100000008ull,x18=11,x19=13,x30=17;
+  template<unsigned bits> u64 load_le(u64 at,bool stack,bool tagged) {
+    static_assert(bits==64);
+    if (at!=x0 || stack || !tagged) throw 1;
+    if (mode==1) throw 2;
+    return 0x8000000000000004ull;
+  }
+};
+struct Env {
+  u64 base;
+  unsigned queries=0,sites=0,services=0,returns=0,redirects=0;
+  u64 image_load_bias() { ++queries; return bias; }
+  void observe_memory_site(u64 pc,unsigned count) {
+    if (++sites!=1 || pc!=base || count!=1) throw 3;
+  }
+  struct Reply { bool resumed; u64 destination; };
+  Reply supervisor_with_resume(State& s,u64 pc,unsigned immediate) {
+    if (++services!=1 || pc!=base+4 || immediate!=7 || s.x19!=s.x0) throw 4;
+    s.x30=91;
+    return {s.mode!=3,s.mode==4 ? 99 : pc+4};
+  }
+  void redirect(State&,u64 pc,u64 target) {
+    if (++redirects!=1 || pc!=base+4 || target!=99) throw 5;
+  }
+  void return_to(State& s,u64 target) {
+    if (++returns!=1 || target!=s.x30 || target!=(s.mode==0 ? 0x8000000000000004ull :
+                                                 s.mode==2 ? 91 : 17)) throw 6;
+  }
+};
+)";
+    for (const string name : {"loaded_link","saved_service","platform_write"}) {
+      const auto& row = rows.at(name);
+      const auto& proof = row.at("semantic_verification").at("state_leaf");
+      Require(row.contains("refused") && !row.contains("source") && !row.contains("open_adapter") &&
+              !row.at("semantic_verification").contains("call_boundary") &&
+              !proof.at("global_dispatch").get<bool>() && proof.at("requests")==0 &&
+              proof.at("tails")==0 && proof.at("return_sites")==1 &&
+              proof.at("ordered_memory_steps")==int(name=="loaded_link") &&
+              proof.value("supervisor_sites",0)==int(name=="saved_service") &&
+              proof.contains("binding")==loaded && std::ranges::count(proof.at("requires"),"return_to")==1,
+              row.dump());
+      code += "constexpr u64 " + name + "_va=bias+" + row.at("va").dump() + "ull;\n";
+      code += "void " + name + "(State& s,Env& env){\n" +
+              Read(fs::path(dir)/proof.at("path").get<string>()) + "}\n";
+    }
+    Write("leaf-host.cc",code + R"(
+int main() {
+  for (unsigned mode=0;mode<6;++mode) {
+    State s{mode};
+    Env env{mode<2 ? loaded_link_va : mode<5 ? saved_service_va : platform_write_va};
+    try {
+      (mode<2 ? loaded_link : mode<5 ? saved_service : platform_write)(s,env);
+      if (mode==1) return 1;
+    } catch (int error) { if (mode!=1 || error!=2 || s.x19!=13 || s.x30!=17) return 2; }
+    if (env.queries!=unsigned(bias!=0) || env.sites!=(mode<2) ||
+        env.services!=(mode>=2 && mode<5) || env.redirects!=(mode==4) ||
+        env.returns!=(mode==0 || mode==2 || mode==5) || (mode==5 && s.x18!=8)) return 3;
+  }
+}
+)");
+    RunChecked({"ccache",compiler,"-std=c++20","-O2","-c","leaf-host.cc","-o","leaf-host.o"});
+    RunChecked({compiler,"leaf-host.o","-o","leaf-host"});
+    RunChecked({"./leaf-host"});
+  }
+}
+
 void CallFreeHandoffs(const string& cli, const string& compiler) {
   Assemble("jump_only", Function("compute", "cbz x0,1f\nadd x7,x1,#8\nbr x7\n1: br x30") +
                        Function("service_then_jump", "svc #15\nbr x7") +
@@ -7732,6 +7816,7 @@ int main(int argc, char** argv) try {
   RecordOptions(cli);
   VariantCallingConvention(cli);
   OverlappingEntryWindows(cli);
+  ReturningStateLeaves(cli, argv[2]);
   CallFreeHandoffs(cli, argv[2]);
   RegisterHandoffs(cli, argv[2]);
   IncompleteEntryRegions(cli, argv[2]);

@@ -75,6 +75,57 @@ void DescribeFloatingSites(Json& record, const artifact::OpenPathEvidence& paths
   if (paths.packed_floating_sites) record["packed_floating_sites"] = paths.packed_floating_sites;
 }
 
+// Match the event environment per occurrence, including
+// monitor interference across a call or loop backedge.
+void DescribeMemoryRequirements(Json& relation, const artifact::OpenPathEvidence& paths) {
+  DescribeEventRequirements(relation, paths);
+  if (paths.ordered_accesses)
+    relation["requires"].push_back("same_memory_order_and_external_interleaving");
+  if (paths.atomic_updates)
+    relation["requires"].push_back("same_indivisible_update_order_interleaving_and_fault_before_commit");
+  if (paths.monitor_steps)
+    relation["requires"].push_back("same_monitor_state_interference_and_exclusive_outcomes");
+}
+
+void DescribeAccessRequirements(Json& relation, const artifact::OpenPathEvidence& paths) {
+  DescribeMemoryRequirements(relation, paths);
+  if (paths.prefetch_sites)
+    relation["requires"].push_back("same_nonfaulting_prefetch_hints_without_data_transfer");
+  if (paths.pointer_operations)
+    relation["requires"].push_back("same_pointer_operations_at_pc_including_mode_and_faults");
+  if (paths.link_operations)
+    relation["requires"].push_back("same_link_operations_at_pc_including_authentication_and_faults");
+  if (paths.terminal_traps)
+    relation["requires"].push_back("same_terminal_trap_at_runtime_pc");
+  if (paths.landing_checks)
+    relation["requires"].push_back("same_landing_policy_and_branch_state_each_visit");
+  DescribeVectorRequirements(relation, paths);
+  DescribeSystemRequirements(relation, paths);
+}
+
+void DescribeAccessSites(Json& record, const artifact::OpenPathEvidence& paths) {
+  DescribeFloatingSites(record, paths);
+  if (paths.system_register_sites)
+    record["system_register_sites"] = paths.system_register_sites;
+  DescribeEventSites(record, paths);
+  if (paths.ordered_accesses)
+    record["ordered_accesses"] = paths.ordered_accesses;
+  if (paths.atomic_updates)
+    record["atomic_updates"] = paths.atomic_updates;
+  if (paths.monitor_steps)
+    record["monitor_steps"] = paths.monitor_steps;
+  if (paths.landing_checks)
+    record["landing_checks"] = paths.landing_checks;
+  if (paths.prefetch_sites)
+    record["prefetch_sites"] = paths.prefetch_sites;
+  if (paths.pointer_operations)
+    record["pointer_operations"] = paths.pointer_operations;
+  if (paths.link_operations)
+    record["link_operations"] = paths.link_operations;
+  if (paths.terminal_traps)
+    record["terminal_traps"] = paths.terminal_traps;
+}
+
 // Physical containment supplies no callable binding.
 void DescribeLanding(Json& view, const char* field, const artifact::Backend& backend,
                      artifact::VirtualAddress target) {
@@ -2644,33 +2695,43 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
               {"strict", facts.verification.closed}};
           if (facts.verification.refusal)
             row["semantic_verification"]["refusal"] = facts.verification.refusal->reason;
-          if (open.unwind_prefix || open.range_prefix || open.jump_prefix) {
+          if (open.state_leaf || open.unwind_prefix || open.range_prefix || open.jump_prefix) {
             // The normal projection stops before local handler selection.
             // Do not enroll this artifact in dispatch or modular coverage.
-            const auto path = id + (open.range_prefix ? ".range-prefix.inc" :
+            const auto path = id + (open.state_leaf ? ".state-leaf.inc" : open.range_prefix ? ".range-prefix.inc" :
                                     open.jump_prefix ? ".jump-prefix.inc" : ".unwind-prefix.inc");
-            if (!Write(*output / path,
-                       "// Normal prefix only. Stop on throw or fault before local unwinding.\n"
-                       "// void prefix(RegisterState& s, Environment& env), shared state.\n"
-                       "// Explicit destinations required. Redirect hands off and exits.\n" +
-                       facts.open_body)) return fail("write_unwind_prefix");
+            const char* header = open.state_leaf
+                ? "// void leaf(RegisterState& s, Environment& env), shared state.\n"
+                  "// Return transfers the current target to env.return_to. No ABI preservation assumed.\n"
+                : "// Normal prefix only. Stop on throw or fault before local unwinding.\n"
+                  "// void prefix(RegisterState& s, Environment& env), shared state.\n"
+                  "// Explicit destinations required. Redirect hands off and exits.\n";
+            if (!Write(*output / path, header + facts.open_body))
+              return fail(open.state_leaf ? "write_state_leaf" : "write_unwind_prefix");
             const auto& paths = facts.verification.open_paths;
-            auto& prefix = row["semantic_verification"][open.range_prefix ? "range_prefix" :
+            auto& prefix = row["semantic_verification"][open.state_leaf ? "state_leaf" :
+                                                       open.range_prefix ? "range_prefix" :
                                                        open.jump_prefix ? "jump_prefix" : "unwind_prefix"];
-            prefix = {{"path", path}, {"scope", "until_first_abrupt_completion_or_handoff"},
+            prefix = {{"path", path}, {"scope", open.state_leaf ? "leaf_machine_state" :
+                                                                   "until_first_abrupt_completion_or_handoff"},
                       {"requires", {"equal_entry_state", "faithful_local_primitives",
-                                    "same_dynamic_replies_and_effects", "stop_before_local_unwind"}},
+                                    "same_dynamic_replies_and_effects",
+                                    open.state_leaf ? "no_local_handlers" : "stop_before_local_unwind"}},
                       {"steps", paths.matched}, {"requests", paths.requests}, {"tails", paths.tails},
                       {"ordered_memory_steps", paths.ordered_fault_steps},
                       {"handlers_verified", false}, {"global_dispatch", false},
                       {"address_model", open.maximum_bias ? "rebased" : "fixed"}};
             if (paths.vector_access_sites) prefix["vector_access_sites"] = paths.vector_access_sites;
-            DescribeFloatingSites(prefix, paths);
-            DescribeEventSites(prefix, paths);
-            DescribeEventRequirements(prefix, paths);
-            DescribeVectorRequirements(prefix, paths);
-            if (paths.system_register_sites) prefix["system_register_sites"] = paths.system_register_sites;
-            DescribeSystemRequirements(prefix, paths);
+            DescribeAccessSites(prefix, paths);
+            DescribeAccessRequirements(prefix, paths);
+            if (open.state_leaf) {
+              prefix["return_sites"] = paths.returns;
+              prefix["nonempty_store_prefixes"] = paths.store_prefixes;
+              prefix["requires"].push_back("return_to");
+              prefix["requires"].push_back("same_ordered_memory_replies");
+              prefix["requires"].push_back("synchronous_fault_before_step_commit");
+              prefix["requires"].push_back("nonmutating_observer");
+            }
             if (open.jump_prefix) {
               prefix["requires"].push_back("stop_before_register_jump");
               prefix["register_exits"] = paths.register_exits;
@@ -2692,7 +2753,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                                    {"bias_alignment", binding.stride}, {"maximum_bias", *open.maximum_bias}};
               prefix["requires"].push_back("same_loaded_instance_and_valid_bias");
             }
-          } else if (!facts.open_body.empty() && !facts.verification.open_unwind_prefix &&
+          } else if (!summary.calls.empty() && !facts.open_body.empty() && !facts.verification.open_unwind_prefix &&
                      !summary.incomplete_continuation && !facts.verification.open_paths.register_exits) {
             const auto path = id + ".open.inc";
             const bool rebased = facts.verification.open_image_relative;
@@ -2757,56 +2818,11 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                 {"equivalence", "unverified"}};
             if (related) {
               auto& boundary = row["semantic_verification"]["call_boundary"];
-              // Match the event environment per occurrence, including
-              // monitor interference across a call or loop backedge.
-              const auto memory_preconditions = [&](Json& relation) {
-                DescribeEventRequirements(relation, paths);
-                if (paths.ordered_accesses)
-                  relation["requires"].push_back("same_memory_order_and_external_interleaving");
-                if (paths.atomic_updates)
-                  relation["requires"].push_back("same_indivisible_update_order_interleaving_and_fault_before_commit");
-                if (paths.monitor_steps)
-                  relation["requires"].push_back("same_monitor_state_interference_and_exclusive_outcomes");
-              };
-              const auto access_preconditions = [&](Json& relation) {
-                memory_preconditions(relation);
-                if (paths.prefetch_sites)
-                  relation["requires"].push_back("same_nonfaulting_prefetch_hints_without_data_transfer");
-                if (paths.pointer_operations)
-                  relation["requires"].push_back("same_pointer_operations_at_pc_including_mode_and_faults");
-                if (paths.link_operations)
-                  relation["requires"].push_back("same_link_operations_at_pc_including_authentication_and_faults");
-                if (paths.terminal_traps)
-                  relation["requires"].push_back("same_terminal_trap_at_runtime_pc");
-                if (paths.landing_checks)
-                  relation["requires"].push_back("same_landing_policy_and_branch_state_each_visit");
-                DescribeVectorRequirements(relation, paths);
-                DescribeSystemRequirements(relation, paths);
-              };
               boundary["local_exits"] = {{"ordered_fault_steps", paths.ordered_fault_steps},
                                          {"vector_access_sites", paths.vector_access_sites},
                                          {"nonempty_store_prefixes", paths.store_prefixes},
                                          {"unresolved_instructions", paths.unresolved_local_exits}};
-              DescribeFloatingSites(boundary["local_exits"], paths);
-              if (paths.system_register_sites)
-                boundary["local_exits"]["system_register_sites"] = paths.system_register_sites;
-              DescribeEventSites(boundary["local_exits"], paths);
-              if (paths.ordered_accesses)
-                boundary["local_exits"]["ordered_accesses"] = paths.ordered_accesses;
-              if (paths.atomic_updates)
-                boundary["local_exits"]["atomic_updates"] = paths.atomic_updates;
-              if (paths.monitor_steps)
-                boundary["local_exits"]["monitor_steps"] = paths.monitor_steps;
-              if (paths.landing_checks)
-                boundary["local_exits"]["landing_checks"] = paths.landing_checks;
-              if (paths.prefetch_sites)
-                boundary["local_exits"]["prefetch_sites"] = paths.prefetch_sites;
-              if (paths.pointer_operations)
-                boundary["local_exits"]["pointer_operations"] = paths.pointer_operations;
-              if (paths.link_operations)
-                boundary["local_exits"]["link_operations"] = paths.link_operations;
-              if (paths.terminal_traps)
-                boundary["local_exits"]["terminal_traps"] = paths.terminal_traps;
+              DescribeAccessSites(boundary["local_exits"], paths);
               if (open.terminal_faults) {
                 // Conditional on the same dynamic environment and ordered
                 // memory primitives. No successful-access premise here.
@@ -2819,7 +2835,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                                   "nonmutating_observer", "no_local_handlers"}},
                     {"observes", {"ordered_requests", "shared_state", "return_target", "tail_transfer",
                                   "propagated_completion", "fault_pc_and_ordinal", "completed_store_prefix"}}};
-                  access_preconditions(relation);
+                  DescribeAccessRequirements(relation, paths);
                   if (paths.supervisor_sites) {
                     relation["requires"].push_back("explicit_supervisor_destination_on_each_resume");
                     relation["requires"].push_back("faithful_supervisor_redirect_handoff");
@@ -2909,7 +2925,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                                   "same_fault_ordinal_and_effects", "terminal_fault_no_local_handler"}},
                     {"observes", {"instruction_pc", "access_ordinal", "completed_store_prefix",
                                   "no_load_commit", "no_base_update"}}};
-                memory_preconditions(boundary["local_fault_relation"]);
+                DescribeMemoryRequirements(boundary["local_fault_relation"], paths);
                 if (paths.monitor_steps)
                   boundary["local_fault_relation"]["observes"].push_back("no_faulting_status_commit");
               }
@@ -2921,7 +2937,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                                 "normal_resume_at_link", "no_local_handlers"}},
                   {"observes", {"ordered_requests", "shared_state", "return_target",
                                 "tail_transfer", "propagated_completion"}}};
-              access_preconditions(normal);
+              DescribeAccessRequirements(normal, paths);
               if (paths.unresolved_local_exits)
                 normal["requires"].push_back("no_unresolved_local_exit_taken");
             }
@@ -4012,22 +4028,9 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                 leaf_proofs.back()["supervisor_sites"] = paths.supervisor_sites;
                 leaf_proofs.back()["terminal_supervisor"] = paths.terminal_supervisor;
               }
-              DescribeFloatingSites(leaf_proofs.back(), paths);
-              if (paths.system_register_sites) {
-                leaf_proofs.back()["system_register_sites"] = paths.system_register_sites;
-                DescribeSystemRequirements(leaf_proofs.back(), paths);
-              }
-              DescribeEventSites(leaf_proofs.back(), paths);
+              DescribeAccessSites(leaf_proofs.back(), paths);
+              DescribeSystemRequirements(leaf_proofs.back(), paths);
               DescribeEventRequirements(leaf_proofs.back(), paths);
-              if (paths.ordered_accesses) leaf_proofs.back()["ordered_accesses"] = paths.ordered_accesses;
-              if (paths.atomic_updates) leaf_proofs.back()["atomic_updates"] = paths.atomic_updates;
-              if (paths.monitor_steps) leaf_proofs.back()["monitor_steps"] = paths.monitor_steps;
-              if (paths.prefetch_sites) leaf_proofs.back()["prefetch_sites"] = paths.prefetch_sites;
-              if (paths.pointer_operations)
-                leaf_proofs.back()["pointer_operations"] = paths.pointer_operations;
-              if (paths.link_operations) leaf_proofs.back()["link_operations"] = paths.link_operations;
-              if (paths.terminal_traps) leaf_proofs.back()["terminal_traps"] = paths.terminal_traps;
-              if (paths.landing_checks) leaf_proofs.back()["landing_checks"] = paths.landing_checks;
               (leaf->requires_supervisor ? services : leaves).push_back(address);
               chain += "          case " + std::to_string(address) + "ull:\n";
               if (leaf->requires_supervisor)
