@@ -306,10 +306,37 @@ void BaseSource(const string& cli, const string& clang, const string& linker,
             text.find("base from " + note) != string::npos, call.dump() + text);
   }
 }
+void SingleSlot(const string& cli, const string& clang, const string& linker,
+                const string& body, unsigned bits, unsigned offset = 0) {
+  cli_fixture::Workspace workspace;
+  const auto row = Export(cli, clang, linker, body + "; ret");
+  const auto& edge = row.at("call_summary").at("calls").back();
+  const auto& reading = row.at("reading");
+  const auto& site = reading.at("calls").back();
+  const auto text = Read("out/" + reading.at("path").get<string>());
+  Require(!row.contains("source") && !edge.contains("pre_transfer_values") &&
+          edge.at("implementation") == "unknown" && !site.contains("input_origins"), row.dump());
+  if (!bits) {
+    Require(!site.contains("pre_transfer_values") && text.find("pre-transfer state only") == string::npos,
+            site.dump() + text);
+    return;
+  }
+  const auto& values = site.at("pre_transfer_values");
+  const auto& value = values.front();
+  Require(edge.contains("target_load") && values.size() == 1 && value.at("register") == 3 &&
+          value.at("definition_bits") == bits && value.at("definition_offset") == offset &&
+          text.find("pre-transfer state only: reg[3]:" + std::to_string(bits) + "=" +
+                    value.at("expression").get<string>()) != string::npos, site.dump() + text);
+}
 }  // namespace
 
 int main(int argc, char** argv) try {
   Require(argc == 4, "expected abcd, clang and ld.lld");
+  SingleSlot(argv[1], argv[2], argv[3], "mov w3,#37; ldr x9,[x0]; blr x9", 32);
+  SingleSlot(argv[1], argv[2], argv[3], "ldr x11,[x2,x8,lsl #3]; mov x3,#47; blr x11", 64, 4);
+  SingleSlot(argv[1], argv[2], argv[3], "mov w3,#37; blr x9", 0);
+  SingleSlot(argv[1], argv[2], argv[3], "ldr x3,[x0]; blr x3", 0);
+  SingleSlot(argv[1], argv[2], argv[3], "mov w3,#37; blr x10; ldr x9,[x0]; blr x9", 0);
   RetryLoads(argv[1], argv[2], argv[3]);
   PointeeAfterCall(argv[1], argv[2], argv[3]);
   for (bool mixed : {false, true}) IndexedPointee(argv[1], argv[2], argv[3], mixed);

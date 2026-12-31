@@ -1171,9 +1171,10 @@ std::string ReadingState(const Json& edge, Json& notes, std::span<const artifact
   if (first == inputs.end()) return {};
   if (std::find_if(first + 1, inputs.end(), available) == inputs.end()) {
     if (edge.contains("target_register") && edge.at("target_register") == first->reg) return {};
-    // Keep single-slot observations for unbound declarations without
-    // transferring an interface from the definition to the request.
-    if (!declared && !base_value(*first) && !caller_base(*first) &&
+    // A target read provides context for a separate slot observation
+    // without supplying a declaration or a callee interface.
+    if (!declared && !(unresolved && edge.contains("target_load")) &&
+        !base_value(*first) && !caller_base(*first) &&
         first->evaluation != Evaluation::kMemoryRead && first->evaluation != Evaluation::kJoined)
       return {};
   }
