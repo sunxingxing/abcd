@@ -904,7 +904,8 @@ void VerifyResumeRegisters(const abc::MethodBody& body, const abc::FrameLayout& 
     std::size_t& source_entry, GeneratorCompletionFailure& failure,
     const analysis::ExceptionSsa* shared,
     const analysis::NormalFlow* original_normal, std::span<const analysis::CompletionEdge> replaced_exceptions,
-    std::vector<std::uint8_t>& private_transports, std::vector<GeneratorOrigin> origins,
+    std::span<const std::uint8_t> preserving_reloads, std::vector<std::uint8_t>& private_transports,
+    std::vector<GeneratorOrigin> origins,
     std::vector<analysis::ResumeWrite>& resume_writes,
     std::vector<std::uint8_t>& covered, std::vector<std::uint8_t> visited,
     std::vector<analysis::SsaValueId> pending) {
@@ -1070,6 +1071,10 @@ void VerifyResumeRegisters(const abc::MethodBody& body, const abc::FrameLayout& 
       visited[id->value] |= kErased;
     }
   }
+  // Saving the pending RETURN value cannot make it available to source.
+  // Reject any retained observer, including one reached through a catch phi.
+  for (std::size_t i = 0; i < private_transports.size(); ++i)
+    if (private_transports[i] == kPendingCopy) erase(i);
   MarkDelegateDefinitions(body, original, *ssa, delegates, state, state_definition,
       visited, kErased | kErasedCopyCandidate, failure, origins, protocol, yields);
   std::optional<std::vector<std::uint8_t>> redundant_copies;
@@ -1168,7 +1173,10 @@ void VerifyResumeRegisters(const abc::MethodBody& body, const abc::FrameLayout& 
   };
   VerifyRetainedRegisterUses(original, *ssa, visited, pending, kRetainedUse,
       [&](std::size_t instruction, const SsaRead& use) {
-        return retained[instruction] && !ProjectedReturn(protocol[instruction]) && (private_transports.empty() || !private_transports[instruction]) &&
+        // The original RETURN reload was already checked against its exact
+        // resume seed. Its slot keeps that seed when all transfers are removed.
+        return retained[instruction] && (preserving_reloads.empty() || !preserving_reloads[instruction]) &&
+            !ProjectedReturn(protocol[instruction]) && (private_transports.empty() || !private_transports[instruction]) &&
             !(protocol[instruction] == ProtocolPart::kNextTransfer &&
                 std::holds_alternative<Accumulator>(values[use.value.value].slot));
       }, [&](SsaValueId value) { return visited[value.value] & kErased; }, failure, preserve, replaced_exceptions);
@@ -1276,7 +1284,7 @@ std::vector<std::uint8_t> ValidateCleanup(const abc::MethodBody& body, std::size
     std::span<const ProtocolPart> protocol,
     const analysis::ExceptionFlow* original, GeneratorCompletionFailure& failure,
     std::span<const std::uint8_t> async_transport = {},
-    std::span<const GeneratorDelegate> nested = {}) {
+    std::span<const GeneratorDelegate> nested = {}, std::span<const std::uint8_t> sync_transport = {}) {
   const bool asynchronous = !async_transport.empty();
   const auto state = resume.origin.state, result = resume.origin.result, mode = resume.origin.resume_mode;
   std::vector<std::uint8_t> retained;
@@ -1340,7 +1348,7 @@ std::vector<std::uint8_t> ValidateCleanup(const abc::MethodBody& body, std::size
         const auto covers = [&](abc::RegisterId slot) {
           return slot.value >= window.first.value && slot.value - window.first.value < window.count;
         };
-        if (!asynchronous && covers(result)) {
+        if (!asynchronous && covers(result) && (sync_transport.empty() || !sync_transport[i])) {
           failure.pc = site.offset;
           throw Error::kKind;
         }
@@ -2295,6 +2303,41 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
       }
     }
     std::fill(retained.begin() + enter, retained.begin() + first, 0);
+    std::vector<std::uint8_t> preserving_reloads;
+    // A synchronous finally can spill the pending result before a throwing
+    // call and restore it in a local handler. Prove the preserving reload
+    // against the original resume definition on every incoming edge.
+    if (entry_resume && !asynchronous) {
+      std::vector<RegisterValueTransport> routes;
+      for (const auto& item : yields) {
+        if (!item.resume.cleanup || !item.resume.has_local_handler) continue;
+        const auto first = item.suspend + item.resume.return_body;
+        const auto end = first + item.resume.cleanup;
+        const auto result = item.resume.origin.result;
+        const auto saves_result = [&](const auto& site) {
+          return Op(site, Opcode::kMOV_V8_V8) && Reg(site, 1) == result;
+        };
+        if (std::any_of(code.begin() + first, code.begin() + end, saves_result))
+          routes.push_back({item.suspend + kStoreResult, first, end, end, result});
+      }
+      if (!routes.empty()) {
+        const auto& graph = original();
+        if (!delegate_registers) delegate_registers.emplace(ReadOriginalRegisters(graph, frame));
+        auto proof = ProveRegisterValueTransport(body, frame, graph, *delegate_registers, routes);
+        if (const auto* error = std::get_if<RegisterTransportFailure>(&proof))
+          return GeneratorCompletionFailure{Error::kKind, Check::kReturnCleanup, error->pc};
+        preserving_reloads.resize(code.size());
+        for (const auto& route : routes) {
+          Require(Op(code[route.consumer], Opcode::kLDA_V8) && Reg(code[route.consumer]) == route.result);
+          preserving_reloads[route.consumer] = 1;
+        }
+        pending_transport = std::get<std::vector<std::uint8_t>>(std::move(proof));
+        for (std::size_t i = 0; i < pending_transport.size(); ++i) {
+          if (pending_transport[i] && (!Op(code[i], Opcode::kMOV_V8_V8) || protocol[i] != ProtocolPart::kSource))
+            pending_transport[i] = 0;
+        }
+      }
+    }
     const bool prepared = async_entry && async_entry->suspend > enter + kEntryPrefix;
     if (prepared)
       std::fill(retained.begin() + enter + 2, retained.begin() + async_entry->suspend, 1);
@@ -2317,7 +2360,8 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
       }
       failure = {Error::kKind, Check::kReturnCleanup, resume.origin.suspend};
       const auto cleanup = ValidateCleanup(body, suspend, resume, frame, protocol,
-          resume.has_local_handler ? &*original_flow : nullptr, failure, {}, nested);
+          resume.has_local_handler ? &*original_flow : nullptr, failure, {}, nested,
+          asynchronous ? std::span<const std::uint8_t>{} : std::span<const std::uint8_t>{pending_transport});
       const bool reachable = retained[i];
       const auto protocol_end = suspend + resume.protocol_size;
       // Leave the ordinary continuation to its enclosing region. In nested
@@ -2427,7 +2471,7 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
         VerifyResumeRegisters(body, frame, graph, enter + 1,
             {enter, enter + kEntryPrefix, *entry_resume}, yields, delegates, retained, protocol,
             source_entry, failure, &*delegate_registers, original_normal ? &*original_normal : nullptr,
-            replaced_exceptions, pending_transport, std::move(delegate_origins.values), resume_writes, covered,
+            replaced_exceptions, preserving_reloads, pending_transport, std::move(delegate_origins.values), resume_writes, covered,
             std::move(false_done), std::move(done_inputs));
       } catch (Error error) {
         // Reuse the failed check's original SSA. Only a proved private state
@@ -2443,7 +2487,7 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
     // Select them before emission, but keep projection failures first: an
     // unclaimed VM instruction cannot be diagnosed as ordinary source.
     if (entry_resume && (entry_resume->return_test || entry_resume->throw_test ||
-        extended_throw || relocated_state ||
+        extended_throw || relocated_state || !pending_transport.empty() ||
         std::ranges::any_of(delegates, [](const auto& item) {
           return std::holds_alternative<analysis::DelegateErasedDefinitions>(*item.origin.private_registers);
         }))) {
@@ -2917,7 +2961,9 @@ std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataError> Norm
     return check == Check::kAwaitLayout || check == Check::kDelegateCleanup;
   };
   const bool synchronous = execution == GeneratorExecution::kSynchronous;
-  if (synchronous && (failed->cause != Check::kStateDefinition || !state_copies ||
+  const bool split_protocol = synchronous &&
+      (failed->cause == Check::kYield || failed->cause == Check::kResumeDispatch);
+  if (synchronous && !split_protocol && (failed->cause != Check::kStateDefinition || !state_copies ||
       !std::ranges::any_of(state_copies->removed, [](auto removed) { return removed != 0; }))) return first;
   const bool await_layout = needs_await_branches(failed->cause);
   if (!synchronous && !await_layout && failed->cause != Check::kResumePrefix && failed->cause != Check::kCompletionCatch)
@@ -2928,6 +2974,7 @@ std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataError> Norm
     std::vector<abc::CodeOffset> redundant;
     auto compacted = await_layout ? NormalizeAwaitBranches(body, profile, frame.registers)
                                   : [&]() -> std::optional<CoroutineLayout> {
+      if (split_protocol) return NormalizeGeneratorCopies(body, profile, frame.registers);
       if (synchronous) return RewriteStateCopies(body, profile, *state_copies);
       const auto create = std::ranges::find_if(code, [](const auto& site) {
         return Op(site, Opcode::kCREATEASYNCGENERATOROBJ_V8);
