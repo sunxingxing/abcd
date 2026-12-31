@@ -179,6 +179,7 @@ void WriteBaseLoads(std::ostream& out, const Json& view) {
           const bool indexed = site.contains("index_register");
           if (!indexed && load.contains("pointee_accesses")) continue;
           out << "// +" << site.at("offset") << " through pointer loaded at +" << load.at("byte_offset");
+          if (load.contains("pair_element")) out << " element " << load.at("pair_element");
           if (indexed) {
             out << (site.at("subtract") ? " - " : " + ") << (site.at("sign_extend") ? "i" : "u")
                 << site.at("index_bits") << "(reg" << site.at("index_register") << ") * "

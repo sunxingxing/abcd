@@ -318,6 +318,51 @@ void LoadChain(const string& cli, const string& clang, const string& linker, uns
   Require(first != string::npos && text.find("Pointer load at +0 ", first + 1) == string::npos, "repeated chain");
 }
 
+void PairBases(const string& cli, const string& clang, const string& linker, bool big) {
+  cli_fixture::Workspace workspace;
+  // Request the second component first. A site-only key would mix the
+  // indexed read on that path with the fixed field on the other path.
+  const auto row = Export(cli, clang, linker,
+      "ldp x8,x10,[x0,#16]; cbz x1,1f; mov x7,x10; ldr x9,[x7,w2,sxtw #3]; blr x9; ret; "
+      "1: ldr x9,[x8,#32]; blr x9; ret", big);
+  const auto& summary = row.at("call_summary");
+  const auto& nodes = summary.at("target_base_loads");
+  const auto& calls = summary.at("calls");
+  Require(nodes.size() == 2 && calls.size() == 2, summary.dump());
+  const auto text = Read("out/" + row.at("reading").at("path").get<string>());
+  for (unsigned i = 0; i < 2; ++i) {
+    const auto& node = nodes[i];
+    const auto part = 1 - i;
+    Require(node.at("pair_element") == part && node.at("byte_offset") == 0 &&
+            node.at("displacement") == 16 + part * 8 && node.at("base_register") == 0 &&
+            node.at("base_source") == Json{{"kind", "entry"}, {"register", 0}} &&
+            calls[i].at("target_base_source") ==
+                Json{{"kind", "load"}, {"byte_offset", 0}, {"pair_element", part}} &&
+            node.at("pointee_sites").size() == 1 &&
+            node.at("pointee_sites")[0].at("offset") == (i ? 24 : 12), summary.dump());
+    CheckRoot(calls[i], text, 0, {0});
+  }
+  Require(!nodes[0].contains("pointee_accesses") &&
+          nodes[1].at("pointee_accesses") == Json::array({Field(32, 64)}) &&
+          text.find("through pointer loaded at +0 element 1 + i32(reg2) * 8") != string::npos &&
+          text.find("base from load at +0 element 0") != string::npos, text);
+}
+
+void NestedPair(const string& cli, const string& clang, const string& linker, unsigned part) {
+  cli_fixture::Workspace workspace;
+  const auto row = Export(cli, clang, linker, string("ldr x4,[sp,#8]; ldp x5,x6,[x4,#16]; ") +
+      (part ? "mov x8,x6; " : "mov x8,x5; ") + "ldr x9,[x8]; blr x9; ret");
+  const auto& summary = row.at("call_summary");
+  const auto& nodes = summary.at("target_base_loads");
+  Json fields = Json::array({Field(16, 64), Field(24, 64)});
+  fields[part]["uses"]["address"] = true;
+  Require(nodes.size() == 2 && nodes[0].at("pair_element") == part &&
+          nodes[0].at("base_source") == Json{{"kind", "load"}, {"byte_offset", 0}} &&
+          nodes[1].at("stack_base") && !nodes[1].contains("base_source") &&
+          nodes[1].at("pointee_accesses") == fields &&
+          !summary.at("calls")[0].contains("target_root"), summary.dump());
+}
+
 void RetryLoads(const string& cli, const string& clang, const string& linker) {
   cli_fixture::Workspace workspace;
   const auto row = Export(cli, clang, linker,
@@ -1381,6 +1426,8 @@ int main(int argc, char** argv) try {
   Pointee(argv[1], argv[2], argv[3], "ldp x4,x5,[x8,#8]; strh w3,[x8,#10]", nullptr, 4);
   for (bool scaled : {false, true}) IndexedBase(argv[1], argv[2], argv[3], scaled);
   for (bool big : {false, true}) PhysicalTargets(argv[1], argv[2], argv[3], big);
+  for (bool big : {false, true}) PairBases(argv[1], argv[2], argv[3], big);
+  for (unsigned part : {0u, 1u}) NestedPair(argv[1], argv[2], argv[3], part);
   LoadBoundary(argv[1], argv[2], argv[3], "mov x4,#4096; ",
                {{"kind", "constant"}, {"byte_offset", 0}, {"absolute", 4096}});
   LoadBoundary(argv[1], argv[2], argv[3], "ldr x4,[x0]; cbz x3,1f; ldr x4,[x0]; 1: ", nullptr);
@@ -1403,7 +1450,8 @@ int main(int argc, char** argv) try {
                      "adr x8, .+32; blr x1; ", "adr x3, .+32; mov w8,w3; ",
                      "mov x8,#0x4000; cbz x2,1f; mov x8,#0x4000; 1: "})
     BaseSource(argv[1], argv[2], argv[3], setup, nullptr);
-  for (auto setup : {"ldr x8,[x0]; ", "ldr x4,[x0]; mov x8,x4; mov x4,x1; ",
+  for (auto setup : {"ldr x8,[x0]; ", "ldr x8,[sp,#16]; ", "ldr x8,[x0],#8; ",
+                     "ldr x8,[x0,#16]!; ", "ldr x4,[x0]; mov x8,x4; mov x4,x1; ",
                      "ldr x4,[x0]; mov x8,x4; cbz x2,1f; mov x8,x4; 1: ",
                      "ldr x8,[x0]; 1: subs x2,x2,#1; b.ne 1b; "})
     BaseSource(argv[1], argv[2], argv[3], setup, {{"kind", "load"}, {"byte_offset", 0}}, "load at +0");
@@ -1428,7 +1476,9 @@ int main(int argc, char** argv) try {
            "blr x1; ldr x2,[x19]; cbz x2,1f; blr x3; 1: mov x8,x19; ",
            "blr x1; ldr x2,[x19]; mov w8,w19; "})
     BaseSource(argv[1], argv[2], argv[3], setup, nullptr);
-  for (auto setup : {"ldr x4,[x0]; mov w8,w4; ", "ldr x8,[x0]; cbz x2,1f; ldr x8,[x0]; 1: ",
+  for (auto setup : {"ldp x4,x5,[x0]; mov x8,x4; cbz x1,1f; mov x8,x5; 1: ",
+                     "ldp x4,x5,[x0],#16; mov x8,x0; ", "ldr x4,[x0,#8]!; mov x8,x0; ",
+                     "ldr x4,[x0]; mov w8,w4; ", "ldr x8,[x0]; cbz x2,1f; ldr x8,[x0]; 1: ",
                      "ldr x19,[x0]; blr x1; mov x8,x19; ", "ldr x8,[x0]; add x8,x8,#8; "})
     BaseSource(argv[1], argv[2], argv[3], setup, nullptr);
   for (auto body : {"blr x1; ldr x19,[x3]; blr x19; ret",

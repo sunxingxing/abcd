@@ -3524,6 +3524,8 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     // A call can define several independent observations. Keep the
     // register on the original SSA value, never on its storage web.
     std::optional<std::uint8_t> auxiliary_response{};
+    // An address update at the same site never owns a load result.
+    std::optional<artifact::LoadPart> pointer_result{};
   };
   std::pmr::vector<Value> info(count, &memory_);
   // Syntactic uses still need bindings when their bit demand cancels.
@@ -3615,6 +3617,10 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     }
     if (plan[i].destination) {
       info[plan[i].destination].first = i;
+      if (origins) {
+        const auto& op = *flow_.graph[i].operation;
+        info[plan[i].destination].pointer_result = detail::PointerResult(op, op.dst, roles_);
+      }
       // PC writers emit directly to state. Pin their entire storage web,
       // but retain each SSA identity for unique-origin queries at calls.
       if (origins && flow_.graph[i].operation->op == Op::kRelativeAddress)
@@ -3645,6 +3651,9 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
   }
   for (const auto& pair : pair_definitions) {
     info[pair.definition].first = pair.site;
+    if (origins)
+      info[pair.definition].pointer_result =
+          detail::PointerResult(*flow_.graph[pair.site].operation, pair.reg, roles_);
     // A component never owns scalar storage. Keep the old state barrier
     // for mixed joins, independently of individual read-site proofs.
     webs.Connect(pair.definition, unknown);
@@ -3792,7 +3801,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     const RegisterProjection& flow;
     std::span<const ScalarBinding> bindings;
     unsigned zero_register;
-    const RegisterValues* base_query = nullptr;
+    bool base_query = false;
     auto size() const { return info.size(); }
     ir::PhiRow Row(Id id) const {
       const auto site = info[id].first;
@@ -3810,11 +3819,10 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       if (!value.count && value.first < bindings.size()) {
         const auto& binding = bindings[value.first];
         if (base_query) {
-          if (value.auxiliary_response) return {source};
+          if (value.auxiliary_response || value.pointer_result) return {source};
           if (binding.destination == source) {
             const auto& point = flow.graph[value.first];
-            if (base_query->PlainPointerRead(*point.operation) ||
-                detail::StaticPointerBase(*point.operation, point.Word(value.first) * 4))
+            if (detail::StaticPointerBase(*point.operation, point.Word(value.first) * 4))
               return {source};
           }
         }
@@ -3845,10 +3853,16 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       // Address producers and auxiliary observations are terminals only
       // for this query. Keep their SCC results separate from call snapshots.
       auto bases = sealed;
-      bases.base_query = this;
+      bases.base_query = true;
       std::optional<graph::PhiOriginSearch<EntryOrigins>> search;
       using Source = artifact::ReadingCall::BaseSource;
-      std::pmr::vector<Id> load_index(&memory_);
+      // A single load and the first lane are mutually exclusive at a site.
+      // Both lanes can be demanded independently, in either order.
+      using Part = artifact::LoadPart;
+      std::pmr::vector<std::array<Id, 2>> load_index(&memory_);
+      const auto index_of = [&](std::size_t site, Part part) -> Id& {
+        return load_index[site][part == Part::kSecond];
+      };
       auto& loads = origins->base_load_sites;
       const auto base_source = [&](std::size_t site) -> std::optional<Source> {
         if (!flow_.graph[site].operation || flow_.graph[site].operation->memory.stack ||
@@ -3872,13 +3886,14 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
                           value.auxiliary_response.value_or(layout->reading_register)};
           else if (auto source = detail::StaticPointerBase(op, offset))
             return source;
-          else if (op.op == Op::kLoad) {
-            if (load_index.empty()) load_index.resize(plan.size(), absent);
-            if (load_index[value.first] == absent) {
-              load_index[value.first] = static_cast<Id>(loads.size());
-              loads.push_back({value.first});
+          else if (auto part = value.pointer_result) {
+            if (load_index.empty()) load_index.resize(plan.size(), {absent, absent});
+            auto& index = index_of(value.first, *part);
+            if (index == absent) {
+              index = static_cast<Id>(loads.size());
+              loads.push_back({value.first, *part});
             }
-            return Source{offset, Source::Kind::kLoad};
+            return Source{offset, Source::Kind::kLoad, 0, 0, 0, *part};
           }
         }
         return {};
@@ -3908,7 +3923,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
           while (source && source->kind == Source::Kind::kLoad) {
             const auto site = source->offset / 4;
             if (site >= load_index.size() || flow_.graph[site].Word(site) != site) break;
-            const auto index = load_index[site];
+            const auto index = index_of(site, source->part);
             if (index == absent) break;
             if (roots[index] != absent) {
               root = roots[index];
@@ -3954,15 +3969,17 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
           const auto origin = (*search)(bases.Origin(plan[site].right));
           if (origin == absent || info[origin].count) continue;
           const auto producer = info[origin].first;
-          if (producer >= load_index.size() || load_index[producer] == absent) continue;
-          auto& load = loads[load_index[producer]];
+          const auto part = info[origin].pointer_result;
+          if (!part || producer >= load_index.size() || index_of(producer, *part) == absent) continue;
+          auto& load = loads[index_of(producer, *part)];
           const auto index = detail::PhysicalIndex(op, roles_);
           if (!index) continue;
           const auto definition = flow_.graph[producer].Word(producer) * 4;
           const auto offset = flow_.graph[site].Word(site) * 4;
           // Keep each event independently of fixed-field coalescing. The
           // same register at different sites need not hold the same index.
-          const bool valid = detail::VisitReadingMembers(op, load_index[site] != absent,
+          const auto& demand = load_index[site];
+          const bool valid = detail::VisitReadingMembers(op, {demand[0] != absent, demand[1] != absent},
               [&](const artifact::AddressMember& field) {
                 load.accesses.push_back({definition, offset, field, *index});
                 if (!index->width) load.pointee.push_back(field);

@@ -33,8 +33,8 @@ inline std::optional<artifact::LoadPart> PointerResult(const Operation& op, unsi
   return op.memory.pair ? kFirst : kSingle;
 }
 
-// Ordinary SSA has one identity per pointer load and no writeback here.
-// The physical read need not use the stride of a callback table.
+// Table projection requires one result and a stable non-stack base.
+// Physical pointer chains use PointerResult independently of this gate.
 inline bool PlainPointerRead(const Operation& op, const RegisterRoles& roles) {
   return !op.memory.stack && (op.memory.mode == AddressMode::kOffset ||
          op.memory.mode == AddressMode::kRegisterOffset) &&

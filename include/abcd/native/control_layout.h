@@ -633,6 +633,7 @@ struct ReadingOrigins {
   std::vector<TargetBase> target_bases{};
   struct BaseLoad {
     std::size_t site;
+    artifact::LoadPart part;
     std::optional<artifact::ReadingCall::BaseSource> source{};
     artifact::AddressMembers pointee{};
     std::vector<artifact::LocalDereference> accesses{};
