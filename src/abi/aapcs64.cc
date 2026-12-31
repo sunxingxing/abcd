@@ -495,13 +495,16 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
       access.stack && access.mode == native::AddressMode::kPreIndex;
   if (pre && location.next > state.offset)
     state.Invalidate(state.offset, location.next);
-  // Slots 32..39 represent the preserved low halves of V8..V15.
+  // Keep the existing protected IDs 32..39 for D8..D15. The remaining
+  // low halves wrap around in register order and can only carry copies.
+  constexpr auto vector_id = [](unsigned reg) { return 32u + (reg + 32u - 8u) % 32u; };
+  static_assert(vector_id(8) == 32 && vector_id(15) == 39 && vector_id(7) == 63);
+  const unsigned untracked = state.register_saves.size();
   // An upper-lane insert does not modify the preserved value.
   const auto vector_access = native::VectorDataAccess(op);
   const auto data_id = [&](unsigned reg) {
     if (op.GeneralData()) return reg;
-    return vector_access.Touches(0) && reg >= 8 && reg <= 15 ? 32u + (reg - 8)
-                                                             : 40u;
+    return vector_access.Touches(0) && reg < 32 ? vector_id(reg) : untracked;
   };
   const auto protected_id = [&](unsigned id) {
     return (id >= 32 && id < 40) || id == roles.link ||
@@ -542,35 +545,40 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
   const auto entry_origin = [&](unsigned id) -> std::optional<Origin> {
     if (protected_id(id) && !(state.dirty & (std::uint64_t{1} << id)))
       return Origin{id, id == roles.link ? state.link_origin : 0};
-    if (id < 32 && state.register_saves[id])
+    if (id < untracked && state.register_saves[id])
       return Origin{state.register_saves[id] - 1u, 0};
     return {};
   };
   // Capture the source before killing the destination. Signed links require
   // their own modifier proof and remain confined to the stack-save path.
-  std::uint8_t copied = 0;
+  unsigned carrier = untracked;
   if (op.GeneralData() && op.left_view == native::RegisterView::kGeneral &&
       op.bits == 64 && op.RegisterMove(roles.zero) && !op.left_extension.width &&
       op.right < roles.size && op.right != roles.zero) {
-    if (auto source = entry_origin(op.right); source && !source->link)
-      copied = source->id + 1;
+    carrier = op.right;
+  } else if (op.CopiesAddressWord() && op.left < 32) {
+    if (op.left_view == native::RegisterView::kGeneral)
+      carrier = op.left;
+    else if (op.left_view != native::RegisterView::kVectorHigh && !op.source_lane)
+      carrier = vector_id(op.left);
   }
+  const auto copied = entry_origin(carrier);
   auto write = [&](unsigned id, Offset from, bool reload) -> std::string_view {
+    if (id >= untracked) return {};
     const Origin* saved = nullptr;
     if (reload && full && state.slots) {
       const auto it = state.slots->origins.find(from);
       if (it != state.slots->origins.end()) saved = &it->second;
     }
-    // Each result of a pair has its own source. An indirect restore
-    // must not turn a vector half, signed link or cleanup object into
-    // an ordinary entry GPR. Capture before post-index slot release.
-    auto origin = id == op.dst ? copied : std::uint8_t{0};
-    if (saved && id < 32 && saved->id < 32 && protected_id(saved->id) && !saved->link)
+    // Keep the original bank and register even across bitwise transfers.
+    // Signed links and cleanup objects cannot establish carrier identities.
+    std::uint8_t origin = 0;
+    if (copied && !copied->link && id == data_id(op.dst)) origin = copied->id + 1;
+    if (saved && protected_id(saved->id) && !saved->link)
       origin = saved->id + 1;
-    if (id < 32) {
+    if (id < 32)
       state.entry_inputs &= ~(std::uint32_t{1} << id);
-      state.register_saves[id] = id != roles.zero && origin != id + 1 ? origin : 0;
-    }
+    state.register_saves[id] = id != roles.zero && origin != id + 1 ? origin : 0;
     if (id == roles.platform && roles.ReservesPlatform()) return "platform_register_modified";
     if (!protected_id(id)) return {};
     const auto bit = std::uint64_t{1} << id;
@@ -619,7 +627,7 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
     // preserves the current contents of dirty callee-saved registers.
     // LR is overwritten by the call. Cleanup starts with no copies.
     for (unsigned i = 0; i < state.register_saves.size(); ++i)
-      if (i < roles.first_preserved || i > roles.last_preserved) state.register_saves[i] = 0;
+      if (!protected_id(i) || i == roles.link) state.register_saves[i] = 0;
     // No successor consumes a restored link on this path. The machine
     // operation still publishes the new link before entering the callee.
     if (!completion.MayReturnNormally()) return {};

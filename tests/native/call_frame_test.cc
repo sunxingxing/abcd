@@ -42,6 +42,14 @@ struct FrameCase {
 };
 
 constexpr FrameCase accepted[]{
+    {"vector_copy", "fmov d0,x20\nmov x20,x1\nfmov d31,d0\nfmov x20,d31"},
+    {"vector_origin", "fmov x9,d8\nfmov d8,x2\nfmov d8,x9"},
+    {"vector_call", "str d15,[sp,#16]\nfmov d15,x23\nmov x23,#7\nbl leaf\nfmov x23,d15\nldr d15,[sp,#16]"},
+    {"vector_reload", "str d8,[sp,#16]\nfmov d8,x1\nldr x9,[sp,#16]\nfmov d8,x9"},
+    {"vector_spill", "fmov d5,x21\nstr d5,[sp,#16]\nfmov d5,x0\nmov x21,x1\nldr x21,[sp,#16]"},
+    {"vector_join", "fmov d1,x22\ncbz x0,1f\nfmov d1,x22\n1: mov x22,x1\nfmov x22,d1"},
+    {"vector_lanes", "dup v2.2d,x24\nins v3.d[0],v2.d[0]\nmov x24,x1\numov x24,v3.d[0]"},
+    {"vector_insert", "ins v1.d[0],x22\nmov x22,x0\nins v1.d[1],x2\nfmov x22,d1"},
     {"register_save", "mov x8,x19\nmov x19,x0\nadd x0,x19,#1\nmov x19,x8"},
     {"register_chain", "mov x9,x24\nmov x24,x1\nmov x10,x9\nmov x9,x0\nmov x24,x10"},
     {"register_join", "mov x8,x20\ncbz x0,1f\nmov x8,x20\n1: mov x20,x1\nmov x20,x8"},
@@ -75,6 +83,15 @@ constexpr FrameCase accepted[]{
 
 constexpr auto modified = "preserved_register_modified";
 constexpr FrameCase unsafe_saves[]{
+    {"vector_narrow", "fmov d0,x19\nfmov s0,w2\nmov x19,x1\nfmov x19,d0", modified},
+    {"vector_lane", "fmov d31,x19\nins v31.s[1],w2\nmov x19,x1\nfmov x19,d31", modified},
+    {"vector_conflict", "fmov d6,x20\ncbz x0,1f\nfmov d6,x21\n1: mov x20,x1\nfmov x20,d6", modified},
+    {"vector_volatile", "fmov d16,x19\nbl leaf\nmov x19,x1\nfmov x19,d16", modified},
+    {"vector_high", "fmov d7,x19\nmov x19,x1\nfmov x19,v7.d[1]", "unrestored_register"},
+    {"vector_wrong", "fmov x8,d8\nfmov d8,x0\nfmov d8,x1", "unrestored_register"},
+    {"vector_upper_copy", "fmov d7,x19\nins v3.d[0],v7.d[1]\nmov x19,x1\numov x19,v3.d[0]", "unrestored_register"},
+    {"vector_loop", "fmov d2,x19\n1: mov x19,x1\nfmov x19,d2\nfmov d2,x1\ncbnz x0,1b", modified},
+    {"vector_pair", "fmov d0,x20\nldp d31,d0,[sp]\nmov x20,x1\nfmov x20,d0", modified},
     {"register_partial", "cbz x0,1f\nmov x8,x19\n1: mov x19,x0\nmov x19,x8", modified},
     {"register_conflict", "mov x8,x19\ncbz x0,1f\nmov x8,x20\n1: mov x19,x0\nmov x19,x8", modified},
     {"register_narrow", "mov w8,w19\nmov x19,x0\nmov x19,x8", modified},
@@ -290,15 +307,54 @@ int main() {
 }
 )cpp");
   Require(host == Snapshot{18, 7, 11, 1ll << 48}, name + " host=" + Json(host).dump());
+  const auto mixed = name + "-mixed";
+  Link(mixed, start + Function("probe",
+      "fmov x8,d8\nfmov d8,x19\nfmov d31,x30\nmov x19,#31\nmov x30,#13\n"
+      "fmov v31.d[1],x19\nadd x0,x19,x30\nfmov x1,v31.d[1]\n"
+      "fmov x19,d8\nfmov d8,x8\nfmov x30,d31\nmov x2,x19\nmov x3,#9\nret"), big);
+  const auto mixed_rows = floating_guest::Export(tools, mixed, mixed + "-out", 0);
+  Require(mixed_rows.size() == 1 && mixed_rows.front().contains("source"), mixed_rows.dump());
+  const auto result = CompareFrame(tools, big, mixed, R"cpp(
+#include <array>
+#include <cstdio>
+using u64 = unsigned long long;
+struct RegisterState {
+  u64 x0=0, x1=0, x2=0, x3=0, x8=0, x19=1ull<<48, x30=0x123456789ull;
+  std::array<u64,2> vectors[32]{};
+};
+)cpp" + floating_guest::Source(mixed + "-out", mixed_rows.front()) + R"cpp(
+int main() {
+  RegisterState s;
+  s.vectors[8] = {0x7ff8000000001234ull, 42};
+  const auto before = s;
+  function_0(s);
+  if (s.x19 != before.x19 || s.x30 != before.x30 ||
+      s.vectors[8][0] != before.vectors[8][0] || s.vectors[8][1]) return 1;
+  u64 values[]{s.x0, s.x1, s.x2, s.x3};
+  return std::fwrite(values, 8, 4, stdout) != 4;
+}
+)cpp");
+  Require(result == Snapshot{44, 31, 1ll << 48, 9}, mixed + " host=" + Json(result).dump());
+  const auto spills = name + "-spills";
+  const auto restore = [](unsigned offset) {
+    return "fmov d31,x21\nstr q31,[sp,#-16]!\nfmov d31,x0\nmov x21,x0\nldr x21,[sp,#" +
+           std::to_string(offset) + "]\nadd sp,sp,#16\nret";
+  };
+  Link(spills, Function("low", restore(big ? 8 : 0)) + Function("high", restore(big ? 0 : 8)), big);
+  const auto spill_rows = floating_guest::Export(tools, spills, spills + "-out", 3);
+  Require(spill_rows.size() == 2 && spill_rows[0].contains("source") &&
+          spill_rows[1].at("refused") == "unrestored_register", spill_rows.dump());
   const auto links = name + "-links";
   Link(links, Function("stale", "mov x8,x30\npaciasp\nmov x30,x8\nret") +
               Function("signed_copy", "paciasp\nmov x8,x30\nmov x30,x0\nmov x30,x8\nret") +
               Function("plain", "paciasp\nautiasp\nmov x8,x30\nmov x30,x0\nmov x30,x8\nret") +
               Function("signed_slot", "paciasp\nstr x30,[sp,#-16]!\nldr x8,[sp],#16\nmov x30,x8\nret") +
-              Function("stale_carrier", "mov x8,x19\nmov x19,x30\npaciasp\nmov x30,x19\nmov x19,x8\nret"), big);
+              Function("stale_carrier", "mov x8,x19\nmov x19,x30\npaciasp\nmov x30,x19\nmov x19,x8\nret") +
+              Function("stale_vector", "fmov d0,x30\npaciasp\nfmov x30,d0\nret") +
+              Function("signed_vector", "paciasp\nfmov d0,x30\nmov x30,x0\nfmov x30,d0\nret"), big);
   const auto auth = floating_guest::Export(tools, links, links + "-out", 3, "arm64+pauth");
-  Require(auth.size() == 5 && auth.at(2).contains("source"), auth.dump());
-  for (unsigned id : {0u, 1u, 3u, 4u})
+  Require(auth.size() == 7 && auth.at(2).contains("source"), auth.dump());
+  for (unsigned id : {0u, 1u, 3u, 4u, 5u, 6u})
     Require(auth.at(id).at("refused") == "link_register_modified", auth.at(id).dump());
 }
 
