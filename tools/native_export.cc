@@ -471,7 +471,7 @@ void DescribeStackAliases(Json& observations, const artifact::CheckedSource& che
 }
 
 void DescribeAddressInputs(Json& row, const char* key, const artifact::AddressInputs& addresses,
-                           const artifact::RecoveryEvidence* reading = nullptr) {
+                           const artifact::ReadingAddresses* reading = nullptr) {
   if (!addresses.Registers()) return;
   auto inputs = Json::array();
   std::size_t next_record = 0, next_access = 0;
@@ -484,14 +484,14 @@ void DescribeAddressInputs(Json& row, const char* key, const artifact::AddressIn
                       {"indexed", bool(addresses.indexed & bit)}});
     if (!reading) continue;
     // Both lists follow the register mask in increasing order.
-    const auto& accesses = reading->reading_accesses;
+    const auto& accesses = reading->accesses;
     if (next_access < accesses.size() && accesses[next_access].reg == id)
       inputs.back()["fixed_access"] = DescribeMember(accesses[next_access++].member);
-    const auto& records = reading->reading_records;
+    const auto& records = reading->records;
     if (next_record < records.size() && records[next_record].reg == id)
       inputs.back()["members"] = DescribeMembers(records[next_record++].members);
-    for (unsigned shift = 0; shift < reading->reading_strides.size(); ++shift)
-      if (reading->reading_strides[shift] & bit)
+    for (unsigned shift = 0; shift < reading->strides.size(); ++shift)
+      if (reading->strides[shift] & bit)
         inputs.back()["strides_bytes"].push_back(1u << shift);
   }
   row[key] = std::move(inputs);
@@ -2759,6 +2759,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                 view["observed_extensions"] = body->extensions;
                 view["profile_origin"] = "reachable_instructions";
               }
+              DescribeAddressInputs(view, "entry_bases", body->addresses.bases, &body->addresses);
               if (body->calls.empty()) {
                 if (!Write(*output / path, header + body->text)) return fail("write_conditional_body");
               } else {
@@ -2780,7 +2781,8 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
               // Only annotations allocate objects. Preserve the original
               // occurrence index even for multiple calls to one target.
               row["reading"]["calls"] = Json(summary.decoded ? summary.calls.size() : 0, nullptr);
-              DescribeAddressInputs(row["reading"], "entry_bases", facts.reading_bases, &facts);
+              DescribeAddressInputs(row["reading"], "entry_bases", facts.reading_addresses.bases,
+                                    &facts.reading_addresses);
               if (summary.calls.empty())
                 row["reading"]["continuation"] = summary.incomplete_continuation
                     ? "bounded_paths" : "machine_return";

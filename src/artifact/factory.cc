@@ -51,6 +51,8 @@ void ProjectTerminalImport(const ModuleInfo& module, std::size_t bytes, Recovery
   auto& view = evidence.conditional_body.emplace(RecoveryEvidence::ConditionalBody{});
   PreserveReadingBoundaries(view, evidence);
   view.nonreturning_import_offset = call.offset;
+  // Only the reply marker changes. Keep the original reading independent.
+  view.addresses = evidence.reading_addresses;
   view.text = evidence.reading;
   const auto replacement = "  return s.unexpected_normal_return(" + std::to_string(call.offset) + ");\n";
   view.text.replace(stop.begin, stop.end - stop.begin, replacement);
@@ -348,6 +350,7 @@ class NativeBackend final : public Backend {
       auto& view = evidence.conditional_body.emplace(observed_, std::move(local.reading), fragment,
                                                      unverified, inferred_ranges_);
       PreserveReadingBoundaries(view, local);
+      view.addresses = std::move(local.reading_addresses);
       view.calls = std::move(local.summary.calls);
       view.inputs = std::move(local.reading_inputs);
       view.positions = std::move(local.reading_positions);

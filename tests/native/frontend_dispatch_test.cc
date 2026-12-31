@@ -4450,9 +4450,10 @@ int main() {
   const auto local_pair = read_view("pair_local");
   const auto outer_jump = read_view("pair_outer_jump");
   const auto pair_index = read_view("pair_index");
-  Require(pair_index.find("GuestArray<64>{s.x2}[u64(pair_at_1[1])].load_le(s)") != string::npos &&
-          pair_index.find("at(+4, read_u64(abcd::native::GuestArray<64>{s.x2}[u64(pair_at_1[1])]))") !=
-              string::npos, pair_index);
+  const auto declaration = pair_index.find("const abcd::native::GuestArray<64> entry2_elements64{s.x2};");
+  const auto load = pair_index.find("entry2_elements64[u64(pair_at_1[1])].load_le(s)");
+  const auto observation = pair_index.find("at(+4, read_u64(entry2_elements64[u64(pair_at_1[1])]))");
+  Require(declaration < load && load < observation && observation != string::npos, pair_index);
   const auto load_index = read_view("load_index");
   const auto computed_index = read_view("computed_index");
   Require(computed_index.find("const u32 value1 = ") != string::npos &&

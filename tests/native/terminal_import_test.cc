@@ -28,6 +28,7 @@ struct Case {
   SideExit side = SideExit::kNone;
   int jump_count = 1;
   bool sibling = false;
+  bool addresses = false;
 };
 
 void Check(const Case& test, const string& cli, const string& clang, const string& linker) {
@@ -50,7 +51,7 @@ void Check(const Case& test, const string& cli, const string& clang, const strin
              ".Ltable: .byte 255,255,1,4,0,4,") + (test.landing ? "8,0\n" : "0,0\n") : "";
   string side;
   int side_bytes = 0;
-  const int base = test.bti ? 4 : 0;
+  const int base = (test.bti ? 4 : 0) + (test.addresses ? 16 : 0);
   Json jumps = Json::array();
   switch (test.side) {
     case SideExit::kNone: break;
@@ -72,7 +73,8 @@ void Check(const Case& test, const string& cli, const string& clang, const strin
   }
   assemble("caller", ".global action\n.type action,%function\n" +
                      (test.weak ? ".weak " + symbol + "\n" : "") + "action:\n" +
-                     frame + (test.bti ? ".inst 0xd503245f\n" : "") + side +
+                     frame + (test.bti ? ".inst 0xd503245f\n" : "") +
+                     (test.addresses ? "ldr w8,[x0]\nstr w8,[x0,#4]\nldrh w9,[x1,#2]\nldr x10,[x2,x3,lsl #3]\n" : "") + side +
                      (test.landing ? "blr x3\nb 2f\nret\n2:\n" : "") +
                      (test.sibling ? "b 2f\n1: bl observer\nret\n2: cbz w0,1b\n" : "") +
                      (test.branch ? "cbnz w0,1f\nret\n1:\n" : "") + "bl " + symbol +
@@ -89,6 +91,23 @@ void Check(const Case& test, const string& cli, const string& clang, const strin
   const bool partial = test.handlers || side_bytes;
   Require(!row.contains("source") && conditional.contains("requires_no_normal_return") == test.expected,
           row.dump());
+  if (test.addresses) {
+    Require(conditional.contains("entry_bases"), row.dump());
+    const auto& bases = conditional.at("entry_bases");
+    Require(bases.size() == 3 && bases.at(0).at("register") == 0 &&
+            bases.at(0).at("members") == Json::array({
+                {{"displacement", 0}, {"bits", 32}, {"read", true}, {"write", false}},
+                {{"displacement", 4}, {"bits", 32}, {"read", false}, {"write", true}}}) &&
+            bases.at(1).at("register") == 1 && bases.at(1).at("fixed_access").at("displacement") == 2 &&
+            bases.at(1).at("fixed_access").at("bits") == 16 && bases.at(2).at("register") == 2 &&
+            bases.at(2).at("indexed") && bases.at(2).at("strides_bytes") == Json::array({8}) &&
+            !row.contains("address_inputs") &&
+            (!row.contains("call_summary") || !row.at("call_summary").contains("entry_bases")), row.dump());
+    if (!test.bti) Require(row.at("reading").at("entry_bases") == bases, row.dump());
+    else Require(!row.contains("reading") || !row.at("reading").contains("entry_bases"), row.dump());
+  } else {
+    Require(!conditional.contains("entry_bases"), row.dump());
+  }
   if (test.bti) {
     Require(!conditional.at("observed_extensions").empty() && row.at("refused") == "requires_bti" &&
             conditional.at("fragment") == (!test.expected || partial), row.dump());
@@ -162,6 +181,9 @@ void Check(const Case& test, const string& cli, const string& clang, const strin
 int main(int argc, char** argv) try {
   Require(argc == 4, "expected abcd, clang and ld.lld");
   const Case cases[]{
+      {.symbol = "abort", .expected = true, .addresses = true},
+      {.symbol = "abort", .bti = true, .expected = true, .addresses = true},
+      {.symbol = "observer", .bti = true, .addresses = true},
       {.symbol = "abort", .expected = true, .sibling = true},
       {.symbol = "abort", .expected = true, .side = SideExit::kRegister},
       {.symbol = "abort", .expected = true, .side = SideExit::kDisabled},

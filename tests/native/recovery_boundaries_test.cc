@@ -709,22 +709,22 @@ void DirectCalls() {
   constexpr unsigned indexed = 0xf8617807;  // LDR X7,[X0,X1,LSL #3]
   const auto array = inspect({indexed, jump7});
   CHECK(array.prepared_entry && array.reading_jumps.size() == 1);
-  CHECK(array.reading_strides[3] == 1 && array.reading_bases.indexed == 1);
+  CHECK(array.reading_addresses.strides[3] == 1 && array.reading_addresses.bases.indexed == 1);
   CHECK(array.reading.find("entry0_elements64[") != std::string::npos);
   CHECK(array.reading.find("s.incomplete_before(4)") != std::string::npos);
   CHECK(array.summary.calls.empty() && array.open_body.empty());
   const auto fields = inspect({0xf9400043, 0xf9400447, jump7});
-  CHECK(fields.reading_records.size() == 1 && fields.reading_records[0].reg == 2);
-  CHECK(fields.reading_records[0].members.size() == 2);
+  CHECK(fields.reading_addresses.records.size() == 1 && fields.reading_addresses.records[0].reg == 2);
+  CHECK(fields.reading_addresses.records[0].members.size() == 2);
   CHECK(fields.reading.find("EntryRecord2") != std::string::npos);
   // Only one path replaces the base before the indexed load.
   const auto joined = inspect({0xb4000043, 0xaa0203e0, indexed, jump7});
-  CHECK(!joined.reading_bases.Registers() && !joined.reading_strides[3]);
+  CHECK(!joined.reading_addresses.bases.Registers() && !joined.reading_addresses.strides[3]);
   CHECK(joined.reading.find("entry0_elements64") == std::string::npos);
   CHECK(inspect({0xb4000040, jump7, jump8}).reading.empty());
-  CHECK(!prefix({indexed, jump7}).reading_bases.Registers());
+  CHECK(!prefix({indexed, jump7}).reading_addresses.bases.Registers());
   const auto truncated = inspect({0x2a0203e0, indexed, jump7});  // MOV W0,W2
-  CHECK(!truncated.reading_bases.Registers() && !truncated.reading_strides[3]);
+  CHECK(!truncated.reading_addresses.bases.Registers() && !truncated.reading_addresses.strides[3]);
   for (unsigned count : {200u, 201u, 400u, 800u}) {
     // Each distinct load can fault. All fields belong to the original X3
     // even though the loaded register is replaced at every step.
@@ -740,8 +740,8 @@ void DirectCalls() {
                                   native::detail::Solve<abi::Aapcs64>, abi::Aapcs64::scalar);
     RecoveryEvidence facts;
     CHECK(std::holds_alternative<Failure>(index.Recover(0, nullptr, 0, {}, &facts)));
-    CHECK(facts.prepared_entry && facts.reading_records.size() == 1);
-    const auto& record = facts.reading_records.front();
+    CHECK(facts.prepared_entry && facts.reading_addresses.records.size() == 1);
+    const auto& record = facts.reading_addresses.records.front();
     CHECK(record.reg == 3 && record.members.size() == count);
     for (unsigned i = 0; i < count; ++i) CHECK(record.members[i].displacement == i * 8);
     CHECK(facts.reading_jumps.size() == 1 && facts.reading_jumps.front().offset == count * 4);

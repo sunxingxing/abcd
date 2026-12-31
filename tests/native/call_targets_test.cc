@@ -191,6 +191,13 @@ void ReadingControl(const Tools& tools, bool big) {
       Function("fixed_index", "ldur x8,[x0,#-8]\nstr w8,[x0,x2,lsl #2]\nblr x3\nret") +
       Function("stack_index", "add x0,sp,#8\nbl fixed_index\nret") +
       Function("expired_fixed", "blr x3\nldr w8,[x0,#12]\nret") +
+      Function("single_index", "str w8,[x5,x2,lsl #2]\nblr x3\nret") +
+      Function("copied_index", "mov x9,x5\nstr w8,[x9,x2,lsl #2]\nblr x3\nret") +
+      Function("ordered_index", "mov x9,x5\ndmb ish\nstr w8,[x9,x2,lsl #2]\nblr x3\nret") +
+      Function("copied_fixed", "mov x9,x5\nldr w8,[x9,#12]\nblr x3\nret") +
+      Function("expired_index", "blr x3\nstr w8,[x5,x2,lsl #2]\nret") +
+      Function("narrow_index", "mov w9,w5\nstr w8,[x9,x2,lsl #2]\nblr x3\nret") +
+      Function("mixed_index", "cbz x1,1f\nmov x5,x4\n1: str w8,[x5,x2,lsl #2]\nblr x3\nret") +
       Function("stack_mixed", "add x0,sp,#16\nbl mixed_fields\nret") +
       Function("mixed_fields", "ldr w8,[x0]\nstr w8,[x0,#4]\nldr x7,[x0,x2,lsl #3]\nblr x3\nret") +
       Function("stack_word", "add w0,wsp,#16\nbl open_base\nret") +
@@ -469,6 +476,17 @@ void ReadingControl(const Tools& tools, bool big) {
   const auto indexed_call = body("stack_index");
   Require(indexed_call.find("fixed access at SP(+0) {+0:64R} stride 4B") != string::npos, indexed_call);
   Require(!rows.at("expired_fixed").at("reading").contains("entry_bases"), body("expired_fixed"));
+  for (auto name : {"single_index", "copied_index", "ordered_index"}) {
+    const auto& bases = rows.at(name).at("reading").at("entry_bases");
+    Require(bases == Json::array({{{"register", 5}, {"read", false}, {"write", true},
+                                  {"indexed", true}, {"strides_bytes", Json::array({4})}}}), bases.dump());
+  }
+  const auto& copied = rows.at("copied_fixed").at("reading").at("entry_bases");
+  const auto ordered = body("ordered_index");
+  const auto barrier = ordered.find("data_memory_barrier(");
+  Require(barrier != string::npos && ordered.find("entry5_elements32[", barrier) != string::npos, ordered);
+  Require(copied.size() == 1 && copied.front().at("register") == 5 &&
+          copied.front().at("fixed_access").at("displacement") == 12, copied.dump());
   const auto& overlap = rows.at("overlap_base").at("reading").at("entry_bases").front();
   Require(!overlap.contains("members") && !overlap.contains("fixed_access") && overlap.at("read") && overlap.at("write"), overlap.dump());
   const auto& strides = rows.at("stride_base").at("reading").at("entry_bases").front();
@@ -560,7 +578,7 @@ void ReadingControl(const Tools& tools, bool big) {
     const auto& call = rows.at(name).at("reading").at("calls").back();
     Require(!call.contains("pre_transfer_values"), call.dump());
   }
-  for (auto name : {"replaced_base", "mixed_base"}) {
+  for (auto name : {"replaced_base", "mixed_base", "expired_index", "narrow_index", "mixed_index"}) {
     const auto& row = rows.at(name);
     Require(!row.at("reading").contains("entry_bases"), row.dump());
   }

@@ -2163,11 +2163,9 @@ void CallIndex::ReadControl(std::size_t index, Flow& flow,
     evidence.reading = std::move(source->text);
     for (const auto& [call, source] : origins.target_bases)
       evidence.summary.calls[call].target_base_source = source;
-    evidence.reading_bases = origins.entry_bases;
-    evidence.reading_records = std::move(origins.records);
-    evidence.reading_accesses = std::move(origins.fixed_accesses);
+    evidence.reading_addresses = {origins.entry_bases, std::move(origins.records),
+                                  std::move(origins.fixed_accesses), origins.entry_arrays};
     evidence.reading_stack_writes = std::move(origins.stack_writes);
-    evidence.reading_strides = origins.entry_arrays;
     const auto& fn = functions_[index];
     if (!evidence.reading.empty() && summary.reading_omits_handlers &&
         fn.exceptions && !evidence.reading_window) {

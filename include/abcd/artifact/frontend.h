@@ -265,6 +265,13 @@ struct ReadingRecord {
   AddressMembers members;
 };
 using ReadingStrides = std::array<std::uint32_t, 4>;  // register masks by log2 byte stride
+// Local normal-path observations from one decode, never a callable contract.
+struct ReadingAddresses {
+  AddressInputs bases{};
+  std::vector<ReadingRecord> records{};
+  std::vector<ReadingAccess> accesses{};
+  ReadingStrides strides{};
+};
 struct ParameterLayout {
   unsigned base;
   std::int64_t displacement;
@@ -1013,6 +1020,7 @@ struct RecoveryEvidence {
     // The projection is total on normal paths only if this external
     // transfer obeys its declared termination contract.
     std::optional<std::size_t> nonreturning_import_offset{};
+    ReadingAddresses addresses{};
     std::vector<ReadingCall> calls{};
     std::vector<ReadingInput> inputs{};
     std::vector<ReadingCallPosition> positions{};
@@ -1056,11 +1064,7 @@ struct RecoveryEvidence {
   std::vector<ReadingCallPosition> reading_positions;
   EntryRegion::StopStatement resume_stop{};
   std::vector<ReadingStackWrite> reading_stack_writes;
-  // Local normal-path observations, kept out of the callable contract.
-  AddressInputs reading_bases{};
-  std::vector<ReadingRecord> reading_records{};
-  std::vector<ReadingAccess> reading_accesses{};
-  ReadingStrides reading_strides{};
+  ReadingAddresses reading_addresses{};
   std::vector<JumpBoundary> reading_jumps;
   std::vector<InstructionBoundary> reading_stops;
   // A distinct projection from unverified exception metadata. All offsets

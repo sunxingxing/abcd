@@ -520,6 +520,10 @@ class EffectOperandCursor {
 
   EffectOperands At(std::size_t site, const Operation& op, const RegisterRoles& roles) {
     if (op.flags) return FlagOperands(op, roles);
+    // A hint or barrier still observes the incoming state and may fault.
+    // Its normal edge does not replace any general register definition.
+    if (layout_ && layout_->reading_origins && op.PreservesRegisterFile())
+      return {.preserved = UINT32_MAX};
     // A PC-derived address reads the pinned instruction position, not
     // machine registers or memory. Keep the symbolic anchor until rendering.
     if (layout_ && layout_->reading_origins && op.op == Op::kRelativeAddress &&
@@ -5798,14 +5802,15 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
     if (layout->reading_origins) {
       // A single dereference is enough to describe an entry access.
       // Nominate it for SSA origin checks, not post-call preservation.
-      // A single indexed target load may be the only use of an input
+      // A single indexed load or store may be the only use of an input
       // or its full-width copy. The index is not the address base.
       std::uint32_t target_bases = 0;
       for (const auto& call : layout->reading_calls)
         if (call.target_load && call.target_load->base < 32)
           target_bases |= std::uint32_t{1} << call.target_load->base;
-      written |= (observed_bases | fixed_bases | target_bases) & convention.inputs;
-      if (observed_bases || std::popcount(seen_bases) > 1 || (full_copies & target_bases))
+      const auto address_bases = observed_bases | fixed_bases | indexed_bases | target_bases;
+      written |= address_bases & convention.inputs;
+      if (observed_bases || std::popcount(seen_bases) > 1 || (full_copies & address_bases))
         written |= copied_inputs & convention.inputs;
     }
   }
