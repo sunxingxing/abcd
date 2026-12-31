@@ -396,12 +396,12 @@ void DirectCalls() {
   boundary({0xb4000040, 0x14000002, 0xffffffff, word}, 0);  // invalid sibling
   enum class Scope { kNone, kUnwindPrefix, kServiceAdapter, kJumpPrefix };
   auto prefix = [&](std::initializer_list<unsigned> words, bool handlers = false,
-                    Scope expected = Scope::kNone) {
+                    Scope expected = Scope::kNone, native::ScalarConvention reading = {0, 32}) {
     const auto bytes = Code(words);
     Function fn{VirtualAddress{0x1000}, Evidence::kDefinedFunction, {}, bytes, {}};
     if (handlers) fn.exceptions = std::make_shared<ExceptionTable>();
     const native::CallIndex index(std::span(&fn, 1), native::AddressModel::kFixed, target,
-                                  native::detail::Solve<abi::Aapcs64>);
+                                  native::detail::Solve<abi::Aapcs64>, reading);
     RecoveryEvidence facts;
     const auto strict = index.Recover(0);
     const auto view = index.Recover(0, nullptr, 0, {}, &facts);
@@ -615,6 +615,51 @@ void DirectCalls() {
   const auto ready = prefix({0xb4000040, jump7, jump8});
   CHECK(ready.prepared_entry && ready.prepared_entry->stops.size() == 2);
   CHECK(ready.reading.empty() && ready.reading_jumps.empty());
+  const auto inspect = [&](std::initializer_list<unsigned> code) {
+    return prefix(code, false, Scope::kNone, abi::Aapcs64::scalar);
+  };
+  // An unresolved jump ends the prefix. Its source register is not a
+  // call, but ordinary memory reads can still have proven entry bases.
+  constexpr unsigned indexed = 0xf8617807;  // LDR X7,[X0,X1,LSL #3]
+  const auto array = inspect({indexed, jump7});
+  CHECK(array.prepared_entry && array.reading_jumps.size() == 1);
+  CHECK(array.reading_strides[3] == 1 && array.reading_bases.indexed == 1);
+  CHECK(array.reading.find("entry0_elements64[") != std::string::npos);
+  CHECK(array.reading.find("s.incomplete_before(4)") != std::string::npos);
+  CHECK(array.summary.calls.empty() && array.open_body.empty());
+  const auto fields = inspect({0xf9400043, 0xf9400447, jump7});
+  CHECK(fields.reading_records.size() == 1 && fields.reading_records[0].reg == 2);
+  CHECK(fields.reading_records[0].members.size() == 2);
+  CHECK(fields.reading.find("EntryRecord2") != std::string::npos);
+  // Only one path replaces the base before the indexed load.
+  const auto joined = inspect({0xb4000043, 0xaa0203e0, indexed, jump7});
+  CHECK(!joined.reading_bases.Registers() && !joined.reading_strides[3]);
+  CHECK(joined.reading.find("entry0_elements64") == std::string::npos);
+  CHECK(inspect({0xb4000040, jump7, jump8}).reading.empty());
+  CHECK(!prefix({indexed, jump7}).reading_bases.Registers());
+  const auto truncated = inspect({0x2a0203e0, indexed, jump7});  // MOV W0,W2
+  CHECK(!truncated.reading_bases.Registers() && !truncated.reading_strides[3]);
+  for (unsigned count : {200u, 201u, 400u, 800u}) {
+    // Each distinct load can fault. All fields belong to the original X3
+    // even though the loaded register is replaced at every step.
+    std::vector<std::uint8_t> bytes;
+    auto append = [&](unsigned instruction) {
+      for (unsigned byte = 0; byte < 4; ++byte)
+        bytes.push_back(static_cast<std::uint8_t>(instruction >> (byte * 8)));
+    };
+    for (unsigned i = 0; i < count; ++i) append(0xf9400067 | (i << 10));
+    append(jump7);
+    Function fn{VirtualAddress{0x4000}, Evidence::kDefinedFunction, {}, bytes, {}};
+    const native::CallIndex index(std::span(&fn, 1), native::AddressModel::kRebased, target,
+                                  native::detail::Solve<abi::Aapcs64>, abi::Aapcs64::scalar);
+    RecoveryEvidence facts;
+    CHECK(std::holds_alternative<Failure>(index.Recover(0, nullptr, 0, {}, &facts)));
+    CHECK(facts.prepared_entry && facts.reading_records.size() == 1);
+    const auto& record = facts.reading_records.front();
+    CHECK(record.reg == 3 && record.members.size() == count);
+    for (unsigned i = 0; i < count; ++i) CHECK(record.members[i].displacement == i * 8);
+    CHECK(facts.reading_jumps.size() == 1 && facts.reading_jumps.front().offset == count * 4);
+  }
   const auto computed = prefix({0x91000408, 0x91000829, 0x8b090102, jump7});
   CHECK(computed.prepared_entry && computed.prepared_entry->stops.size() == 1);
   CHECK(computed.reading_jumps.size() == 1 && computed.reading_jumps.front().target_register == 7);

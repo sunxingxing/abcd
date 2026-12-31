@@ -2092,7 +2092,10 @@ void CallIndex::ReadControl(std::size_t index, Flow& flow,
   // Keep the executable stop projection separate. A computed prefix can
   // additionally expose local definitions, even when every jump stays
   // unresolved. Avoid duplicating a plain state-only entry.
-  if (evidence.prepared_entry && std::ranges::none_of(layout.scalars.bindings, [](const auto& binding) {
+  const bool entry_layout = !origins.records.empty() ||
+      std::ranges::any_of(origins.entry_arrays, [](auto mask) { return mask != 0; });
+  if (evidence.prepared_entry && !entry_layout &&
+      std::ranges::none_of(layout.scalars.bindings, [](const auto& binding) {
         return binding.destination && !binding.dead && !binding.discard_result &&
                (binding.local || binding.initialize || binding.declares_mutable);
       })) {

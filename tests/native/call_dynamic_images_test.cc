@@ -287,6 +287,44 @@ int main() {
   }
 }
 
+void EntryMemoryJumps(const Tools& tools, bool big) {
+  const string name = big ? "entry-memory-be" : "entry-memory-le";
+  Write(name + ".S",
+        floating_guest::Function("indexed", "ldr x10,[x3,x2,lsl #3]\nbr x10") +
+        floating_guest::Function("paired", "ldp x10,x11,[x4,#16]\nbr x11") +
+        floating_guest::Function("changed", "cbz x1,1f\nmov x3,x0\n1: ldr x10,[x3,x2,lsl #3]\nbr x10") +
+        floating_guest::Function("copy_base", "mov x12,x3\nldr x10,[x12,x2,lsl #3]\nbr x10"));
+  RunChecked({"ccache", "aarch64-linux-gnu-gcc", big ? "-mbig-endian" : "-mlittle-endian",
+              "-c", name + ".S", "-o", name + ".o"});
+  RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", name + ".o", "-o", name});
+  const auto rows = Export(tools, name, name + "-out", 3);
+  Require(rows.size() == 4, rows.dump());
+  for (const auto& row : rows) {
+    const auto symbol = row.at("symbol").get<string>();
+    Require(row.at("refused") == "unproven_register_target" && !row.contains("source") &&
+            row.contains("entry_region"), row.dump());
+    if (symbol == "changed") {
+      Require(!row.contains("reading") || !row.at("reading").contains("entry_bases"), row.dump());
+      continue;
+    }
+    const auto& view = row.at("reading");
+    const auto text = Read(std::filesystem::path(name + "-out") / view.at("path").get<string>());
+    const auto& bases = view.at("entry_bases");
+    const bool pair = symbol == "paired";
+    Require(view.at("continuation") == "bounded_paths" && view.at("calls").empty() &&
+            view.at("jump_boundaries").at(0).at("target_register") == (pair ? 11 : 10) &&
+            bases.size() == 1 && bases[0].at("register") == (pair ? 4 : 3) &&
+            bases[0].at("read") && !bases[0].at("write"), row.dump());
+    Require(text.find("s.incomplete_before(") != string::npos, text);
+    if (pair) {
+      Require(bases[0].at("members").size() == 2 && text.find("EntryRecord4") != string::npos, text);
+    } else {
+      Require(bases[0].at("strides_bytes") == Json::array({8}) &&
+              text.find("entry3_elements64[") != string::npos, text);
+    }
+  }
+}
+
 void SectionlessImports(const Tools& tools, bool big) {
   const string name = big ? "imports-be" : "imports-le";
   Write(name + ".S", floating_guest::Function("caller", "bl external_a\nb external_b") +
@@ -936,6 +974,7 @@ int main(int argc, char** argv) try {
   cli_fixture::Workspace workspace;
   for (bool big : {false, true}) {
     SectionlessImports(tools, big);
+    EntryMemoryJumps(tools, big);
     VersionedImports(tools, big);
     PackedImages(tools, big);
     IndexedJumps(tools, big);

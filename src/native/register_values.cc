@@ -3666,7 +3666,8 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
   };
   const EntryOrigins sealed{info, uses_, flow_, plan, roles_.zero};
   std::optional<graph::PhiOriginSearch<EntryOrigins>> entry_search;
-  if (layout && !layout->reading_calls.empty()) {
+  if ((origins && !projection.local_base_sites.empty()) ||
+      (layout && !layout->reading_calls.empty())) {
     auto& entries = entry_search.emplace(sealed, &memory_);
     for (auto mask = candidates & convention.inputs; mask; mask &= mask - 1) {
       const auto id = entry[std::countr_zero(mask)];
@@ -5534,7 +5535,7 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
       consumed |= reads;
       if (op.op == Op::kStore && op.memory.bits == 32 && effect.left < roles.size)
         stored_words |= std::uint32_t{1} << effect.left;
-      if (layout && !layout->reading_calls.empty() && effect.right < roles.size &&
+      if (layout && (state_reading || !layout->reading_calls.empty()) && effect.right < roles.size &&
           (op.op == Op::kLoad || op.op == Op::kStore)) {
         const auto bit = std::uint32_t{1} << effect.right;
         observed_bases |= (layout->reading_origins && PairedFields(op)) ? bit : (seen_bases & bit);
@@ -5721,6 +5722,12 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
       if (observed_bases || std::popcount(seen_bases) > 1)
         written |= copied_inputs & convention.inputs;
     }
+  }
+  // A reading with no calls still observes memory relative to entry.
+  // Only nominate input identities. The sealed origin search must prove
+  // them independently of any mutable storage or preserved call state.
+  if (state_reading && flow.calls.empty() && seen_bases) {
+    written |= (fixed_bases | indexed_bases | observed_bases | copied_inputs) & convention.inputs;
   }
   // Without a result definition, only read-after-write candidates and
   // potentially dead repeated definitions need SSA. Calls keep their barriers.
