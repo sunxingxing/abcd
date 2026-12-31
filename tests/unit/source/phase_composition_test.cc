@@ -369,6 +369,45 @@ void NestedPathOwnership() {
     }
   }
 }
+void SavedLexicalReceiverCensus() {
+  constexpr OpId load{0}, read{1}, call{2};
+  constexpr ValueId base{0}, method{1};
+  ValueProgram graph;
+  graph.blocks = {{load, 1, {0}, 1}, {read, 1, {1}, 1}, {call, 1, {}, 0}};
+  graph.edges = {{{0}, {1}, FlowEdgeKind::kFallthrough, 0}, {{1}, {2}, FlowEdgeKind::kFallthrough, 0}};
+  graph.phases.resize(graph.blocks.size());
+  graph.values = {{OpResult{load, {}}, ValueKinds::Language(), {}},
+                  {OpResult{read, {}}, ValueKinds::Language(), {}}};
+  graph.ops.resize(3);
+  graph.ops[0].operation = ValueLexicalLoad{};
+  graph.ops[0].result = base;
+  graph.ops[1].operation = ValueNamedRead{};
+  graph.ops[1].result = method;
+  graph.ops[1].block = {1};
+  graph.ops[1].use_count = 1;
+  graph.ops[2].operation = ValueInvoke{InvokeReceiver::kExplicit, 0};
+  graph.ops[2].block = {2};
+  graph.ops[2].first_use = {1};
+  graph.ops[2].use_count = 2;
+  graph.uses.emplace_back(read, OperandRole::kBase, ReadPurpose::kOperand, base);
+  graph.uses.emplace_back(call, OperandRole::kCallee, ReadPurpose::kOperand, method);
+  graph.uses.emplace_back(call, OperandRole::kReceiver, ReadPurpose::kOperand, base);
+  EvaluationPlan plan;
+  plan.flow = EvaluationFlow::kPhased;
+  plan.operations.resize(3);
+  for (auto& op : plan.operations) op.kind = EvaluationKind::kRoot;
+  const auto single = [&](ReceiverUses layout) {
+    plan.receiver_uses = layout;
+    std::size_t extent = 0;
+    return PhaseCorridors(graph, plan, extent).SoleUse(base, UseId{0});
+  };
+  test::Check(single(ReceiverUses::kMemberReference));
+  test::Check(!single(ReceiverUses::kRetainLexical));
+  test::Check(!UsesExplicitReceiver(plan, call));  // Must still prove retained storage.
+  graph.ops[0].operation = ValueGlobalRead{};
+  test::Check(single(ReceiverUses::kRetainLexical));
+  test::Check(!single(ReceiverUses::kExplicit));
+}
 void NestedPathReceiverReplay() {
   constexpr WorkBlockId outer{0}, inner{1}, fallback{2}, join{3};
   constexpr OpId outer_branch{0}, inner_branch{1}, property{2}, read{3}, invoke{4}, call{5};
@@ -1401,6 +1440,7 @@ int main(int argc, char** argv) {
   }
   if (argc == 2 && std::string_view(argv[1]) == "--nested-receiver-replay") {
     NestedPathReceiverReplay();
+    SavedLexicalReceiverCensus();
     return 0;
   }
   if (argc == 2 && std::string_view(argv[1]) == "--later-eager") {
