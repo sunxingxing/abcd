@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "../../../src/source/object_descriptor_file.h"
 #include "abcd/analysis/exception_captures.h"
 #include "../../../src/source/exception_tree.h"
 #include "../../../src/source/exception_copy_emission.h"
@@ -238,6 +239,120 @@ void CheckProtectedEntry(const ExceptionTreeInput& exceptions) {
   changed.units[wrapper.value] = TryControlUnit{TryId{static_cast<std::uint32_t>(exceptions.regions.regions.size())}};
   Check(!ExceptionNodeBlock(changed_input, {wrapper.value}));
 }
+void AccessorDecision(bool member_call) {
+  // The getter is installed while evaluating the lazy operand of a branch
+  // inside a try. Neither the getter nor its installation is an eager root.
+  using O = abc::Opcode;
+  constexpr std::uint8_t home = 0, key = 1, getter = 2, setter = 3, callee = 4, input_reg = 5;
+  std::vector<std::uint8_t> bytes;
+  const auto emit = [&](O op) { bytes.push_back(static_cast<std::uint8_t>(op)); };
+  const auto load = [&](std::uint8_t r) { emit(O::kLDA_V8); bytes.push_back(r); };
+  const auto save = [&](std::uint8_t r) { emit(O::kSTA_V8); bytes.push_back(r); };
+  const auto branch = [&] {
+    emit(O::kISTRUE);
+    const auto at = bytes.size();
+    emit(O::kJEQZ_IMM8); bytes.push_back(0);
+    return at;
+  };
+  load(input_reg);
+  const auto first = branch();
+  if (member_call) {
+    load(input_reg); emit(O::kLDOBJBYNAME_IMM8_ID16); bytes.insert(bytes.end(), {0,1,0}); save(callee);
+  }
+  emit(O::kCREATEEMPTYOBJECT); save(home);
+  emit(O::kLDA_STR_ID16); bytes.insert(bytes.end(), {1,0}); save(key);
+  load(home); emit(O::kDEFINEMETHOD_IMM8_ID16_IMM8);
+  bytes.insert(bytes.end(), {0,2,0,0}); save(getter);
+  emit(O::kLDUNDEFINED); save(setter);
+  emit(O::kLDFALSE); emit(O::kDEFINEGETTERSETTERBYVALUE_V8_V8_V8_V8);
+  bytes.insert(bytes.end(), {home,key,getter,setter});
+  if (member_call) {
+    load(input_reg); emit(O::kSTOWNBYNAME_IMM8_ID16_V8); bytes.insert(bytes.end(), {0,3,0,home});
+    load(callee); emit(O::kCALLTHIS1_IMM8_V8_V8); bytes.insert(bytes.end(), {0,input_reg,home});
+  } else {
+    load(input_reg); emit(O::kCALLARG1_IMM8_V8); bytes.insert(bytes.end(), {0,home});
+  }
+  const auto second = branch();
+  emit(O::kLDTRUE); emit(O::kRETURN);
+  bytes[first + 1] = static_cast<std::uint8_t>(bytes.size() - first);
+  bytes[second + 1] = static_cast<std::uint8_t>(bytes.size() - second);
+  emit(O::kLDFALSE); emit(O::kRETURN);
+  const auto handler = static_cast<std::uint32_t>(bytes.size());
+  emit(O::kRETURN);
+  auto body = test::Body(bytes);
+  body.tries.push_back({{0}, handler, 0, 1});
+  body.handlers.push_back({{}, {handler}, 1});
+  const auto frame = Take<abc::FrameLayout>(abc::BuildFrameLayout(input_reg, 1, {}));
+  RouteInputIdentity identity; identity.profile = abc::ProfileId::kDynamic1206;
+  const auto flow=Take<ExceptionFlow>(BuildExceptionFlow(body,identity.profile,frame.registers));
+  const auto ssa=Take<ExceptionSsa>(ExceptionSsa::Build(flow,frame.registers));
+  const auto environments=Take<EnvironmentFlow>(AnalyzeExceptionEnvironments(flow));
+  const auto captures=Take<ExceptionCaptures>(PlanExceptionCaptures(flow,environments));
+  std::vector<EntryValueFact> entries;
+  for(std::size_t i=0;i<ssa.Values().size();++i) {
+    const auto& value=ssa.Values()[i];const auto* reg=std::get_if<abc::RegisterId>(&value.slot);
+    if(std::holds_alternative<MethodEntry>(value.origin)&&reg&&reg->value>=frame.locals)
+      entries.push_back({{static_cast<std::uint32_t>(i)},ValueKinds::Language()});
+  }
+
+  const auto values=Take<ExceptionValueFlow>(ExceptionValueFlow::Build(flow,ssa,entries,
+      PendingExceptionValues::kLanguage,captures.loads, {},CallResultValues::kLanguage));
+  const auto proof=Take<ExceptionInputProof>(VerifyExceptionInputs(flow,ssa,environments,values));
+  const PhasedValueInput input{flow,ssa,environments,values,proof,frame};
+  const auto graph=Take<ValueProgram>(ImportPhasedValues(input));
+  ObjectDescriptorPlan plan;
+  plan.revision = graph.revision;
+  plan.cfg_revision = graph.cfg_revision;
+  plan.sites = Take<MemberDefinitionSites>(FindMemberDefinitions(graph, DefinitionReceiver::kObject)).sites;
+  Check(plan.sites.size() == 1);
+  const auto& site = plan.sites.front();
+  const auto member = std::get<AccessorDefinition>(site.members);
+  Check(member.getter.has_value());
+  plan.projection = Take<MemberDefinitionProjection>(ProjectObjectDefinitions(graph, plan.sites));
+  plan.buffers.push_back({site.creation, {}});
+  const ObjectDescriptorUpdate update{site.creation, u"value", site.order, member};
+  plan.state = Take<ObjectDescriptorState>(FoldObjectDescriptors({&update, 1}));
+  plan.property_order = Take<ObjectPropertyOrder>(OrderObjectProperties(plan.state));
+  const FunctionBinding binding{*member.getter, {1}};
+  const auto regions = Take<ExceptionPlan>(BuildExceptionPlan(body, graph, input));
+  const auto control = Take<ExceptionControl>(BuildExceptionControl(body, graph, input, regions));
+  const ExceptionTreeInput exceptions{body, input, regions, control};
+  auto evaluation = Take<EvaluationPlan>(BuildPhasedEvaluationPlan(graph, IncomingCells::kReject,
+      {&binding, 1}, {}, {}, {}, ClosureWrites::kLanguage, {}, {}, nullptr, nullptr, {}, {}, plan.sites, {},
+      PhaseSelectionDomain{control}, EvaluationPlan::CellCoverage::kAccesses, ReceiverUses::kMemberReference, &regions.layout));
+  FunctionSyntax syntax{};
+  syntax.identity = identity;
+  syntax.callable = CallableKind::kFunction;
+  syntax.strictness = Strictness::kStrict;
+  syntax.names = {u"value", u"data"};
+  syntax.texts = {u"value"};
+  syntax.parameters.resize(1);
+  std::vector<ExpressionConstant> constants(graph.ops.size());
+  for (std::size_t i = 0; i < graph.ops.size(); ++i) {
+    if (std::holds_alternative<ValueNamedRead>(graph.ops[i].operation)) constants[i] = NameId{0};
+    if (std::holds_alternative<ValueOwnWrite>(graph.ops[i].operation)) constants[i] = NameId{1};
+    if (std::holds_alternative<ValueString>(graph.ops[i].operation)) constants[i] = TextId{0};
+  }
+  const NameId name{0};
+  ExpressionConstants resolved{constants, 2, 1};
+  resolved.object_descriptors = &plan;
+  resolved.object_keys = {&name, 1};
+  const auto draft = Take<ExceptionFunctionDraft>(
+      BuildExceptionFunctionDraft(graph, exceptions, evaluation, syntax, resolved));
+  const auto verified = Take<TreeSemantics>(
+      VerifyExceptionTreeSemantics(graph, exceptions, evaluation, draft.tree, resolved));
+  Check(evaluation.operations[site.creation.value].kind ==
+      (member_call ? EvaluationKind::kInline : EvaluationKind::kRoot));
+  Check(verified.flow.expressions[member.getter->value].has_value());
+  auto wrong = draft.tree;
+  const auto at = std::find_if(wrong.operations.begin(), wrong.operations.end(),
+      [&](const auto& placement) { return placement.operation == *member.getter; });
+  Check(at != wrong.operations.end() && std::holds_alternative<AnchorId>(at->node));
+  at->node = *verified.flow.expressions[member.getter->value];
+  Check(!std::holds_alternative<TreeSemantics>(
+      VerifyExceptionTreeSemantics(graph, exceptions, evaluation, wrong, resolved)));
+}
+
 enum class DecisionCheck { kComplete, kProtectedEntry, kStorage };
 std::pair<std::uint64_t, std::size_t> Run(unsigned count, bool copies = false, bool split = false, bool reverse = false, unsigned saved = 0, bool statement = false, bool boolean_prefix=false, DecisionCheck check=DecisionCheck::kComplete) {
   const auto body = Body(count, copies, split, reverse, saved, statement,boolean_prefix);
@@ -355,6 +470,10 @@ std::pair<std::uint64_t, std::size_t> Run(unsigned count, bool copies = false, b
 }
 }
 int main(int argc,char** argv) {
+  if (argc == 1) {
+    AccessorDecision(true);
+    AccessorDecision(false);
+  }
   if (argc == 2 && std::string_view{argv[1]} == "--protected-entry") {
     Run(1, false, false, false, 0, false, true, DecisionCheck::kProtectedEntry);
     return 0;
