@@ -39,7 +39,7 @@ bool ProfileDependencies::Close(std::size_t id) {
       if (node.state == Node::kRejected) return {Step::kReject};
       return {Step::kActive, node.slot};
     }
-    auto definition = backend_.RecoverProfileDefinition(profile_, target);
+    auto definition = backend_.RecoverProfileDefinition(profile_, target, binding_);
     if (!definition || definition->text.empty()) {
       node.state = Node::kRejected;
       return {Step::kReject};

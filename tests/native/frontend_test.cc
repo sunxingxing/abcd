@@ -317,7 +317,9 @@ struct ContinuationBackend final : Backend {
   std::vector<ProfileDefinition> definitions;
   mutable std::vector<unsigned> visits;
   std::span<const Function> Functions() const override { return functions; }
-  std::optional<ProfileDefinition> RecoverProfileDefinition(std::string_view profile, std::size_t id) const override {
+  std::optional<ProfileDefinition> RecoverProfileDefinition(
+      std::string_view profile, std::size_t id, DefinitionBinding binding) const override {
+    if (binding == DefinitionBinding::kAssumeLocal) return {};
     CHECK(profile == "test" && ++visits.at(id) == 1);
     if (definitions.at(id).text.empty()) return {};
     return definitions.at(id);
@@ -368,6 +370,8 @@ void CheckProfileDependencies() {
     CHECK(module.AddCall(n + 3, Calls{"test", {0, 1}}, "wrapper"));
     CHECK(module.Used().size() == n + 1);
     CHECK(module.AddCall(0, Calls{"test", {1, 1}}, "body"));
+    ProfileDependencies local(backend, DefinitionBinding::kAssumeLocal);
+    CHECK(!local.AddCall(0, Calls{"test", {1, 1}}, "body") && local.Used().empty());
     CHECK(!module.AddCall(0, Calls{"test", {1}}, "body"));
     CHECK(module.Add("test", std::array<std::size_t, 2>{n + 3, 1}));
     CHECK(module.Add("test", std::array<std::size_t, 2>{0, 0}));

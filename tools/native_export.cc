@@ -2478,6 +2478,10 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
         std::map<std::size_t, std::vector<artifact::RecoveryEvidence::CallbackInput>> additional_inputs;
         artifact::CheckedContinuations continuations;
         artifact::ProfileDependencies profile_dependencies(backend);
+        artifact::ProfileDependencies local_dependencies(backend, artifact::DefinitionBinding::kAssumeLocal);
+        const auto module_path = [](bool local) {
+          return local ? "local-dependencies.inc" : "profile-dependencies.inc";
+        };
         artifact::MappingEffects mappings;
         const auto describe_return_guard = [](Json& view, std::uint32_t general, std::uint32_t vector_low64) {
           view["stack_pointer"] = true;
@@ -3105,33 +3109,38 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
               const auto& guard = body->return_guard;
               const auto* calls = guard && guard->replayed_calls ? &*guard->replayed_calls : nullptr;
               const auto& leaf_profile = guard ? guard->verified_leaf_profile : body->verified_leaf_profile;
+              const bool local = body->requires_local_definitions;
+              auto& dependencies = local ? local_dependencies : profile_dependencies;
               if (!guard && body->candidate_calls) {
                 const auto& candidate = *body->candidate_calls;
-                if (profile_dependencies.AddCall(entries.size(), candidate, body->text)) {
-                  auto& proof = row["semantic_verification"]["profile_call"];
-                  proof = {{"path", "profile-dependencies.inc"}, {"entry", id},
+                if (dependencies.AddCall(entries.size(), candidate, body->text)) {
+                  auto& proof = row["semantic_verification"][local ? "local_call" : "profile_call"];
+                  proof = {{"path", module_path(local)}, {"entry", id},
                            {"target_profile", candidate.profile}, {"targets", candidate.targets},
                            {"scope", "closed_dependencies"}, {"global_dispatch", false}};
+                  if (local) proof["requires_local_definitions"] = true;
                   if (const auto reg = body->caller_saved_platform_register)
                     proof["requires_caller_saved_platform_register"] = *reg;
                 }
-              } else if (calls ? profile_dependencies.Add(calls->profile, calls->targets) : leaf_profile.has_value()) {
+              } else if (calls ? dependencies.Add(calls->profile, calls->targets) : leaf_profile.has_value()) {
                 const auto& profile = calls ? calls->profile : *leaf_profile;
-                const auto path = id + (calls ? ".profile-checked-call.inc" :
+                const auto path = id + (local ? ".local-checked-call.inc" : calls ? ".profile-checked-call.inc" :
                                         guard ? ".profile-checked-leaf.inc" : ".profile-leaf.inc");
                 auto condition = "// Requires target profile " + profile +
-                    ". Not verified for the selected profile or enrolled in dispatch.\n";
+                    (local ? " and local definitions throughout the call chain. No global dispatch.\n" :
+                             ". Not verified for the selected profile or enrolled in dispatch.\n");
                 if (const auto reg = body->caller_saved_platform_register)
                   condition += "// Requires caller-saved platform register " + std::to_string(*reg) + ".\n";
                 if (guard) condition += "// Resume only on true. False leaves the actual state in s.\n";
-                if (calls) condition += "#include \"profile-dependencies.inc\"\n";
+                if (calls) condition += std::string("#include \"") + module_path(local) + "\"\n";
                 if (!Write(*output / path, condition + body->text)) return fail("write_profile_definition");
-                auto& proof = row["semantic_verification"][calls ? "profile_checked_call" :
+                auto& proof = row["semantic_verification"][local ? "local_checked_call" : calls ? "profile_checked_call" :
                                                            guard ? "profile_checked_leaf" : "profile_leaf"];
                 proof = {
                     {"path", path}, {"target_profile", profile},
                     {"scope", calls ? "closed_dependencies" : "independent_leaf"}, {"global_dispatch", false}};
                 if (calls) proof["targets"] = calls->targets;
+                if (local) proof["requires_local_definitions"] = true;
                 if (const auto reg = body->caller_saved_platform_register)
                   proof["requires_caller_saved_platform_register"] = *reg;
                 if (guard) {
@@ -4055,15 +4064,21 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
         if (file.CheckUnchanged()) return fail("input_changed");
         const auto summary_text = json ? Dump(report) : std::string{};
         auto manifest = std::move(report);
-        if (!profile_dependencies.Used().empty()) {
-          std::ofstream definitions(*output / "profile-dependencies.inc", std::ios::binary);
-          definitions << "#pragma once\n// Requires target profile " << profile_dependencies.Profile()
+        for (bool local : {false, true}) {
+          const auto& dependencies = local ? local_dependencies : profile_dependencies;
+          if (dependencies.Used().empty()) continue;
+          std::ofstream definitions(*output / module_path(local), std::ios::binary);
+          definitions << "#pragma once\n// Requires target profile " << dependencies.Profile()
                       << ". Keep separate from the selected profile.\n";
-          auto& module = manifest["profile_dependencies"];
-          module = {{"path", "profile-dependencies.inc"}, {"target_profile", profile_dependencies.Profile()},
+          auto& module = manifest[local ? "local_dependencies" : "profile_dependencies"];
+          module = {{"path", module_path(local)}, {"target_profile", dependencies.Profile()},
                     {"global_dispatch", false}, {"definitions", Json::array()}};
-          for (auto id : profile_dependencies.Used()) {
-            const auto& definition = profile_dependencies.Definition(id);
+          if (local) {
+            definitions << "// Requires local definitions throughout the call chain.\n";
+            module["requires_local_definitions"] = true;
+          }
+          for (auto id : dependencies.Used()) {
+            const auto& definition = dependencies.Definition(id);
             definitions << definition.text << '\n';
             module["definitions"].push_back({{"function", id}, {"targets", definition.targets}});
           }

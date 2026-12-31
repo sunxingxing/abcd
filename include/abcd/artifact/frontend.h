@@ -1481,6 +1481,7 @@ struct OpenTailLeaf {
 
 struct DispatchSite;
 
+enum class DefinitionBinding { kSelected, kAssumeLocal };
 struct ProfileDefinition {
   std::string text;
   std::vector<std::size_t> targets;
@@ -1497,7 +1498,7 @@ class Backend {
   virtual Result Recover(std::size_t index, std::vector<FunctionArgument>* arguments = nullptr,
                          RecoveryEvidence* evidence = nullptr) const = 0;
   virtual std::optional<ProfileDefinition> RecoverProfileDefinition(
-      std::string_view, std::size_t) const { return {}; }
+      std::string_view, std::size_t, DefinitionBinding) const { return {}; }
   virtual std::vector<std::size_t> InitialFunctionTable(VirtualAddress) const { return {}; }
   virtual std::optional<CodeLocation> LocateCode(VirtualAddress) const { return {}; }
   // Borrowed until Visit returns. Initial bytes in one readable, non-writable

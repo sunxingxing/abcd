@@ -1968,7 +1968,7 @@ class CallIndex {
                                  std::size_t* first_unbound = nullptr) const;
 };
 // Borrow the same immutable image and machine but never share a proof
-// directory. The caller may project complete bodies for reading only.
+// directory. Outputs require local binding throughout the call chain.
 class CallIndex::LocalDefinitionReading {
  public:
   explicit LocalDefinitionReading(const CallIndex& primary)
@@ -1976,12 +1976,14 @@ class CallIndex::LocalDefinitionReading {
                primary.entry_windows_, primary.procedures_) {
     calls_.assume_local_definitions_ = true;
   }
-  Result Recover(std::size_t index, std::span<const artifact::DataWindow> windows) const {
-    return calls_.Recover(index, nullptr, calls_.reading_.inputs, windows);
+  Result Recover(std::size_t index, std::span<const artifact::DataWindow> windows,
+                 std::vector<std::size_t>* targets = nullptr) const {
+    return calls_.Recover(index, nullptr, calls_.reading_.inputs, windows, nullptr, targets);
   }
   // Never accept checked dependencies from the primary binding domain.
-  std::optional<artifact::CheckedSource> RecoverChecked(std::size_t index) const {
-    return calls_.RecoverChecked(index);
+  std::optional<artifact::CheckedSource> RecoverChecked(
+      std::size_t index, std::vector<std::size_t>* targets = nullptr) const {
+    return calls_.RecoverChecked(index, {}, nullptr, targets);
   }
  private:
   CallIndex calls_;

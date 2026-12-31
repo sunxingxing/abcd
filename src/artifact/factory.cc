@@ -206,12 +206,17 @@ class NativeBackend final : public Backend {
     return result;
   }
   std::optional<ProfileDefinition> RecoverProfileDefinition(
-      std::string_view profile, std::size_t index) const override {
-    if (description_.profile_origin == "explicit" || platform_suffix_.empty() ||
-        !unbound_.empty() || inferred_ranges_ || profile != PlatformProfile()) return {};
+      std::string_view profile, std::size_t index, DefinitionBinding binding) const override {
+    if (!unbound_.empty() || inferred_ranges_) return {};
+    const bool local = binding == DefinitionBinding::kAssumeLocal;
+    if (local) {
+      if (model_ != native::AddressModel::kRebased || profile != description_.profile) return {};
+    } else if (description_.profile_origin == "explicit" || platform_suffix_.empty() ||
+               profile != PlatformProfile()) return {};
     ProfileDefinition definition;
-    auto result = PlatformReplay().Recover(index, nullptr, Policy::scalar.inputs, image_.data_windows,
-                                            nullptr, &definition.targets);
+    auto result = local ? LocalReplay().Recover(index, image_.data_windows, &definition.targets)
+                        : PlatformReplay().Recover(index, nullptr, Policy::scalar.inputs, image_.data_windows,
+                                                   nullptr, &definition.targets);
     auto* source = std::get_if<Source>(&result);
     if (!source) return {};
     DefineFunction(*source, index);
@@ -388,19 +393,34 @@ class NativeBackend final : public Backend {
     return view;
   }
 
+  const native::CallIndex::LocalDefinitionReading& LocalReplay() const {
+    std::call_once(initialize_local_replay_, [&] { local_replay_.emplace(Calls()); });
+    return *local_replay_;
+  }
+
   void ReadLocalDefinition(std::size_t index, RecoveryEvidence& evidence) const {
-    auto result = local_reading_->Recover(index, image_.data_windows);
+    std::vector<std::size_t> targets;
+    auto result = local_reading_->Recover(index, image_.data_windows, &targets);
     if (auto* source = std::get_if<Source>(&result)) {
       DefineFunction(*source, index);
       auto& view = evidence.conditional_body.emplace(RecoveryEvidence::ConditionalBody{});
       view.requires_local_definitions = true;
       view.text = std::move(source->text);
+      if (!inferred_ranges_ && !targets.empty())
+        view.candidate_calls.emplace(std::string(description_.profile), std::move(targets));
       return;
     }
     const auto& failure = std::get<Failure>(result);
     if (!RejectedSave(failure) && !RejectedWriter(failure)) return;
-    if (auto checked = local_reading_->RecoverChecked(index))
-      ProjectCheckedBody(index, *checked, evidence).requires_local_definitions = true;
+    if (auto checked = local_reading_->RecoverChecked(index, &targets)) {
+      auto& view = ProjectCheckedBody(index, *checked, evidence);
+      view.requires_local_definitions = true;
+      if (inferred_ranges_ || !checked->dependencies.empty() || targets.empty()) return;
+      std::vector<std::size_t> replay;
+      auto independent = LocalReplay().RecoverChecked(index, &replay);
+      if (replay == targets)
+        VerifyCheckedBody(index, *checked, independent, std::string(description_.profile), std::move(replay), view);
+    }
   }
 
   void ReadCheckedPlatform(std::size_t index, RecoveryEvidence& evidence) const {
@@ -415,16 +435,23 @@ class NativeBackend final : public Backend {
     auto independent = evidence.summary.calls.empty()
         ? calls.RecoverCheckedLeaf(index)
         : PlatformReplay().RecoverChecked(index, {}, nullptr, &targets);
-    if (!independent || independent->checked_registers != checked->checked_registers ||
-        !independent->dependencies.empty() || targets.empty() != evidence.summary.calls.empty() ||
-        independent->checked_vector_low64 != checked->checked_vector_low64 ||
-        independent->body.instructions != checked->body.instructions) return;
+    if (targets.empty() != evidence.summary.calls.empty()) return;
+    VerifyCheckedBody(index, *checked, independent, PlatformProfile(), std::move(targets), view);
+  }
+
+  static void VerifyCheckedBody(std::size_t index, const CheckedSource& checked,
+                                std::optional<CheckedSource>& independent, std::string profile,
+                                std::vector<std::size_t> targets, RecoveryEvidence::ConditionalBody& view) {
+    if (!independent || independent->checked_registers != checked.checked_registers ||
+        !independent->dependencies.empty() ||
+        independent->checked_vector_low64 != checked.checked_vector_low64 ||
+        independent->body.instructions != checked.body.instructions) return;
     DefineChecked(*independent, index, {}, {});
     if (view.text.empty() || independent->body.text != view.text) return;
     if (targets.empty())
-      view.return_guard->verified_leaf_profile = PlatformProfile();
+      view.return_guard->verified_leaf_profile = std::move(profile);
     else
-      view.return_guard->replayed_calls.emplace(PlatformProfile(), std::move(targets));
+      view.return_guard->replayed_calls.emplace(std::move(profile), std::move(targets));
   }
 
   std::string PlatformProfile() const {
@@ -563,6 +590,8 @@ class NativeBackend final : public Backend {
   mutable std::optional<native::CallIndex> platform_replay_;
   mutable std::once_flag initialize_local_;
   mutable std::optional<native::CallIndex::LocalDefinitionReading> local_reading_;
+  mutable std::once_flag initialize_local_replay_;
+  mutable std::optional<native::CallIndex::LocalDefinitionReading> local_replay_;
   mutable std::once_flag initialize_;
   mutable TerminalChains terminal_chains_;
   mutable std::optional<native::CallIndex> calls_;

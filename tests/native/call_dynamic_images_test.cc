@@ -1800,6 +1800,12 @@ void DynamicImages(const Tools& tools, bool register_call) {
     return text;
   };
   const auto assumed = local_reading("public-out", results.at(0));
+  const auto& local_call = results.at(0).at("semantic_verification").at("local_call");
+  Require(local_call.at("requires_local_definitions") == true && local_call.at("global_dispatch") == false &&
+          local_call.at("targets") == Json::array({1}) && local_call.at("entry") == "function_0" &&
+          !results.at(0).at("semantic_verification").contains("profile_call"), local_call.dump());
+  CompareExecution(tools, "#include \"public-out/" + local_call.at("path").get<string>() + "\"\n",
+                   outer, inner, register_call);
   Require(assumed.ends_with(Read(std::filesystem::path("shared-out") /
                                 shared.at(0).at("source").get<string>())), assumed);
   Require(!public_edge.contains("function") &&
@@ -1866,6 +1872,18 @@ void DynamicImages(const Tools& tools, bool register_call) {
     const auto chain = Export(tools, "chain", "chain-out", 3);
     const auto local = Export(tools, "protected-chain", "protected-out", 3);
     Require(chain.size() == 8, chain.dump());
+    const auto manifest = Json::parse(Read("chain-out/manifest.json"));
+    const auto& module = manifest.at("local_dependencies");
+    Require(module.at("requires_local_definitions") == true && module.at("global_dispatch") == false &&
+            module.at("definitions").size() == 4 && !manifest.contains("profile_dependencies"), module.dump());
+    const auto definitions = Read(std::filesystem::path("chain-out") / module.at("path").get<string>());
+    for (auto id : {0, 1, 2, 3}) {
+      Require(definitions.find(Source("protected-out", local.at(id))) != string::npos, module.dump());
+      if (id == 3) continue;
+      const auto& proof = chain.at(id).at("semantic_verification").at("local_call");
+      Require(proof.at("targets") == Json::array({id == 1 ? 3 : 1}) &&
+              proof.at("path") == module.at("path") && proof.at("requires_local_definitions") == true, proof.dump());
+    }
     for (auto id : {0, 2}) {
       const auto& row = chain.at(id);
       Require(row.at("refused") == "unproven_callee" &&
@@ -1901,6 +1919,12 @@ void DynamicImages(const Tools& tools, bool register_call) {
       const auto text = local_reading("public-writes-out", row);
       const auto& guard = row.at("conditional_reading").at("requires_checked_return");
       const auto& checked = bound_writes.at(id).at("checked_return");
+      const auto& replay = row.at("semantic_verification").at("local_checked_call");
+      Require(replay.at("requires_local_definitions") == true && replay.at("requires_checked_return") == guard &&
+              replay.at("on_false") == "stop_with_actual_state" && replay.at("entry") == checked.at("entry") &&
+              replay.at("global_dispatch") == false && replay.at("targets") == Json::array({id == 0 || id == 6 ? 1 : 5}) &&
+              Read(std::filesystem::path("public-writes-out") / replay.at("path").get<string>()).ends_with(
+                  Read(std::filesystem::path("bound-writes-out") / checked.at("path").get<string>())), replay.dump());
       const auto& edge = row.at("call_summary").at("calls").at(0);
       Require(row.at("refused") == "preemptible_call_target" && !edge.contains("function") &&
               edge.at("implementation") == "preemptible" && guard.at("stack_pointer") == true &&

@@ -15,7 +15,8 @@ namespace abcd::artifact {
 // becomes visible only when a successful root needs its entire closure.
 class ProfileDependencies {
  public:
-  explicit ProfileDependencies(const Backend& backend) : backend_(backend) {}
+  explicit ProfileDependencies(const Backend& backend, DefinitionBinding binding = DefinitionBinding::kSelected)
+      : backend_(backend), binding_(binding) {}
   bool Add(std::string_view profile, std::span<const std::size_t> targets);
   bool AddCall(std::size_t id, const RecoveryEvidence::ConditionalBody::Calls& candidate,
                std::string_view text);
@@ -32,6 +33,7 @@ class ProfileDependencies {
   };
   bool Close(std::size_t id);
   const Backend& backend_;
+  const DefinitionBinding binding_;
   std::string profile_;
   std::map<std::size_t, Node> nodes_;
   std::vector<std::size_t> used_;
