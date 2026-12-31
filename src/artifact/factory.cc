@@ -334,6 +334,29 @@ class NativeBackend final : public Backend {
   std::optional<OpenTailLeaf> RecoverOpenLeaf(std::size_t index) const override {
     return Calls().RecoverOpenLeaf(index);
   }
+  std::optional<ProcedurePrefix> RecoverProcedurePrefix(VirtualAddress address) const override {
+    if (model_ == native::AddressModel::kSections || !unbound_.empty() || inferred_ranges_) return {};
+    const auto entry = linkage_.Entry(address);
+    if (!entry) return {};
+    // An isolated code range, not a new image function. Reuse the normal
+    // register-jump cut and its independent lowering checks. The linked PC
+    // comes from the range, never from the temporary index in this view.
+    const Function stub{address, Evidence::kDirectCall, {}, entry->bytes, {}};
+    auto target = target_;
+    target.decode = linkage_.decode;
+    native::CallIndex isolated({&stub, 1}, model_, target, native::detail::Solve<Policy>, Policy::scalar);
+    RecoveryEvidence evidence;
+    isolated.Recover(0, nullptr, Policy::scalar.inputs, {}, &evidence);
+    const auto relation = evidence.VisitCalls([](const auto&) {});
+    if (!relation.jump_prefix || !evidence.summary.calls.empty() || evidence.reading_jumps.size() != 1 ||
+        !evidence.reading_stops.empty() || evidence.reading_jumps.front().offset + 4 != stub.code.size() ||
+        evidence.verification.open_paths.ordered_fault_steps != 1) return {};
+    auto limit = relation.maximum_bias;
+    if (limit) *limit = std::min(*limit, entry->maximum_slot_bias);
+    return ProcedurePrefix{std::move(evidence.open_body), entry->slot, stub.code.size(),
+                           evidence.reading_jumps.front(), evidence.verification.open_paths,
+                           limit, entry->bias_alignment};
+  }
   std::optional<GuardedDispatch> RecoverDispatch(
       std::size_t index, std::span<const std::size_t> candidates,
       std::span<const std::size_t> checked_entries,
@@ -702,17 +725,36 @@ class ElfFactory final : public FrontendFactory {
       const elf::Object& object;
       const native::Decoder& decode;
       bool signed_slots;
-      native::CallIndex::Procedure operator()(VirtualAddress address) const {
-        if (!object.HasProcedureSlots()) return {};
-        const auto at = address.value;
-        const auto slot = abi::ProcedureLinkageSlot(object.CodeAt(at), at, decode, signed_slots);
-        if (!slot) return {};
-        if (const auto* imported = object.ProcedureSlot(*slot)) return imported;
+      native::CallIndex::Procedure Lookup(std::uint64_t slot) const {
+        if (const auto* imported = object.ProcedureSlot(slot)) return imported;
         const auto& definitions = object.procedure_definitions;
-        const auto it = std::ranges::lower_bound(definitions, *slot, {},
+        const auto it = std::ranges::lower_bound(definitions, slot, {},
             [](const auto& d) { return d.destination.value; });
-        if (it != definitions.end() && it->destination.value == *slot) return &*it;
+        if (it != definitions.end() && it->destination.value == slot) return &*it;
         return {};
+      }
+      struct Stub {
+        Bytes bytes;
+        VirtualAddress slot;
+        native::CallIndex::Procedure declaration;
+        std::uint64_t maximum_slot_bias;
+        unsigned bias_alignment;
+      };
+      std::optional<Stub> Entry(VirtualAddress address) const {
+        if (!object.HasProcedureSlots()) return {};
+        const auto code = object.CodeAt(address.value);
+        const auto entry = abi::DecodeProcedureLinkage(code, address.value, decode, signed_slots);
+        if (!entry) return {};
+        const auto declaration = Lookup(entry->slot);
+        if (!std::visit([](auto* symbol) { return symbol != nullptr; }, declaration)) return {};
+        // The ADRP page and all eight bytes of the linked slot must
+        // translate by the same bias as the instruction addresses.
+        if (entry->slot > UINT64_MAX - 7) return {};
+        return Stub{code.first(entry->bytes), {entry->slot}, declaration, UINT64_MAX - 7 - entry->slot, 4096};
+      }
+      native::CallIndex::Procedure operator()(VirtualAddress address) const {
+        const auto stub = Entry(address);
+        return stub ? stub->declaration : native::CallIndex::Procedure{};
       }
       auto InitialCodeSlots(VirtualAddress base, unsigned stride, std::uint64_t upper) const {
         return object.InitialCodeSlots(base, stride, upper);

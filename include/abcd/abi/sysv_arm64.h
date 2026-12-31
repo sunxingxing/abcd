@@ -74,7 +74,11 @@ inline constexpr bool DeclaresNoNormalReturn(const artifact::VersionedSymbol& sy
 // SysV ARM64 procedure linkage table. Decode through the selected ISA
 // profile and prove that the branch consumes the slot loaded via IP0.
 // This identifies a storage location, not a value or callable contract.
-inline std::optional<std::uint64_t> ProcedureLinkageSlot(
+struct ProcedureLinkage {
+  std::uint64_t slot;
+  std::size_t bytes;
+};
+inline std::optional<ProcedureLinkage> DecodeProcedureLinkage(
     artifact::Bytes code, std::uint64_t address, const native::Decoder& decode,
     bool signed_slot) {
   using native::Op;
@@ -123,6 +127,13 @@ inline std::optional<std::uint64_t> ProcedureLinkageSlot(
   const auto base = address & ~std::uint64_t{4095};
   const auto slot_page = base + static_cast<std::uint64_t>(page->displacement);
   if (page->displacement < 0 ? slot_page > base : slot_page < base) return {};
-  return slot_page + offset;
+  return ProcedureLinkage{slot_page + offset, at};
+}
+
+inline std::optional<std::uint64_t> ProcedureLinkageSlot(
+    artifact::Bytes code, std::uint64_t address, const native::Decoder& decode,
+    bool signed_slot) {
+  if (auto entry = DecodeProcedureLinkage(code, address, decode, signed_slot)) return entry->slot;
+  return {};
 }
 }  // namespace abcd::abi

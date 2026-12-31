@@ -2392,6 +2392,64 @@ bool Write(const std::filesystem::path& path, const std::string& value,
   stream.close();
   return !stream.fail();
 }
+
+// One immutable backend per export. Share both successful prefixes and
+// refusals by the physical stub address, never by a symbol name or slot.
+class ProcedurePrefixes {
+ public:
+  explicit ProcedurePrefixes(const artifact::Backend& backend) : backend_(backend) {}
+
+  void Describe(const artifact::ReadingCall& call, Json& edge) {
+    if (!call.address || call.target_register || call.requires_preservation ||
+        (!call.imported && !call.procedure_definition)) return;
+    const auto slot = call.imported ? call.imported->destination : call.procedure_definition->destination;
+    const auto address = call.address->value;
+    auto [it, fresh] = slots_.try_emplace(address);
+    const auto name = "procedure_" + std::to_string(address);
+    if (fresh) {
+      const auto prefix = backend_.RecoverProcedurePrefix(*call.address);
+      if (!prefix || prefix->slot.value != slot.value || prefix->maximum_bias.has_value() != call.image_relative)
+        return;
+      it->second = slot.value;
+      const auto& paths = prefix->paths;
+      auto& proof = records_[name];
+      proof = {{"linked_entry", address}, {"extent_bytes", prefix->bytes}, {"slot_va", slot.value},
+               {"address_model", call.image_relative ? "rebased" : "fixed"},
+               {"steps", paths.matched}, {"ordered_memory_steps", paths.ordered_fault_steps},
+               {"jump_offset", prefix->jump.offset}, {"target_register", prefix->jump.target_register},
+               {"requires", {"equal_entry_state", "faithful_local_primitives", "same_ordered_memory_replies",
+                             "stop_before_register_jump", "synchronous_fault_before_step_commit"}}};
+      DescribeAccessSites(proof, paths);
+      DescribeAccessRequirements(proof, paths);
+      if (prefix->maximum_bias) {
+        proof["maximum_bias"] = *prefix->maximum_bias;
+        proof["bias_alignment"] = prefix->bias_alignment;
+        proof["requires"].push_back("same_loaded_instance_and_page_aligned_bias");
+      }
+      source_ << "template<class Environment>\nvoid " << name << "(RegisterState& s, Environment& env) {\n"
+              << prefix->body << "}\n";
+    }
+    if (it->second == slot.value) edge["procedure_prefix"] = name;
+  }
+
+  bool Publish(const std::filesystem::path& directory, Json& manifest) {
+    if (records_.empty()) return true;
+    constexpr auto file = "procedure-prefixes.inc";
+    if (!Write(directory / file, std::move(source_).str())) return false;
+    auto& module = manifest["procedure_prefixes"];
+    module = {{"path", file}, {"global_dispatch", false}, {"binding_verified", false},
+              {"scope", "until_first_fault_or_register_jump"}};
+    module["entries"] = std::move(records_);
+    return true;
+  }
+
+ private:
+  const artifact::Backend& backend_;
+  std::map<std::uint64_t, std::optional<std::uint64_t>> slots_;
+  Json records_ = Json::object();
+  std::ostringstream source_{"// Execute only at the actual stub entry. Stop at env.before_jump.\n",
+                             std::ios::out | std::ios::ate};
+};
 }  // namespace
 
 DispatchResult DispatchInput(const corpus::AbcFile& file,
@@ -2543,6 +2601,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
         OpenDispatch open_dispatch;
         std::set<std::size_t> tail_destinations;
         artifact::ProcedureEntries procedure_entries(backend);
+        ProcedurePrefixes procedure_prefixes(backend);
         const auto describe_definition = [&](const artifact::ProcedureDefinition& definition) {
           Json declaration{{"table", "dynamic"}, {"index", definition.symbol_index},
                            {"slot_va", definition.destination.value}, {"name", definition.name},
@@ -2573,6 +2632,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
             return edge;
           }
           if (!call.symbol.empty()) edge["entry_symbol"] = call.symbol;
+          procedure_prefixes.Describe(call, edge);
           if (call.procedure_definition)
             edge["procedure_definition"] = describe_definition(*call.procedure_definition);
           if (call.imported) {
@@ -4066,6 +4126,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
         if (file.CheckUnchanged()) return fail("input_changed");
         const auto summary_text = json ? Dump(report) : std::string{};
         auto manifest = std::move(report);
+        if (!procedure_prefixes.Publish(*output, manifest)) return fail("write_procedure_prefixes");
         for (bool local : {false, true}) {
           const auto& dependencies = local ? local_dependencies : profile_dependencies;
           if (dependencies.Used().empty()) continue;

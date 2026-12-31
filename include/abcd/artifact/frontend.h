@@ -1475,6 +1475,16 @@ struct JumpRegion {
   std::vector<TargetState> target_states{};
 };
 
+struct ProcedurePrefix {
+  std::string body;
+  VirtualAddress slot;
+  std::size_t bytes;
+  RecoveryEvidence::JumpBoundary jump;
+  OpenPathEvidence paths;
+  std::optional<std::uint64_t> maximum_bias;
+  unsigned bias_alignment;
+};
+
 struct OpenTailLeaf {
   std::string body;
   bool requires_supervisor = false;
@@ -1534,6 +1544,8 @@ class Backend {
   // Independent physical state proof for an exact tail destination. The
   // ordinary ABI projection may omit observable register writes.
   virtual std::optional<OpenTailLeaf> RecoverOpenLeaf(std::size_t) const { return {}; }
+  // A verified direct first hop, ending before the runtime register transfer.
+  virtual std::optional<ProcedurePrefix> RecoverProcedurePrefix(VirtualAddress) const { return {}; }
   // Checked entries are in ascending directory order from this backend.
   // Additional groups must be ordered by strictly increasing byte offset.
   // Only one indirect site may remain for the primary candidates. Match its

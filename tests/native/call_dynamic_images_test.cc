@@ -1095,6 +1095,72 @@ int main() {
   }
 }
 
+void ExecuteProcedure(const Tools& tools, const string& directory, const Json& edge, bool big, bool auth) {
+  const auto manifest = Json::parse(Read(directory + "/manifest.json"));
+  const auto& module = manifest.at("procedure_prefixes");
+  const auto name = edge.at("procedure_prefix").get<string>();
+  const auto& entry = module.at("entries").at(name);
+  const auto& slot = edge.at(edge.contains("link_symbol") ? "link_symbol" : "procedure_definition").at("slot_va");
+  Require(!module.at("binding_verified").get<bool>() && !module.at("global_dispatch").get<bool>() &&
+          entry.at("linked_entry") == edge.at("target_va") && entry.at("slot_va") == slot &&
+          entry.at("ordered_memory_steps") == 1 && entry.at("target_register") == 17 &&
+          entry.at("bias_alignment") == 4096 && entry.at("maximum_bias").get<uint64_t>() <= UINT64_MAX - 7 - slot.get<uint64_t>() &&
+          entry.value("pointer_operations", 0) == int(auth) && entry.at("address_model") == "rebased" &&
+          entry.at("extent_bytes") == (auth ? 20 : 16) && entry.at("jump_offset") == (auth ? 16 : 12),
+          entry.dump());
+  const string code = "using u64=unsigned long long;using u32=unsigned;\n"
+      "constexpr u64 start=" + edge.at("target_va").dump() + "ull,slot=" + slot.dump() + "ull;\n"
+      "constexpr bool auth=" + std::to_string(auth) + ";\n" + R"cpp(
+struct RegisterState {
+  u64 x16=1,x17=2,x30=3,bias=0,value=0;
+  unsigned loads=0,checks=0,mode=0;
+  template<unsigned Bits> u64 load_)cpp" + (big ? "be" : "le") + R"cpp((u64 addr,bool stack,bool tag) {
+    static_assert(Bits==64);
+    if (stack || !tag || ++loads!=1 || addr!=bias+slot || x16!=(addr&~4095ull)) throw 9;
+    if(mode==1) throw 1;
+    return value;
+  }
+  u64 pointer_operation_at(u64 pc,u32 word,u64 input,u64 modifier,bool extra,u64 second) {
+    if(!auth || ++checks!=1 || pc!=bias+start+12 || word!=0xd503219f || input!=value ||
+       modifier!=bias+slot || extra || second) throw 9;
+    if(mode==2) throw 2;
+    return value+16;
+  }
+};
+struct Env {
+  u64 bias;
+  unsigned jumps=0;
+  u64 image_load_bias() const {return bias;}
+  void before_jump(RegisterState& s,u64 pc,u64 target) {
+    if(++jumps!=1 || pc!=bias+start+(auth?16:12) || target!=s.x17 ||
+       target!=s.value+(auth?16:0) || s.x16!=bias+slot) throw 9;
+  }
+};
+)cpp" + "#include \"" + directory + "/" + module.at("path").get<string>() + "\"\n" + R"cpp(
+int main(){
+  for(unsigned i=0;i<4;++i) {
+    RegisterState s;
+    Env env{0x100000000ull*i};
+    s.bias=env.bias; s.value=0x12340+4*i;
+    s.mode=i==1?1:(i==2&&auth?2:0);
+    try {
+      )cpp" + name + R"cpp((s,env);
+      if(s.mode || env.jumps!=1 || s.checks!=auth)return 1;
+    }catch(int reason){
+      if(reason!=int(s.mode) || env.jumps)return 2;
+      if(reason==1 && (s.x17!=2 || s.checks || s.x16!=((s.bias+slot)&~4095ull)))return 3;
+      if(reason==2 && (s.x17!=s.value || s.x16!=s.bias+slot || s.checks!=1))return 4;
+    }
+    if(s.x30!=3 || s.loads!=1)return 5;
+  }
+}
+)cpp";
+  Write("procedure.cc", code);
+  RunChecked({"ccache", tools.compiler, "-std=c++20", "-c", "procedure.cc", "-o", "procedure.o"});
+  RunChecked({tools.compiler, "procedure.o", "-o", "procedure"});
+  RunChecked({"./procedure"});
+}
+
 void DeclaredRequestValues(const Tools& tools, bool big) {
   using floating_guest::Function;
   const string name = big ? "prepared-be" : "prepared-le";
@@ -1129,6 +1195,12 @@ void DeclaredRequestValues(const Tools& tools, bool big) {
       const auto& sites = reading.at("calls");
       const auto& first = sites.front();
       const auto& edge = row.at("call_summary").at("calls").front();
+      Require(edge.contains("procedure_prefix") == (imported || through_stub), edge.dump());
+      if (symbol == "single" || (symbol == "request" && through_stub)) {
+        const auto& second = row.at("call_summary").at("calls").at(1);
+        Require((edge.at("procedure_prefix") == second.at("procedure_prefix")) == through_stub, row.dump());
+        ExecuteProcedure(tools, path + "-out", edge, big, false);
+      }
       Require(row.contains("refused") && !row.contains("source") && !edge.contains("function") &&
               edge.contains("link_symbol") == imported &&
               edge.contains("procedure_definition") == through_stub &&
@@ -1187,7 +1259,7 @@ void DefinedProcedures(const Tools& tools, bool big) {
     for (const auto& edge : calls) {
       Require(!edge.contains("function") && !edge.contains("entry_symbol") &&
               !edge.contains("link_symbol") && edge.at("implementation") == "unknown" &&
-              edge.contains("procedure_definition") == valid, edge.dump());
+              edge.contains("procedure_definition") == valid && edge.contains("procedure_prefix") == valid, edge.dump());
       if (!valid) continue;
       const auto& declaration = edge.at("procedure_definition");
       Require(declaration.at("weak") == (symbol_name == "alternate") &&
@@ -2125,7 +2197,8 @@ void DynamicImages(const Tools& tools, bool register_call) {
       const auto& edge = row.at("call_summary").at("calls").at(0);
       Require(row.at("refused") == "unresolved_call_target" && !edge.contains("function") &&
               edge.at("target_source") == "direct" && edge.at("implementation") == "unknown" &&
-              edge.contains("link_symbol") == matched, row.dump());
+              edge.contains("link_symbol") == matched && edge.contains("procedure_prefix") == matched, row.dump());
+      if (matched) ExecuteProcedure(tools, name, edge, false, true);
       Require((reading(name, row).find(declaration) != string::npos) == matched, row.dump());
       if (matched) {
         const auto& symbol = edge.at("link_symbol");
