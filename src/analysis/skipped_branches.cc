@@ -17,6 +17,7 @@
 #include "abcd/analysis/branch_condition.h"
 #include "abcd/analysis/lexical.h"
 #include "abcd/analysis/non_executable.h"
+#include "abcd/analysis/register_effect.h"
 
 namespace abcd::analysis {
 namespace {
@@ -50,6 +51,60 @@ bool HasCoroutine(const abc::BodyInstruction& site) {
 }
 using Op = abc::Opcode;
 using Sites = std::span<const abc::BodyInstruction>;
+// A dispatch may save the entry accumulator to a private scratch register
+// and reload it on entry to each arm. Do not infer anything about the
+// dispatch predicate or its calls. Prove each use dead on the original
+// instruction stream, including uses through implicit register ranges.
+bool DeadDispatchSnapshot(const abc::MethodBody& body, std::uint32_t locals, std::uint64_t frame) {
+  const auto& code = body.instructions;
+  if (code.empty() || code.front().decoded.opcode != Op::kSTA_V8 || locals > frame ||
+      !body.tries.empty() || !body.handlers.empty()) return false;
+  const auto slot = code.front().decoded.operands[0].raw_bits;
+  if (slot >= locals) return false;
+  bool arm = false, back = false;
+  for (std::size_t i = 0; i < code.size(); ++i) {
+    const auto& site = code[i];
+    const auto& op = site.decoded;
+    if (HasCoroutine(site) || op.opcode == Op::kDEBUGGER) return false;
+    if (site.branch_target) {
+      if (*site.branch_target < site.offset) back = true;
+      if (!arm && op.conditional) {
+        const auto target = std::ranges::lower_bound(code, *site.branch_target, {}, &abc::BodyInstruction::offset);
+        arm = target != code.end() && target->offset == *site.branch_target &&
+              target->decoded.opcode == Op::kLDA_V8 && target->decoded.operands[0].raw_bits == slot;
+        // Later branches may enter another arm with a reload.
+      }
+    }
+    const auto accesses = abc::GetRegisterAccesses(op, frame);
+    const auto* regs = std::get_if<abc::RegisterAccesses>(&accesses);
+    if (!regs) return false;
+    for (unsigned j = 0; j < regs->count; ++j) {
+      const auto& window = regs->windows[j];
+      if (slot < window.first.value || slot - window.first.value >= window.count) continue;
+      if (op.opcode == Op::kSTA_V8) continue;
+      if (op.opcode != Op::kLDA_V8 || i + 1 == code.size()) return false;
+      const auto& next = code[i + 1].decoded;
+      // A load falls through. The next instruction must kill the
+      // accumulator without reading it, or return a fixed value.
+      if (next.opcode == Op::kRETURNUNDEFINED) continue;
+      const auto lifted = LiftRegisterEffect(next, frame);
+      const auto* effects = std::get_if<RegisterEffect>(&lifted);
+      if (!effects || !effects->write || !std::holds_alternative<Accumulator>(*effects->write))
+        return false;
+      for (unsigned k = 0; k < effects->read_count; ++k)
+        if (std::holds_alternative<Accumulator>(effects->reads[k])) return false;
+    }
+  }
+  return arm && back;
+}
+void RemoveDispatchSnapshot(abc::MethodBody& body) {
+  const auto slot = body.instructions.front().decoded.operands[0].raw_bits;
+  for (auto& site : body.instructions) {
+    auto& op = site.decoded;
+    if ((op.opcode == Op::kSTA_V8 || op.opcode == Op::kLDA_V8) && op.operands[0].raw_bits == slot)
+      op = {.opcode = Op::kNOP, .size = op.size};
+  }
+}
 struct DirectEdge {
   std::size_t load;
   abc::CodeOffset target;
@@ -518,6 +573,7 @@ void ApplySkippedRanges(abc::MethodBody& body, std::span<const SkippedRange> ran
 }  // namespace
 
 void ProjectSkippedBranches(abc::MethodBody& body, std::uint32_t locals, std::uint64_t frame) {
+  if (DeadDispatchSnapshot(body, locals, frame)) RemoveDispatchSnapshot(body);
   if (body.tries.empty() && body.handlers.empty())
     ApplyDirectEdges(body, DirectEdges(body.instructions, locals, frame));
   ApplySkippedRanges(body, FindSkippedRanges(body));
@@ -526,6 +582,12 @@ void ProjectSkippedBranches(abc::MethodBody& body, std::uint32_t locals, std::ui
 
 std::optional<abc::MethodBody> CopyWithSkippedBranches(
     const abc::MethodBody& body, std::uint32_t locals, std::uint64_t frame) {
+  if (DeadDispatchSnapshot(body, locals, frame)) {
+    auto copy = body;
+    RemoveDispatchSnapshot(copy);
+    ProjectSkippedBranches(copy, locals, frame);
+    return copy;
+  }
   if (body.tries.empty() && body.handlers.empty()) {
     const auto edges = DirectEdges(body.instructions, locals, frame);
     if (!edges.empty()) {
