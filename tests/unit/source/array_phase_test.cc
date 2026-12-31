@@ -4,6 +4,8 @@
 #include "../../../src/analysis/phased_value_import.h"
 #include "../../../src/source/evaluation_plan.h"
 #include "../../../src/source/exception_tree.h"
+#include "../../../src/source/module_guards.h"
+#include "abcd/analysis/exception_modules.h"
 #include "../../../src/source/tree_semantics.h"
 #include "../../../src/source/recovery_flow.h"
 #include "analysis/ssa_fixture.h"
@@ -19,7 +21,11 @@ template<class T, class... V> T Take(std::variant<V...> result, const char* stag
 }
 enum class CatchSelection { kNone, kUniform, kChanged, kBeforeSpread, kAfterSpread,
                             kSavedPredicate, kSavedPredicateChanged, kPattern,
-                            kFallback, kFallbackChanged, kGuard, kGuardChanged, kNested, kNestedPublished };
+                            kModuleCall, kModuleChanged, kFallback, kFallbackChanged,
+                            kGuard, kGuardChanged, kNested, kNestedPublished };
+bool ModuleCall(CatchSelection mode) {
+  return mode == CatchSelection::kModuleCall || mode == CatchSelection::kModuleChanged;
+}
 bool Nested(CatchSelection mode) {
   return mode == CatchSelection::kNested || mode == CatchSelection::kNestedPublished;
 }
@@ -38,8 +44,36 @@ std::vector<std::uint8_t> SelectedArray(CatchSelection mode) {
     bytes.insert(bytes.end(), args);
   };
   constexpr std::uint8_t array = 0, cursor = 1, saved = 2, predicate = 3;
-  const std::uint8_t source = Nested(mode) ? 5 : 4;
+  const std::uint8_t source = Nested(mode) || ModuleCall(mode) ? 5 : 4;
   const auto choose = [&](std::uint8_t test, std::uint8_t slot) {
+    if (ModuleCall(mode)) {
+      // [module(source(source ? source.read : undefined)).read || [], ...source]
+      constexpr std::uint8_t callee = 4;
+      emit(Opcode::kLDEXTERNALMODULEVAR_IMM8, {0});
+      emit(Opcode::kSTA_V8, {callee});
+      emit(Opcode::kTHROW_UNDEFINEDIFHOLEWITHNAME_PREF_ID16, {0, 0});
+      emit(Opcode::kLDA_V8, {source});
+      emit(Opcode::kISTRUE);
+      emit(Opcode::kJEQZ_IMM8, {10});
+      emit(Opcode::kLDA_V8, {source});
+      emit(Opcode::kLDOBJBYNAME_IMM8_ID16, {3, 0, 0});
+      emit(Opcode::kJMP_IMM8, {3});
+      emit(Opcode::kLDUNDEFINED);
+      emit(Opcode::kSTA_V8, {predicate});
+      emit(Opcode::kLDA_V8, {source});
+      emit(Opcode::kCALLARG1_IMM8_V8, {4, predicate});
+      emit(Opcode::kSTA_V8, {predicate});
+      emit(Opcode::kLDA_V8, {callee});
+      emit(Opcode::kCALLARG1_IMM8_V8, {5, predicate});
+      emit(Opcode::kLDOBJBYNAME_IMM8_ID16, {6, 0, 0});
+      emit(Opcode::kSTA_V8, {predicate});
+      emit(Opcode::kISTRUE);
+      emit(Opcode::kJEQZ_IMM8, {6});
+      emit(Opcode::kLDA_V8, {predicate});
+      emit(Opcode::kJMP_IMM8, {4});
+      emit(Opcode::kCREATEEMPTYARRAY_IMM8, {7});
+      return;
+    }
     if (mode == CatchSelection::kFallback || mode == CatchSelection::kFallbackChanged) {
       // [(source ? source.read : undefined) || [], ...source]. The getter
       // and the spread must both see the original value of saved on throw.
@@ -86,9 +120,11 @@ std::vector<std::uint8_t> SelectedArray(CatchSelection mode) {
   };
   emit(Opcode::kLDAI_IMM32, {0, 0, 0, 0});
   emit(Opcode::kSTA_V8, {saved});
-  emit(Opcode::kLDA_V8, {source});
-  emit(Opcode::kCALLARG0_IMM8, {0});
-  emit(Opcode::kSTA_V8, {saved});
+  if (!ModuleCall(mode)) {
+    emit(Opcode::kLDA_V8, {source});
+    emit(Opcode::kCALLARG0_IMM8, {0});
+    emit(Opcode::kSTA_V8, {saved});
+  }
   const bool retained = mode == CatchSelection::kSavedPredicate || mode == CatchSelection::kSavedPredicateChanged;
   if (retained) {
     // The first decision can call user code. It completes before allocation
@@ -100,7 +136,7 @@ std::vector<std::uint8_t> SelectedArray(CatchSelection mode) {
   emit(Opcode::kSTA_V8, {array});
   choose(retained ? predicate : source, 1);
   emit(Opcode::kSTOWNBYINDEX_IMM8_V8_IMM16, {2, array, 0, 0});
-  if (mode == CatchSelection::kFallbackChanged || mode == CatchSelection::kChanged ||
+  if (mode == CatchSelection::kModuleChanged || mode == CatchSelection::kFallbackChanged || mode == CatchSelection::kChanged ||
       mode == CatchSelection::kSavedPredicateChanged ||
       mode == CatchSelection::kGuardChanged) {
     emit(Opcode::kLDAI_IMM32, {2, 0, 0, 0});
@@ -206,7 +242,8 @@ void Run(bool observe, bool outside = false, bool rhs = false, bool staging = fa
   abc::TryRegion region;region.offset={outside ? begin : 0};region.length=handler-region.offset.value;region.handler_count=1;
   abc::CatchHandler caught;caught.offset={handler};caught.length=bytes.size()-handler;
   body.tries.push_back(region);body.handlers.push_back(caught);
-  const auto frame=std::get<abc::FrameLayout>(abc::BuildFrameLayout(Nested(selection) ? 5 : staging || selected ? 4 : 2,1,{}));
+  const auto frame=std::get<abc::FrameLayout>(abc::BuildFrameLayout(
+      (Nested(selection) || ModuleCall(selection)) ? 5 : staging || selected ? 4 : 2,1,{}));
   const auto flow=Take<ExceptionFlow>(BuildExceptionFlow(body,abc::ProfileId::kDynamic1206,
       frame.registers, {}, nullptr, {}, sites), "flow");
 
@@ -220,24 +257,35 @@ void Run(bool observe, bool outside = false, bool rhs = false, bool staging = fa
   const auto env=std::get<EnvironmentFlow>(AnalyzeExceptionEnvironments(flow));
 
   const auto captures = Take<ExceptionCaptures>(PlanExceptionCaptures(flow, env), "captures");
-  const auto values=Take<ExceptionValueFlow>(ExceptionValueFlow::Build(flow,ssa,entries,PendingExceptionValues::kLanguage, captures.loads, {}, CallResultValues::kLanguage), "values");
+  const auto modules = Take<ExceptionModules>(ProveExceptionModules(flow, ssa), "modules");
+  const auto values=Take<ExceptionValueFlow>(ExceptionValueFlow::Build(flow,ssa,entries,PendingExceptionValues::kLanguage,
+      ModuleCall(selection) ? modules.loads : captures.loads, {}, CallResultValues::kLanguage), "values");
   const auto proof=Take<ExceptionInputProof>(VerifyExceptionInputs(flow,ssa,env,values), "proof");
   const PhasedValueInput input{flow,ssa,env,values,proof,frame};
   const auto graph=Take<ValueProgram>(ImportPhasedValues(input), "import");
   std::vector<ExpressionConstant> constants(graph.ops.size());
   std::vector<std::u16string> names{u"source"};
-  if (Guarded(selection) || selection == CatchSelection::kFallback || selection == CatchSelection::kFallbackChanged) {
+  if (ModuleCall(selection) || Guarded(selection) || selection == CatchSelection::kFallback ||
+      selection == CatchSelection::kFallbackChanged) {
     names.push_back(u"capture");
     names.push_back(u"read");
     for (std::size_t i = 0; i < graph.ops.size(); ++i)
       if (std::holds_alternative<ValueNamedRead>(graph.ops[i].operation)) constants[i] = NameId{2};
+  }
+  std::vector<ModuleEvaluation> bindings;
+  if (ModuleCall(selection)) {
+    const auto pairs = Take<ModuleGuards>(BuildPhasedModuleGuards(input, graph), "module guards");
+    for (const auto& pair : pairs.pairs) {
+      const auto read = std::get<ValueModuleRead>(graph.ops[pair.read.value].operation);
+      bindings.push_back({pair, read, {{1}, {read.slot.value}}});
+    }
   }
   const ExpressionConstants resolved{constants,names.size()};
   const auto guards = Take<GuardedReads>(ProveGuardedReads(graph), "guards");
   const auto result = Guarded(selection) ?
       BuildPhasedEvaluationPlan(graph, IncomingCells::kConditional, {}, {}, {}, {}, ClosureWrites::kLanguage,
           {contract, resolved, names}, guards.reads) :
-      BuildPhasedEvaluationPlan(graph,IncomingCells::kReject,{},{},{},{},ClosureWrites::kUnknown,
+      BuildPhasedEvaluationPlan(graph,IncomingCells::kReject,{},bindings,{},{},ClosureWrites::kUnknown,
           {contract,resolved,names});
   if (selection == CatchSelection::kNestedPublished) {
     test::Check(std::holds_alternative<EvaluationFailure>(result));
@@ -249,7 +297,8 @@ void Run(bool observe, bool outside = false, bool rhs = false, bool staging = fa
     test::Check(cause == ArrayInitializationError::kCatch || cause == ArrayInitializationError::kCatchStaging);
     return;
   }
-  if (selection == CatchSelection::kFallbackChanged || selection == CatchSelection::kChanged ||
+  if (selection == CatchSelection::kModuleChanged ||
+      selection == CatchSelection::kFallbackChanged || selection == CatchSelection::kChanged ||
       selection == CatchSelection::kSavedPredicateChanged ||
       selection == CatchSelection::kGuardChanged) {
     const auto& failure = std::get<EvaluationFailure>(result);
@@ -273,7 +322,8 @@ void Run(bool observe, bool outside = false, bool rhs = false, bool staging = fa
     const auto& choice = evaluation.phase_selections.front();
     test::Check(choice.input && SelectedArrayInput(evaluation, *choice.input) == choice.value);
     test::Check(evaluation.phase_prefixes.at(guards.reads.front().read.value) == choice.branch);
-  } else if (selected && !pattern) test::Check(evaluation.exception_stage_domain == ExceptionStageDomain::kUniform);
+  } else if (selected && !pattern && !ModuleCall(selection)) test::Check(evaluation.exception_stage_domain == ExceptionStageDomain::kUniform);
+  if (ModuleCall(selection)) test::Check(evaluation.phase_selections.size() == 2);
   if (selection == CatchSelection::kFallback) test::Check(evaluation.phase_selections.size() == 2);
   if (selection == CatchSelection::kNested) test::Check(evaluation.phase_selections.size() == 3);
   if (selection == CatchSelection::kSavedPredicate) {
@@ -287,6 +337,7 @@ void Run(bool observe, bool outside = false, bool rhs = false, bool staging = fa
   FunctionSyntax syntax{};syntax.callable=CallableKind::kFunction;syntax.strictness=Strictness::kStrict;
   syntax.identity.contract=contract;syntax.names=names;
   syntax.parameters={{NameId{0},NameEvidence::kDebugRange}};
+  if (ModuleCall(selection)) syntax.modules = {{{{1}, {0}}, {1}, ModuleAccess::kReadOnly, NameEvidence::kSynthesized}};
   if (Guarded(selection)) {
     syntax.owner = {2};
     syntax.captures.push_back({CellId{0}, {{1}, {0}}, {1}});
@@ -327,6 +378,8 @@ void Run(bool observe, bool outside = false, bool rhs = false, bool staging = fa
   test::Check(std::holds_alternative<TreeSemanticError>(VerifyExceptionTreeSemantics(graph,context,evaluation,changed,resolved)));
 }
 int main() {
+  Run(false, false, false, false, CatchSelection::kModuleCall);
+  Run(false, false, false, false, CatchSelection::kModuleChanged);
   Run(false, false, false, false, CatchSelection::kFallback);
   Run(false, false, false, false, CatchSelection::kFallbackChanged);
   Run(false, false, false, false, CatchSelection::kNested);

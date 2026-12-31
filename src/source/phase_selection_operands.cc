@@ -2303,6 +2303,43 @@ class OperandSelections {
     inline_calls->used.push_back({id, reference->call});
     return true;
   }
+  // module(convert(test ? a : b)).field can own a selected array predicate.
+  // The callee read precedes the argument decision and the property follows
+  // the call. Only propose a prefix for that exact single-use call chain.
+  // SelectionSpan must still consume every owned event and the intervening
+  // decision through its predicate parent, and merge all throw snapshots.
+  bool ArrayPredicateCall(OpId read, OpId next, std::optional<OpId> allocation) {
+    if (!allocation || !std::holds_alternative<ValueArrayAllocation>(graph_.ops[allocation->value].operation) ||
+        !std::holds_alternative<ValueNamedRead>(graph_.ops[next.value].operation) ||
+        graph_.ops[next.value].use_count != 1) return false;
+    const auto& op = graph_.ops[read.value];
+    if (!op.result || !std::holds_alternative<ValueModuleRead>(op.operation)) return false;
+    const auto use = corridors_.UniqueUse(*op.result);
+    if (!use || graph_.uses[use->value].role != OperandRole::kCallee) return false;
+    const auto* call = std::get_if<OpId>(&graph_.uses[use->value].owner);
+    if (!call || roots_[call->value] != next) return false;
+    const auto& expression = graph_.ops[call->value];
+    const auto* invoke = std::get_if<ValueInvoke>(&expression.operation);
+    if (!invoke || invoke->receiver != InvokeReceiver::kUndefined || expression.use_count != 2 ||
+        expression.first_use != use || EvaluationProducer(graph_, plan_, graph_.ops[next.value].first_use) != *call)
+      return false;
+    const auto argument = UseId{expression.first_use.value + 1};
+    const auto convert = EvaluationProducer(graph_, plan_, argument);
+    if (!convert || roots_[convert->value] != next) return false;
+    const auto& nested = graph_.ops[convert->value];
+    const auto* inner = std::get_if<ValueInvoke>(&nested.operation);
+    if (!inner || inner->receiver != InvokeReceiver::kUndefined || nested.use_count != 2) return false;
+    auto argument_input = UseId{nested.first_use.value + 1};
+    if (const auto id = EvaluationProducer(graph_, plan_, argument_input)) {
+      const auto& copy = graph_.ops[id->value];
+      if (roots_[id->value] != next || !std::holds_alternative<ValueCopy>(copy.operation) ||
+          copy.use_count != 1 || !CanErasePureOp(copy)) return false;
+      argument_input = copy.first_use;
+    }
+    const auto input = ResolveEvaluationOperand(plan_, graph_.uses[argument_input.value].operand);
+    const auto* value = std::get_if<ValueId>(&input);
+    return value && std::holds_alternative<PhiDefinition>(graph_.values[value->value].origin);
+  }
   std::optional<std::size_t> PredicatePrefix(const SelectionRegion& region, OpId execution,
       Placement placement = Placement::kConsumer, std::optional<OpId> dispatch = {},
       InlineReferences* inline_calls = nullptr, std::optional<OpId> enclosing_lookup = {},
@@ -2319,8 +2356,9 @@ class OperandSelections {
       if (OwnsTransport(region.branch, id)) continue;
       const auto next = p + 1 == range.count ? region.branch : predicates_.operations[range.first + p + 1];
       const bool adjacent =
-          predicates_.order->after[id.value] == next &&
-          predicates_.order->before[next.value] == EffectPredecessor{id};
+          (predicates_.order->after[id.value] == next &&
+           predicates_.order->before[next.value] == EffectPredecessor{id}) ||
+          (placement == Placement::kConsumer && ArrayPredicateCall(id, next, enclosing_lookup));
       const auto predicate_execution = dispatch.value_or(execution);
       const bool same_catch = placement == Placement::kOriginal || !EvaluationMayThrow(graph_, plan_, id) ||
           PreservesSelectionCatch(id, predicate_execution, lexical_anchor);
