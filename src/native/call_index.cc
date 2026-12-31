@@ -1852,10 +1852,10 @@ artifact::CallSummary CallIndex::DescribeCalls(std::size_t index, const Flow& fl
         if (read.instruction == i && read.purpose == RegisterFacts::Purpose::kCallTarget &&
             read.value % 4 == 0) settled = &read;
         // This reaching definition identifies the memory event, not the
-        // value stored there. An opaque reply can overwrite even saved
-        // registers, so never carry this witness across a resumption.
+        // value stored there. The sealed load projection already excluded
+        // any reply between the load and this request on every path.
         if (read.instruction == i && read.purpose == RegisterFacts::Purpose::kTargetLoad &&
-            read.value < flow.graph.size() && flow.graph[read.value].operation && !after_resumption(i))
+            read.value < flow.graph.size() && flow.graph[read.value].operation)
           call.target_load = TargetOperand(flow.graph[read.value], read.value, target_.roles);
         if (read.instruction == i && read.purpose == RegisterFacts::Purpose::kEntryTarget &&
             read.value < 32 && *call.target_register < 32 &&

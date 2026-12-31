@@ -68,6 +68,27 @@ void Verify(const string& cli, const string& clang, const string& linker,
   Require(load != string::npos && text.find(".load_le", load + 1) == string::npos, text);
 }
 
+void Resumption(const string& cli, const string& clang, const string& linker,
+                const string& body, std::optional<unsigned> origin) {
+  cli_fixture::Workspace workspace;
+  const auto row = Export(cli, clang, linker, body);
+  const auto& call = row.at("call_summary").at("calls").back();
+  Require(!row.contains("source") && call.at("target_register") == 19 &&
+          call.at("implementation") == "unknown" && !call.contains("target_va") &&
+          !call.contains("function") && !call.contains("entry_transfer"), row.dump());
+  const auto text = Read("out/" + row.at("reading").at("path").get<string>());
+  if (!origin) {
+    Require(!call.contains("target_load") && text.find("target_from_load_") == string::npos, row.dump());
+    return;
+  }
+  const auto& load = call.at("target_load");
+  Require(load.at("byte_offset") == *origin && load.at("base_register") == 3 &&
+          load.at("value_known") == false, row.dump());
+  const auto alias = "target_from_load_" + std::to_string(*origin) + "_at_" + call.at("byte_offset").dump();
+  Require(text.find("normal_return_of(" + alias + ",") != string::npos &&
+          text.find("target loaded at +" + std::to_string(*origin)) != string::npos, text);
+}
+
 void ManyPaths(const string& cli, const string& clang, const string& linker, unsigned count) {
   cli_fixture::Workspace workspace;
   // The second request can only occur after resumption. It belongs to
@@ -89,11 +110,50 @@ void ManyPaths(const string& cli, const string& clang, const string& linker, uns
             call.at("target_load").at("displacement") == 8 * i, call.dump());
   }
 }
+
+void RepeatedResponses(const string& cli, const string& clang, const string& linker, unsigned count) {
+  cli_fixture::Workspace workspace;
+  string body = "blr x1\n";
+  for (unsigned i = 0; i < count; ++i)
+    body += "ldr x19,[x3]\ncbz x0,1f\nmov x4,x2\n1: blr x19\nblr x19\n";
+  const auto row = Export(cli, clang, linker, body + "ret");
+  const auto& calls = row.at("call_summary").at("calls");
+  Require(calls.size() == count * 2 + 1, "response count");
+  for (unsigned i = 0; i < count; ++i) {
+    const auto& fresh = calls.at(1 + 2 * i);
+    const auto& stale = calls.at(2 + 2 * i);
+    Require(fresh.at("target_load").at("byte_offset") == 4 + 20 * i &&
+            !stale.contains("target_load") && !fresh.contains("entry_transfer") &&
+            !stale.contains("entry_transfer"), fresh.dump() + stale.dump());
+  }
+}
 }  // namespace
 
 int main(int argc, char** argv) try {
   Require(argc == 4, "expected abcd, clang and ld.lld");
-  for (unsigned count : {2u, 200u, 201u, 400u, 800u}) ManyPaths(argv[1], argv[2], argv[3], count);
+  for (auto body : {"blr x1; ldr x19,[x3]; blr x19; ret",
+                    "svc #0; ldr x19,[x3]; blr x19; ret",
+                    "blr x1; ldr x8,[x3]; mov x19,x8; blr x19; ret",
+                    "blr x1; ldr x19,[x3]; cbz x2,1f; mov x0,x1; 1: blr x19; ret",
+                    "blr x1; ldr x19,[x3]; 1: subs x2,x2,#1; b.ne 1b; blr x19; ret",
+                    "blr x1; 1: ldr x19,[x3]; blr x19; cbnz x2,1b; ret"})
+    Resumption(argv[1], argv[2], argv[3], body, 4);
+  Resumption(argv[1], argv[2], argv[3],
+             "cbz x2,1f; blr x1; 1: blr x4; ldr x19,[x3]; b 2f; 2: blr x19; ret", 12);
+  for (auto body : {"ldr x19,[x3]; blr x1; blr x19; ret",
+                    "ldr x19,[x3]; svc #0; blr x19; ret",
+                    "blr x1; ldr x19,[x3]; blr x2; blr x19; ret",
+                    "ldr x19,[x3]; 1: cbz x2,2f; blr x1; b 1b; 2: blr x19; ret",
+                    "ldr x19,[x3]; cbz x2,1f; blr x1; 1: blr x19; ret",
+                    "ldr x19,[x3]; 1: blr x19; cbnz x2,1b; ret",
+                    "ldr x19,[x3]; b 1f; 1: blr x1; mov x20,x19; b 2f; 2: mov x19,x20; blr x19; ret",
+                    "blr x1; cbz x2,1f; ldr x19,[x3]; b 2f; 1: ldr x19,[x3]; 2: blr x19; ret",
+                    "blr x1; ldr x19,[x3]; mov w19,w19; blr x19; ret"})
+    Resumption(argv[1], argv[2], argv[3], body, std::nullopt);
+  for (unsigned count : {2u, 200u, 201u, 400u, 800u}) {
+    ManyPaths(argv[1], argv[2], argv[3], count);
+    RepeatedResponses(argv[1], argv[2], argv[3], count);
+  }
   for (auto setup : {"ldr x9,[x0,#16]", "ldr x8,[x0,#16]; mov x9,x8"})
     Verify(argv[1], argv[2], argv[3], setup, 4, 0, 16);
   Verify(argv[1], argv[2], argv[3], "ldr x9,[x9]; mov x0,x1", 4, 9);

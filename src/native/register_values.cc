@@ -280,6 +280,7 @@ struct Definition {
   bool taken : 1 = false;
   bool reload : 1 = false;
   bool needs_preservation_check : 1 = false;
+  bool inherited_after_resume : 1 = false;
   bool scalar_expression : 1 = false;
   bool CarriesTargetProof() const {
     // A full direct-SP reload has exactly the stored value and SP as
@@ -320,11 +321,14 @@ struct Use {
 struct AddressOrigins {
   std::span<const Definition> values;
   std::span<const Use> uses;
+  enum class Scope { kAbi, kSinceResponse };
+  Scope scope = Scope::kAbi;
 
   auto size() const { return values.size(); }
   ir::PhiOrigin Origin(Id value) const {
     const auto& node = values[value];
     if (node.site != SIZE_MAX) return {value};
+    if (scope == Scope::kSinceResponse && node.inherited_after_resume) return {};
     if (node.first_use == absent || node.vector || node.flag_set) return {};
     return {absent, value};
   }
@@ -345,6 +349,7 @@ struct Read {
   Purpose purpose;
   std::uint8_t argument = 0;
   bool independent_candidate = false;
+  bool inherited_after_resume = false;
 };
 
 // Borrow one sealed projection. Never mix local instruction numbers or
@@ -1035,6 +1040,8 @@ class RegisterValues {
     });
     Seal([&](Id block, unsigned reg, Id consumer) {
       const auto source = ReadValue(block, reg);
+      if (!resumed.empty() && reg < roles_.size && InheritedAfterResume(source, resumed[block]))
+        values_[consumer].inherited_after_resume = true;
       if (!resumed.empty() && reg < roles_.size && !values_[consumer].needs_preservation_check &&
           !IndependentInput(source, resumed[block])) {
         values_[consumer].needs_preservation_check = true;
@@ -1072,6 +1079,11 @@ class RegisterValues {
     std::pmr::vector<Read> requests(&memory_);
     const AddressOrigins origins{values_, uses_};
     graph::PhiOriginSearch unique(origins, &memory_);
+    // ABI-preserved inputs remain valid for the address plan. A reading
+    // only knows the new machine state after a reply, so its origin cache
+    // must reject a join with even one inherited operand, including cycles.
+    const AddressOrigins fresh{values_, uses_, AddressOrigins::Scope::kSinceResponse};
+    graph::PhiOriginSearch fresh_origin(fresh, &memory_);
     std::pmr::vector<Id> frame_work(&memory_);
     std::pmr::vector<bool> frame_seen(&memory_);
     if (flow_.track_inputs && !flow_.track_bases && !flow_.stack_indices &&
@@ -1159,7 +1171,9 @@ class RegisterValues {
       }
       if ((read.purpose == Purpose::kEntryTarget || read.purpose == Purpose::kCallTarget) &&
           fact.kind == Kind::kUnknown) {
-        const auto definition = unique(origins.Origin(read.value));
+        const auto definition = read.purpose == Purpose::kEntryTarget
+            ? unique(origins.Origin(read.value))
+            : read.inherited_after_resume ? absent : fresh_origin(fresh.Origin(read.value));
         if (definition != absent) {
           const auto site = values_[definition].site;
           if (PlainPointerRead(*flow_.graph[site].operation))
@@ -2043,6 +2057,14 @@ class RegisterValues {
     }
   }
 
+  // The response cursor is the first unused definition ID in this block.
+  // A lazy Phi denotes block entry even if allocated after the response.
+  // Full register copies reuse the source ID. A physical load establishes
+  // a new event regardless of how its base address was obtained.
+  bool InheritedAfterResume(Id value, std::size_t resumed) const {
+    return resumed && (value < resumed || values_[value].site == SIZE_MAX);
+  }
+
   // This tests the use edge only. The sealed closure checks the producer's
   // operands separately. A lazy entry Phi predates every local boundary.
   // Address-domain eligibility is checked on the converged fact at export.
@@ -2112,7 +2134,8 @@ class RegisterValues {
     if (calls_ && op.register_target && op.op == Op::kCall &&
         op.left < roles_.size && op.left != roles_.zero) {
       const auto value = ReadValue(block, op.left);
-      reads_.push_back({i, value, Purpose::kCallTarget, 0, IndependentInput(value, resumed)});
+      reads_.push_back({i, value, Purpose::kCallTarget, 0, IndependentInput(value, resumed),
+                        InheritedAfterResume(value, resumed)});
     }
     const auto path = flow_.graph[i].NormalControl();
     if (path == ir::NormalPath::kTerminal) return;

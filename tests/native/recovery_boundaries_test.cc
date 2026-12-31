@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include <array>
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
@@ -8,6 +9,7 @@
 #include <initializer_list>
 #include <iostream>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string_view>
 #include <variant>
@@ -327,6 +329,50 @@ void PhysicalLocations() {
   for (const auto address : {0u, 0x1000u, 0x1008u, 0x2002u, 0x200cu, 0x2014u,
                              0x3004u, 0x4000u, 0x5004u, 0x6000u, 0x7000u})
     CHECK(!index.LocateCode({address}));
+}
+
+void LoadAcrossResponses() {
+  using namespace artifact;
+  constexpr unsigned word = 0xd63f0260;  // BLR X19
+  constexpr unsigned load = 0xf9400073;  // LDR X19,[X3]
+  constexpr unsigned call = 0xd63f0020;  // BLR X1
+  constexpr unsigned replace = 0xaa0203f3;  // MOV X19,X2
+  constexpr unsigned choose = 0xb4000060;  // CBZ X0,+12
+  constexpr unsigned skip = 0x14000002;  // B +8
+  constexpr std::array actions{kNop, load, call, replace};
+  // Enumerate each path independently. An opaque response discards
+  // the old register, even for a normally preserved X19.
+  auto step = [](std::optional<unsigned> prior, unsigned action, unsigned offset) {
+    if (action == kNop) return prior;
+    if (action == load) return std::optional{offset};
+    return std::optional<unsigned>{};
+  };
+  for (auto a : actions) for (auto b : actions)
+    for (auto c : actions) for (auto d : actions) {
+      const auto bytes = Code({call, load, choose, a, skip, b, choose | 4u, c, skip, d, word, kRet});
+      std::optional<unsigned> expected;
+      bool first = true;
+      for (bool left : {false, true}) for (bool right : {false, true}) {
+        auto value = step(4, left ? a : b, left ? 12 : 20);
+        value = step(value, right ? c : d, right ? 28 : 36);
+        if (first) expected = value;
+        else if (value != expected) expected.reset();
+        first = false;
+      }
+      Function fn{VirtualAddress{0x1000}, Evidence::kDefinedFunction, {}, bytes, {}};
+      const native::CallIndex index(std::span(&fn, 1), native::AddressModel::kRebased, target,
+                                    native::detail::Solve<abi::Aapcs64>, abi::Aapcs64::scalar);
+      const auto strict = index.Recover(0);
+      CHECK(std::holds_alternative<Failure>(strict));
+      RecoveryEvidence facts;
+      const auto view = index.Recover(0, nullptr, 0, {}, &facts);
+      CHECK(std::holds_alternative<Failure>(view));
+      CHECK(std::get<Failure>(strict).reason == std::get<Failure>(view).reason);
+      CHECK(!facts.summary.calls.empty() && facts.summary.calls.back().offset == 40);
+      const auto& source = facts.summary.calls.back().target_load;
+      CHECK(source.has_value() == expected.has_value());
+      if (source) CHECK(source->offset == *expected && source->base == 3);
+    }
 }
 
 void EntryLoadIdentity() {
@@ -810,5 +856,6 @@ int main() {
   MaskedCallTargets();
   PhysicalLocations();
   EntryLoadIdentity();
+  LoadAcrossResponses();
   DirectCalls();
 }
