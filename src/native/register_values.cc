@@ -3775,6 +3775,55 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
         const auto source = base_source(loads[i].site);
         loads[i].source = source;
       }
+      // Follow only the published, unique load edges. Cache shared suffixes
+      // and failures alike. A revisit during the walk sees a failed root.
+      if (!origins->target_bases.empty() && !snapshots.empty()) {
+        constexpr unsigned no_entry = 32;
+        std::pmr::vector<Id> roots(loads.size(), absent, &memory_);
+        std::pmr::vector<Id> path(&memory_);
+        const auto root_of = [&](const Source* source) {
+          path.clear();
+          unsigned root = no_entry;
+          while (source && source->kind == Source::Kind::kLoad) {
+            const auto site = source->offset / 4;
+            if (site >= load_index.size() || flow_.graph[site].Word(site) != site) break;
+            const auto index = load_index[site];
+            if (index == absent) break;
+            if (roots[index] != absent) {
+              root = roots[index];
+              break;
+            }
+            roots[index] = no_entry;
+            path.push_back(index);
+            source = loads[index].source ? &*loads[index].source : nullptr;
+          }
+          if (source && source->kind == Source::Kind::kEntry) root = source->reg;
+          for (auto index : path) roots[index] = root;
+          return root;
+        };
+        // Coalesce snapshots by instruction. Physical offsets may be
+        // reordered in the projection. Never force an additional SSA read.
+        auto& targets = origins->target_bases;
+        for (auto rest = std::span(snapshots); !rest.empty();) {
+          const auto site = rest.front().site;
+          const auto offset = flow_.graph[site].Word(site) * 4;
+          auto end = std::ranges::find_if(rest, [site](const auto& slot) { return slot.site != site; });
+          const auto group = rest.first(end - rest.begin());
+          rest = rest.subspan(group.size());
+          auto position = [&](const auto& target) { return layout->reading_calls[target.call].offset; };
+          auto target = std::ranges::lower_bound(targets, offset, {}, position);
+          if (target == targets.end() || position(*target) != offset) continue;
+          const auto reg = root_of(&target->source);
+          if (reg >= entry.size() || !entry[reg]) continue;
+          std::uint32_t slots = 0;
+          for (const auto& slot : group) {
+            const auto bit = std::uint32_t{1} << slot.reg;
+            if ((bit & convention.inputs) && entries(sealed.Origin(slot.definition)) == entry[reg])
+              slots |= bit;
+          }
+          if (slots) target->root = artifact::ReadingCall::TargetRoot{static_cast<std::uint8_t>(reg), slots};
+        }
+      }
       // Resolve uses while the sealed SSA names still distinguish loads
       // from copies, merged storage and post-call register observations.
       if (!loads.empty()) {

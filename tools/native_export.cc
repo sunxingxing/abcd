@@ -1441,6 +1441,11 @@ bool WriteProjection(std::ostream& out, const Json& entries, Json& view,
         out << (named ? "; " : " // ") << "target loaded at +" << load->at("byte_offset")
             << " from " << LoadAddressText(*load) << " (registers at load)";
       if (const auto base = edge.find("target_base_source"); base != edge.end()) WriteBaseSource(out, *base);
+      if (const auto root = edge.find("target_root"); root != edge.end()) {
+        out << ", address chain from entry reg" << root->at("entry_register") << " still in";
+        for (const auto& reg : root->at("pre_transfer_registers")) out << " reg" << reg;
+        out << " before transfer";
+      }
       if (const auto slot = edge.find("target_slot_import"); slot != edge.end())
         out << ", " << SlotNote(*slot);
       if (!state.empty()) out << (named || load != edge.end() ? "; " : " // ")
@@ -2408,6 +2413,12 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
               if (const auto& base = call.target_base_source) {
                 using Kind = artifact::ReadingCall::BaseSource::Kind;
                 edge["target_base_source"] = DescribeBaseSource(*base);
+                if (const auto& root = call.target_root) {
+                  auto& record = edge["target_root"];
+                  record["entry_register"] = root->entry;
+                  for (auto mask = root->slots; mask; mask &= mask - 1)
+                    record["pre_transfer_registers"].push_back(std::countr_zero(mask));
+                }
                 // Keep loader metadata separate from transfer binding.
                 if (base->kind == Kind::kPcRelative && description.module) {
                   const artifact::TargetLoad::TableBase address{base->value, base->offset, base->alignment_shift};

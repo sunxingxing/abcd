@@ -625,7 +625,12 @@ struct ReadingOrigins {
   bool MatchesCall(std::span<const Point> graph, std::size_t site,
                    const artifact::ReadingCall& call, const RegisterRoles& roles) const;
   std::vector<LocalArgument> producers{};
-  std::vector<std::pair<std::size_t, artifact::ReadingCall::BaseSource>> target_bases{};
+  struct TargetBase {
+    std::size_t call;
+    artifact::ReadingCall::BaseSource source;
+    std::optional<artifact::ReadingCall::TargetRoot> root{};
+  };
+  std::vector<TargetBase> target_bases{};
   struct BaseLoad {
     std::size_t site;
     std::optional<artifact::ReadingCall::BaseSource> source{};

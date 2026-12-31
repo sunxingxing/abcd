@@ -761,6 +761,13 @@ struct ReadingCall {
   };
   std::optional<BaseSource> target_base_source{};
   const ProcedureDefinition* procedure_definition = nullptr;  // Borrowed from the pinned image.
+  // An entry value rooted the target's address chain and is still in
+  // these input registers before transfer. No callee use is implied.
+  struct TargetRoot {
+    std::uint8_t entry;
+    std::uint32_t slots;
+  };
+  std::optional<TargetRoot> target_root{};
 
   // The declaration explains why we show caller-side observations. It
   // cannot prove that the runtime provider reads any particular slot.

@@ -214,6 +214,27 @@ void PointeeAfterCall(const string& cli, const string& clang, const string& link
           nodes[1].at("pointee_accesses") == Json::array({Field(24, 64)}), nodes.dump());
 }
 
+void CheckRoot(const Json& call, const string& text, unsigned entry, const Json& registers) {
+  if (registers.empty()) {
+    Require(!call.contains("target_root") && text.find("address chain from") == string::npos, call.dump() + text);
+    return;
+  }
+  string note = "address chain from entry reg" + std::to_string(entry) + " still in";
+  for (const auto& reg : registers) note += " reg" + reg.dump();
+  Require(call.contains("target_root") &&
+          call.at("target_root") == Json{{"entry_register", entry}, {"pre_transfer_registers", registers}} &&
+          text.find(note + " before transfer") != string::npos, call.dump() + text);
+}
+
+void TransferRoot(const string& cli, const string& clang, const string& linker,
+                  const string& setup, const Json& registers) {
+  cli_fixture::Workspace workspace;
+  const auto row = Export(cli, clang, linker, setup + "; blr x9; ret");
+  const auto& call = row.at("call_summary").at("calls").back();
+  Require(call.at("implementation") == "unknown" && !row.contains("source"), row.dump());
+  CheckRoot(call, Read("out/" + row.at("reading").at("path").get<string>()), 2, registers);
+}
+
 void LoadChain(const string& cli, const string& clang, const string& linker, unsigned depth) {
   cli_fixture::Workspace workspace;
   string body = "ldr x8,[x0,w1,sxtw #3]\n";
@@ -226,9 +247,12 @@ void LoadChain(const string& cli, const string& clang, const string& linker, uns
   const auto& calls = summary.at("calls");
   const auto& loads = summary.at("target_base_loads");
   Require(calls.size() == 2 && loads.size() == depth && !row.contains("source"), "shared chain");
-  for (const auto& call : calls)
+  const auto text = Read("out/" + row.at("reading").at("path").get<string>());
+  for (const auto& call : calls) {
+    CheckRoot(call, text, 0, {0});
     Require(call.at("target_base_source").at("byte_offset") == 4 * (depth - 1) &&
             call.at("implementation") == "unknown" && !call.contains("target_va"), call.dump());
+  }
   for (unsigned i = 0; i < depth; ++i) {
     const auto& node = loads.at(depth - 1 - i);
     const auto& sites = node.at("pointee_sites");
@@ -245,7 +269,6 @@ void LoadChain(const string& cli, const string& clang, const string& linker, uns
       Require(node.at("base_source") == Json{{"kind", "entry"}, {"register", 0}} &&
               node.at("index") == Json{{"register", 1}, {"width", 32}, {"signed", true}, {"scale", 8}}, node.dump());
   }
-  const auto text = Read("out/" + row.at("reading").at("path").get<string>());
   const auto first = text.find("Pointer load at +0 from [reg0 + i32(reg1) * 8]");
   Require(first != string::npos && text.find("Pointer load at +0 ", first + 1) == string::npos, "repeated chain");
 }
@@ -262,6 +285,7 @@ void RetryLoads(const string& cli, const string& clang, const string& linker) {
           nodes.at(0).at("pointee_accesses") == Json::array({Field(8, 64)}) &&
           view.at("calls").at(0).at("target_base_source").at("byte_offset") == 4, row.dump());
   const auto text = Read("out/" + view.at("path").get<string>());
+  CheckRoot(view.at("calls").at(0), text, 0, {0});
   Require(text.find("Pointer load at +4 from [reg0 + 24]") != string::npos, text);
 }
 
@@ -332,6 +356,16 @@ void SingleSlot(const string& cli, const string& clang, const string& linker,
 
 int main(int argc, char** argv) try {
   Require(argc == 4, "expected abcd, clang and ld.lld");
+  TransferRoot(argv[1], argv[2], argv[3], "ldr x9,[x2,#8]", {2});
+  TransferRoot(argv[1], argv[2], argv[3], "mov x4,x2; ldr x9,[x4]; mov x2,x1", {4});
+  TransferRoot(argv[1], argv[2], argv[3], "ldr x8,[x2]; mov x3,x2; ldr x9,[x8]", {2,3});
+  TransferRoot(argv[1], argv[2], argv[3], "ldr x9,[x2]; mov w2,w2", {});
+  TransferRoot(argv[1], argv[2], argv[3], "ldr x8,[x2]; ldr x9,[x8]; mov x2,x8", {});
+  TransferRoot(argv[1], argv[2], argv[3], "ldr x9,[x2]; ldr x2,[x2]", {});
+  TransferRoot(argv[1], argv[2], argv[3], "mov x8,x2; cbz x1,1f; mov x8,x0; 1: ldr x9,[x8]", {});
+  TransferRoot(argv[1], argv[2], argv[3], "ldr x9,[x2]; cbz x1,1f; mov x2,x0; 1: nop", {});
+  TransferRoot(argv[1], argv[2], argv[3], "ldr x9,[x2]; cbz x1,1f; mov x2,x2; 1: nop", {2});
+  TransferRoot(argv[1], argv[2], argv[3], "blr x11; ldr x9,[x2]", {});
   SingleSlot(argv[1], argv[2], argv[3], "mov w3,#37; ldr x9,[x0]; blr x9", 32);
   SingleSlot(argv[1], argv[2], argv[3], "ldr x11,[x2,x8,lsl #3]; mov x3,#47; blr x11", 64, 4);
   SingleSlot(argv[1], argv[2], argv[3], "mov w3,#37; blr x9", 0);
