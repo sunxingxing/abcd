@@ -72,7 +72,7 @@ void Run(DefaultEncoding encoding = DefaultEncoding::kNone, bool global_typeof =
          abc::ProfileId profile = abc::ProfileId::kDynamic1206, bool static_member = false,
          GeneratorEncoding generator_encoding = GeneratorEncoding::kTagged,
          RestEncoding rest = RestEncoding::kNone,
-         YieldValuePlacement yield_value = YieldValuePlacement::kAdjacentStore) {
+         YieldValuePlacement yield_value = YieldValuePlacement::kAdjacentStore, bool quoted_method = false) {
   const bool rest_caught=rest==RestEncoding::kCaught||rest==RestEncoding::kCaughtReordered||
       rest==RestEncoding::kCaughtGap||rest==RestEncoding::kCaughtRelocated||rest==RestEncoding::kCaughtSplit||rest==RestEncoding::kCaughtLoop;
   const bool rest_loop=rest==RestEncoding::kLoop||rest==RestEncoding::kCaughtLoop;
@@ -101,7 +101,12 @@ void Run(DefaultEncoding encoding = DefaultEncoding::kNone, bool global_typeof =
   word(kPool + 2 * sizeof(std::uint32_t), kName);
   word(kLiteral, 8);  // Four tag/value entries, including prototype split.
   bytes[kLiteral + 4] = static_cast<std::uint8_t>(abc::LiteralTag::kString);
-  word(kLiteral + 5, kName);
+  constexpr std::uint32_t kQuotedName = 510;
+  if (quoted_method) {
+    bytes[kQuotedName] = 7;
+    std::copy_n("a-b", 3, bytes.begin() + kQuotedName + 1);
+  }
+  word(kLiteral + 5, quoted_method ? kQuotedName : kName);
   bytes[kLiteral + 9] = static_cast<std::uint8_t>(generator && generator_encoding != GeneratorEncoding::kExplicitOrdinary
       ? abc::LiteralTag::kGeneratorMethod : abc::LiteralTag::kMethod);
   word(kLiteral + 10, kMember);
@@ -698,7 +703,7 @@ void Run(DefaultEncoding encoding = DefaultEncoding::kNone, bool global_typeof =
   index.methods[2].offset = {kMember};
   index.methods[2].code = abc::CodeInfo{{member_code}, {member_code + 4}, member[0], member[1],
                                       member[kCodeSizeOffset], member[3]};
-  index.methods[2].name = "run";
+  index.methods[2].name = quoted_method ? "a-b" : "run";
   index.methods[2].name_utf16_length = 3;
   if (exception == ExceptionShape::kAsyncAwait)
     index.methods[2].access_flags = static_cast<std::uint32_t>(abc::FunctionKind::kAsync) << kFunctionKindShift;
@@ -753,7 +758,7 @@ void Run(DefaultEncoding encoding = DefaultEncoding::kNone, bool global_typeof =
   auto context = ClassTreeContext::Resolve(file, header, index, lookup, roles, sites, range.first, identity);
   Check(std::holds_alternative<ClassTreeContext>(context));
   const auto& value = std::get<ClassTreeContext>(context);
-  Check(value.Name() == u"run" && value.Frame().parameters == (has_rest ? encoded_length + 1U : 1U));
+  Check(value.Name() == (quoted_method ? u"a-b" : u"run") && value.Frame().parameters == (has_rest ? encoded_length + 1U : 1U));
   Check(value.Callable() == (generator ? CallableKind::kGeneratorMethod :
       exception == ExceptionShape::kAsyncAwait ? CallableKind::kAsyncMethod : CallableKind::kMethod));
   Check(value.Mode() == Strictness::kStrict);
@@ -1157,6 +1162,32 @@ void Run(DefaultEncoding encoding = DefaultEncoding::kNone, bool global_typeof =
           range.first, identity, &module_scope);
       Check(std::holds_alternative<VerifiedFunction>(published));
       const auto& verified = std::get<VerifiedFunction>(published);
+      if (quoted_method) {
+        // Changing the destination must preserve every byte of the declaration
+        // and body except for the diagnostic preceding the quoted key.
+        std::ostringstream js, ark;
+        const auto draft = [&](FamilySourceDestination destination, std::ostream& output) {
+          module_scope.family_destination = destination;
+          const FamilyDestination placement{Strictness::kStrict, &module_scope, FunctionFragment::kClassMember};
+          auto family = std::get<PreparedFamily>(PreparedFamily::PrepareClass(file, header, module_index,
+              lookup, roles, functions, sites, range.first, identity, placement));
+          auto printed = std::get<PrintedFamilyDraft>(family.PrintDraft(placement, output));
+          Check(printed.members.size() == 1);
+          return std::move(printed.members.front());
+        };
+        const auto javascript = draft(FamilySourceDestination::kJavaScriptModule, js);
+        Check(javascript.javascript_only && !javascript.approximate);
+        const auto arkts = draft(FamilySourceDestination::kArkTsModule, ark);
+        Check(!arkts.javascript_only && arkts.approximate);
+        const auto position = ark.str().find("/* ");
+        const auto end = ark.str().find("*/ ", position);
+        Check(position != std::string::npos && end != std::string::npos);
+        Check(ark.str().find("APPROXIMATE", position) < end && ark.str().find(".name", position) < end);
+        Check(js.str().find("\"a-b\"(") != std::string::npos);
+        Check(ark.str().erase(position, end + 3 - position) == js.str());
+        Check(unlink(path) == 0);
+        return;
+      }
       Check(verified.Flow().value_revision == verified.Tree().value_revision);
       Check(verified.Flow().cfg_revision == verified.Tree().cfg_revision);
       Check(!verified.Flow().expressions.empty());
@@ -1783,6 +1814,9 @@ int main(int argc, char** argv) {
   Run(DefaultEncoding::kNone, false, false, false, nullptr, ExceptionShape::kLiveCopies);
   Run(DefaultEncoding::kNone, false, false, false, nullptr, ExceptionShape::kDeadCopies);
   Run(DefaultEncoding::kNone, false, false, false, nullptr, ExceptionShape::kModule);
+  Run(DefaultEncoding::kNone, false, false, false, nullptr, ExceptionShape::kModule,
+      abc::ProfileId::kDynamic1206, false, GeneratorEncoding::kTagged, RestEncoding::kNone,
+      YieldValuePlacement::kAdjacentStore, true);
   Run(DefaultEncoding::kNone, false, false, false, nullptr, ExceptionShape::kForwarder);
   Run(DefaultEncoding::kNone, false, false, false, nullptr, ExceptionShape::kBranch);
   Run(DefaultEncoding::kReflectedLength);

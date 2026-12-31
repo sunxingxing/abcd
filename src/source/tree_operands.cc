@@ -739,13 +739,10 @@ class OperandCheck {
         } else if constexpr (std::is_same_v<T, analysis::ValueArrayPattern>) {
           const auto& pattern=Node<ArrayPatternExpr>(expression);
           original_.has_array_patterns = true;
-          if (original_.iterations) {
-            // The pattern owner certifies one native acquire/step/close action.
-            // Retain its own exception port inside the enclosing iterator;
-            // the internal record result never substitutes for that action.
-            original_.operations[i].intrinsic_expression=expression;
-            original_.operations[i].completion=OriginalCompletionBoundary::kIntrinsicAction;
-          }
+          // Each native pattern step has its own throwing action. Handler
+          // snapshots also need this port outside an enclosing iterator.
+          original_.operations[i].intrinsic_expression = expression;
+          original_.operations[i].completion = OriginalCompletionBoundary::kIntrinsicAction;
           RequireMeaning(ArrayPatternAcquisition(tree_.identity.contract) && pattern.action==operation.action, Error::kUnsupportedOperation);
           RequireMeaning(pattern.fallback.has_value() == operation.fallback.has_value(), Error::kConstant);
           if (operation.fallback) {

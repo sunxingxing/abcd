@@ -27,7 +27,7 @@ struct Fixture {
   ValueProgram g;
   std::vector<ValueId> aliases;
 };
-Fixture Make(std::uint32_t count) {
+Fixture Make(std::uint32_t count, bool spread = false) {
   Fixture f;
   auto& g = f.g;
   g.blocks.resize(1);
@@ -75,6 +75,8 @@ Fixture Make(std::uint32_t count) {
   };
   const auto effects = LanguageEffect::kHeapRead | LanguageEffect::kHeapWrite |
                        LanguageEffect::kUserCode | LanguageEffect::kAllocation;
+  std::optional<ValueId> outer;
+  if (spread) outer = add(ValueArrayAllocation{}, {}, true, LanguageEffect::kAllocation);
   const auto raw = *add(ValueArrayAllocation{}, {}, true,
                         LanguageEffect::kAllocation),
              cooked = *add(ValueArrayAllocation{}, {}, true,
@@ -112,7 +114,11 @@ Fixture Make(std::uint32_t count) {
            LanguageEffect::kHeapRead | LanguageEffect::kHeapWrite |
                LanguageEffect::kUserCode,
            true);
-  add(ValueReturn{}, {{OperandRole::kReturnValue, value}}, false);
+  if (outer) {
+    add(ValueArraySpread{}, {{OperandRole::kDestination, *outer},
+        {OperandRole::kIndex, analysis::IntegerLiteral{0}}, {OperandRole::kSource, value}}, true, effects, true);
+  }
+  add(ValueReturn{}, {{OperandRole::kReturnValue, outer.value_or(value)}}, false);
   f.aliases.resize(g.values.size());
   for (std::uint32_t i = 0; i < f.aliases.size(); ++i) f.aliases[i] = {i};
   return f;
@@ -152,8 +158,40 @@ Fixture Phased(Fixture f) {
   }
   return f;
 }
+void SpreadTag() {
+  constexpr auto contract = SourceContract::kLanguageSourceV7;
+  for (const bool phased : {false, true}) {
+    auto fixture = Make(1, true);
+    if (phased) fixture = Phased(std::move(fixture));
+    const auto& graph = fixture.g;
+    EvaluationPlan plan;
+    plan.aliases = fixture.aliases;
+    plan.operations.resize(graph.ops.size());
+    plan.flow = phased ? EvaluationFlow::kPhased : EvaluationFlow::kNormal;
+    auto proof = std::make_shared<TemplateConstructions>(
+        BuildTemplateConstructions(graph, fixture.aliases, contract));
+    plan.templates = proof;
+    std::vector<ExpressionConstant> constants(graph.ops.size());
+    const ExpressionConstants view{constants};
+    auto result = BuildArrayInitializations(graph, contract, view, {}, &plan);
+    Check(std::holds_alternative<ArrayInitializationPlan>(result));
+    const auto& arrays = std::get<ArrayInitializationPlan>(result);
+    Check(arrays.arrays.size() == 1);
+    const auto& site = proof->sites.front();
+    Check(arrays.nested[site.operation.value] == site.argument);
+    Check(std::holds_alternative<std::uint64_t>(VerifyArrayInitializationStructure(graph, arrays, &plan)));
+    auto& events = proof->sites.front().events;
+    std::swap(events[0], events[1]);
+    Check(std::get<ArrayInitializationError>(VerifyArrayInitializationStructure(graph, arrays, &plan)) ==
+          ArrayInitializationError::kOrder);
+    events[0] = OpId{static_cast<std::uint32_t>(graph.ops.size())};
+    Check(std::get<ArrayInitializationError>(VerifyArrayInitializationStructure(graph, arrays, &plan)) ==
+          ArrayInitializationError::kCorrespondence);
+  }
+}
 }  // namespace
 int main() {
+  SpreadTag();
   for (bool wide : {false, true}) {
     const auto op = wide ? abc::Opcode::kGETTEMPLATEOBJECT_IMM16
                          : abc::Opcode::kGETTEMPLATEOBJECT_IMM8;

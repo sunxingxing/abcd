@@ -60,6 +60,8 @@ struct ControlVertex {
   bool try_transfer : 1 = false;
   bool yield_return_test : 1 = false;
   AbruptKind abrupt : 3 = AbruptKind::kOpaque;
+  // A phase-local layout hint only. The entry must still prove its declaration.
+  bool module_store : 1 = false;
 
   bool IsSourceTerminal() const {
     return !arc_count && termination == ControlTermination::kAbrupt &&
