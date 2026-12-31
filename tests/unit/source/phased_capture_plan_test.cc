@@ -12,6 +12,43 @@ namespace {
 using namespace abcd;
 using namespace abcd::analysis;
 using namespace abcd::source;
+void SiblingInitializer(abc::ProfileId profile, unsigned copies, bool observe) {
+  using O = abc::Opcode;
+  const auto op = [](O code) { return static_cast<std::uint8_t>(code); };
+  // Keep the reader in a register while constructing its captured sibling.
+  std::vector<std::uint8_t> bytes{op(O::kNEWLEXENV_IMM8), 1,
+      op(O::kDEFINEFUNC_IMM8_ID16_IMM8), 0, 1, 0, 0, op(O::kSTA_V8), 0};
+  for (unsigned i = 0; i < copies; ++i) bytes.insert(bytes.end(), {op(O::kLDA_V8), 0});
+  if (observe) bytes.insert(bytes.end(), {op(O::kLDA_V8), 0, op(O::kCALLARG0_IMM8), 0});
+  bytes.insert(bytes.end(), {op(O::kDEFINEFUNC_IMM8_ID16_IMM8), 0, 2, 0, 0,
+      op(O::kSTLEXVAR_IMM4_IMM4), 0, op(O::kLDA_V8), 0, op(O::kCALLARG0_IMM8), 0,
+      op(O::kRETURNUNDEFINED)});
+  const auto body = test::Body(bytes);
+  const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(1, 0, {false, false, false, false}));
+  const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(body, profile, frame.registers));
+  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers));
+  const auto env = std::get<EnvironmentFlow>(AnalyzeExceptionEnvironments(flow));
+  const auto locals = std::get<ExceptionLocals>(ProveExceptionLocals(flow, env, {}, ClosureWrites::kLanguage));
+  const auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow, ssa, {},
+      PendingExceptionValues::kLanguage, locals.loads, {}, CallResultValues::kLanguage));
+  const auto proof = std::get<ExceptionInputProof>(VerifyExceptionInputs(flow, ssa, env, values));
+  const auto graph = std::get<ValueProgram>(ImportPhasedValues({flow, ssa, env, values, proof, frame}));
+  const InstructionId site{1};
+  const auto before = graph.phases[graph.ops[graph.input.sites[site.value]->value].block.value].input;
+  const ScopeFacts scopes(ExceptionScopeFacts{flow, env, locals, before});
+  const auto& instruction = flow.instructions[site.value];
+  const CreationBinding binding{instruction.pc, std::get<FunctionCreation>(instruction.operation),
+      {{0}, {}}, OrdinaryCapture{*env.before[before.value]}};
+  const CaptureUse use{{{0}, {0}}, CaptureDomain::kLanguage};
+  const auto owner = scopes.ForCreation(graph, site);
+  const auto result = BuildCapturePlan(owner, site, binding, {&use, 1});
+  test::Check(std::holds_alternative<CapturePlan>(result) == !observe);
+  if (!observe) {
+    const auto& plan = std::get<CapturePlan>(result);
+    test::Check(std::holds_alternative<std::uint64_t>(VerifyCapturePlan(owner, site, binding, {&use, 1}, plan)));
+    test::Check(std::holds_alternative<CaptureFailure>(VerifyCapturePlan(scopes, site, binding, {&use, 1}, plan)));
+  }
+}
 void Run(abc::ProfileId profile, bool early_store, bool hole_store = false, bool prior_environment = false,
          bool repeat = false) {
   const auto op = [](abc::Opcode value) { return static_cast<std::uint8_t>(value); };
@@ -200,6 +237,10 @@ void Run(abc::ProfileId profile, bool early_store, bool hole_store = false, bool
 int main() {
   for (const auto profile : {abcd::abc::ProfileId::kDynamic1202, abcd::abc::ProfileId::kDynamic1206,
                             abcd::abc::ProfileId::kDynamic1301}) {
+    for (const auto copies : {0U, 200U, 201U, 400U, 800U}) {
+      SiblingInitializer(profile, copies, false);
+      SiblingInitializer(profile, copies, true);
+    }
     Run(profile, true); Run(profile, false); Run(profile, true, true);
     Run(profile, true, false, true);
     Run(profile, true, false, false, true);
