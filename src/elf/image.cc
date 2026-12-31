@@ -1177,16 +1177,18 @@ struct Parser {
     std::ranges::sort(out.procedure_slots, {}, slot);
     std::erase_if(out.procedure_definitions, [&](const auto& d) { return ambiguous(d.destination.value); });
     std::ranges::sort(out.procedure_definitions, {}, [](const auto& d) { return d.destination.value; });
-    auto& pointers = out.module->function_slots;
+    auto& functions = out.module->function_slots;
+    auto& others = out.module->other_pointer_slots;
     for (std::size_t id = 0; id < writes.size(); ++id) {
       const auto& write = writes[id];
       if (write.relocation_type != static_cast<U32>(DynamicFixup::kGlobalData) ||
           write.bytes != 8 || write.addend || slot(id) % 8 || ambiguous(slot(id))) continue;
       const auto* symbol = out.module->FindUndefined(write.symbol_index);
-      if (symbol && symbol->kind == artifact::SymbolKind::kFunction && !symbol->name.empty())
-        pointers.push_back(id);
+      if (!symbol || symbol->name.empty() || symbol->kind == artifact::SymbolKind::kThreadLocal) continue;
+      (symbol->kind == artifact::SymbolKind::kFunction ? functions : others).push_back(id);
     }
-    std::ranges::sort(pointers, {}, slot);
+    std::ranges::sort(functions, {}, slot);
+    std::ranges::sort(others, {}, slot);
   }
   void IndexPointerWindows() {
     if (!out.HasProcedureSlots() && out.relative_words.empty()) return;

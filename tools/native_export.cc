@@ -123,23 +123,21 @@ void WriteBaseSource(std::ostream& out, const Json& base) {
   else out << "reg" << base.at("register") << " after normal response at +" << base.at("byte_offset");
 }
 
-void DescribeBaseLoads(Json& view, std::span<const artifact::TargetBaseLoad> loads) {
-  if (loads.empty()) return;
-  auto& table = view["target_base_loads"] = Json::array();
-  for (const auto& load : loads) {
-    auto node = DescribeTargetLoad(load.operand);
-    node["value_known"] = false;
-    if (load.base_source) node["base_source"] = DescribeBaseSource(*load.base_source);
-    table.push_back(std::move(node));
-  }
-}
-
 void WriteBaseLoads(std::ostream& out, const Json& view) {
   if (const auto loads = view.find("target_base_loads"); loads != view.end()) {
     for (const auto& load : *loads) {
       out << "// Pointer load at +" << load.at("byte_offset") << " from " << LoadAddressText(load)
           << " (registers at load)";
       if (const auto base = load.find("base_source"); base != load.end()) WriteBaseSource(out, *base);
+      if (const auto address = load.find("linked_address"); address != load.end()) {
+        out << ", linked address " << address->at("va") << " if load bias is a multiple of "
+            << address->at("requires_bias_multiple_of");
+        if (const auto slot = load.find("slot_import"); slot != load.end()) {
+          out << ", declared " << (slot->at("weak").get<bool>() ? "weak " : "")
+              << slot->at("kind").get_ref<const std::string&>() << " import "
+              << slot->at("name").dump(-1, ' ', true, Json::error_handler_t::replace);
+        }
+      }
       out << ". Loaded value unknown.\n";
     }
   }
@@ -1590,13 +1588,58 @@ void DescribeVersion(Json& target, const artifact::UndefinedSymbol& symbol) {
   }
 }
 
-std::optional<Json> DescribeSlotImport(const artifact::ModuleInfo& module, const artifact::Address& start,
-                                       const artifact::TargetLoadOperand& load,
-                                       const artifact::TargetLoad::TableBase& address) {
+Json DescribeUndefined(const artifact::UndefinedSymbol& symbol) {
+  using enum artifact::SymbolKind;
+  const auto kind = symbol.kind == kData          ? "data"
+                    : symbol.kind == kFunction    ? "function"
+                    : symbol.kind == kThreadLocal ? "thread_local"
+                                                  : "unknown";
+  Json item{{"index", symbol.index}, {"name", symbol.name}, {"kind", kind}, {"weak", symbol.weak}};
+  DescribeVersion(item, symbol);
+  return item;
+}
+
+std::optional<artifact::LoadCoordinate> LinkedLoad(const artifact::Address& start,
+                                                  const artifact::TargetLoadOperand& load,
+                                                  const artifact::TargetLoad::TableBase& address) {
   // An absolute constant in a rebased image is not a linked address.
   if (load.index_width) return {};
   const auto base = artifact::LoadCoordinate::From(start, load, address);
   if (!base || !base->bias_alignment) return {};
+  return base;
+}
+
+void DescribeBaseLoads(Json& view, std::span<const artifact::TargetBaseLoad> loads,
+                       const artifact::Address& start, const artifact::ModuleInfo* module) {
+  if (loads.empty()) return;
+  auto& table = view["target_base_loads"] = Json::array();
+  for (const auto& load : loads) {
+    auto node = DescribeTargetLoad(load.operand);
+    node["value_known"] = false;
+    if (const auto& source = load.base_source) {
+      node["base_source"] = DescribeBaseSource(*source);
+      if (source->kind == artifact::ReadingCall::BaseSource::Kind::kPcRelative) {
+        const artifact::TargetLoad::TableBase address{source->value, source->offset, source->alignment_shift};
+        if (auto base = LinkedLoad(start, load.operand, address)) {
+          node["linked_address"] = {{"va", base->address}, {"requires_bias_multiple_of", base->bias_alignment}};
+          // The slot supplies an intermediate pointer, not the call operand.
+          const auto* write = module ? module->FindPointerSlot({base->address}) : nullptr;
+          if (const auto* symbol = write ? module->FindUndefined(write->symbol_index) : nullptr) {
+            node["slot_import"] = DescribeUndefined(*symbol);
+            node["slot_import"]["table"] = "dynamic";
+          }
+        }
+      }
+    }
+    table.push_back(std::move(node));
+  }
+}
+
+std::optional<Json> DescribeSlotImport(const artifact::ModuleInfo& module, const artifact::Address& start,
+                                       const artifact::TargetLoadOperand& load,
+                                       const artifact::TargetLoad::TableBase& address) {
+  const auto base = LinkedLoad(start, load, address);
+  if (!base) return {};
   const auto* write = module.FindFunctionSlot({base->address});
   if (!write) return {};
   const auto* declaration = module.FindUndefined(write->symbol_index);
@@ -1644,18 +1687,7 @@ void DescribeLoaderReferences(Json& row, const artifact::ModuleInfo& module, art
 
 Json DescribeModule(const artifact::ModuleInfo& module) {
   Json symbols = Json::array();
-  for (const auto& symbol : module.undefined_symbols) {
-    using enum artifact::SymbolKind;
-    const auto kind = symbol.kind == kData          ? "data"
-                      : symbol.kind == kFunction    ? "function"
-                      : symbol.kind == kThreadLocal ? "thread_local"
-                                                    : "unknown";
-    symbols.push_back({{"index", symbol.index},
-                       {"name", symbol.name},
-                       {"kind", kind},
-                       {"weak", symbol.weak}});
-    DescribeVersion(symbols.back(), symbol);
-  }
+  for (const auto& symbol : module.undefined_symbols) symbols.push_back(DescribeUndefined(symbol));
   Json result = {{"needed", module.needed},
                  {"undefined_symbols", std::move(symbols)},
                  {"incomplete", module.incomplete}};
@@ -2391,7 +2423,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                                    {"has_return_site", summary.has_return_site},
                                    {"open_control", summary.open_control},
                                    {"calls", std::move(calls)}};
-            DescribeBaseLoads(row["call_summary"], summary.target_base_loads);
+            DescribeBaseLoads(row["call_summary"], summary.target_base_loads, f.start, description.module);
             if (summary.incomplete_continuation)
               row["call_summary"]["incomplete_continuation"] = true;
             if (summary.open_control && summary.reading_control_available)
@@ -2874,7 +2906,8 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                 for (const auto& call : body->calls) calls.push_back(describe_call(call));
                 std::ofstream out(*output / path, std::ios::binary);
                 out << header;
-                DescribeBaseLoads(view, body->target_base_loads);
+                DescribeBaseLoads(view, body->target_base_loads, f.start,
+                                  body->unverified_linkage ? nullptr : description.module);
                 WriteBaseLoads(out, view);
                 if (!WriteProjection(out, nullptr, view, {}, calls, body->text, body->inputs,
                                      body->positions, {})) return fail("conditional_call_projection");

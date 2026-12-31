@@ -292,12 +292,17 @@ struct ModuleInfo {
   std::vector<LifecycleSlot> lifecycle_slots{};
   // Sorted by resolver address, then symbol index or result slot.
   std::vector<ResolverReference> resolvers{};
+  // Disjoint from function_slots. Data and untyped imports may supply
+  // an intermediate address but never establish a function declaration.
+  std::vector<std::size_t> other_pointer_slots{};
 
   const ImportWrite* FindFunctionSlot(VirtualAddress address) const {
-    if (!import_writes || incomplete || function_slots.empty()) return nullptr;
-    const auto slot = [&](std::size_t id) { return (*import_writes)[id].destination.value; };
-    const auto it = std::ranges::lower_bound(function_slots, address.value, {}, slot);
-    return it != function_slots.end() && slot(*it) == address.value ? &(*import_writes)[*it] : nullptr;
+    return FindSlot(function_slots, address);
+  }
+
+  const ImportWrite* FindPointerSlot(VirtualAddress address) const {
+    if (const auto* write = FindSlot(other_pointer_slots, address)) return write;
+    return FindFunctionSlot(address);
   }
 
   // Sparse declarations are in dynamic symbol table order. A declaration
@@ -306,6 +311,14 @@ struct ModuleInfo {
     if (!index || incomplete) return nullptr;
     const auto it = std::ranges::lower_bound(undefined_symbols, index, {}, &UndefinedSymbol::index);
     return it != undefined_symbols.end() && it->index == index ? &*it : nullptr;
+  }
+
+ private:
+  const ImportWrite* FindSlot(std::span<const std::size_t> slots, VirtualAddress address) const {
+    if (!import_writes || incomplete || slots.empty()) return nullptr;
+    const auto slot = [&](std::size_t id) { return (*import_writes)[id].destination.value; };
+    const auto it = std::ranges::lower_bound(slots, address.value, {}, slot);
+    return it != slots.end() && slot(*it) == address.value ? &(*import_writes)[*it] : nullptr;
   }
 };
 enum class Architecture { kArm64 };

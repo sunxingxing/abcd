@@ -199,6 +199,23 @@ void LoadBoundary(const string& cli, const string& clang, const string& linker,
   const auto& summary = row.at("call_summary");
   const auto& nodes = summary.at("target_base_loads");
   Require(nodes.size() == 1 && nodes.at(0).value("base_source", Json(nullptr)) == expected, nodes.dump());
+  const auto& node = nodes.at(0);
+  const bool anchored = !expected.is_null() && expected.at("kind") == "pc_relative";
+  Require(node.contains("linked_address") == anchored && !node.contains("slot_import"), node.dump());
+  if (anchored) {
+    const auto& address = node.at("linked_address");
+    Require(address.at("va") == row.at("va").get<std::uint64_t>() + 32 + 8 &&
+            address.at("requires_bias_multiple_of") == 1, node.dump());
+  }
+}
+
+void IndexedBase(const string& cli, const string& clang, const string& linker) {
+  cli_fixture::Workspace workspace;
+  const auto row = Export(cli, clang, linker,
+      "adr x4,.+32; ldr x8,[x4,x1,lsl #3]; ldr x9,[x8]; blr x9; ret");
+  const auto& node = row.at("call_summary").at("target_base_loads").at(0);
+  Require(node.at("base_source").at("kind") == "pc_relative" && node.contains("index") &&
+          !node.contains("linked_address") && !node.contains("slot_import"), node.dump());
 }
 
 void BaseSource(const string& cli, const string& clang, const string& linker,
@@ -221,6 +238,9 @@ void BaseSource(const string& cli, const string& clang, const string& linker,
 int main(int argc, char** argv) try {
   Require(argc == 4, "expected abcd, clang and ld.lld");
   RetryLoads(argv[1], argv[2], argv[3]);
+  IndexedBase(argv[1], argv[2], argv[3]);
+  LoadBoundary(argv[1], argv[2], argv[3], "mov x4,#4096; ",
+               {{"kind", "constant"}, {"byte_offset", 0}, {"absolute", 4096}});
   LoadBoundary(argv[1], argv[2], argv[3], "ldr x4,[x0]; cbz x3,1f; ldr x4,[x0]; 1: ", nullptr);
   LoadBoundary(argv[1], argv[2], argv[3], "ldr x4,[x0]; mov w4,w4; ", nullptr);
   LoadBoundary(argv[1], argv[2], argv[3], "ldr x4,[x0]; blr x1; mov x4,x0; ",

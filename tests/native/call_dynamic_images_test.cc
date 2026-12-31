@@ -299,6 +299,8 @@ void ImportedPointerLoads(const Tools& tools, bool big) {
         floating_guest::Function("resumed", "blr x1\n" + page + load + "mov x9,x12\nblr x9\nret") +
         floating_guest::Function("expired", page + "blr x1\n" + load + "blr x12\nret") +
         floating_guest::Function("data_call", "blr x1\nadrp x9,:got:object\nldr x9,[x9,:got_lo12:object]\nblr x9\nret") +
+        floating_guest::Function("nested", "blr x1\nadrp x9,:got:object\nldr x9,[x9,:got_lo12:object]\n"
+                                          "ldr x10,[x9,#16]\nblr x10\nret") +
         floating_guest::Function("changed", page + "mov x12,x1\n" + load + "br x12") +
         floating_guest::Function("prefix", page + "cbz x0,1f\nmov x12,x1\n1: " + load + "br x12") +
         floating_guest::Function("joined", page + "cbz x0,1f\nmov x12,x1\n1: " + load + "mov x9,x12\nbr x9") +
@@ -314,12 +316,38 @@ void ImportedPointerLoads(const Tools& tools, bool big) {
   const auto code = (raw.Get(symbols + (raw.Get(first + 8) >> 32) * 24 + 4, 1) & 15) == STT_FUNC
       ? first : first + 24;
   const auto other = first + (code == first ? 24 : 0);
-  const auto check = [&](Image image, const string& suffix, bool valid) {
+  enum class ObjectSlot { kData, kWeakUnknown, kAbsent };
+  const auto check = [&](Image image, const string& suffix, bool valid, ObjectSlot object = ObjectSlot::kData) {
     const auto path = name + suffix;
     Write(path, image.bytes);
     const auto rows = Export(tools, path, path + "-out", 3);
-    Require(rows.size() == 9, rows.dump());
+    Require(rows.size() == 10, rows.dump());
     for (const auto& row : rows) {
+      if (row.at("symbol") == "nested") {
+        const auto& summary = row.at("call_summary");
+        const auto& edge = summary.at("calls").at(1);
+        const auto& nodes = summary.at("target_base_loads");
+        const auto& node = nodes.at(0);
+        const auto& address = node.at("linked_address");
+        const bool declared = object != ObjectSlot::kAbsent;
+        Require(nodes.size() == 1 && node.at("byte_offset") == 8 && !node.at("value_known") &&
+                address.at("va") == raw.Get(other) && address.at("requires_bias_multiple_of") == 4096 &&
+                node.contains("slot_import") == declared && edge.at("target_base_source").at("byte_offset") == 8 &&
+                edge.at("target_load").at("displacement") == 16 && !edge.contains("target_slot_import") &&
+                edge.at("implementation") == "unknown" && !edge.contains("link_symbol") &&
+                !edge.contains("target_va") && !edge.contains("function") && !row.contains("source"), row.dump());
+        const auto text = Read(std::filesystem::path(path + "-out") / row.at("reading").at("path").get<string>());
+        Require((text.find("import \"object\"") != string::npos) == declared &&
+                text.find("Loaded value unknown") != string::npos, text);
+        if (declared) {
+          const auto& slot = node.at("slot_import");
+          const bool weak = object == ObjectSlot::kWeakUnknown;
+          Require(slot.at("name") == "object" && slot.at("index") == (raw.Get(other + 8) >> 32) &&
+                  slot.at("table") == "dynamic" && slot.at("kind") == (weak ? "unknown" : "data") &&
+                  slot.at("weak") == weak, node.dump());
+        }
+        continue;
+      }
       if (row.at("symbol") == "resumed" || row.at("symbol") == "expired" ||
           row.at("symbol") == "data_call") {
         const auto& calls = row.at("call_summary").at("calls");
@@ -389,8 +417,17 @@ void ImportedPointerLoads(const Tools& tools, bool big) {
     auto added = image;
     added.Set(code + 16, 8);
     check(added, suffix + "-addend", false);
+    auto adjusted = image;
+    adjusted.Set(other + 16, 8);
+    check(adjusted, suffix + "-object-addend", true, ObjectSlot::kAbsent);
+    auto weak = image;
+    weak.Set(symbols + (raw.Get(other + 8) >> 32) * 24 + 4, ELF64_ST_INFO(STB_WEAK, STT_NOTYPE), 1);
+    check(weak, suffix + "-weak-unknown", true, ObjectSlot::kWeakUnknown);
+    auto overlap = image;
+    overlap.Set(code, raw.Get(other));
+    check(overlap, suffix + "-object-overlap", false, ObjectSlot::kAbsent);
     image.Set(other, image.Get(code));
-    check(image, suffix + "-overlap", false);
+    check(image, suffix + "-overlap", false, ObjectSlot::kAbsent);
   }
 }
 
