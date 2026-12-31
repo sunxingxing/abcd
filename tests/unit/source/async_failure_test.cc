@@ -10,6 +10,7 @@
 #include "../../../src/source/register_copy_facts.h"
 #include "../../../src/source/generator_delegate_flow.h"
 #include "../../../src/analysis/capture_flow.h"
+#include "../../../src/analysis/resume_transfer.h"
 #include "../../../src/analysis/yield_catch_graph.h"
 #include "../../support/analysis/ssa_fixture.h"
 #include "abcd/analysis/coroutine.h"
@@ -39,6 +40,68 @@ AsyncCompletion Run(const abc::MethodBody& body) {
   return ProveAsyncCompletion(body,frame,nullptr,nullptr,abc::ProfileId::kDynamic1206,ResourceFailureScope::kExcluded);
 }
 
+void SeparateResumeTransfer() {
+  using O = abc::Opcode;
+  const auto op = [](O code) { return static_cast<std::uint8_t>(code); };
+  constexpr auto profile = abc::ProfileId::kDynamic1206;
+  // Independent continuations use the resumed mode as a value. Neither
+  // continuation proves an adjacent throw or a private promise wrapper.
+  for (std::uint8_t state : {0, 4}) {
+    const std::vector<std::uint8_t> transfer{
+        op(O::kASYNCFUNCTIONAWAITUNCAUGHT_V8), state, op(O::kSUSPENDGENERATOR_V8), state,
+        op(O::kLDA_V8), state, op(O::kRESUMEGENERATOR), op(O::kSTA_V8), 1,
+        op(O::kLDA_V8), state, op(O::kGETRESUMEMODE), op(O::kSTA_V8), 2};
+    auto bytes = transfer;
+    bytes.push_back(op(O::kNOP));
+    bytes.insert(bytes.end(), transfer.begin(), transfer.end());
+    bytes.insert(bytes.end(), {op(O::kLDA_V8), 2, op(O::kRETURN)});
+    const auto original = test::Body(bytes);
+    const auto& code = original.instructions;
+    const auto find = [&](const abc::MethodBody& input) { return FindResumeTransfers(input, profile, 5); };
+    const auto actual = std::get<std::vector<ResumeTransfer>>(find(original));
+    test::Check(actual.size() == 2);
+    for (std::size_t i = 0; i < actual.size(); ++i) {
+      const auto* at = code.data() + i * 9;
+      test::Check(actual[i] == ResumeTransfer{at[0].offset, at[1].offset, at[3].offset, at[4].offset,
+          at[6].offset, at[7].offset, at[8].offset, {state}, {1}, {2}});
+    }
+    test::Check(std::holds_alternative<AwaitRegionFailure>(FindAwaitRegions(original, profile, 5)));
+    test::Check(std::holds_alternative<AwaitRegionFailure>(FindExplicitResumes(original, profile, 5)));
+    const auto reject = [&](const abc::MethodBody& input, AwaitRegionError error) {
+      test::Check(std::get<AwaitRegionFailure>(find(input)).kind == error);
+    };
+    for (const auto i : {0, 1, 2, 5, 9, 10, 11, 14}) {
+      auto bad = original;
+      bad.instructions[i].decoded.operands[0].raw_bits = state == 0 ? 4 : 0;
+      reject(bad, AwaitRegionError::kUnsupportedShape);
+    }
+    for (const auto i : {4, 7}) {
+      auto bad = original;
+      bad.instructions[i].decoded.operands[0].raw_bits = state;
+      reject(bad, AwaitRegionError::kUnsupportedShape);
+    }
+    auto truncated = original;
+    truncated.instructions.resize(8);
+    reject(truncated, AwaitRegionError::kUnsupportedShape);
+    auto flow = original;
+    flow.tries.push_back({code[0].offset, code[8].offset.value, 0, 1});
+    flow.handlers.push_back({{}, code[8].offset, 1});
+    test::Check(std::get<std::vector<ResumeTransfer>>(find(flow)) == actual);
+    for (unsigned i = 1; i <= 7; ++i) {
+      auto bad = flow;
+      bad.tries[0].length = code[i].offset.value;
+      reject(bad, AwaitRegionError::kExceptionBoundary);
+      bad = flow;
+      bad.handlers[0].offset = code[i + 9].offset;
+      reject(bad, AwaitRegionError::kExceptionBoundary);
+      auto entry = bytes;
+      entry.insert(entry.begin(), {op(O::kJMP_IMM8), static_cast<std::uint8_t>(code[i].offset.value + 2)});
+      auto jumped = test::Body(entry);
+      jumped.instructions[0].branch_target = jumped.instructions[i + 1].offset;
+      reject(jumped, AwaitRegionError::kInteriorEntry);
+    }
+  }
+}
 void ExplicitResumeDispatch() {
   using O = abc::Opcode;
   const auto op = [](O opcode) { return static_cast<std::uint8_t>(opcode); };
@@ -1436,6 +1499,7 @@ void RoundTrip(AsyncCompletionFailure error) {
 }
 }
 int main() {
+  SeparateResumeTransfer();
   ExplicitResumeDispatch();
   AwaitCatchCleanupCommit();
   RejectionBoundary();
