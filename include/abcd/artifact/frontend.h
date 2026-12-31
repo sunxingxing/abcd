@@ -1100,6 +1100,12 @@ struct RecoveryEvidence {
       std::uint32_t general, vector_low64;
       // This profile proves only a checked entry. False never resumes.
       std::optional<std::string> verified_leaf_profile{};
+      // Bound sites from the replay, still awaiting transitive definitions.
+      struct Calls {
+        std::string profile;
+        std::vector<std::size_t> targets;
+      };
+      std::optional<Calls> replayed_calls{};
     };
     std::optional<ReturnGuard> return_guard{};
     bool requires_local_definitions = false;
@@ -1473,6 +1479,11 @@ struct OpenTailLeaf {
 
 struct DispatchSite;
 
+struct ProfileDefinition {
+  std::string text;
+  std::vector<std::size_t> targets;
+};
+
 class Backend {
  public:
   Backend() = default;
@@ -1483,6 +1494,8 @@ class Backend {
   virtual std::span<const Function> Functions() const = 0;
   virtual Result Recover(std::size_t index, std::vector<FunctionArgument>* arguments = nullptr,
                          RecoveryEvidence* evidence = nullptr) const = 0;
+  virtual std::optional<ProfileDefinition> RecoverProfileDefinition(
+      std::string_view, std::size_t) const { return {}; }
   virtual std::vector<std::size_t> InitialFunctionTable(VirtualAddress) const { return {}; }
   virtual std::optional<CodeLocation> LocateCode(VirtualAddress) const { return {}; }
   // Borrowed until Visit returns. Initial bytes in one readable, non-writable

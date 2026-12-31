@@ -11,6 +11,30 @@
 #include "abcd/artifact/frontend.h"
 
 namespace abcd::artifact {
+// One export, immutable image and explicit profile. A complete definition
+// becomes visible only when a successful root needs its entire closure.
+class ProfileDependencies {
+ public:
+  explicit ProfileDependencies(const Backend& backend) : backend_(backend) {}
+  bool Add(std::string_view profile, std::span<const std::size_t> targets);
+  std::string_view Profile() const { return profile_; }
+  std::span<const std::size_t> Used() const { return used_; }
+  const ProfileDefinition& Definition(std::size_t id) const { return nodes_.at(id).definition; }
+
+ private:
+  struct Node {
+    ProfileDefinition definition;
+    enum State { kActive, kClosed, kRejected } state = kActive;
+    std::size_t slot = 0;
+    bool used = false;
+  };
+  bool Close(std::size_t id);
+  const Backend& backend_;
+  std::string profile_;
+  std::map<std::size_t, Node> nodes_;
+  std::vector<std::size_t> used_;
+};
+
 // A physical cross-reference for reading only. The backend, definition
 // and returned version all belong to the same immutable image visit.
 class ProcedureEntries {

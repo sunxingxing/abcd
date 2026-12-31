@@ -1418,10 +1418,11 @@ class CallIndex {
   CallIndex& operator=(CallIndex&&) noexcept;
   Result Recover(std::size_t index, std::vector<artifact::FunctionArgument>* arguments = nullptr,
                  std::uint32_t inputs = 0, std::span<const artifact::DataWindow> windows = {},
-                 artifact::RecoveryEvidence* evidence = nullptr) const;
+                 artifact::RecoveryEvidence* evidence = nullptr,
+                 std::vector<std::size_t>* bound_targets = nullptr) const;
   std::optional<artifact::CheckedSource> RecoverChecked(
       std::size_t index, std::span<const std::size_t> available = {},
-      std::optional<Failure>* refusal = nullptr) const;
+      std::optional<Failure>* refusal = nullptr, std::vector<std::size_t>* bound_targets = nullptr) const;
   // Independent decode and solve. No call resolution or cached contracts.
   std::optional<artifact::CheckedSource> RecoverCheckedLeaf(std::size_t index) const;
   std::optional<artifact::EntryRegion> RecoverEntry(std::size_t index) const;
@@ -1946,7 +1947,8 @@ class CallIndex {
   Result RecoverRoot(std::size_t index, detail::CheckedReturns* checked,
                      std::vector<artifact::FunctionArgument>* arguments = nullptr,
                      std::uint32_t inputs = 0, std::span<const artifact::DataWindow> windows = {},
-                     artifact::RecoveryEvidence* evidence = nullptr) const;
+                     artifact::RecoveryEvidence* evidence = nullptr,
+                     std::vector<std::size_t>* bound_targets = nullptr) const;
   enum class CallResolution { kProvisional, kPartial, kAddresses, kBound };
   artifact::CallSummary DescribeCalls(std::size_t index, const Flow& flow, CallResolution resolution,
                                       artifact::RecoveryEvidence* prefix = nullptr,

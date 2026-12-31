@@ -465,7 +465,14 @@ void DirectCalls() {
     CHECK(std::holds_alternative<Failure>(index.Recover(2)));
     const auto indexed = index.RecoverChecked(2);
     CHECK(indexed && indexed->body.text == cold->body.text);
-    CHECK(index.RecoverChecked(1).has_value());
+    std::vector<std::size_t> bound{7, 8};
+    CHECK(index.RecoverChecked(1, {}, nullptr, &bound).has_value());
+    CHECK(bound.size() == 1 && bound.front() == 0);
+    CHECK(!index.RecoverChecked(3, {}, nullptr, &bound) && bound.empty());
+    CHECK(index.RecoverChecked(1, {}, nullptr, &bound) && bound.size() == 1 && bound.front() == 0);
+    const auto reused = index.RecoverChecked(1, bound, nullptr, &bound);
+    CHECK(reused && reused->dependencies == bound && bound.size() == 1 && bound.front() == 0);
+    CHECK(!index.RecoverChecked(4, {}, nullptr, &bound) && bound.empty());
     CHECK(!index.RecoverCheckedLeaf(1) && !index.RecoverCheckedLeaf(3));
     const auto warm = index.RecoverCheckedLeaf(2);
     CHECK(warm && warm->body.text == cold->body.text && warm->checked_registers == cold->checked_registers);

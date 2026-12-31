@@ -313,7 +313,15 @@ void CheckProcedureEntries() {
 // A caller can use only the last pre-publication observation of a callee.
 struct ContinuationBackend final : Backend {
   Description Describe() const override { return {}; }
-  std::span<const Function> Functions() const override { return {}; }
+  std::vector<Function> functions;
+  std::vector<ProfileDefinition> definitions;
+  mutable std::vector<unsigned> visits;
+  std::span<const Function> Functions() const override { return functions; }
+  std::optional<ProfileDefinition> RecoverProfileDefinition(std::string_view profile, std::size_t id) const override {
+    CHECK(profile == "test" && ++visits.at(id) == 1);
+    if (definitions.at(id).text.empty()) return {};
+    return definitions.at(id);
+  }
   Result Recover(std::size_t, std::vector<FunctionArgument>*, RecoveryEvidence*) const override {
     std::abort();
   }
@@ -334,6 +342,31 @@ struct ContinuationBackend final : Backend {
     return result;
   }
 };
+
+void CheckProfileDependencies() {
+  for (unsigned n : {200u, 201u, 400u, 800u}) {
+    ContinuationBackend backend;
+    backend.functions.resize(n + 4);
+    backend.definitions.resize(n + 4);
+    backend.visits.resize(n + 4);
+    for (unsigned i = 0; i < n; ++i)
+      backend.definitions[i] = {"body", {(i + 1) % n, (i + 1) % n}};
+    backend.definitions[n] = {"bad", {0, n + 1}};
+    backend.definitions[n + 1] = {"cycle", {n, n + 2}};
+    backend.definitions[n + 3] = {"wrapper", {0, 1}};
+    ProfileDependencies module(backend);
+    CHECK(!module.Add("test", std::array<std::size_t, 1>{n}));
+    CHECK(!module.Add("test", std::array<std::size_t, 1>{n + 1}));
+    CHECK(!module.Add("test", std::array<std::size_t, 2>{0, n + 4}));
+    CHECK(!module.Add("other", std::array<std::size_t, 1>{0}));
+    CHECK(module.Used().empty());
+    CHECK(module.Add("test", std::array<std::size_t, 2>{n + 3, 1}));
+    CHECK(module.Add("test", std::array<std::size_t, 2>{0, 0}));
+    CHECK(module.Used().size() == n + 1 && module.Used().front() == n + 3);
+    for (auto count : backend.visits) CHECK(count == 1);
+    for (auto id : module.Used()) CHECK(id < n || id == n + 3);
+  }
+}
 
 // Compare the incremental queue with a fresh closure for all four-entry
 // schedules. Each entry is absent, checked, waiting for dispatch, a
@@ -561,6 +594,7 @@ void CheckSummaryRefresh() {
 int main() {
   CheckSummaryRefresh();
   CheckContinuationClosure();
+  CheckProfileDependencies();
   CheckProcedureEntries();
   {
     using enum ExceptionDecision;

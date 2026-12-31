@@ -1837,7 +1837,7 @@ int main(){
   RunChecked({cli, "i", "--target-profile=arm64", "--target-profile", profile, "probe.abc"}, 2);
 }
 
-void PlatformRegister(const string& cli, const string& compiler) {
+void PlatformRegister(const string& cli, const string& compiler, const string& include) {
   for (bool big : {false, true}) {
     const string stem = big ? "scratch-big" : "scratch-little";
     const auto writers = stem + "-writers";
@@ -1847,7 +1847,8 @@ void PlatformRegister(const string& cli, const string& compiler) {
         Function("dependent", save + "bl .Lplatform_writer\n" + restore) +
         Function("ordinary", save + "bl .Lordinary_writer\n" + restore) +
         Function("platform_writer", ".Lplatform_writer:\nmov x18,x1\nstr x18,[x0]\nstr x1,[x0,#8]\nret") +
-        Function("ordinary_writer", ".Lordinary_writer:\nstr x1,[x0]\nstr x1,[x0,#8]\nret"), big);
+        Function("ordinary_writer", ".Lordinary_writer:\nstr x1,[x0]\nstr x1,[x0,#8]\nret") +
+        Function("shared", save + "bl .Lplatform_writer\n" + restore), big);
     const auto selected = Export(cli, writers + ".o", writers + "-selected", 3);
     const auto explicit_rows = Export(cli, writers + ".o", writers + "-scratch", 3, "arm64+x18-scratch");
     const auto& dependent = selected.at(0);
@@ -1861,6 +1862,63 @@ void PlatformRegister(const string& cli, const string& compiler) {
             Read(fs::path(writers + "-selected") / conditional_writer.at("path").get<string>()).ends_with(
                 Read(fs::path(writers + "-scratch") /
                      explicit_rows.at(0).at("checked_return").at("path").get<string>())), dependent.dump());
+    const auto directory = fs::path(writers + "-selected");
+    const auto report = Json::parse(Read(directory / "manifest.json"));
+    Require(report.contains("profile_dependencies"), selected.dump());
+    const auto& module = report.at("profile_dependencies");
+    Require(module.at("definitions").size() == 1 && module.at("definitions")[0].at("function") == 2 &&
+            module.at("definitions")[0].at("targets").empty() &&
+            module.at("target_profile") == "arm64+x18-scratch" && !module.at("global_dispatch").get<bool>(),
+            module.dump());
+    Require(Read(directory / module.at("path").get<string>()).find(
+                Read(fs::path(writers + "-scratch") / explicit_rows.at(2).at("source").get<string>())) != string::npos,
+            module.dump());
+    string program = R"cpp(
+using u64 = unsigned long long;
+using u32 = unsigned;
+struct RegisterState {
+  u64 x0=0,x1=7,x18=0,x30=71,sp=32,slot=0;
+  unsigned writes=0;
+  u64 function_address(unsigned i) { return 256+i*64; }
+  template<unsigned Bits> void store_ORDER(u64 addr,u64 value,bool,bool) {
+    static_assert(Bits==64);
+    if (++writes>3) throw 1;
+    if (addr==16) slot=value;
+  }
+  template<unsigned Bits> u64 load_ORDER(u64 addr,bool,bool) {
+    static_assert(Bits==64);
+    if (addr!=16) throw 2;
+    return slot;
+  }
+};
+)cpp";
+    while (program.find("_ORDER") != string::npos)
+      program.replace(program.find("_ORDER"), 6, big ? "_be" : "_le");
+    for (unsigned i : {0u, 4u}) {
+      const auto& row = selected.at(i);
+      const auto& checked = row.at("semantic_verification").at("profile_checked_call");
+      Require(!row.contains("source") && !row.contains("checked_return") &&
+              checked.at("targets") == Json::array({2}) && checked.at("on_false") == "stop_with_actual_state" &&
+              checked.at("requires_checked_return") == conditional_writer.at("requires_checked_return") &&
+              checked.at("entry") == "checked_function_" + std::to_string(i) &&
+              !checked.at("global_dispatch").get<bool>(), row.dump());
+      const auto path = directory / checked.at("path").get<string>();
+      Require(Read(path).ends_with(Read(fs::path(writers + "-scratch") /
+          explicit_rows.at(i).at("checked_return").at("path").get<string>())), row.dump());
+      program += "#include \"" + path.string() + "\"\n";
+    }
+    Write(writers + ".cc", program + R"cpp(
+int main() {
+  RegisterState s;
+  if (!checked_function_0(s) || s.x30!=71 || s.x18!=7 || s.sp!=32 || s.writes!=3) return 1;
+  RegisterState t;
+  t.x0=8;
+  if (checked_function_4(t) || t.x30!=7 || t.x18!=7 || t.sp!=32 || t.writes!=3) return 2;
+}
+)cpp");
+    RunChecked({"ccache", compiler, "-std=c++20", "-I", include, "-c", writers + ".cc", "-o", writers + "-host.o"});
+    RunChecked({compiler, writers + "-host.o", "-o", writers + "-host"});
+    RunChecked({"./" + writers + "-host"});
     std::map<string, string> alternatives, profile_leaves, guarded_leaves;
     Assemble(stem, Function("wide", ".Lwide:\nadd x18,x0,x1\nmov x0,x18\nret") +
                    Function("narrow", "mov w18,w0\nmov x0,x18\nret") +
@@ -8035,7 +8093,7 @@ int main(int argc, char** argv) try {
   PairAndRootEvents(cli, argv[2], argv[3]);
   PairMonitorEvents(cli, argv[2]);
   MonitorEvents(cli, argv[2], argv[3]);
-  PlatformRegister(cli, argv[2]);
+  PlatformRegister(cli, argv[2], argv[3]);
   MappingRequests(cli);
   ForwardedMappings(cli, argv[2]);
   TruncatedFormat(cli);

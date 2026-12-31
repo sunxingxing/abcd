@@ -205,6 +205,19 @@ class NativeBackend final : public Backend {
     }
     return result;
   }
+  std::optional<ProfileDefinition> RecoverProfileDefinition(
+      std::string_view profile, std::size_t index) const override {
+    if (description_.profile_origin == "explicit" || platform_suffix_.empty() ||
+        !unbound_.empty() || inferred_ranges_ || profile != PlatformProfile()) return {};
+    ProfileDefinition definition;
+    auto result = PlatformReplay().Recover(index, nullptr, Policy::scalar.inputs, image_.data_windows,
+                                            nullptr, &definition.targets);
+    auto* source = std::get_if<Source>(&result);
+    if (!source) return {};
+    DefineFunction(*source, index);
+    definition.text = std::move(source->text);
+    return definition;
+  }
   std::vector<std::size_t> InitialFunctionTable(VirtualAddress base) const override {
     const auto& objects = image_.data_objects;
     const auto it = std::ranges::lower_bound(objects, base.value, {}, &DataWindow::address);
@@ -347,6 +360,16 @@ class NativeBackend final : public Backend {
     return *platform_calls_;
   }
 
+  // Independent summaries for definition replay. Never consume the
+  // provisional analysis that proposed the conditional entry.
+  const native::CallIndex& PlatformReplay() const {
+    std::call_once(initialize_replay_, [&] {
+      platform_replay_.emplace(image_.functions, model_, PlatformTarget(), native::detail::Solve<Policy>,
+                               Policy::scalar, image_.entry_windows, std::cref(linkage_));
+    });
+    return *platform_replay_;
+  }
+
   static bool RejectedSave(const Failure& failure) {
     return failure.reason == "preserved_register_modified" || failure.reason == "link_register_modified";
   }
@@ -387,14 +410,21 @@ class NativeBackend final : public Backend {
     auto& view = ProjectCheckedBody(index, *checked, evidence);
     view.caller_saved_platform_register = target_.roles.platform;
     if (platform_suffix_.empty() || !unbound_.empty() || inferred_ranges_ ||
-        !checked->dependencies.empty() || !evidence.summary.calls.empty()) return;
-    auto independent = calls.RecoverCheckedLeaf(index);
+        !checked->dependencies.empty()) return;
+    std::vector<std::size_t> targets;
+    auto independent = evidence.summary.calls.empty()
+        ? calls.RecoverCheckedLeaf(index)
+        : PlatformReplay().RecoverChecked(index, {}, nullptr, &targets);
     if (!independent || independent->checked_registers != checked->checked_registers ||
+        !independent->dependencies.empty() || targets.empty() != evidence.summary.calls.empty() ||
         independent->checked_vector_low64 != checked->checked_vector_low64 ||
         independent->body.instructions != checked->body.instructions) return;
     DefineChecked(*independent, index, {}, {});
-    if (!view.text.empty() && independent->body.text == view.text)
+    if (view.text.empty() || independent->body.text != view.text) return;
+    if (targets.empty())
       view.return_guard->verified_leaf_profile = PlatformProfile();
+    else
+      view.return_guard->replayed_calls.emplace(PlatformProfile(), std::move(targets));
   }
 
   std::string PlatformProfile() const {
@@ -524,6 +554,8 @@ class NativeBackend final : public Backend {
   mutable std::optional<native::CallIndex> alternate_calls_;
   mutable std::once_flag initialize_platform_;
   mutable std::optional<native::CallIndex> platform_calls_;
+  mutable std::once_flag initialize_replay_;
+  mutable std::optional<native::CallIndex> platform_replay_;
   mutable std::once_flag initialize_local_;
   mutable std::optional<native::CallIndex::LocalDefinitionReading> local_reading_;
   mutable std::once_flag initialize_;

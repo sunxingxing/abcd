@@ -22,6 +22,80 @@
 #include "scalar_transfer.h"
 
 namespace abcd::artifact {
+bool ProfileDependencies::Close(std::size_t id) {
+  using Step = graph::ComponentStep<std::size_t>;
+  struct Frame {
+    Node* node;
+    std::size_t parent, low, cursor = 0;
+  };
+  std::vector<Frame> stack;
+  auto enter = [&](std::size_t target, std::size_t parent) -> Step {
+    if (target >= backend_.Functions().size()) return {Step::kReject};
+    auto [it, fresh] = nodes_.try_emplace(target);
+    auto& node = it->second;
+    if (!fresh) {
+      if (node.state == Node::kClosed) return {Step::kEnd};
+      if (node.state == Node::kRejected) return {Step::kReject};
+      return {Step::kActive, node.slot};
+    }
+    auto definition = backend_.RecoverProfileDefinition(profile_, target);
+    if (!definition || definition->text.empty()) {
+      node.state = Node::kRejected;
+      return {Step::kReject};
+    }
+    node.definition = std::move(*definition);
+    node.slot = stack.size();
+    stack.push_back({&node, parent, node.slot});
+    return {Step::kChild, node.slot};
+  };
+  const auto root = enter(id, 0);
+  if (root.kind != Step::kChild) return root.kind == Step::kEnd;
+  auto next = [&](std::size_t current) -> Step {
+    const auto& targets = stack[current].node->definition.targets;
+    while (stack[current].cursor < targets.size()) {
+      const auto target = targets[stack[current].cursor++];
+      auto step = enter(target, current);
+      if (step.kind != Step::kEnd) return step;
+    }
+    return {Step::kEnd};
+  };
+  auto finish = [&](std::size_t current, bool closes, std::size_t& parent) {
+    parent = stack[current].parent;
+    if (closes) {
+      while (stack.size() > current) {
+        stack.back().node->state = Node::kClosed;
+        stack.pop_back();
+      }
+    }
+    return true;
+  };
+  if (graph::VisitComponentTree(std::size_t{0}, next, [](auto n) { return n; },
+                                [&](auto n) -> auto& { return stack[n].low; }, finish)) return true;
+  for (auto& frame : stack) {
+    frame.node->state = Node::kRejected;
+    frame.node->definition = {};
+  }
+  return false;
+}
+
+bool ProfileDependencies::Add(std::string_view profile, std::span<const std::size_t> targets) {
+  if (profile.empty() || targets.empty()) return false;
+  if (profile_.empty()) profile_ = profile;
+  if (profile != profile_) return false;
+  for (auto id : targets)
+    if (!Close(id)) return false;
+  // Use the published order as the work queue. An earlier rejected root
+  // may have closed shared descendants but never enrolled them.
+  auto cursor = used_.size();
+  auto enroll = [&](std::size_t id) {
+    if (!std::exchange(nodes_.at(id).used, true)) used_.push_back(id);
+  };
+  for (auto id : targets) enroll(id);
+  while (cursor < used_.size())
+    for (auto id : nodes_.at(used_[cursor++]).definition.targets) enroll(id);
+  return true;
+}
+
 std::optional<ProcedureEntries::Entry> ProcedureEntries::Find(const ProcedureDefinition& definition) {
   // Cache physical misses too, but never share a name or version between
   // aliases at one address. Do not ask for a callee solve during export.
@@ -2617,9 +2691,9 @@ void CallIndex::ReadControl(std::size_t index, Flow& flow,
 
 Result CallIndex::Recover(std::size_t index, std::vector<artifact::FunctionArgument>* arguments,
                           std::uint32_t inputs, std::span<const artifact::DataWindow> windows,
-                          artifact::RecoveryEvidence* evidence) const {
+                          artifact::RecoveryEvidence* evidence, std::vector<std::size_t>* bound_targets) const {
   if (evidence) *evidence = {};
-  auto result = RecoverRoot(index, nullptr, arguments, inputs, windows, evidence);
+  auto result = RecoverRoot(index, nullptr, arguments, inputs, windows, evidence, bound_targets);
   if (evidence) {
     if (auto* refusal = std::get_if<Failure>(&result)) {
       evidence->verification.refusal = *refusal;
@@ -2642,17 +2716,30 @@ static std::optional<artifact::CheckedSource> FinishChecked(
 }
 
 std::optional<artifact::CheckedSource> CallIndex::RecoverChecked(
-    std::size_t index, std::span<const std::size_t> available, std::optional<Failure>* refusal) const {
+    std::size_t index, std::span<const std::size_t> available, std::optional<Failure>* refusal,
+    std::vector<std::size_t>* bound_targets) const {
   if (refusal) refusal->reset();
-  if (index >= functions_.size() || functions_[index].exceptions || target_.roles.link >= 32) return {};
-  detail::CheckedReturns checked;
-  checked.available = available;
-  auto result = RecoverRoot(index, &checked);
-  if (const auto* failure = std::get_if<Failure>(&result)) {
-    if (refusal) *refusal = *failure;
+  if (index >= functions_.size() || functions_[index].exceptions || target_.roles.link >= 32) {
+    if (bound_targets) bound_targets->clear();
     return {};
   }
-  return FinishChecked(std::move(result), checked, target_.roles.link);
+  detail::CheckedReturns checked;
+  checked.available = available;
+  // The caller may reuse the input vector as output storage. Publish only
+  // after the last use of the available-adapter span and final validation.
+  std::vector<std::size_t> targets;
+  auto result = RecoverRoot(index, &checked, nullptr, 0, {}, nullptr, bound_targets ? &targets : nullptr);
+  if (const auto* failure = std::get_if<Failure>(&result)) {
+    if (refusal) *refusal = *failure;
+    if (bound_targets) bound_targets->clear();
+    return {};
+  }
+  auto source = FinishChecked(std::move(result), checked, target_.roles.link);
+  if (bound_targets) {
+    if (source) *bound_targets = std::move(targets);
+    else bound_targets->clear();
+  }
+  return source;
 }
 
 static std::optional<Failure> DecodeFragmented(const artifact::Function& fn, const CodeBase& base,
@@ -2738,7 +2825,8 @@ std::vector<std::size_t> CallIndex::InitialFunctionTable(const artifact::DataWin
 Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked,
                               std::vector<artifact::FunctionArgument>* arguments, std::uint32_t inputs,
                               std::span<const artifact::DataWindow> windows,
-                              artifact::RecoveryEvidence* evidence) const {
+                              artifact::RecoveryEvidence* evidence, std::vector<std::size_t>* bound_targets) const {
+  if (bound_targets) bound_targets->clear();
   if (index >= functions_.size())
     return Failure{0, "invalid_function", Stage::kRange};
   // Iterative Tarjan traversal. Completed children of an open component
@@ -3503,6 +3591,11 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
     if (refused && (!evidence->summary.calls.empty() ||
                     std::get<Failure>(*output).stage == Stage::kCallingConvention))
       ReadControl(index, root.flow, *evidence);
+  }
+  // The completed frontier excludes unreachable continuations of terminal
+  // calls. Report only resolved sites from this solve, including warm hits.
+  if (bound_targets && std::holds_alternative<Source>(*output)) {
+    for (auto site : root.Visited()) bound_targets->push_back(root.flow.graph[site].target);
   }
   return std::move(*output);
 }
