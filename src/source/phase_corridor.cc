@@ -369,6 +369,14 @@ bool IsMemberReceiver(const ValueProgram& graph, const EvaluationPlan& plan,
     const OperandUse& use, bool follow_copies) {
   const auto* owner = std::get_if<OpId>(&use.owner);
   if (!owner || UsesExplicitReceiver(plan, *owner)) return false;
+  // Keep a lexical snapshot across the call when staging every receiver
+  // broke the schedule. CanHost still requires independently proved storage.
+  if (plan.receiver_uses == ReceiverUses::kRetainLexical && use.role == OperandRole::kReceiver) {
+    const auto receiver = ResolveEvaluationOperand(plan, use.operand);
+    const auto* id = std::get_if<ValueId>(&receiver);
+    const auto* result = id ? std::get_if<OpResult>(&graph.values[id->value].origin) : nullptr;
+    if (result && analysis::IsValueOperation<ValueLexicalLoad>(graph.ops[result->op.value].operation)) return false;
+  }
   return MemberReceiverMatches(graph, plan, use, follow_copies, {});
 }
 bool IsArrayMemberReceiver(const ValueProgram& graph, const EvaluationPlan& plan,

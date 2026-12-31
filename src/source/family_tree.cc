@@ -1160,20 +1160,25 @@ class FamilyTrees {
               failure && failure->RetrySelectionStatements() &&
               receiver_uses != required_receivers && !(incoming && incoming->class_inner) &&
               !constants.sendable_class_scope) {
-            receiver_uses = required_receivers;
-            auto trial = build_phased_evaluation({}, {}, CatchPhiBindings::kPreserve,
-                evaluation.phase_selection_placement == PhaseSelectionPlacement::kStatements);
-            if (auto* proved = std::get_if<CheckedPhasedEvaluation>(&trial)) {
-              phased_check.reset();
-              *checked_phased = std::move(*proved);
-              phased_check.emplace(*checked_phased, for_of ? &*for_of : nullptr);
-              verify_deferred();
-              result = build_draft(&syntax.syntax);
-            } else {
-              receiver_uses = evaluation.receiver_uses;
-              const auto& rejected = std::get<EvaluationFailure>(trial);
-              if (rejected.kind == EvaluationError::kResourceLimit || rejected.kind == EvaluationError::kWorkLimit)
-                throw FamilyTreeFailure{member_, rejected};
+            for (auto layout : {required_receivers, ReceiverUses::kRetainLexical}) {
+              receiver_uses = layout;
+              auto trial = build_phased_evaluation({}, {}, CatchPhiBindings::kPreserve,
+                  evaluation.phase_selection_placement == PhaseSelectionPlacement::kStatements);
+              if (auto* proved = std::get_if<CheckedPhasedEvaluation>(&trial)) {
+                phased_check.reset();
+                *checked_phased = std::move(*proved);
+                phased_check.emplace(*checked_phased, for_of ? &*for_of : nullptr);
+                verify_deferred();
+                result = build_draft(&syntax.syntax);
+              } else {
+                receiver_uses = evaluation.receiver_uses;
+                const auto& rejected = std::get<EvaluationFailure>(trial);
+                if (rejected.kind == EvaluationError::kResourceLimit || rejected.kind == EvaluationError::kWorkLimit)
+                  throw FamilyTreeFailure{member_, rejected};
+                break;
+              }
+              const auto* refused = std::get_if<FunctionTreeFailure>(&result);
+              if (!refused || !refused->RetrySavedReceiver()) break;
             }
           }
           // A hidden next/return operation cannot emit a standalone

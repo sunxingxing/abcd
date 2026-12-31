@@ -215,7 +215,7 @@ struct PhaseComposedJoin {
 };
 // An explicit-call surface may need the saved receiver after the property
 // read. Keep that use in the common evaluation census from the start.
-enum class ReceiverUses : std::uint8_t { kMemberReference, kExplicit };
+enum class ReceiverUses : std::uint8_t { kMemberReference, kExplicit, kRetainLexical };
 inline ReceiverUses SelectReceiverUses(HostOperationSet host,
     ReceiverUses base = ReceiverUses::kMemberReference) {
   return host.Contains(HostOperation::kCallReceiver) ? ReceiverUses::kExplicit : base;

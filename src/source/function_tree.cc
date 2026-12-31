@@ -3637,6 +3637,7 @@ std::variant<ExceptionFunctionDraft, FunctionTreeFailure> BuildExceptionFunction
   } catch (Error error) { return error;
   } catch (const FunctionTreeFailure& failure) {
     if (failed_syntax && (failure.cell_scope_escape || failure.RetrySelectionStatements() ||
+        failure.RetrySavedReceiver() ||
         (failure.tree && (failure.tree->obligation == TreeObligation::kControlVerification ||
                           failure.tree->obligation == TreeObligation::kFlow)) ||
         (failure.tree && failure.tree->census && failure.tree->census->kind == TreeCensusError::kOrphanExpression)))

@@ -50,6 +50,12 @@ struct FunctionTreeFailure {
     return flow && (*flow == TreeFlowError::kSequence || *flow == TreeFlowError::kPlacement ||
                     *flow == TreeFlowError::kStructure);
   }
+  bool RetrySavedReceiver() const {
+    const auto* expression = std::get_if<ExpressionFailure>(&cause);
+    const auto* plan = expression ? std::get_if<CallPlanFailure>(&expression->cause) : nullptr;
+    const auto* error = plan ? std::get_if<CallReferenceError>(&plan->cause) : nullptr;
+    return error && *error == CallReferenceError::kSavedAcrossEffect;
+  }
   bool operator==(FunctionTreeError value) const { return kind == value; }
 };
 // Builds syntax checked against IR/control/evaluation and resolved constants. Caller establishes
