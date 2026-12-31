@@ -16,6 +16,12 @@ using Bytes = std::span<const std::uint8_t>;
 struct VirtualAddress {
   std::uint64_t value;
 };
+// Keep the caller's coordinate system (image address or relative offset).
+constexpr std::optional<std::uint64_t> RelativeTarget(std::uint64_t pc, std::int64_t delta) {
+  const auto magnitude = delta < 0 ? 0 - std::uint64_t(delta) : std::uint64_t(delta);
+  if (delta < 0 ? magnitude > pc : magnitude > UINT64_MAX - pc) return {};
+  return delta < 0 ? pc - magnitude : pc + magnitude;
+}
 // Physical containment only. Even offset zero does not establish a
 // callable interface, the selected symbol binding, or a tail transfer.
 struct CodeLocation {

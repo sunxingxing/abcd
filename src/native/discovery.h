@@ -8,13 +8,7 @@
 #include "abcd/native/recover.h"
 
 namespace abcd::native::detail {
-inline std::optional<std::uint64_t> RelativeTarget(std::uint64_t pc,
-                                                   std::int64_t delta) {
-  const auto magnitude =
-      delta < 0 ? 0 - std::uint64_t(delta) : std::uint64_t(delta);
-  if (delta < 0 ? magnitude > pc : magnitude > UINT64_MAX - pc) return {};
-  return delta < 0 ? pc - magnitude : pc + magnitude;
-}
+using artifact::RelativeTarget;
 
 // Install a taken-only boundary after physical discovery and any implicit
 // fallthrough sentinel. The source index can be compacted, the PC cannot.

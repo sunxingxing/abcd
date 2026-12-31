@@ -8,6 +8,11 @@
 #include "abcd/artifact/frontend.h"
 #include "abcd/elf/image.h"
 
+static_assert(!abcd::artifact::RelativeTarget(UINT64_MAX, 1));
+static_assert(!abcd::artifact::RelativeTarget(3, -4));
+static_assert(abcd::artifact::RelativeTarget(1ULL << 63, INT64_MIN) == 0);
+static_assert(abcd::artifact::RelativeTarget(UINT64_MAX - 4, 4) == UINT64_MAX);
+
 namespace {
 using namespace abcd::artifact;
 using U64 = std::uint64_t;

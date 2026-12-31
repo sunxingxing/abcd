@@ -29,6 +29,8 @@ struct Case {
   int jump_count = 1;
   bool sibling = false;
   bool addresses = false;
+  bool adjacent = false;
+  bool interior = false;
 };
 
 void Check(const Case& test, const string& cli, const string& clang, const string& linker) {
@@ -67,7 +69,7 @@ void Check(const Case& test, const string& cli, const string& clang, const strin
       side_bytes = 8;
       break;
     case SideExit::kTaken:
-      side = "cbz x2,.+8\n";  // Same destination as the call's normal reply.
+      side = test.interior ? "cbz x2,.+12\n" : "cbz x2,.+8\n";
       side_bytes = 4;
       break;
   }
@@ -78,14 +80,15 @@ void Check(const Case& test, const string& cli, const string& clang, const strin
                      (test.landing ? "blr x3\nb 2f\nret\n2:\n" : "") +
                      (test.sibling ? "b 2f\n1: bl observer\nret\n2: cbz w0,1b\n" : "") +
                      (test.branch ? "cbnz w0,1f\nret\n1:\n" : "") + "bl " + symbol +
-                     (test.resume ? "\nbrk #1" : "") + "\n.size action,.-action\n" + table);
+                     (test.resume ? "\nbrk #1" : "") + "\n.size action,.-action\n" + table +
+                     (test.adjacent ? ".global next\n.type next,%function\nnext: mov x0,x1\nret\n.size next,.-next\n" : ""));
   RunChecked({linker, "-shared", "caller.o", "provider.so", "-o", "caller.so"});
   std::vector<string> args{cli, "d", "caller.so", "-o", "out", "--json"};
   if (test.side == SideExit::kDisabled) args.insert(args.end(), {"--target-profile", "arm64"});
   const auto result = cli_fixture::RunSeparate(args);
   Require(result.status == 0 || result.status == 3, result.output + result.error);
   const auto entries = Json::parse(Read("out/manifest.json")).at("entries");
-  Require(entries.size() == 1, entries.dump());
+  Require(entries.size() == (test.adjacent ? 2 : 1), entries.dump());
   const auto& row = entries.at(0);
   const auto conditional = row.value("conditional_reading", Json::object());
   const bool partial = test.handlers || side_bytes;
@@ -166,9 +169,26 @@ void Check(const Case& test, const string& cli, const string& clang, const strin
   if (test.side == SideExit::kDisabled)
     Require(text.find("incomplete_before(4)") != string::npos &&
             conditional.at("instruction_boundaries").at(0).at("reason") == "requires_bti", row.dump());
-  if (test.side == SideExit::kTaken)
-    Require(text.find("incomplete_taken_edge(0, 8)") != string::npos &&
-            conditional.at("instruction_boundaries").at(0).at("taken_displacement") == 8, row.dump());
+  if (test.side == SideExit::kTaken) {
+    const int displacement = test.interior ? 12 : 8;
+    const auto& reading = row.at("reading");
+    const auto& boundary = conditional.at("instruction_boundaries").at(0);
+    Require(text.find("incomplete_taken_edge(0, " + std::to_string(displacement) + ")") != string::npos &&
+            boundary.at("taken_displacement") == displacement &&
+            boundary == reading.at("instruction_boundaries").at(0) &&
+            boundary.contains("taken_location") == test.adjacent &&
+            reading.contains("resume_location") == test.adjacent &&
+            !conditional.contains("resume_location"), row.dump());
+    if (test.adjacent) {
+      const auto& next = entries.at(1);
+      const auto landing = [&](int offset) {
+        return Json{{"function", next.at("id")}, {"byte_offset", offset}, {"scope", "physical_only"},
+                    {"linked_target_va", next.at("va").get<std::uint64_t>() + offset}};
+      };
+      Require(next.at("symbol") == "next" && reading.at("resume_location") == landing(0) &&
+              boundary.at("taken_location") == landing(displacement - 8), entries.dump());
+    }
+  }
   Require((side_bytes || text.find("incomplete_before") == string::npos) &&
           text.find("incomplete_before(" + std::to_string(offset + 4) + ")") == string::npos &&
           stop != string::npos &&
@@ -246,6 +266,8 @@ int main(int argc, char** argv) try {
       {.symbol = "abort", .expected = true, .side = SideExit::kRegister},
       {.symbol = "abort", .expected = true, .side = SideExit::kDisabled},
       {.symbol = "abort", .expected = true, .side = SideExit::kTaken},
+      {.symbol = "abort", .expected = true, .side = SideExit::kTaken, .adjacent = true},
+      {.symbol = "abort", .expected = true, .side = SideExit::kTaken, .adjacent = true, .interior = true},
       {.symbol = "abort", .bti = true, .expected = true, .side = SideExit::kRegister},
       {.symbol = "abort", .expected = true, .handlers = true, .side = SideExit::kRegister},
       {.symbol = "abort", .weak = true, .side = SideExit::kRegister},

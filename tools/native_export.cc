@@ -31,12 +31,28 @@
 namespace abcd::tools {
 namespace {
 using Json = nlohmann::json;
-void DescribeBoundaries(Json& view, std::span<const artifact::RecoveryEvidence::InstructionBoundary> stops,
+// Resolve only physical containment. The stop remains part of the reading.
+void DescribeLanding(Json& view, const char* field, const artifact::Backend& backend,
+                     const artifact::Address& start, std::size_t offset, std::int64_t displacement) {
+  const auto* base = std::get_if<artifact::VirtualAddress>(&start);
+  if (!base || offset > UINT64_MAX - base->value) return;
+  const auto target = artifact::RelativeTarget(base->value + offset, displacement);
+  if (!target) return;
+  if (const auto location = backend.LocateCode({*target}))
+    view[field] = {{"linked_target_va", *target}, {"function", "function_" + std::to_string(location->function)},
+                   {"byte_offset", location->offset}, {"scope", "physical_only"}};
+}
+
+void DescribeBoundaries(Json& view, const artifact::Backend& backend, const artifact::Address& start,
+                        std::span<const artifact::RecoveryEvidence::InstructionBoundary> stops,
                         std::span<const artifact::RecoveryEvidence::JumpBoundary> jumps) {
   if (!stops.empty() || !jumps.empty()) view["continuation"] = "bounded_paths";
   for (const auto& stop : stops) {
     Json boundary{{"byte_offset", stop.offset}, {"reason", stop.reason}};
-    if (stop.taken_displacement) boundary["taken_displacement"] = *stop.taken_displacement;
+    if (stop.taken_displacement) {
+      boundary["taken_displacement"] = *stop.taken_displacement;
+      DescribeLanding(boundary, "taken_location", backend, start, stop.offset, *stop.taken_displacement);
+    }
     view["instruction_boundaries"].push_back(std::move(boundary));
   }
   for (const auto& jump : jumps)
@@ -2785,7 +2801,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                 describe_return_guard(view["requires_checked_return"], guard->general, guard->vector_low64);
                 header += "// Continue only if the return check succeeds. Do not resume on false.\n";
               }
-              DescribeBoundaries(view, body->stops, body->jumps);
+              DescribeBoundaries(view, backend, f.start, body->stops, body->jumps);
               if (body->omits_handlers) {
                 view["exception_boundary"] = exception_boundary();
                 header += "// Stop on throw or fault. Exception handlers are not projected.\n";
@@ -2932,9 +2948,11 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                   }
                 }
               }
-              if (summary.incomplete_continuation)
+              if (summary.incomplete_continuation) {
                 row["reading"]["incomplete_before"] = f.code.size();
-              DescribeBoundaries(row["reading"], facts.reading_stops, facts.reading_jumps);
+                DescribeLanding(row["reading"], "resume_location", backend, f.start, f.code.size(), 0);
+              }
+              DescribeBoundaries(row["reading"], backend, f.start, facts.reading_stops, facts.reading_jumps);
             }
             if (failure.call_origin) {
               const auto& origin = *failure.call_origin;
