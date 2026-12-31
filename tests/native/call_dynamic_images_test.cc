@@ -1101,7 +1101,8 @@ void ExecuteProcedure(const Tools& tools, const string& directory, const Json& e
   const auto name = edge.at("procedure_prefix").get<string>();
   const auto& entry = module.at("entries").at(name);
   const auto& slot = edge.at(edge.contains("link_symbol") ? "link_symbol" : "procedure_definition").at("slot_va");
-  Require(!module.at("binding_verified").get<bool>() && !module.at("global_dispatch").get<bool>() &&
+  Require(module.at("dispatch") == "try_procedure_prefix" &&
+          !module.at("binding_verified").get<bool>() && !module.at("global_dispatch").get<bool>() &&
           entry.at("linked_entry") == edge.at("target_va") && entry.at("slot_va") == slot &&
           entry.at("ordered_memory_steps") == 1 && entry.at("target_register") == 17 &&
           entry.at("bias_alignment") == 4096 && entry.at("maximum_bias").get<uint64_t>() <= UINT64_MAX - 7 - slot.get<uint64_t>() &&
@@ -1129,8 +1130,11 @@ struct RegisterState {
 };
 struct Env {
   u64 bias;
-  unsigned jumps=0;
-  u64 image_load_bias() const {return bias;}
+  unsigned jumps=0,queries=0,sites=0;
+  u64 image_load_bias() {if(++queries!=1) throw 9; return bias;}
+  void observe_memory_site(u64 pc,unsigned count) {
+    if(++sites!=1 || pc!=bias+start+4 || count!=1) throw 9;
+  }
   void before_jump(RegisterState& s,u64 pc,u64 target) {
     if(++jumps!=1 || pc!=bias+start+(auth?16:12) || target!=s.x17 ||
        target!=s.value+(auth?16:0) || s.x16!=bias+slot) throw 9;
@@ -1138,20 +1142,29 @@ struct Env {
 };
 )cpp" + "#include \"" + directory + "/" + module.at("path").get<string>() + "\"\n" + R"cpp(
 int main(){
-  for(unsigned i=0;i<4;++i) {
+  for(unsigned i=0;i<5;++i) {
+    RegisterState s;
+    const u64 high=~0xfffull-(start&~4095ull);
+    Env env{i==0?1ull:i==1?high:0x100000000ull};
+    const u64 pc=i==2?start:i==3?env.bias+start+4:i==4?env.bias-1:env.bias+start;
+    if(try_procedure_prefix(s,env,pc) || env.queries!=1 || env.sites || env.jumps ||
+       s.loads || s.checks || s.x16!=1 || s.x17!=2 || s.x30!=3)return 6;
+  }
+  for(unsigned direct=0;direct<2;++direct) for(unsigned i=0;i<4;++i) {
     RegisterState s;
     Env env{0x100000000ull*i};
     s.bias=env.bias; s.value=0x12340+4*i;
     s.mode=i==1?1:(i==2&&auth?2:0);
     try {
-      )cpp" + name + R"cpp((s,env);
+      if(direct) )cpp" + name + R"cpp((s,env);
+      else if(!try_procedure_prefix(s,env,s.bias+start))return 7;
       if(s.mode || env.jumps!=1 || s.checks!=auth)return 1;
     }catch(int reason){
       if(reason!=int(s.mode) || env.jumps)return 2;
       if(reason==1 && (s.x17!=2 || s.checks || s.x16!=((s.bias+slot)&~4095ull)))return 3;
       if(reason==2 && (s.x17!=s.value || s.x16!=s.bias+slot || s.checks!=1))return 4;
     }
-    if(s.x30!=3 || s.loads!=1)return 5;
+    if(s.x30!=3 || s.loads!=1 || env.sites!=1 || env.queries!=1)return 5;
   }
 }
 )cpp";
@@ -1200,6 +1213,7 @@ void DeclaredRequestValues(const Tools& tools, bool big) {
         const auto& second = row.at("call_summary").at("calls").at(1);
         Require((edge.at("procedure_prefix") == second.at("procedure_prefix")) == through_stub, row.dump());
         ExecuteProcedure(tools, path + "-out", edge, big, false);
+        if (imported) ExecuteProcedure(tools, path + "-out", second, big, false);
       }
       Require(row.contains("refused") && !row.contains("source") && !edge.contains("function") &&
               edge.contains("link_symbol") == imported &&
@@ -1233,6 +1247,60 @@ void DeclaredRequestValues(const Tools& tools, bool big) {
                 value.at("stack_displacement") == 32 && value.at("expression") == "at(+0, s.sp + 32ull)", body);
       }
     }
+  }
+}
+
+void FixedProcedureLookup(const Tools& tools) {
+  using floating_guest::Function;
+  for (unsigned count : {200, 201, 400, 800}) {
+    const string name = "fixed-" + std::to_string(count);
+    string providers, callers;
+    for (unsigned i = 0; i < count; ++i) {
+      const string suffix = std::to_string(i);
+      providers += Function("service" + suffix, "ret");
+      callers += Function("caller" + suffix, "b service" + suffix);
+    }
+    floating_guest::Assemble(name + "-lib", providers, false);
+    floating_guest::Assemble(name, callers, false);
+    RunChecked({"aarch64-linux-gnu-ld", "-shared", name + "-lib.o", "-o", name + ".so"});
+    RunChecked({"aarch64-linux-gnu-ld", "-E", "-e", "caller0", name + ".o", name + ".so", "-o", name});
+    const auto directory = name + "-out";
+    const auto rows = Export(tools, name, directory, 3);
+    const auto manifest = Json::parse(Read(directory + "/manifest.json"));
+    const auto& module = manifest.at("procedure_prefixes");
+    Require(rows.size() == count && module.at("entries").size() == count, name);
+    string cases;
+    for (const auto& row : rows) {
+      const auto& edge = row.at("call_summary").at("calls").front();
+      const auto& entry = module.at("entries").at(edge.at("procedure_prefix").get<string>());
+      Require(entry.at("address_model") == "fixed" && !entry.contains("maximum_bias"), entry.dump());
+      cases += "{" + edge.at("target_va").dump() + "ull," + edge.at("link_symbol").at("slot_va").dump() + "ull},\n";
+    }
+    if (count != 800) continue;
+    Write("fixed.cc", string{R"cpp(
+using u64=unsigned long long;
+struct RegisterState {
+  u64 x16=0,x17=0,addr=0;
+  template<unsigned Bits> u64 load_le(u64 address,bool,bool) {addr=address;return 73;}
+};
+struct Env {
+  u64 pc=0;
+  void before_jump(RegisterState&,u64 site,u64 target) {if(target!=73)throw 1;pc=site;}
+};
+)cpp"} + "#include \"" + directory + "/" + module.at("path").get<string>() + "\"\n" +
+      "struct Case {u64 start,slot;}; constexpr Case cases[]={\n" + cases + R"cpp(};
+int main(){
+  for(auto [start,slot]:cases){
+    RegisterState s;
+    Env env;
+    if(try_procedure_prefix(s,env,start+4) || env.pc || s.addr)return 1;
+    if(!try_procedure_prefix(s,env,start) || env.pc!=start+12 || s.addr!=slot || s.x16!=slot)return 2;
+  }
+}
+)cpp");
+    RunChecked({"ccache", tools.compiler, "-std=c++20", "-c", "fixed.cc", "-o", "fixed.o"});
+    RunChecked({tools.compiler, "fixed.o", "-o", "fixed"});
+    RunChecked({"./fixed"});
   }
 }
 
@@ -2236,6 +2304,7 @@ int main(int argc, char** argv) try {
     SectionlessImports(tools, big);
     DefinedProcedures(tools, big);
     DeclaredRequestValues(tools, big);
+    if (!big) FixedProcedureLookup(tools);
     CalledRanges(tools, big);
     UnsizedProcedures(tools, big);
     EntryMemoryJumps(tools, big);

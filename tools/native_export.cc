@@ -2410,7 +2410,7 @@ class ProcedurePrefixes {
       const auto prefix = backend_.RecoverProcedurePrefix(*call.address);
       if (!prefix || prefix->slot.value != slot.value || prefix->maximum_bias.has_value() != call.image_relative)
         return;
-      it->second = slot.value;
+      it->second = Entry{slot.value, prefix->maximum_bias, prefix->bias_alignment};
       const auto& paths = prefix->paths;
       auto& proof = records_[name];
       proof = {{"linked_entry", address}, {"extent_bytes", prefix->bytes}, {"slot_va", slot.value},
@@ -2429,23 +2429,89 @@ class ProcedurePrefixes {
       source_ << "template<class Environment>\nvoid " << name << "(RegisterState& s, Environment& env) {\n"
               << prefix->body << "}\n";
     }
-    if (it->second == slot.value) edge["procedure_prefix"] = name;
+    if (it->second && it->second->slot == slot.value) edge["procedure_prefix"] = name;
   }
 
   bool Publish(const std::filesystem::path& directory, Json& manifest) {
     if (records_.empty()) return true;
     constexpr auto file = "procedure-prefixes.inc";
+    EmitLookup();
     if (!Write(directory / file, std::move(source_).str())) return false;
     auto& module = manifest["procedure_prefixes"];
     module = {{"path", file}, {"global_dispatch", false}, {"binding_verified", false},
               {"scope", "until_first_fault_or_register_jump"}};
+    module["dispatch"] = "try_procedure_prefix";
     module["entries"] = std::move(records_);
     return true;
   }
 
  private:
   const artifact::Backend& backend_;
-  std::map<std::uint64_t, std::optional<std::uint64_t>> slots_;
+  struct Entry {
+    std::uint64_t slot;
+    std::optional<std::uint64_t> maximum_bias;
+    unsigned alignment;
+  };
+  std::map<std::uint64_t, std::optional<Entry>> slots_;
+
+  void EmitLookup() {
+    // The image address model is shared. Each proof bounds its own code and slot.
+    const bool rebased = std::ranges::any_of(slots_, [](const auto& row) {
+      return row.second && row.second->maximum_bias.has_value();
+    });
+    source_ << R"cpp(
+template<class Environment>
+[[nodiscard]] bool try_procedure_prefix(RegisterState& s, Environment& env, u64 pc) {
+)cpp";
+    if (rebased) {
+      source_ << R"cpp(  const u64 bias = env.image_load_bias();
+  if (pc < bias) return false;
+  struct Bound {
+    Environment& inner;
+    u64 base;
+    u64 image_load_bias() const { return base; }
+    void observe_memory_site(u64 site, unsigned count) {
+      if constexpr (requires { inner.observe_memory_site(site, count); })
+        inner.observe_memory_site(site, count);
+    }
+    void before_jump(RegisterState& state, u64 site, u64 target) {
+      inner.before_jump(state, site, target);
+    }
+  };
+  Bound context{env, bias};
+)cpp";
+    } else {
+      source_ << "  constexpr u64 bias = 0;\n  using Bound = Environment;\n  auto& context = env;\n";
+    }
+    source_ << R"cpp(  struct Entry {
+    u64 address, limit, alignment;
+    void (*invoke)(RegisterState&, Bound&);
+  };
+  static constexpr Entry entries[] = {
+)cpp";
+    for (const auto& [address, entry] : slots_) {
+      if (!entry) continue;
+      source_ << "    {" << address << "ull, " << entry->maximum_bias.value_or(0) << "ull, "
+              << (rebased ? entry->alignment : 1) << "u, &procedure_" << address << "<Bound>},\n";
+    }
+    source_ << R"cpp(  };
+  const u64 linked = pc - bias;
+  u64 first = 0, last = sizeof(entries) / sizeof(entries[0]);
+  while (first < last) {
+    const u64 mid = first + (last - first) / 2;
+    const auto& entry = entries[mid];
+    if (linked < entry.address) last = mid;
+    else if (linked > entry.address) first = mid + 1;
+    else {
+      if (bias > entry.limit || bias % entry.alignment) return false;
+      entry.invoke(s, context);
+      return true;
+    }
+  }
+  return false;
+}
+)cpp";
+  }
   Json records_ = Json::object();
   std::ostringstream source_{"// Execute only at the actual stub entry. Stop at env.before_jump.\n",
                              std::ios::out | std::ios::ate};
