@@ -29,6 +29,7 @@ struct ExceptionTreeInput {
   bool approximate_async_prelude = false;
   bool approximate_rest_close = false;
   bool approximate_resume = false;
+  std::span<const abc::CodeOffset> assumed_parent_reads{};
 
   [[nodiscard]] std::optional<analysis::CatchScope> ExpressionCatchScope(const analysis::ValueProgram& graph,
       analysis::OpId operation) const {

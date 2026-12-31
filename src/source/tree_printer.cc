@@ -2688,6 +2688,15 @@ class TreePrinter {
       Append("/* 近似恢复 (APPROXIMATE): a failed array rest write may close the iterator "
              "here. The original propagates that write failure without closing it. */ ");
     }
+    if (!Tree().assumed_parent_reads.empty()) {
+      Result().approximate = true;
+      Append("/* 近似恢复 (APPROXIMATE) Out-of-range lexical receiver reads at input PCs");
+      for (const auto pc : Tree().assumed_parent_reads) {
+        Append(" ");
+        Append(std::to_string(pc.value));
+      }
+      Append(". Assumes the parent slot used for the same property. Actual invalid-slot behavior is unknown. */ ");
+    }
     if (Tree().approximate_resume) {
       Result().approximate = true;
       Append("/* 近似恢复 (APPROXIMATE): await uses NEXT (2) on fulfillment and THROW (1) on rejection. "

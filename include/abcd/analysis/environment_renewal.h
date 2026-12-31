@@ -40,6 +40,8 @@ struct EnvironmentRenewalFailure {
   // Unequal-depth inputs still have an exact phased frame graph. This owns
   // symbolic frame state only and supplies no source binding projection.
   std::optional<EnvironmentFrameJoin> frame_join = {};
+  // Working PCs only. These reads remain invalid under the VM slot contract.
+  std::vector<abc::CodeOffset> parent_receivers{};
 };
 // The source owner supplies its existing resource-completion premise. Raw
 // callers default to observable; no ordinary exceptional edge is excluded.

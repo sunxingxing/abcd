@@ -638,6 +638,7 @@ struct FunctionTree {
   FunctionOwnerId owner;
   CallableKind callable;
   bool approximate_resume = false;
+  std::vector<abc::CodeOffset> assumed_parent_reads{};
   // The proved allocation separates invocation-time source events from the
   // generator body. An ordinary class method keeps a private native generator.
   std::optional<abc::CodeOffset> generator_invocation_end;

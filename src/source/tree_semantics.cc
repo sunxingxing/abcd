@@ -90,6 +90,8 @@ std::variant<TreeSemantics, TreeSemanticError> VerifySemantics(
         tree.generator_invocation_end != evaluation.invocation_end ||
         tree.approximate_rest_close != (exceptions && exceptions->approximate_rest_close) ||
         tree.approximate_resume != (exceptions && exceptions->approximate_resume) ||
+        (exceptions ? !std::ranges::equal(tree.assumed_parent_reads, exceptions->assumed_parent_reads)
+                    : !tree.assumed_parent_reads.empty()) ||
         tree.approximate_async_prelude != (exceptions && exceptions->approximate_async_prelude) ||
         tree.ark_async_generator_return != (exceptions && exceptions->ark_async_generator_return))
       return Error::kOperand;
