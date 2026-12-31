@@ -31,7 +31,7 @@ enum class Child { kReadOnly, kWrite, kWriteOtherCell, kEscape,
 enum class CellBranch { kNone, kReceiver, kMixed };
 enum class CaptureScenario { kSkippedLoop, kJoinedResult, kStaleResult, kBase, kReceiver, kUndefined, kForwarded, kUninitializedGuard,
   kInitialUndefined, kEarlyCreation, kBranchInitialization, kBufferedMethod,
-  kBufferedDescendant, kSelfGuard, kCopiedSelfGuard, kParameterGuard };
+  kBufferedDescendant, kSelfGuard, kCopiedSelfGuard, kCopiedBaseGuard, kCopiedArgumentGuard, kParameterGuard };
 enum class PropertyReceiver { kNone, kCaptured, kOverwritten };
 enum class Layout { kForward, kReversedCapture, kReversedInitialization };
 std::uint64_t Run(abc::ProfileId profile, std::size_t copies, Child child, bool print,
@@ -61,7 +61,9 @@ std::uint64_t Run(abc::ProfileId profile, std::size_t copies, Child child, bool 
       kSuper, 0, 1, kArgument, kStore, kResult};
   if (guarded) constructor.insert(constructor.end(), {kLoad, kSavedReceiver, kCheckPrefix, kSuperCheck, 1});
   constructor.insert(constructor.end(), {kLoad, kResult, kStore, kReceiver, kLoad, kReceiver, kLexStore, 0});
-  const bool base = scenario == CaptureScenario::kBase;
+  const bool copied_guard = scenario == CaptureScenario::kCopiedBaseGuard ||
+      scenario == CaptureScenario::kCopiedArgumentGuard;
+  const bool base = scenario == CaptureScenario::kBase || copied_guard;
   if (base) constructor = {static_cast<std::uint8_t>(abc::Opcode::kNEWLEXENV_IMM8), 1,
       kLoad, kReceiver, kLexStore, 0};
   if (child == Child::kWriteOtherCell) {
@@ -310,15 +312,25 @@ std::uint64_t Run(abc::ProfileId profile, std::size_t copies, Child child, bool 
     const auto uleb = [&](std::uint32_t value) {
       do { auto byte = value & 0x7f; value >>= 7; bytes[cursor++] = byte | (value ? 0x80 : 0); } while (value);
     };
-    uleb(locals); uleb(arguments); uleb(code.size()); uleb(0);
+    const bool guarded_body = copied_guard && at == kConstructorCode;
+    uleb(locals); uleb(arguments); uleb(code.size()); uleb(guarded_body);
     const auto start = cursor; std::copy(code.begin(), code.end(), bytes.begin() + start);
-    return abc::CodeInfo{{at}, {start}, locals, arguments, static_cast<std::uint32_t>(code.size()), 0};
+    if (guarded_body) {
+      cursor += code.size();
+      uleb(0); uleb(5); uleb(1); uleb(0); uleb(6); uleb(1);
+    }
+    return abc::CodeInfo{{at}, {start}, locals, arguments, static_cast<std::uint32_t>(code.size()), guarded_body};
   };
   if (base) {
     caller.erase(caller.begin());
     caller.front() = static_cast<std::uint8_t>(abc::Opcode::kLDHOLE);
   }
   const auto caller_info = write_body(kCallerCode, 1, 4, caller);
+  if (copied_guard) {
+    // A real catch forces phased import, retaining the LDA as an SSA copy.
+    const auto source = scenario == CaptureScenario::kCopiedBaseGuard ? kReceiver : kArgument;
+    constructor = {kLoad, source, kCheckPrefix, kSuperCheck, 0, kReturn, kReturn};
+  }
   const auto constructor_info = write_body(kConstructorCode, 4, joined ? 6 : 4, constructor);
   const auto child_info = write_body(child_code, reference && !forwarded ? 4 : copied ? 1 : 0, self_guard ? 4 : 3,
       buffered_descendant ? std::vector<std::uint8_t>{kCreateObject, 0, kObjectSlot, 0, kReturn} :
@@ -360,6 +372,14 @@ std::uint64_t Run(abc::ProfileId profile, std::size_t copies, Child child, bool 
   auto resolved = ClassTreeContext::ResolveConstructor(file, header, index, lookup, roles, parent, creation, identity);
   Check(std::holds_alternative<ClassTreeContext>(resolved));
   FunctionContext context{std::get<ClassTreeContext>(std::move(resolved))};
+  if (copied_guard) {
+    Check(context.Callable() == CallableKind::kBaseConstructor);
+    const auto functions = std::get<FunctionCreationSites>(FunctionCreationSites::Build(file, header, index, lookup));
+    auto prepared = PreparedFamily::PrepareConstructor(file, header, index, lookup, roles, functions, parent, creation,
+        identity, {Strictness::kStrict, nullptr, FunctionFragment::kClassMember});
+    Check(std::holds_alternative<PreparedFamily>(prepared) == (scenario == CaptureScenario::kCopiedBaseGuard));
+    Check(!file.CheckUnchanged()); Check(unlink(path) == 0); return 0;
+  }
   if (joined) {
     auto loaded = FilePhasedFunction::Read(file, header, index, context);
     Check(std::holds_alternative<FilePhasedFunction>(loaded));
@@ -735,6 +755,8 @@ int main(int argc, char** argv) {
         std::string_view(argv[1]) != "--unguarded-receiver-literal-source" &&
         std::string_view(argv[1]) != "--unguarded-reference-source" && std::string_view(argv[1]) != "--unguarded-forward-reference-source",
         std::string_view(argv[1]) == "--reversed-reference-source" ? Layout::kReversedCapture : Layout::kForward); continue; }
+    for (const auto scenario : {CaptureScenario::kCopiedBaseGuard, CaptureScenario::kCopiedArgumentGuard})
+      Run(profile, 1, Child::kReadOnly, false, CellBranch::kNone, false, false, scenario);
     for (const auto branch : {CellBranch::kNone, CellBranch::kReceiver, CellBranch::kMixed})
       Run(profile, 1, Child::kReadOnly, false, branch, false, false, CaptureScenario::kBase);
     for (auto child : {Child::kReadOnly, Child::kWrite})
