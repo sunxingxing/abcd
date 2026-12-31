@@ -1586,8 +1586,7 @@ class RegisterValues {
   }
 
   bool PointerLoad(const Operation& op) const {
-    return ((calls_ && calls_->collect_arguments) ||
-            (flow_.entry_targets && op.memory.Indexed())) && PlainPointerRead(op);
+    return ((calls_ && calls_->collect_arguments) || flow_.entry_targets) && PlainPointerRead(op);
   }
 
   bool PlainPointerRead(const Operation& op) const {
@@ -2149,7 +2148,7 @@ class RegisterValues {
         }
         // Retain definition identity without asserting a memory value or
         // adding the base and index to the register demand closure.
-        if ((flow_.entry_targets || calls_) && PlainPointerRead(op) && tracked_.Has(op.dst)) {
+        if (calls_ && PlainPointerRead(op) && tracked_.Has(op.dst)) {
           Slot(block, op.dst) = Define({0, Kind::kUnknown}, i);
           return;
         }

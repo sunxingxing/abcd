@@ -244,6 +244,16 @@ struct ModuleInfo {
   std::size_t detached_objects = 0;
   std::size_t verified_data_writes = 0;
   bool incomplete_versions = false;
+  // Indices of unambiguous full function pointer writes, ordered by slot.
+  // An address match identifies a declaration, never the loaded value.
+  std::vector<std::size_t> function_slots{};
+
+  const ImportWrite* FindFunctionSlot(VirtualAddress address) const {
+    if (!import_writes || incomplete || function_slots.empty()) return nullptr;
+    const auto slot = [&](std::size_t id) { return (*import_writes)[id].destination.value; };
+    const auto it = std::ranges::lower_bound(function_slots, address.value, {}, slot);
+    return it != function_slots.end() && slot(*it) == address.value ? &(*import_writes)[*it] : nullptr;
+  }
 
   // Sparse declarations are in dynamic symbol table order. A declaration
   // says nothing about the provider selected by the loader.

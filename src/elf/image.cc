@@ -912,7 +912,7 @@ struct Parser {
     // Relocations(). A section alone never establishes loader coverage.
     const bool has_packed = android || tags.contains(kAndroidRela) ||
                             tags.contains(kAndroidRelaSize);
-    // Without sections, Relocations() has no writes to index. A procedure
+    // Without sections, Relocations() has no writes to index. An import
     // slot needs the entire loader write set, including symbol-free writes
     // and writes in DT_RELA preceding DT_JMPREL. Reuse the packed-stream
     // overlap index even when the image contains only explicit addends.
@@ -952,9 +952,14 @@ struct Parser {
           return false;
         if (sections.empty() && (info >> 32) >= symbol_count) return false;
         if (!type || type == 256) continue;
-        if (index_writes) AddRelocation(0, at, type);
-        if (!record(at, info, std::bit_cast<std::int64_t>(r.Get(*offset + pos + 16, 8)),
-                    address == kJumpRel)) return false;
+        const bool valid = record(at, info, std::bit_cast<std::int64_t>(r.Get(*offset + pos + 16, 8)),
+                                  address == kJumpRel);
+        // Preserve the existing cross-stream overlap diagnostics, including
+        // invalid destinations. A standalone RELA table only contributes
+        // validated writes to the optional function pointer index.
+        if (index_writes || (valid && sections.empty() && verified_symbols))
+          AddRelocation(0, at, type);
+        if (!valid) return false;
       }
       return true;
     };
@@ -1015,8 +1020,7 @@ struct Parser {
   }
 
   bool Relative() const { return out.kind == Kind::kObject; }
-  void IndexProcedureSlots() {
-    if (out.procedure_slots.empty()) return;
+  void IndexImportSlots() {
     if (!out.module || !out.module->import_writes) {
       out.procedure_slots.clear();
       return;
@@ -1025,7 +1029,7 @@ struct Parser {
     const auto slot = [&](std::size_t id) { return writes[id].destination.value; };
     // Section fixups or the loader tables supplied every ordinary write.
     // Reject partial overlaps and duplicates even for symbol-free writes.
-    std::erase_if(out.procedure_slots, [&](std::size_t id) {
+    const auto ambiguous = [&](std::size_t id) {
       const auto address = slot(id);
       auto it = relocations.lower_bound({0, FirstPossibleFixup(address)});
       bool found = false;
@@ -1037,9 +1041,19 @@ struct Parser {
         found = true;
       }
       return !found;
-    });
-    if (out.procedure_slots.empty()) return;
+    };
+    std::erase_if(out.procedure_slots, ambiguous);
     std::ranges::sort(out.procedure_slots, {}, slot);
+    auto& pointers = out.module->function_slots;
+    for (std::size_t id = 0; id < writes.size(); ++id) {
+      const auto& write = writes[id];
+      if (write.relocation_type != static_cast<U32>(DynamicFixup::kGlobalData) ||
+          write.bytes != 8 || write.addend || slot(id) % 8 || ambiguous(id)) continue;
+      const auto* symbol = out.module->FindUndefined(write.symbol_index);
+      if (symbol && symbol->kind == artifact::SymbolKind::kFunction && !symbol->name.empty())
+        pointers.push_back(id);
+    }
+    std::ranges::sort(pointers, {}, slot);
   }
   void IndexPointerWindows() {
     if (out.procedure_slots.empty() && out.relative_words.empty()) return;
@@ -2080,7 +2094,7 @@ std::variant<Object, Error> Parse(artifact::Bytes bytes) {
     }
     if (stable) {
       parser.EntryWindows();
-      parser.IndexProcedureSlots();
+      parser.IndexImportSlots();
       parser.IndexPointerWindows();
     } else parser.out.procedure_slots.clear();
     return std::move(parser.out);

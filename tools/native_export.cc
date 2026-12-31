@@ -37,20 +37,20 @@ std::string Dump(const Json& value) {
 
 // Describe the operands at the original load, without rereading memory
 // or implying the observed index domain covers an array of that length.
-void DescribeTable(Json& origin, std::string& header, const artifact::TargetLoad& load) {
+void DescribeLoad(Json& origin, std::string& header, const artifact::TargetLoad& load) {
   if (load.table_base) {
     const auto& base = *load.table_base;
+    auto& operand = origin[load.index_width ? "table_base" : "address_base"];
     header += ", reg" + std::to_string(load.base) + " = ";
     if (base.pc_offset) {
       const auto alignment = std::uint64_t{1} << base.alignment_shift;
       const auto delta = std::bit_cast<std::int64_t>(base.value);
-      origin["table_base"] = {{"pc_offset", *base.pc_offset}, {"alignment", alignment},
-                              {"addend", delta}};
+      operand = {{"pc_offset", *base.pc_offset}, {"alignment", alignment}, {"addend", delta}};
       const auto pc = "pc(+" + std::to_string(*base.pc_offset) + ")";
       header += alignment == 1 ? pc : "align_down(" + pc + ", " + std::to_string(alignment) + ")";
       if (delta) header += (delta > 0 ? " + " : " ") + std::to_string(delta);
     } else {
-      origin["table_base"] = {{"absolute", base.value}};
+      operand = {{"absolute", base.value}};
       header += std::to_string(base.value);
     }
   }
@@ -1360,6 +1360,12 @@ void WriteReadingRoutes(std::ostream& out, const Json& transfers, const Json& ca
   }
 }
 
+std::string SlotNote(const Json& slot) {
+  return "declared slot import " + slot.at("name").dump(-1, ' ', true, Json::error_handler_t::replace) +
+         " if load bias is a multiple of " + slot.at("requires_bias_multiple_of").dump() +
+         " (runtime value unknown)";
+}
+
 bool WriteReading(const std::filesystem::path& directory, Json& entries, const ReadingBody& body,
                   const artifact::MappingEffects& mappings) {
   auto& caller = entries.at(body.caller);
@@ -1369,6 +1375,16 @@ bool WriteReading(const std::filesystem::path& directory, Json& entries, const R
   std::ofstream out(directory / reading.at("path").get<std::string>(), std::ios::binary);
   if (!out) return false;
   out << "// Reading only. State s includes registers, flags and memory.\n";
+  // The prefix ends at the first transfer. A later visit to that same
+  // instruction after a call may use a different address or value.
+  if (const auto region = caller.find("entry_region"); region != caller.end()) {
+    for (const auto& stop : region->at("transfers")) {
+      const auto load = stop.find("target_load");
+      if (load == stop.end() || !load->contains("slot_import")) continue;
+      out << "// Entry path before any call, +" << stop.at("byte_offset")
+          << " via load at +" << load->at("byte_offset") << ", " << SlotNote(load->at("slot_import")) << '\n';
+    }
+  }
   if (reading.contains("entry_window")) {
     out << "// Partial entry only. Overlapping ranges prevent function attribution.\n";
     const auto& window = reading.at("entry_window");
@@ -1442,6 +1458,23 @@ void DescribeVersion(Json& target, const artifact::UndefinedSymbol& symbol) {
     target["required_version"] = {{"name", version.name}, {"dependency", version.dependency},
                                   {"weak", version.weak}};
   }
+}
+
+void DescribeSlotImport(Json& origin, std::string& header, const artifact::ModuleInfo& module,
+                        const artifact::Address& start, const artifact::TargetLoad& load) {
+  // An absolute constant in a rebased image is not a linked address.
+  if (load.index_width) return;
+  const auto base = artifact::LoadCoordinate::From(start, load);
+  if (!base || !base->bias_alignment) return;
+  const auto* write = module.FindFunctionSlot({base->address});
+  if (!write) return;
+  const auto* declaration = module.FindUndefined(write->symbol_index);
+  if (!declaration) return;
+  auto& slot = origin["slot_import"];
+  slot = {{"table", "dynamic"}, {"index", write->symbol_index}, {"name", declaration->name},
+          {"slot_va", base->address}, {"requires_bias_multiple_of", base->bias_alignment}};
+  DescribeVersion(slot, *declaration);
+  header += ", " + SlotNote(slot);
 }
 
 Json DescribeModule(const artifact::ModuleInfo& module) {
@@ -2737,7 +2770,9 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                                   ") * " + std::to_string(load.scale);
                       }
                       header += "]";
-                      DescribeTable(origin, header, load);
+                      DescribeLoad(origin, header, load);
+                      if (description.module)
+                        DescribeSlotImport(origin, header, *description.module, f.start, load);
                       if (const auto key = artifact::DispatchTableKey::From(f.start, load)) {
                         const auto [it, fresh] = dispatch_ids.try_emplace(
                             *key, TableGroup{dispatch_tables.size(), {}, {}, {}});

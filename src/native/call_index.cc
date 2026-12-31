@@ -1394,20 +1394,20 @@ std::optional<artifact::EntryRegion> CallIndex::SolveEntry(
         const auto& op = *point.operation;
         auto& load = reg->load.emplace(artifact::TargetLoad{
             point.Word(*site) * 4, op.AccessDisplacement(), static_cast<std::uint8_t>(op.left)});
+        using Purpose = RegisterFacts::Purpose;
         if (op.memory.Indexed() && op.right != target_.roles.zero) {
           load.index = static_cast<std::uint8_t>(op.right);
           load.index_width = op.right_extension.width;
           load.index_signed = op.right_extension.sign;
           load.scale = static_cast<std::uint8_t>(1u << op.distance);
-          using Purpose = RegisterFacts::Purpose;
           load.index_upper = facts.At(*site, Purpose::kTableIndexUpper);
-          if (const auto base = facts.At(*site, Purpose::kTableBase)) {
-            auto& table = load.table_base.emplace(artifact::TargetLoad::TableBase{*base});
-            if (const auto pc = facts.At(*site, Purpose::kTableAnchor)) {
-              const auto& anchor = flow.graph[*pc];
-              table.pc_offset = anchor.Word(*pc) * 4;
-              table.alignment_shift = anchor.operation->distance;
-            }
+        }
+        if (const auto base = facts.At(*site, Purpose::kTableBase)) {
+          auto& table = load.table_base.emplace(artifact::TargetLoad::TableBase{*base});
+          if (const auto pc = facts.At(*site, Purpose::kTableAnchor)) {
+            const auto& anchor = flow.graph[*pc];
+            table.pc_offset = anchor.Word(*pc) * 4;
+            table.alignment_shift = anchor.operation->distance;
           }
         }
       }

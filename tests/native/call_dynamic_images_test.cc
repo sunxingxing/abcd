@@ -288,6 +288,74 @@ int main() {
   }
 }
 
+void ImportedPointerLoads(const Tools& tools, bool big) {
+  const string name = big ? "pointer-be" : "pointer-le";
+  const string page = "adrp x12,:got:request\n";
+  const string load = "ldr x12,[x12,:got_lo12:request]\n";
+  Write(name + ".S", ".type request,%function\n.type object,%object\n" +
+        floating_guest::Function("jump", page + load + "mov x9,x12\nbr x9") +
+        floating_guest::Function("invoke", page + load + "blr x12\nret") +
+        floating_guest::Function("changed", page + "mov x12,x1\n" + load + "br x12") +
+        floating_guest::Function("prefix", page + "cbz x0,1f\nmov x12,x1\n1: " + load + "br x12") +
+        floating_guest::Function("joined", page + "cbz x0,1f\nmov x12,x1\n1: " + load + "mov x9,x12\nbr x9") +
+        floating_guest::Function("data", "adrp x9,:got:object\nldr x9,[x9,:got_lo12:object]\nmov x12,x9\nbr x12"));
+  RunChecked({"ccache", "aarch64-linux-gnu-gcc", big ? "-mbig-endian" : "-mlittle-endian",
+              "-c", name + ".S", "-o", name + ".o"});
+  RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", name + ".o", "-o", name});
+  const Image raw{Read(name), big};
+  const auto tags = raw.TagValues(true);
+  const auto first = raw.Offset(raw.Get(tags.at(DT_RELA)));
+  Require(raw.Get(tags.at(DT_RELASZ)) == 48, name);
+  const auto symbols = raw.Offset(raw.Get(tags.at(DT_SYMTAB)));
+  const auto code = (raw.Get(symbols + (raw.Get(first + 8) >> 32) * 24 + 4, 1) & 15) == STT_FUNC
+      ? first : first + 24;
+  const auto other = first + (code == first ? 24 : 0);
+  const auto check = [&](Image image, const string& suffix, bool valid) {
+    const auto path = name + suffix;
+    Write(path, image.bytes);
+    const auto rows = Export(tools, path, path + "-out", 3);
+    Require(rows.size() == 6, rows.dump());
+    for (const auto& row : rows) {
+      Require(!row.contains("source") && row.contains("entry_region"), row.dump());
+      const auto& region = row.at("entry_region");
+      const auto& stop = region.at("transfers").at(0);
+      const auto& origin = stop.at("target_load");
+      const bool linked = row.at("symbol") == "jump" || row.at("symbol") == "invoke";
+      Require(!origin.contains("dispatch_table") && !stop.contains("target_va") &&
+              origin.contains("slot_import") == (linked && valid), row.dump());
+      Require(origin.contains("address_base") == (linked || row.at("symbol") == "data"), row.dump());
+      const auto text = Read(std::filesystem::path(path + "-out") / region.at("path").get<string>());
+      Require((text.find("declared slot import") != string::npos) == (linked && valid), text);
+      // Without a distinct local definition this path needs only the entry
+      // fragment. No declaration may survive the conflicting base join.
+      if (row.at("symbol") == "prefix") {
+        Require(!row.contains("reading"), row.dump());
+        continue;
+      }
+      Require(row.contains("reading"), row.dump());
+      const auto body = Read(std::filesystem::path(path + "-out") / row.at("reading").at("path").get<string>());
+      Require((body.find("declared slot import \"request\"") != string::npos) == (linked && valid), body);
+      if (!linked || !valid) continue;
+      const auto& slot = origin.at("slot_import");
+      Require(slot.at("name") == "request" && slot.at("slot_va") == raw.Get(code) &&
+              slot.at("requires_bias_multiple_of") == 4096 && slot.at("index") == (raw.Get(code + 8) >> 32),
+              row.dump());
+      Require(text.find("declared slot import \"request\"") != string::npos, text);
+    }
+  };
+  for (bool bare : {false, true}) {
+    auto image = raw;
+    if (bare) image.RemoveSections();
+    const string suffix = bare ? "-bare" : "-full";
+    check(image, suffix, true);
+    auto added = image;
+    added.Set(code + 16, 8);
+    check(added, suffix + "-addend", false);
+    image.Set(other, image.Get(code));
+    check(image, suffix + "-overlap", false);
+  }
+}
+
 void EntryMemoryJumps(const Tools& tools, bool big) {
   const string name = big ? "entry-memory-be" : "entry-memory-le";
   Write(name + ".S",
@@ -1155,6 +1223,7 @@ int main(int argc, char** argv) try {
   for (bool big : {false, true}) {
     SectionlessImports(tools, big);
     EntryMemoryJumps(tools, big);
+    ImportedPointerLoads(tools, big);
     VersionedSymbols(tools, big);
     PackedImages(tools, big);
     IndexedJumps(tools, big);
