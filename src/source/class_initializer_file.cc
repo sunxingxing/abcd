@@ -187,7 +187,48 @@ std::variant<ClassInitializerFunction, ClassInitializerReadFailure> ReadClassIns
   return loaded;
 }
 
+bool DefinesStaticPrivateWindow(const analysis::PrivateNameWindow& window,
+    std::span<const CapturedPrivateAccess> fields) {
+  if (!window.fields || window.methods || window.instance_brand || fields.size() != window.fields) return false;
+  for (std::size_t i = 0; i < fields.size(); ++i) {
+    const auto& access = fields[i];
+    if (i && (access.method != fields.front().method || access.pc <= fields[i - 1].pc)) return false;
+    if (access.cell.depth.value || access.cell.slot.value != window.first.value + i ||
+        access.receiver != PrivateReceiver::kEntryThis || access.action || access.method_load) return false;
+  }
+  return true;
+}
+
 namespace {
+// A public-only instance initializer has no private target. Its class can
+// still own a field window when the static initializer defines every slot.
+// Bind that initializer to this exact creation and installation frame.
+// The two bodies and their final joint declaration census remain mandatory.
+bool StaticOwnsPrivateWindow(ClassCreator parent, const ClassPrivateInstallation& installation,
+    const EnvironmentCleanup& proof) {
+  using namespace analysis;
+  const auto& window = *installation.FieldWindow();
+  if (!parent.Normal()) return false;
+  const auto calls = parent.Initializers();
+  const auto event = installation.Installation();
+  const auto call = std::ranges::upper_bound(calls, event, {}, &ClassInitializerCall::method);
+  if (call == calls.end() || call->creation != installation.Creation()) return false;
+  const auto& graph = parent.Graph();
+  const auto* topology = parent.Environments();
+  if (!topology || topology->revision != graph.revision || topology->cfg_revision != graph.cfg_revision ||
+      topology->flow.renewal || topology->flow.demand || event.value >= topology->flow.before.size() ||
+      call->method.value >= topology->flow.before.size() || call->method.value >= graph.ops.size()) return false;
+  const auto& frame = topology->flow.before[event.value];
+  if (!frame || !std::holds_alternative<EnvironmentId>(*frame) || frame != topology->flow.before[call->method.value])
+    return false;
+  const auto& method = graph.ops[call->method.value];
+  if (event.value >= graph.ops.size() || method.origin.value >= graph.origins.size() || method.block != graph.ops[event.value].block) return false;
+  const auto& origin = graph.origins[method.origin.value];
+  const auto targets = proof.PrivateTargetsAt(origin.original.value_or(origin.pc));
+  if (targets.size() != 1) return false;
+  return DefinesStaticPrivateWindow(window, proof.PrivateAccessesFor(targets.front().method));
+}
+
 std::variant<ClassPrivateFieldSites, ClassInitializerError> BindClassPrivateFieldSites(
     const ClassPrivateFieldScope& scope, std::span<const CapturedPrivateAccess> accesses,
     bool initializer, bool require_definition) {
@@ -307,7 +348,8 @@ std::variant<ClassPrivateFieldSites, ClassInitializerError> ReadClassPrivateFiel
         return Error::kInput;
       }
     }
-    if (!accesses.empty() || instance) {
+    const bool public_instance = instance && accesses.empty() && StaticOwnsPrivateWindow(parent, installation, proof);
+    if (!accesses.empty() || (instance && !public_instance)) {
       const auto targets = proof.PrivateTargetsAt(creation);
       if (!std::ranges::binary_search(targets, context.Position(), [&](auto left, auto right) {
             return left < right;
@@ -315,7 +357,7 @@ std::variant<ClassPrivateFieldSites, ClassInitializerError> ReadClassPrivateFiel
     }
     ClassPrivateFieldScope scope{&proof, &*installation.FieldWindow(), creator, site->class_site, depth};
     if (const auto* table = installation.Templates()) scope.methods = table->methods;
-    return BindClassPrivateFieldSites(scope, accesses, initializer.has_value(), instance);
+    return BindClassPrivateFieldSites(scope, accesses, initializer.has_value(), instance && !public_instance);
   } catch (TreeStructureError error) {
     return error == TreeStructureError::kWorkLimit ? Error::kWorkLimit : Error::kResourceLimit;
   } catch (const std::bad_alloc&) { return Error::kResourceLimit; }
