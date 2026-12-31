@@ -210,7 +210,10 @@ void VerifyProtocolForwardingRecovery(const FunctionTree&, RecoveryFlow& flow,
             const ClosedGateArrival arm{qualified.selector, {raw.phases[block.value].input, arc.successor}};
             if (std::binary_search(ports->closed_gate_arrivals.begin(), ports->closed_gate_arrivals.end(), arm,
                 [&](const auto& left, const auto& right) { return left < right; }))
-              target = qualified.target;
+              // The gate alone proves only the first bypass. On a fresh
+              // edge its verified root also carries the enclosing guards
+              // selected by this same exception through the bypass.
+              target = stage_target.value_or(qualified.target);
           }
         }
       }

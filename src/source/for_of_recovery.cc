@@ -863,8 +863,13 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,FlowDominanceC
         const auto& block = raw.blocks[source.value];
         for (std::size_t i = block.first_edge.value; i < std::size_t(block.first_edge.value) + block.edge_count; ++i) {
           const auto& arc = raw.edges[i];
-          if (arc.successor != item.original.successor ||
-              !native.view.exit_copies.ReplacesStage(EdgeId{static_cast<std::uint32_t>(i)})) continue;
+          if (arc.successor != item.original.successor) continue;
+          // A fresh throw can select several closed guards through one
+          // transparent catch. Retain its fully qualified destination even
+          // when none of the payload copies required a snapshot stage.
+          const bool relay = !certificate->relay_gates.empty() && !forwarding.empty() &&
+              !forwarding[source.value] && forwarding[arc.target.value] && !native.view.close_blocks[source.value];
+          if (!relay && !native.view.exit_copies.ReplacesStage(EdgeId{static_cast<std::uint32_t>(i)})) continue;
           const auto op = raw.phases[source.value].operation;
           Need(arc.kind == FlowEdgeKind::kException && op && exits[op->value] && item.root < routes.size() &&
               routes[item.root] && !forwarding_targets[*exits[op->value]]);

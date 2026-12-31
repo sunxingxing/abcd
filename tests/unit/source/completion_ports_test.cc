@@ -4,6 +4,7 @@
 #include "../../../src/source/completion_ports.h"
 #include "../../../src/source/close_stage_routes.h"
 #include "../../../src/source/completion_plan.h"
+#include "../../../src/source/forward_control.h"
 #include "../../../src/source/for_of_evaluation.h"
 #include "../../../src/source/phased_body.h"
 #include "../../../src/source/phased_function_file.h"
@@ -36,6 +37,39 @@ template<class T, class... U> T Take(std::variant<U...> result, std::source_loca
     if constexpr (requires { f.kind; }) std::cerr << " kind=" << unsigned(f.kind);
   }, result);
   std::cerr << '\n'; std::abort();
+}
+
+void CheckForwardRethrowScope() {
+  // The first arm exits to a return, the second to a copy and rethrow.
+  ExceptionControl control;
+  auto forward = std::make_shared<ForwardRegions>();
+  control.skeleton.forward_regions = forward;
+  auto& nodes = control.skeleton.nodes;
+  nodes.resize(8);
+  for (std::uint32_t i = 0; i < 4; ++i) {
+    control.units.emplace_back(PhaseControlUnit{{i + 10}});
+    nodes[i].block = {i};
+  }
+  nodes[0].arms = ControlArms{ControlId{6}, ControlId{7}};
+  nodes[2].next = ControlId{3};
+  for (std::uint32_t i = 0; i < 2; ++i) {
+    forward->regions.push_back({{4 + i}, {i ? 4U : 0U}, WorkBlockId{i + 1}});
+    nodes[4 + i].synthetic = RegionControl{{i}};
+    nodes[4 + i].next = ControlId{i + 1};
+    nodes[6 + i].synthetic = RegionTransfer{{i}, EdgeId{i}};
+  }
+  const auto scope = [&] { return ForwardRethrowScope(control, {0}, {13}); };
+  Check(scope() == ControlId{5});
+  std::swap(nodes[0].arms->taken, nodes[0].arms->fallthrough);
+  Check(scope() == ControlId{5});
+  nodes[1].next = ControlId{3};
+  Check(!scope());
+  nodes[1].next.reset();
+  nodes[2].arms = ControlArms{};
+  Check(!scope());
+  nodes[2].arms.reset();
+  forward->regions[1].target = WorkBlockId{1};
+  Check(!scope());
 }
 
 // A retained catch rethrows through nested closes. The VM remembers a
@@ -162,7 +196,7 @@ void CheckExcludedForwardedClose(std::uint32_t relay_length) {
   original.canonical_values = {{0}, {1}};
   auto ports = std::make_shared<CompletionPorts>();
   ports->relay_gates.push_back({{{{outer.value + 1}, 0}, {0}, {outer.value}}, 0});
-  view.completion_ports = std::move(ports);
+  view.completion_ports = ports;
 
   RecoveryFlow flow;
   flow.original = &original;
@@ -192,10 +226,41 @@ void CheckExcludedForwardedClose(std::uint32_t relay_length) {
   } catch (TreeStructureError error) {
     Check(error == TreeStructureError::kOwnership);
   }
+
+  // A fresh exception can prove both the inner and enclosing iterator
+  // closed. The single relay gate on its own stops at the outer close.
+  forwarding.closed_dispatches.clear();
+  original.edges[1].target = outer;
+  original.exceptional_exits[1].handler = enter_outer;
+  forwarding.exits[1] = TryId{1};
+  ports->closed_gate_arrivals.push_back({{0}, {{call.value}, 0}});
+  const FlowPoint outer_close{3};
+  const std::optional<FlowPoint> first_bypass[] = {outer_close};
+  std::vector<std::optional<FlowPoint>> qualified(original.exceptional_exits.size());
+  qualified[1] = continuation;
+  flow.original_actions[1]->exceptions.thrown = continuation;
+  const auto verify = [&](bool accepted) {
+    auto trial = flow;
+    try {
+      VerifyProtocolForwardingRecovery({}, trial, first_bypass, qualified);
+      Check(accepted);
+      const auto& route = std::get<FlowForwardedException>(*trial.original_exceptions[1]);
+      Check(route.before == action_before && route.thrown == continuation && route.payload == ValueId{1});
+    } catch (TreeStructureError error) {
+      Check(!accepted && error == TreeStructureError::kOwnership);
+    }
+  };
+  verify(true);
+  flow.original_actions[1]->exceptions.thrown = outer_close;
+  verify(false);
+  flow.original_actions[1]->exceptions.thrown = continuation;
+  ports->closed_gate_arrivals.front().edge.successor = 1;
+  verify(false);
 }
 }  // namespace
 int main(int argc, char** argv) {
   if (argc == 1) {
+    CheckForwardRethrowScope();
     for (const auto depth : {1U, 2U, 200U, 201U, 400U, 800U}) CheckRetainedCloseStages(depth);
     for (const auto length : {1U, 200U, 201U}) CheckExcludedForwardedClose(length);
   }

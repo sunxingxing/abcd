@@ -17,6 +17,40 @@
 #include "forward_control.h"
 
 namespace abcd::source {
+std::optional<ControlId> ForwardRethrowScope(const ExceptionControl& control,
+    ControlId guard, analysis::WorkBlockId rethrow) {
+  const auto& nodes = control.skeleton.nodes;
+  const auto& forward = control.skeleton.forward_regions;
+  if (!forward || guard.value >= nodes.size()) return {};
+  const auto& branch = nodes[guard.value];
+  if (!branch.arms || branch.next) return {};
+  std::optional<ControlId> result;
+  for (const auto arm : {branch.arms->taken, branch.arms->fallthrough}) {
+    if (!arm || arm->value >= nodes.size()) return {};
+    const auto& jump = nodes[arm->value];
+    const auto* transfer = std::get_if<RegionTransfer>(&jump.synthetic);
+    if (!transfer || jump.arms || jump.next || transfer->scope.value >= forward->regions.size()) return {};
+    const auto& scope = forward->regions[transfer->scope.value];
+    if (!scope.target || scope.wrapper.value >= nodes.size()) return {};
+    auto cursor = nodes[scope.wrapper.value].next;
+    if (!cursor || cursor->value >= nodes.size() || nodes[cursor->value].block != scope.target) return {};
+    // Follow only the checked landing's straight-line phases. The throw
+    // stays at its original site, including all preceding copies/effects.
+    for (std::size_t count = 0; cursor && count < control.units.size(); ++count) {
+      if (cursor->value >= control.units.size() || cursor->value >= nodes.size()) return {};
+      const auto* phase = std::get_if<PhaseControlUnit>(&control.units[cursor->value]);
+      const auto& node = nodes[cursor->value];
+      if (!phase || node.arms || !std::holds_alternative<std::monostate>(node.synthetic)) break;
+      if (phase->block == rethrow) {
+        if (result || node.next) return {};
+        result = scope.wrapper;
+        break;
+      }
+      cursor = node.next;
+    }
+  }
+  return result;
+}
 bool NeedsYieldCleanup(const analysis::ValueProgram& graph, const EvaluationPlan& evaluation,
     analysis::OpId id) {
   const auto* yield = std::get_if<analysis::ValueYield>(&graph.ops[id.value].operation);
@@ -302,6 +336,13 @@ class CompletionBuilder {
     if (!evaluation_.for_of) return;
     stamp_ = regions_.size();
     for (std::uint32_t n = 0; n < control_.units.size(); ++n) {
+      if (!rethrow_guards_.empty() && control_.skeleton.forward_regions &&
+          control_.skeleton.nodes[n].arms) {
+        if (const auto* phase = std::get_if<PhaseControlUnit>(&control_.units[n])) {
+          const auto guard = graph_.phases[phase->block.value].operation;
+          if (guard && rethrow_guards_.contains(*guard)) guard_controls_.emplace(*guard, ControlId{n});
+        }
+      }
       const auto* unit = std::get_if<ProtocolCloseUnit>(&control_.units[n]);
       if (!unit || unit->continuation != CloseContinuationPlacement::kRequiresFinalizer) continue;
       const auto next = control_.skeleton.nodes[n].next;
@@ -651,6 +692,16 @@ class CompletionBuilder {
       cleanup.emplace(std::move(path));
     }
     if (!cleanup) return {};
+    // A shared Hole guard can exit through a separate label on each arm.
+    // Bind the precise wrapper exited by the rethrow arm. Tree ownership
+    // still requires that wrapper to enclose the protected try.
+    if (!forward_scope && placement == CleanupPlacement::kAfterTry &&
+        !shared_rethrows_.empty() && shared_rethrows_[region.value] == rethrow &&
+        shared_guards_[region.value]) {
+      const auto found = guard_controls_.find(*shared_guards_[region.value]);
+      if (found != guard_controls_.end())
+        forward_scope = ForwardRethrowScope(control_, found->second, graph_.ops[rethrow.value].block);
+    }
     // Keep the guard and the original join. Pairing the effect occurrences
     // grants no permission to execute this handler's cleanup unconditionally.
     return CompletionPlan::RetainedHandler{region, rethrow, guard, placement,
@@ -1527,6 +1578,7 @@ for (std::uint32_t i = 0; i < graph_.ops.size() && !needed; ++i) {
   };
   std::map<ControlId, std::vector<ProtectedInterval>> protected_arms_;
   std::map<OpId, OpId> rethrow_guards_, paired_rethrows_;
+  std::map<OpId, ControlId> guard_controls_;
   std::map<OpId, std::pair<std::size_t, std::size_t>> arms_;
   struct Position { std::size_t stamp = 0, index = 0; };
   struct Peer { std::size_t stamp = 0; ValueId value; };
