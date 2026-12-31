@@ -1,0 +1,69 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
+#include "cli_fixture.h"
+
+#include <fstream>
+#include <iostream>
+#include <string>
+#include <vector>
+
+#include <nlohmann/json.hpp>
+
+int main(int argc, char** argv) try {
+  using cli_fixture::Require;
+  using cli_fixture::RunChecked;
+  using Json = nlohmann::json;
+  Require(argc == 4, "expected abcd, clang and ld.lld");
+  const auto recover = [&](const std::vector<std::string>& bodies) {
+    cli_fixture::Workspace workspace;
+    std::ofstream assembly("input.s");
+    assembly << ".text\n";
+    for (std::size_t i = 0; i < bodies.size(); ++i) {
+      const auto name = "f" + std::to_string(i);
+      assembly << ".type " << name << ",%function\n" << name << ":\n" << bodies[i]
+               << "\n.size " << name << ",.-" << name << '\n';
+    }
+    assembly.close();
+    RunChecked({"ccache", argv[2], "--target=aarch64-linux-gnu", "-c", "input.s", "-o", "input.o"});
+    RunChecked({argv[3], "-shared", "input.o", "-o", "input.so"});
+    const auto result = cli_fixture::RunSeparate({argv[1], "d", "input.so", "-o", "out", "--json"});
+    Require(result.status == 0 || result.status == 3, result.output + result.error);
+    auto entries = Json::parse(cli_fixture::Read("out/manifest.json")).at("entries");
+    Require(entries.size() == bodies.size(), "incomplete function coverage");
+    return entries;
+  };
+  const auto rows = recover({
+      "b f1", "b f2", "bl missing; ret", "b f2", "b f5", "b f4",
+      "b f7", "str x1,[x0]; str x2,[x0,#8]; ret", "b f9", "add x0,x0,#1; ret",
+      "b f11", "blr x9; ret", "b f13", ".inst 0xd503245f; ret", "b f5"});
+  for (const auto& row : rows)
+    Require(row.contains("callee_dependency") == (row.value("refused", "") == "unproven_callee"), row.dump());
+  const auto edge = [&](unsigned i) -> const Json& { return rows.at(i).at("callee_dependency"); };
+  for (unsigned i : {0, 1, 3})
+    Require(edge(i) == Json{{"function", i ? 2 : 1}, {"endpoint", 2}, {"status", "refused"},
+                            {"reason", "unresolved_call_target"}}, edge(i).dump());
+  for (unsigned i : {4, 5, 14})
+    Require(edge(i) == Json{{"function", i == 5 ? 4 : 5}, {"status", "dependency_cycle"}}, edge(i).dump());
+  Require(edge(6) == Json{{"function", 7}, {"endpoint", 7}, {"status", "source_without_applicable_contract"}},
+          edge(6).dump());
+  for (unsigned i : {7, 8, 9}) Require(rows.at(i).contains("source"), rows.at(i).dump());
+  Require(edge(10).at("reason") == "unproven_register_target", edge(10).dump());
+  Require(edge(12).at("reason") == "requires_bti", edge(12).dump());
+  for (unsigned size : {200, 201, 402, 804}) {
+    for (bool reverse : {true, false}) {
+      const unsigned stop = reverse ? 0 : size;
+      std::vector<std::string> calls(size + 1);
+      for (unsigned i = 0; i <= size; ++i)
+        calls[i] = i == stop ? "bl missing; ret" : "b f" + std::to_string(reverse ? i - 1 : i + 1);
+      const auto chain = recover(calls);
+      for (unsigned i = 0; i <= size; ++i)
+        if (i != stop) Require(chain.at(i).at("callee_dependency").at("endpoint") == stop,
+                               "wrong endpoint at " + std::to_string(i));
+    }
+  }
+  return 0;
+} catch (const std::exception& error) {
+  std::cerr << error.what() << '\n';
+  return 1;
+}
