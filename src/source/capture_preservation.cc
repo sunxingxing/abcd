@@ -526,6 +526,20 @@ class CaptureProof {
     if (!body->tries.empty()) return InspectException(target, *body, frame);
     bool candidate = false;
     for (const auto& site : body->instructions) {
+      if (site.decoded.opcode == abc::Opcode::kGETUNMAPPEDARGS) {
+        // An arguments snapshot reads the declared parameter window. Use
+        // the exact ABI frame in the observation graph so a captured write
+        // or an exposed environment cannot disappear from this summary.
+        const auto call = abc::ReadCallType(constants_.file, constants_.header, constants_.index, info.annotations);
+        if (const auto* error = std::get_if<abc::MetadataError>(&call);
+            error && *error == abc::MetadataError::kResourceLimit) throw Resource();
+        const auto* flags = std::get_if<abc::CallType>(&call);
+        if (!flags) return false;
+        const auto framed = abc::BuildFrameLayout(info.code->registers, info.code->arguments,
+            abc::DecodeCallFlags(flags->value));
+        const auto* layout = std::get_if<abc::FrameLayout>(&framed);
+        return layout && InspectException(target, *body, frame, layout);
+      }
       if (!candidate && site.decoded.conditional && site.branch_target)
         candidate = *site.branch_target < site.offset || analysis::NonExecutable(site.decoded.opcode).has_value();
       if (abc::GetControlTransfer(site.decoded.opcode) == abc::ControlTransfer::kSuspend)
@@ -572,11 +586,11 @@ class CaptureProof {
     return known;
   }
   bool InspectException(abc::MethodPosition target, const abc::MethodBody& body,
-                        std::uint64_t frame) {
+                        std::uint64_t frame, const abc::FrameLayout* layout = nullptr) {
     constexpr auto lexical_allocations = kSourceResourceFailures == ResourceFailureScope::kExcluded
         ? analysis::LexicalAllocationFailures::kExcluded : analysis::LexicalAllocationFailures::kObservable;
     const auto built = analysis::BuildCaptureFlow(body, constants_.header.profile,
-        frame, nullptr, nullptr, analysis::PrivateNameUse::kObserve, nullptr, lexical_allocations);
+        frame, layout, nullptr, analysis::PrivateNameUse::kObserve, nullptr, lexical_allocations);
     const auto* flow = std::get_if<analysis::ExceptionFlow>(&built);
     if (!flow) {
       std::visit([](const auto& error) {

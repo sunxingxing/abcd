@@ -521,7 +521,7 @@ std::variant<ClassPreparation, ClassTreeFailure> PrepareClassTree(
         }
         auto context = Take<FunctionContext>(ResolveClassInitializerContext(file, header, index,
             lookup, roles, functions, creator, *initializer, receiver, slots));
-        result.static_field_family = read_fields(std::move(context));
+        result.static_field_family = read_fields(std::move(context), private_class);
       }
       const auto initializer_owners = certified ? self->InitializerOwners() : !result.static_field_family;
       if (initializer_owners > SIZE_MAX) throw ClassTreeFailure{Error::kResourceLimit};

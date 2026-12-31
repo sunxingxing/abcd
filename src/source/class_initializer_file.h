@@ -7,6 +7,9 @@
 #include "function_context.h"
 #include "class_creator.h"
 namespace abcd::source {
+struct CapturedPrivateAccess;
+[[nodiscard]] bool DefinesStaticPrivateWindow(const analysis::PrivateNameWindow&,
+    std::span<const CapturedPrivateAccess>);
 struct SendableModuleSlots;
 struct SendableClassStore;
 struct ClassInitializerFunction {

@@ -310,6 +310,15 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
             *error == InstanceInitializationError::kWorkLimit ? Error::kWorkLimit : Error::kInitializer;
       }
     }
+    if (!private_class && class_method && class_method->Constructor() &&
+        context.Callable() == CallableKind::kBaseConstructor && class_method->InstanceInitializer() &&
+        identity.contract == SourceContract::kLanguageSourceV10) {
+      const auto projected = ProjectInstanceInitialization(body, frame, *class_method->InstanceInitializer(), header.profile);
+      if (const auto* error = std::get_if<InstanceInitializationError>(&projected)) {
+        throw *error == InstanceInitializationError::kResourceLimit ? Error::kResourceLimit :
+            *error == InstanceInitializationError::kWorkLimit ? Error::kWorkLimit : Error::kInitializer;
+      }
+    }
     const bool native_generator = IsGeneratorCallable(context.Callable());
     // A class buffer's ordinary function remains an ordinary public callable.
     // Its explicitly allocated generator can be normalized independently.

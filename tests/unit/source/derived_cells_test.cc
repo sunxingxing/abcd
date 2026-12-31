@@ -25,7 +25,7 @@ using namespace abcd::analysis;
 void Check(bool value, const std::source_location& at = std::source_location::current()) {
   if (!value) { std::cerr << "check failed at " << at.line() << '\n'; std::abort(); }
 }
-enum class Child { kReadOnly, kWrite, kWriteOtherCell, kEscape,
+enum class Child { kReadOnly, kWrite, kWriteOtherCell, kArgumentsSnapshot, kEscape,
   kPrivateReadOnly, kPrivateReadThroughLocal, kPrivateReadOwnLocal,
   kPrivateStoreAndLexicalWrite, kPrivateInstallLocal, kPrivateInstallCaptured };
 enum class CellBranch { kNone, kReceiver, kMixed };
@@ -66,7 +66,7 @@ std::uint64_t Run(abc::ProfileId profile, std::size_t copies, Child child, bool 
   const bool base = scenario == CaptureScenario::kBase || copied_guard;
   if (base) constructor = {static_cast<std::uint8_t>(abc::Opcode::kNEWLEXENV_IMM8), 1,
       kLoad, kReceiver, kLexStore, 0};
-  if (child == Child::kWriteOtherCell) {
+  if (child == Child::kWriteOtherCell || child == Child::kArgumentsSnapshot) {
     constructor[1] = 2;
     constructor.insert(constructor.end(), {kUndefined, kLexStore, kOtherCell});
   }
@@ -221,8 +221,10 @@ std::uint64_t Run(abc::ProfileId profile, std::size_t copies, Child child, bool 
     descendant.push_back(kReturn);
   }
   if (child == Child::kWrite) descendant.insert(descendant.begin(), {kUndefined, kLexStore, 0});
-  if (child == Child::kWriteOtherCell)
+  if (child == Child::kWriteOtherCell || child == Child::kArgumentsSnapshot)
     descendant.insert(descendant.begin(), {kUndefined, kLexStore, kOtherCell});
+  if (child == Child::kArgumentsSnapshot)
+    descendant.insert(descendant.begin(), static_cast<std::uint8_t>(abc::Opcode::kGETUNMAPPEDARGS));
   if (child == Child::kEscape) descendant.insert(descendant.begin(), {0xfc, 0x00});
   using Op = abc::Opcode;
   const auto byte = [](Op op) { return static_cast<std::uint8_t>(op); };
@@ -425,6 +427,21 @@ std::uint64_t Run(abc::ProfileId profile, std::size_t copies, Child child, bool 
         identity, {Strictness::kStrict, nullptr, FunctionFragment::kClassMember});
     Check(std::holds_alternative<PreparedFamily>(prepared) ==
         (branch != CellBranch::kMixed && child != Child::kWrite));
+    Check(!file.CheckUnchanged()); Check(unlink(path) == 0); return 0;
+  }
+  if (child == Child::kArgumentsSnapshot) {
+    const auto inspect = [&](const abc::MetadataIndex& metadata) {
+      MethodConstants constants(file, header, metadata, context.Target(), {});
+      return std::get<CapturePreservations>(
+          ProveCapturePreservation(function.body, constants, &lookup, CaptureDetail::kPrivateAccesses));
+    };
+    const auto proof = inspect(index);
+    Check(proof.sites.size() == 1 && proof.sites.front().writes.size() == 1);
+    const auto cell = proof.sites.front().writes.front();
+    Check(cell.depth.value == 0 && cell.slot.value == 1);
+    auto malformed = index;
+    malformed.methods[2].code->arguments = 2;
+    Check(inspect(malformed).sites.empty());
     Check(!file.CheckUnchanged()); Check(unlink(path) == 0); return 0;
   }
   const DerivedCaptureInput captures{file, header, index, lookup};
@@ -728,6 +745,7 @@ std::uint64_t Run(abc::ProfileId profile, std::size_t copies, Child child, bool 
 }
 }
 int main(int argc, char** argv) {
+  if (argc == 1) Run(abc::ProfileId::kDynamic1206, 1, Child::kArgumentsSnapshot, false);
   for (const auto scenario : {CaptureScenario::kJoinedResult, CaptureScenario::kStaleResult})
     Run(abc::ProfileId::kDynamic1206, 1, Child::kReadOnly, false, CellBranch::kNone, false, false, scenario);
   const RegisterValue joined{{}, PhiValue{{7}}};

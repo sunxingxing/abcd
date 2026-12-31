@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "abcd/source/capture_preservation.h"
 #include "../../../src/source/class_initializers.h"
 #include "../../../src/source/class_initializer_file.h"
 #include "../../../src/source/class_self.h"
@@ -183,11 +184,48 @@ void CapturedDerivedInitializerOwnership() {
   test::Check(std::get<InstanceInitializationError>(project(observed)) == InstanceInitializationError::kPrefix);
 }
 
+void StaticPrivateWindowOwnership() {
+  const PrivateNameWindow window{{4}, 2, 0, {}};
+  const std::array<CapturedPrivateAccess, 2> fields{{
+      {{7}, {2}, {{0}, {4}}, PrivateReceiver::kEntryThis, {{0}, {4}}, {}},
+      {{7}, {9}, {{0}, {5}}, PrivateReceiver::kEntryThis, {{0}, {5}}, {}}}};
+  test::Check(DefinesStaticPrivateWindow(window, fields));
+  test::Check(!DefinesStaticPrivateWindow(window, std::span{fields}.first(1)));
+  test::Check(!DefinesStaticPrivateWindow({{4}, 2, 1, {}}, fields));
+  test::Check(!DefinesStaticPrivateWindow({{4}, 2, 0, LexicalSlot{6}}, fields));
+  const auto reject = [&](auto change) {
+    auto broken = fields;
+    change(broken.back());
+    test::Check(!DefinesStaticPrivateWindow(window, broken));
+  };
+  reject([](auto& field) { field.cell.depth = {1}; });
+  reject([](auto& field) { field.cell.slot = {4}; });
+  reject([](auto& field) { field.receiver = PrivateReceiver::kUnproved; });
+  reject([](auto& field) { field.action = PrivateFieldAction::kRead; });
+  reject([](auto& field) { field.method = {8}; });
+  reject([](auto& field) { field.pc = {1}; });
+}
+
 void BaseInitializerPrefixControl() {
   using Op = abc::Opcode;
   const auto byte = [](Op value) { return static_cast<std::uint8_t>(value); };
   constexpr auto call = static_cast<std::uint16_t>(Op::kCALLRUNTIME_CALLINIT_PREF_IMM8_V8);
   const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(2, 2, {.this_slot = true}));
+  // A catch covering later user code must not become a catch around CALLINIT.
+  const std::vector<std::uint8_t> prefix{byte(Op::kNOP), byte(Op::kLDLEXVAR_IMM4_IMM4), 0,
+      static_cast<std::uint8_t>(call), static_cast<std::uint8_t>(call >> 8), 0, 2,
+      byte(Op::kLDA_V8), 2, byte(Op::kRETURN), byte(Op::kRETURN)};
+  auto later = test::Body(prefix);
+  later.tries.push_back({{7}, 3, 0, 1});
+  later.handlers.push_back({{}, {10}, 1});
+  auto covered = later;
+  covered.tries.front().offset = {3};
+  covered.tries.front().length = 7;
+  test::Check(std::get<std::size_t>(ProjectInstanceInitialization(later, frame, {0})) == 2);
+  test::Check(later.instructions[2].decoded.opcode == Op::kNOP && later.tries.front().offset.value == 7);
+  test::Check(std::get<InstanceInitializationError>(ProjectInstanceInitialization(covered, frame, {0})) ==
+      InstanceInitializationError::kReentry);
+  test::Check(covered.instructions[2].decoded.opcode == Op::kCALLRUNTIME_CALLINIT_PREF_IMM8_V8);
   const auto literal = [&](bool expose, std::uint8_t receiver) {
     std::vector<std::uint8_t> bytes{byte(Op::kNEWLEXENV_IMM8), 1};
     if (expose) bytes.insert(bytes.end(), {byte(Op::kSTA_V8), 1});
@@ -1589,6 +1627,7 @@ int main(int argc, char** argv) {
     InitializerCreationOrigin();
     InstanceInitializerResultUses();
     CapturedDerivedInitializerOwnership();
+    StaticPrivateWindowOwnership();
     BaseInitializerPrefixControl();
     for (const auto change : {SendableOrderCase::kDirect, SendableOrderCase::kCopies,
         SendableOrderCase::kWrongValue, SendableOrderCase::kPublished,
