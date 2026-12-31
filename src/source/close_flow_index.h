@@ -10,6 +10,18 @@
 #include <memory_resource>
 
 namespace abcd::source {
+// Canonical SSA identities alone do not establish that two copies came
+// from the same dynamic evaluation. Cache cycle membership per proof.
+class CloseReturnRoots {
+ public:
+  explicit CloseReturnRoots(const analysis::ExceptionFlow& flow) : flow_(flow) {}
+  [[nodiscard]] bool Stable(const analysis::RegisterValue& root);
+
+ private:
+  const analysis::ExceptionFlow& flow_;
+  std::optional<std::vector<std::uint8_t>> cyclic_;
+};
+
 // A single synchronous handoff from entry discovery to completion. Each
 // direction builds its own index. Never retain it in a published summary.
 struct CloseFlowIndex {
