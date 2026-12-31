@@ -37,7 +37,7 @@ enum class Case {
   kCtorOuter
 };
 
-void Verify(Case variant, std::string_view seed, std::uint8_t key) {
+void Verify(Case variant, std::string_view seed, std::uint8_t key, bool derived = false) {
   // File-backed Code, guard string and eager import, synthetic metadata.
   Bytes bytes(kCode);
   auto word = [&](unsigned at, unsigned value) {
@@ -130,7 +130,12 @@ void Verify(Case variant, std::string_view seed, std::uint8_t key) {
   const auto allocation = static_cast<unsigned>(entry.size());
   entry.insert(entry.end(),
                {Op(O::kNEWLEXENV_IMM8), 1, Op(O::kLDA_STR_ID16), 4, 0,
-                Op(O::kSTLEXVAR_IMM4_IMM4), 0, Op(O::kLDHOLE), Op(O::kSTA_V8),
+                Op(O::kSTLEXVAR_IMM4_IMM4), 0});
+  if (derived)
+    entry.insert(entry.end(), {Op(O::kLDEXTERNALMODULEVAR_IMM8), 0, Op(guard), high, 2, 0});
+  else
+    entry.push_back(Op(O::kLDHOLE));
+  entry.insert(entry.end(), {Op(O::kSTA_V8),
                 2, Op(O::kDEFINECLASSWITHBUFFER_IMM8_ID16_ID16_IMM16_V8), 0, 0,
                 0, 1, 0, 0, 0, 2});
   const auto repeat_entry = static_cast<std::uint8_t>(next - entry.size());
@@ -158,7 +163,11 @@ void Verify(Case variant, std::string_view seed, std::uint8_t key) {
         constructor.end(),
         {Op(O::kLDTRUE), Op(O::kSTLEXVAR_IMM8_IMM8),
          static_cast<std::uint8_t>(variant == Case::kCtorOuter), 0});
-  constructor.push_back(Op(O::kRETURNUNDEFINED));
+  if (derived)
+    constructor.insert(constructor.end(), {Op(O::kSUPERCALLTHISRANGE_IMM8_IMM8_V8), 0, 0, 0,
+                                            Op(O::kRETURN)});
+  else
+    constructor.push_back(Op(O::kRETURNUNDEFINED));
   const auto ctor = code(constructor, 0, kImplicit);
 
   // The instance allocates a different environment. Its child reads slot
@@ -325,6 +334,18 @@ void Verify(Case variant, std::string_view seed, std::uint8_t key) {
       variant != Case::kWrite && variant != Case::kCtorWrite &&
       variant != Case::kCtorBypass && variant != Case::kCtorOuter;
   const auto initial = literal(creator);
+  FunctionContext ctor_context{std::get<ClassTreeContext>(ClassTreeContext::ResolveConstructor(
+      *file, header, index, lookup, roles, creator, *operation, identity))};
+  Check(ctor_context.Callable() == (derived ? CallableKind::kDerivedConstructor
+                                           : CallableKind::kBaseConstructor));
+  const auto ctor_literal = [&](ClassCreator input) {
+    return ReadEntryLiteral(*file, header, index, lookup, input, ctor_context);
+  };
+  Check(!ctor_literal({}) && !ctor_literal(raw));
+  if (derived && protected_literal)
+    Check(ctor_literal(creator) == expected);
+  else
+    Check(!ctor_literal(creator));
   if (protected_literal)
     Check(initial == expected);
   else
@@ -340,6 +361,7 @@ void Verify(Case variant, std::string_view seed, std::uint8_t key) {
   const auto original = operand;
   operand = 2;
   Check(!literal(creator));
+  Check(!ctor_literal(creator));
   operand = original;
   Check(literal(creator) == initial);
 
@@ -380,6 +402,9 @@ void Verify(Case variant, std::string_view seed, std::uint8_t key) {
 }  // namespace
 
 int main() {
+  for (auto variant : {Case::kRead, Case::kWrite, Case::kCtorLocal,
+                       Case::kCtorWrite, Case::kCtorBypass, Case::kCtorOuter})
+    Verify(variant, "iris", 23, true);
   Verify(Case::kRead, "amber", 7);
   Verify(Case::kRead, "violet", 39);
   for (auto variant : {Case::kWrite, Case::kBadSlot, Case::kBadDepth,

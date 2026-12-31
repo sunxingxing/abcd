@@ -12,6 +12,7 @@
 #include "dynamic_async.h"
 #include "family_print.h"
 #include "family_tree.h"
+#include "function_file.h"
 #include "prepared_family.h"
 
 namespace {
@@ -41,7 +42,13 @@ enum class Case {
   kNested,
   kOldContract,
   kNoFrame,
-  kParentDepth
+  kParentDepth,
+  kDerived,
+  kBadSeed,
+  kBadCommitGuard,
+  kStaleReturn,
+  kWriteReceiver,
+  kUnprovedOuter
 };
 
 enum class Escape {
@@ -58,10 +65,62 @@ enum class Escape {
   kV9
 };
 
+void Constructor(Bytes& body, Case variant, const Bytes& external) {
+  using U = std::uint8_t;
+  body.clear();
+  auto emit = [&](O op, std::initializer_list<U> operands = {}) {
+    const auto pc = body.size();
+    const auto raw = static_cast<unsigned>(op);
+    body.push_back(static_cast<U>(raw));
+    if (raw > 255) body.push_back(static_cast<U>(raw >> kBits));
+    body.insert(body.end(), operands);
+    return pc;
+  };
+  auto patch = [&](std::size_t from, std::size_t to) {
+    const auto jump = static_cast<int>(to) - static_cast<int>(from);
+    Check(jump >= -128 && jump <= 127);
+    body.at(from + 1) = static_cast<U>(jump);
+  };
+  constexpr U saved = 0, tmp = 1, callback = 2, function = 3, receiver = 5;
+  // Only the first activation is statically selected. A call receiving the
+  // arrow can request another one and keep every earlier closure alive.
+  emit(O::kNOP);
+  emit(O::kLDAI_IMM32, {1, 0, 0, 0});
+  emit(O::kSTA_V8, {tmp});
+  emit(O::kLDAI_IMM32, {1, 0, 0, 0});
+  emit(O::kSTRICTNOTEQ_IMM8_V8, {0, tmp});
+  auto enter = emit(O::kJEQZ_IMM8, {0});
+  emit(O::kRETURN);
+  const auto begin = emit(O::kNEWLEXENV_IMM8, {1});
+  patch(enter, begin);
+  emit(O::kLDA_V8, {variant == Case::kBadSeed ? tmp : receiver});
+  emit(O::kSTLEXVAR_IMM4_IMM4, {0});
+  emit(O::kCOPYRESTARGS_IMM8, {0});
+  emit(O::kSTA_V8, {tmp});
+  emit(O::kLDA_V8, {function});
+  emit(O::kSUPERCALLSPREAD_IMM8_V8, {0, tmp});
+  emit(O::kSTA_V8, {saved});
+  emit(O::kLDLEXVAR_IMM4_IMM4, {0});
+  emit(O::kTHROW_IFSUPERNOTCORRECTCALL_PREF_IMM8,
+       {static_cast<U>(variant != Case::kBadCommitGuard)});
+  emit(O::kLDA_V8, {saved});
+  emit(O::kSTLEXVAR_IMM4_IMM4, {0});
+  emit(O::kLDLEXVAR_IMM4_IMM4, {0});
+  emit(O::kTHROW_IFSUPERNOTCORRECTCALL_PREF_IMM8, {0});
+  emit(O::kDEFINEFUNC_IMM8_ID16_IMM8, {0, 3, 0, 1});
+  emit(O::kSTA_V8, {callback});
+  body.insert(body.end(), external.begin(), external.end());
+  emit(O::kCALLTHIS2_IMM8_V8_V8_V8, {0, saved, saved, callback});
+  patch(emit(O::kJNEZ_IMM8, {0}), begin);
+  emit(O::kLDA_V8, {variant == Case::kStaleReturn ? tmp : saved});
+  emit(O::kRETURN);
+}
+
 void Verify(Case variant, std::uint8_t size, std::uint8_t key,
             Escape escape = Escape::kNone) {
   // File-backed Code, guard string and eager import, synthetic metadata.
   Bytes bytes(kCode);
+  const bool derived = variant >= Case::kDerived;
   auto word = [&](unsigned at, unsigned value) {
     for (unsigned i = 0; i < kWord; ++i)
       bytes[at + i] = static_cast<std::uint8_t>(value >> (kBits * i));
@@ -116,9 +175,13 @@ void Verify(Case variant, std::uint8_t size, std::uint8_t key,
   word(kLiteral + 18, 1);
   text(kName, "run");
   const auto caller =
-      code({Op(O::kDEFINECLASSWITHBUFFER_IMM8_ID16_ID16_IMM16_V8), 0, 0, 0, 1,
-            0, 0, 0, 0, Op(O::kRETURNUNDEFINED)},
-           1, 0);
+      derived ? code({Op(O::kLDA_V8), 4, Op(O::kSTA_V8), 0,
+                      Op(O::kDEFINECLASSWITHBUFFER_IMM8_ID16_ID16_IMM16_V8), 0,
+                      0, 0, 1, 0, 0, 0, 0, Op(O::kRETURN)},
+                     1, 4)
+              : code({Op(O::kDEFINECLASSWITHBUFFER_IMM8_ID16_ID16_IMM16_V8), 0,
+                      0, 0, 1, 0, 0, 0, 0, Op(O::kRETURNUNDEFINED)},
+                     1, 0);
 
   // The first strict comparison selects the allocation arm. Each later
   // choice depends on service(arrow). An earlier arrow must retain the
@@ -232,6 +295,7 @@ void Verify(Case variant, std::uint8_t size, std::uint8_t key,
     else if (escape != Escape::kNoTry)
       table = {start, static_cast<std::uint8_t>(end - start), 1, 0, handler, 1};
   }
+  if (derived) Constructor(body, variant, external);
   const auto method = code(body, locals, kImplicit + 1, table);
   Bytes arrow;
   if (variant == Case::kChildImport) {
@@ -247,6 +311,15 @@ void Verify(Case variant, std::uint8_t size, std::uint8_t key,
                  {Op(O::kLDLEXVAR_IMM8_IMM8),
                   static_cast<std::uint8_t>(variant == Case::kOuterRead),
                   variant == Case::kBadSlot ? size : last, Op(O::kRETURN)});
+  if (derived) {
+    arrow.clear();
+    if (variant == Case::kWriteReceiver)
+      arrow = {Op(O::kLDA_V8), kImplicit, Op(O::kSTLEXVAR_IMM4_IMM4), 0};
+    arrow.insert(arrow.end(),
+                 {Op(O::kLDLEXVAR_IMM8_IMM8),
+                  static_cast<std::uint8_t>(variant == Case::kUnprovedOuter), 0,
+                  Op(O::kRETURN)});
+  }
   const auto child = code(
       arrow, 0, variant == Case::kBadArity ? kImplicit + 2 : kImplicit + 1);
   const auto nested = code({Op(O::kRETURNUNDEFINED)}, 0, kImplicit);
@@ -292,8 +365,8 @@ void Verify(Case variant, std::uint8_t size, std::uint8_t key,
     index.methods.push_back(std::move(item));
   };
   add(kCaller, caller, "caller");
-  add(kCtor, {}, "Example");
-  add(kMethod, method, "run");
+  add(kCtor, derived ? std::optional{method} : std::nullopt, "Example");
+  add(kMethod, derived ? std::optional{nested} : std::optional{method}, "run");
   add(kChild, child, "callback");
   add(kNested, nested, "nested");
   auto lookup =
@@ -315,14 +388,56 @@ void Verify(Case variant, std::uint8_t size, std::uint8_t key,
                           : SourceContract::kLanguageSourceV10;
   auto modules = std::get<RecordModuleContext>(ReadRecordModuleContext(
       *file, header, index, record, abc::FilePackaging::kMerged));
-  FunctionContext context{std::get<ClassTreeContext>(ClassTreeContext::Resolve(
-      *file, header, index, lookup, roles, classes, range.first, identity))};
-  Check(context.Callable() == CallableKind::kMethod &&
+  auto resolve = [&]() {
+    if (!derived)
+      return ClassTreeContext::Resolve(*file, header, index, lookup, roles,
+                                       classes, range.first, identity);
+    auto loaded = ReadFunctionValues(*file, header, index, {0}, identity,
+                                     InputCaptureMode::kClosed);
+    Check(std::holds_alternative<FileFunction>(loaded));
+    const auto& parent = std::get<FileFunction>(loaded);
+    Check(parent.values.classes.classes.size() == 1);
+    return ClassTreeContext::ResolveConstructor(
+        *file, header, index, lookup, roles, parent,
+        parent.values.classes.classes.front().operation, identity);
+  };
+  auto resolved = resolve();
+  Check(std::holds_alternative<ClassTreeContext>(resolved));
+  FunctionContext context{std::get<ClassTreeContext>(std::move(resolved))};
+  Check(context.Callable() == (derived ? CallableKind::kDerivedConstructor
+                                       : CallableKind::kMethod) &&
         context.Mode() == Strictness::kStrict &&
-        context.Frame().parameters == 1 && context.Length() == 1);
+        context.Frame().parameters == 1 &&
+        context.Length() == (derived ? 0U : 1U));
   const auto dynamic =
       DynamicAsync::ReadMethod(*file, header, index, context, modules,
                                ModuleOwnerId{1}, lookup, roles, sites);
+  if (derived) {
+    if (variant != Case::kDerived) {
+      Check(!dynamic);
+    } else {
+      Check(dynamic && dynamic->MatchesOwner(context));
+      auto root = dynamic->BuildRoot(context, FunctionOwnerId{0}, dynamic);
+      Check(root && root->abi && root->sources && dynamic->Covers(root->tree));
+      const auto& tree = root->tree;
+      Check(tree.callable == CallableKind::kDerivedConstructor &&
+            tree.method == abc::EntityOffset{kCtor});
+      std::vector<std::string> names;
+      for (const auto& symbol : tree.symbols) {
+        const auto& name = tree.names.at(symbol.name.value);
+        names.emplace_back(name.begin(), name.end());
+      }
+      const auto printed = dynamic->Render(tree, names, "Example");
+      Check(printed && printed->find("APPROXIMATE") != printed->npos);
+      for (auto token : {"Reflect.construct", "new.target", "Reflect.apply",
+                         "arguments", "service", "Example"})
+        Check(printed->find(token) != printed->npos);
+      Check(printed->find("super(") == printed->npos);
+      Check(!dynamic->Render(tree, names));
+    }
+    Check(unlink(path) == 0);
+    return;
+  }
 
   const bool admitted =
       escape == Escape::kNone
@@ -460,6 +575,10 @@ void Verify(Case variant, std::uint8_t size, std::uint8_t key,
 }  // namespace
 
 int main() {
+  for (auto variant :
+       {Case::kDerived, Case::kBadSeed, Case::kBadCommitGuard,
+        Case::kStaleReturn, Case::kWriteReceiver, Case::kUnprovedOuter})
+    Verify(variant, 2, 7);
   for (auto example :
        {Escape::kIterator, Escape::kCall, Escape::kNoTry, Escape::kOnlyStore,
         Escape::kMissing, Escape::kDead, Escape::kNoImport, Escape::kCapture,

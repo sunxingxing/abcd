@@ -109,7 +109,8 @@ bool LocalWrites(const abc::MethodBody& body, const abc::FrameLayout& frame,
 }
 
 bool ClosedClass(const MethodConstants& entry, const abc::MethodLookup& lookup,
-                 const analysis::ClassMethodSite& member,
+                 const FunctionContext& owner, abc::CodeOffset pc,
+                 const analysis::ClassCreation& creation,
                  const abc::MethodBody& body) {
   const auto& file = entry.file;
   const auto& header = entry.header;
@@ -121,7 +122,7 @@ bool ClosedClass(const MethodConstants& entry, const abc::MethodLookup& lookup,
   const auto* proof = std::get_if<CapturePreservations>(&summary);
   if (!proof) return false;
   for (const auto& site : body.instructions) {
-    if (site.offset == member.pc) continue;
+    if (site.offset == pc) continue;
     const auto& op = site.decoded;
     using namespace analysis;
     if (std::holds_alternative<CreatePrivateNames>(LiftPrivateProperty(op, 0)))
@@ -139,14 +140,15 @@ bool ClosedClass(const MethodConstants& entry, const abc::MethodLookup& lookup,
       return false;
   }
   auto resolved = abc::ResolveMethodTarget(
-      file, header, index, lookup, entry.method, member.creation.constructor);
+      file, header, index, lookup, entry.method, creation.constructor);
   const auto* ctor = std::get_if<abc::MethodTarget>(&resolved);
-  if (!ctor || ctor->attributes.sendable) return false;
+  if (!ctor || ctor->attributes.sendable ||
+      (owner.ConstructorSite() && ctor->position != owner.Position())) return false;
   auto reference = abc::ResolvePoolReference(
-      file, header, index, entry.method, member.creation.literal,
+      file, header, index, entry.method, creation.literal,
       abc::PoolEntityKind::kLiteralArray);
   auto* ref = std::get_if<abc::PoolReference>(&reference);
-  if (!ref || ref->offset != member.literal) return false;
+  if (!ref || (owner.ClassSite() && ref->offset != owner.ClassSite()->literal)) return false;
   auto literal = abc::ReadLiteralArray(file, header, ref->offset);
   const auto* array = std::get_if<abc::LiteralArray>(&literal);
   if (!array) return false;
@@ -203,19 +205,31 @@ std::optional<std::u16string> ReadEntryLiteral(const corpus::AbcFile& file,
                                                const FunctionContext& owner) {
   const auto* entry = creator.Normal();
   const auto* member = owner.ClassSite();
+  const auto* constructor = owner.ConstructorSite();
   const auto& identity = owner.Identity();
-  if (!entry || !member ||
+  if (!entry ||
       identity.contract != SourceContract::kLanguageSourceV10 ||
       identity != creator.Identity() || identity.profile != header.profile ||
       identity.abc_version != header.version ||
       identity.file_size != file.Size() ||
-      owner.Callable() != CallableKind::kMethod || owner.Concurrent() ||
+      owner.Concurrent() ||
       owner.ModuleDomain() != analysis::ModuleDomain::kOrdinary ||
-      member->kind != abc::ClassMethodKind::kOrdinary ||
-      member->creation.kind != abc::ClassKind::kOrdinary ||
-      member->creator != creator.Method() || member->target != owner.Target() ||
       owner.Position().value >= index.methods.size())
     return {};
+  // A derived constructor belongs to the class creation itself. It has
+  // no member literal entry, so check its exact pool target in ClosedClass.
+  if (constructor) {
+    if (owner.Callable() != CallableKind::kDerivedConstructor ||
+        constructor->original_pc || constructor->creator != creator.Method() ||
+        constructor->target != owner.Target() || owner.ClassContext()->InstanceInitializer())
+      return {};
+  } else if (!member || owner.Callable() != CallableKind::kMethod ||
+             member->kind != abc::ClassMethodKind::kOrdinary ||
+             member->creator != creator.Method() || member->target != owner.Target())
+    return {};
+  const auto& creation = constructor ? constructor->creation : member->creation;
+  const auto pc = constructor ? constructor->pc : member->pc;
+  if (creation.kind != abc::ClassKind::kOrdinary) return {};
   const auto& target = index.methods[owner.Position().value];
   if (target.offset != owner.Target() ||
       target.owner_offset != creator.Record())
@@ -246,7 +260,7 @@ std::optional<std::u16string> ReadEntryLiteral(const corpus::AbcFile& file,
   auto* body = std::get_if<abc::MethodBody>(&decoded);
   if (!body) return {};
   if (!ClosedClass(MethodConstants{file, header, index, method.offset}, lookup,
-                   *member, *body))
+                   owner, pc, creation, *body))
     return {};
   analysis::ProjectSkippedBranches(*body, entry->frame.locals,
                                    entry->frame.registers);
@@ -255,7 +269,7 @@ std::optional<std::u16string> ReadEntryLiteral(const corpus::AbcFile& file,
   if (!allocation ||
       body->instructions.size() != entry->body.instructions.size() ||
       site->value >= body->instructions.size() ||
-      body->instructions[site->value].offset != member->pc)
+      body->instructions[site->value].offset != pc)
     return {};
 
   // ProjectInvariantFrame proved the initial dispatch, the single store
@@ -267,7 +281,7 @@ std::optional<std::u16string> ReadEntryLiteral(const corpus::AbcFile& file,
     const auto& original = body->instructions[i];
     if (!SameInstruction(original, entry->body.instructions[i])) return {};
     if (original.offset <= *allocation || initialized) continue;
-    if (original.offset >= member->pc) return {};
+    if (original.offset >= pc) return {};
     const auto& op = original.decoded;
     if (op.opcode == abc::Opcode::kNOP) continue;
     if (op.opcode == abc::Opcode::kLDA_STR_ID16) {

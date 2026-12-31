@@ -79,7 +79,7 @@ class WriteCheck {
       const bool owner = i ? leaf->context && plan.MatchesOwner(*leaf->context) &&
                                  tree.callable == CallableKind::kAsyncArrow
                            : file.members.size() == 1 && !leaf->context &&
-                                 tree.callable == CallableKind::kMethod &&
+                                 (tree.callable == CallableKind::kMethod || tree.callable == CallableKind::kDerivedConstructor) &&
                                  tree.home_object == HomeObjectBinding::kClass &&
                                  tree.strictness == Strictness::kStrict;
       Require(owner && plan.Covers(tree) &&
