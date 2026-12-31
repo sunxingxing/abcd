@@ -4748,6 +4748,10 @@ native::Result Render(const native::StructuredFunction& function) {
     // Record even folded transfers. AppendPredicate consumes any later
     // leaves of this group in their original evaluation order.
     if (open && Branch(o.op)) state_checks.Record(i);
+    // A C++20 loop without observable progress may be deleted. Keep the
+    // access local so it cannot touch the machine or invoke the host.
+    if (open && step.open_progress)
+      emit("  { volatile unsigned progress = 0; (void)progress; }\n");
     if (step.transfer == Transfer::kFallthrough) continue;
     if (structured_read && (o.PlainReturn() || step.transfer == Transfer::kReturn)) {
       // Resolve the exit before AppendPredicate advances to the last leaf.

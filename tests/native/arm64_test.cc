@@ -4001,6 +4001,48 @@ void TestOpenControlReplay() {
     via_label[2].target = 0;
     CHECK(!VerifyOpenControl(via_label, spin));
   }
+  for (unsigned count : {1u, 2u, 200u, 201u, 402u, 804u}) {
+    std::vector<native::Point> cycle(count + 1);
+    cycle.front() = sequence.front();
+    for (unsigned i = 1; i < count; ++i) cycle[i].operation.emplace(Op::kNop);
+    cycle.back().operation.emplace(Op::kBranch);
+    cycle.back().target = 1;
+    native::ControlLayout loop;
+    loop.points.resize(cycle.size());
+    loop.points[1].loop = native::LoopKind::kUnconditional;
+    loop.points.back().transfer = Transfer::kLoopEnd;
+    CHECK(!VerifyOpenControl(cycle, loop));
+    native::PlanOpenProgress(cycle, loop);
+    CHECK(loop.points.back().open_progress && VerifyOpenControl(cycle, loop));
+    loop.points.back().transfer = Transfer::kFallthrough;
+    CHECK(!VerifyOpenControl(cycle, loop));
+    loop.points.back().transfer = Transfer::kLoopEnd;
+    cycle.back().target = 0;  // The backedge must execute the call again.
+    native::PlanOpenProgress(cycle, loop);
+    CHECK(!loop.points.back().open_progress && !VerifyOpenControl(cycle, loop));
+    loop.points[1].loop = native::LoopKind::kNone;
+    loop.points[0].loop = native::LoopKind::kUnconditional;
+    CHECK(VerifyOpenControl(cycle, loop));
+  }
+  {
+    // A transparent feeder must not be mistaken for a member of either
+    // cycle. Jump targets need not follow the order of the layout.
+    std::array<native::Point, 6> redirects{};
+    native::ControlLayout plan;
+    plan.points.resize(redirects.size());
+    const unsigned targets[]{3, 0, 2, 1, 3, 6};
+    for (unsigned i = 0; i < redirects.size(); ++i) {
+      redirects[i].operation.emplace(Op::kBranch);
+      redirects[i].target = targets[i];
+    }
+    native::PlanOpenProgress(redirects, plan);
+    for (unsigned i = 0; i < redirects.size(); ++i)
+      CHECK(plan.points[i].open_progress == (i == 2 || i == 3));
+    redirects[1].operation->register_target = true;
+    redirects[2].operation.reset();
+    native::PlanOpenProgress(redirects, plan);
+    for (const auto& point : plan.points) CHECK(!point.open_progress);
+  }
   // A goto cannot refer to a return label missing from the emitted ranges.
   std::array<native::Point, 3> jump{graph[0], graph[4], graph[4]};
   jump[0].target = 2;

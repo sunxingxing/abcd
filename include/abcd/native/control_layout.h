@@ -51,6 +51,8 @@ struct LayoutPoint {
   // No branch enters this post-test directly. A continue to the test
   // would change meaning if the comparison moved inside the loop body.
   bool exclusive_latch = false;
+  // Open C++ lowering must evaluate a local volatile access at this jump.
+  bool open_progress = false;
 };
 // Physical instruction IDs remain stable when a structured traversal
 // changes block order. Scope boundaries have no instruction of their own.
@@ -954,6 +956,8 @@ class PredicateCursor {
 // A machine-state reading may fold only the convention's link register.
 ControlLayout PlanControl(std::span<const Point> graph,
                           std::optional<unsigned> implicit_return = {});
+// Preserve divergence of cycles made entirely of transparent transfers.
+void PlanOpenProgress(std::span<const Point> graph, ControlLayout& layout);
 // Check the raw control projection before any signature or local-value rewrites.
 bool VerifyOpenControl(std::span<const Point> graph, const ControlLayout& layout);
 // Every reachable block must have a route to a verified resume terminal.

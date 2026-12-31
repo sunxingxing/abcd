@@ -2,11 +2,43 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "abcd/native/control_layout.h"
+#include "abcd/graph/dense_components.h"
 
 #include <algorithm>
 #include <utility>
 
 namespace abcd::native {
+void PlanOpenProgress(std::span<const Point> points, ControlLayout& layout) {
+  if (points.size() != layout.points.size()) return;
+  struct Transparent {
+    std::span<const Point> points;
+    std::size_t Size() const { return points.size(); }
+    bool Includes(std::uint32_t id) const {
+      const auto& op = points[id].operation;
+      return op && (op->op == Op::kNop || (op->PlainJump() && !op->register_target));
+    }
+    std::uint32_t First(std::uint32_t id) const {
+      const auto next = points[id].operation->op == Op::kNop ? id + 1 : points[id].target;
+      return next < Size() ? static_cast<std::uint32_t>(next) : UINT32_MAX;
+    }
+    std::uint32_t Next(std::uint32_t, std::uint32_t) const { return UINT32_MAX; }
+    std::uint32_t Target(std::uint32_t, std::uint32_t edge) const { return edge; }
+  } view{points};
+  bool candidate = false;
+  for (std::size_t i = 0; i < points.size(); ++i) {
+    layout.points[i].open_progress = false;
+    if (points.size() <= UINT32_MAX && view.Includes(i) && points[i].target <= i &&
+        points[i].operation->PlainJump() && view.Includes(points[i].target)) candidate = true;
+  }
+  if (!candidate) return;
+  // Every vertex has at most one successor. Each cyclic component is
+  // a single cycle and its highest ID must jump back into the component.
+  graph::VisitDenseComponents(view, *std::pmr::get_default_resource(),
+      [&](std::span<const std::uint32_t> members, bool cycle) {
+        if (cycle) layout.points[*std::max_element(members.begin(), members.end())].open_progress = true;
+      });
+}
+
 namespace {
 // Simulate the lexical program on the existing physical instruction IDs.
 // A continuation is the next observable instruction (including predicates
@@ -54,11 +86,12 @@ class ControlReplay {
     return graph_[id].operation->op == Op::kNop ? id + 1 : graph_[id].target;
   }
   // Collapse only no-ops and effect-free local jumps. A jump-only
-  // cycle has no anchor, so it cannot acquire a finite path certificate.
+  // cycle needs an explicit evaluation point in the emitted loop.
   Id KnownAnchor(Id id) const {
     if (id >= graph_.size() || !graph_[id].operation) return invalid;
     const auto& op = *graph_[id].operation;
     if (op.PlainReturn()) return returning;
+    if (Step(id).open_progress && op.PlainJump() && !op.register_target) return id;
     if (op.op != Op::kNop && (!op.PlainJump() || op.register_target)) return id;
     return redirects_.empty() ? none : redirects_[id];
   }
@@ -252,6 +285,8 @@ class ControlReplay {
     if (seen_.empty() && first != prefix_) seen_.resize(graph_.size() - prefix_);
     for (auto i = first; i < end; ++i) {
       const auto step = Step(i);
+      if (step.open_progress && (!graph_[i].operation || !graph_[i].operation->PlainJump() ||
+                                 graph_[i].operation->register_target)) return false;
       for (auto n = step.closes; n; --n) if (!Close(false)) return false;
       if (!graph_[i].operation) continue;
       const auto& op = *graph_[i].operation;

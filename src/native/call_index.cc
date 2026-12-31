@@ -2458,6 +2458,7 @@ void CallIndex::ReadControl(std::size_t index, Flow& flow,
       (model_ == AddressModel::kFixed || (rebased && !functions_[index].fragmented_instructions))) {
     if (rebased) layout.open_image_function = index;
     layout.open_call_base = std::get<artifact::VirtualAddress>(functions_[index].start).value;
+    PlanOpenProgress(flow.graph, layout);
     OpenLowering open{functions_[index].code};
     open.supervisor_events = services;
     open.range_exit = range;

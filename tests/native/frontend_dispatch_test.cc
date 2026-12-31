@@ -323,6 +323,54 @@ int main() {
   }
 }
 
+void OpenDivergence(const string& cli, const string& compiler) {
+  Assemble("diverge", Function("spin", "cbz x1,2f\nblr x3\n1: b 1b\n2: blr x3") +
+                      Function("chain", "cbz x1,2f\nblr x3\n1: nop\nb 1b\n2: blr x3"));
+  RunChecked({"aarch64-linux-gnu-ld","-shared","diverge.o","-o","diverge.so"});
+  const auto rows = PartialExport(cli, "diverge.so", "divergent");
+  string code = R"(
+using u64=unsigned long long;
+struct State { u64 x1,x3=33,x30=0; };
+struct Env {
+  u64 pc;
+  bool resume;
+  unsigned calls=0, redirects=0;
+  u64 image_load_bias() { return 4096; }
+  struct Reply { bool resumed; u64 destination; };
+  Reply call_with_resume(State& s,u64 at,u64 target) {
+    if (++calls!=1 || at!=pc || target!=33 || s.x30!=pc+4) throw 1;
+    return {resume,s.x1 ? 99 : pc+4};
+  }
+  void redirect(State& s,u64 at,u64 target) {
+    if (++redirects!=1 || at!=pc || target!=(s.x1 ? 99 : pc+4)) throw 2;
+  }
+};
+)";
+  for (const string name : {"spin","chain"}) {
+    const auto& row = rows.at(name);
+    const auto& proof = row.at("semantic_verification").at("range_prefix");
+    const auto body = Read(fs::path("divergent")/proof.at("path").get<string>());
+    Require(proof.at("requests")==2 && proof.at("steps")== (name=="spin" ? 4 : 5) &&
+            body.find("volatile unsigned progress")!=string::npos,row.dump());
+    code += "constexpr u64 " + name + "_va=" + row.at("va").dump() + "ull;\n";
+    code += "void " + name + "(State& s,Env& env){\n" + body + "}\n";
+  }
+  // Never enter the divergent continuation in the test process.
+  Write("diverge.cc",code + R"(
+int main() {
+  for (unsigned i=0;i<8;++i) {
+    State s{i&1u};
+    Env env{4096+(i&2 ? chain_va : spin_va)+(s.x1 ? 4 : (i&2 ? 16 : 12)),bool(i&4)};
+    (i&2 ? chain : spin)(s,env);
+    if (env.calls!=1 || env.redirects!=unsigned(env.resume)) return 1;
+  }
+}
+)");
+  RunChecked({"ccache",compiler,"-std=c++20","-O2","-c","diverge.cc","-o","diverge-host.o"});
+  RunChecked({compiler,"diverge-host.o","-o","diverge-host"});
+  RunChecked({"./diverge-host"});
+}
+
 void ServiceHandoffs(const string& cli, const string& compiler) {
   Assemble("service_cuts", Function("call_end", "svc #17\nblr x30") +
                            Function("service_end", "blr x30\nsvc #17") +
@@ -7537,6 +7585,7 @@ int main(int argc, char** argv) try {
   ExceptionSelection(cli, argv[2], argv[3]);
   UnwindPrefixes(cli, argv[2]);
   MixedServiceEvents(cli, argv[2]);
+  OpenDivergence(cli, argv[2]);
   ServiceHandoffs(cli, argv[2]);
   StructureEvents(cli, argv[2], argv[3]);
   AtomicEvents(cli, argv[2]);
