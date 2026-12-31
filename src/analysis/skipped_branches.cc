@@ -16,6 +16,34 @@
 
 namespace abcd::analysis {
 namespace {
+// A suspended activation can have entry points outside the ordinary branch
+// graph. Do not infer dead loops in a method with any coroutine protocol.
+bool HasCoroutine(const abc::BodyInstruction& site) {
+  using Op = abc::Opcode;
+  switch (site.decoded.opcode) {
+    case Op::kASYNCGENERATORREJECT_V8:
+    case Op::kASYNCFUNCTIONENTER:
+    case Op::kCREATEGENERATOROBJ_V8:
+    case Op::kCREATEASYNCGENERATOROBJ_V8:
+    case Op::kASYNCGENERATORRESOLVE_V8_V8_V8:
+    case Op::kRESUMEGENERATOR:
+    case Op::kGETRESUMEMODE:
+    case Op::kSUSPENDGENERATOR_V8:
+    case Op::kASYNCFUNCTIONAWAITUNCAUGHT_V8:
+    case Op::kASYNCFUNCTIONRESOLVE_V8:
+    case Op::kASYNCFUNCTIONREJECT_V8:
+    case Op::kSETGENERATORSTATE_IMM8:
+    case Op::kDEPRECATED_RESUMEGENERATOR_PREF_V8:
+    case Op::kDEPRECATED_GETRESUMEMODE_PREF_V8:
+    case Op::kDEPRECATED_SUSPENDGENERATOR_PREF_V8_V8:
+    case Op::kDEPRECATED_ASYNCFUNCTIONAWAITUNCAUGHT_PREF_V8_V8:
+    case Op::kDEPRECATED_ASYNCFUNCTIONRESOLVE_PREF_V8_V8_V8:
+    case Op::kDEPRECATED_ASYNCFUNCTIONREJECT_PREF_V8_V8_V8:
+    case Op::kDEPRECATED_ASYNCGENERATORREJECT_PREF_V8_V8:
+      return true;
+    default: return false;
+  }
+}
 bool AlwaysTaken(std::span<const abc::BodyInstruction> code, std::size_t at) {
   const auto& branch = code[at].decoded;
   if (!branch.conditional) return abc::GetControlTransfer(branch.opcode) == abc::ControlTransfer::kJump;
@@ -32,6 +60,7 @@ bool AlwaysTaken(std::span<const abc::BodyInstruction> code, std::size_t at) {
 struct SkippedRange {
   std::size_t jump, end;
   bool entered = false;
+  bool loop = false;
 };
 }  // namespace
 
@@ -39,8 +68,28 @@ void ProjectSkippedBranches(abc::MethodBody& body) {
   auto& code = body.instructions;
   std::vector<SkippedRange> ranges;
   std::size_t first = 0;
+  std::size_t previous_branch = code.size();
+  bool has_loop = false;
   for (std::size_t i = 0; i < code.size(); ++i) {
-    if (!code[i].decoded.conditional || !NonExecutable(code[i].decoded.opcode)) continue;
+    const auto& tail = code[i];
+    if (!tail.branch_target) continue;
+    const auto guard = previous_branch;
+    previous_branch = i;
+    if (!tail.decoded.conditional) continue;
+    if (!NonExecutable(tail.decoded.opcode)) {
+      // A single backedge wholly inside a skipped region can otherwise
+      // contribute a spurious lexical environment at the join. The previous
+      // branch must skip exactly the loop. Tracking its index excludes
+      // nested branches without rescanning the interval.
+      if (guard >= i || i + 1 == code.size() || !body.handlers.empty() || !body.tries.empty() ||
+          *tail.branch_target >= tail.offset || *tail.branch_target <= code[guard].offset ||
+          code[guard].branch_target != code[i + 1].offset || !AlwaysTaken(code, guard)) continue;
+      ranges.push_back({guard, i + 1, false, true});
+      has_loop = true;
+      first = i + 1;
+      previous_branch = code.size();
+      continue;
+    }
     // Only inspect the gap since the preceding candidate. A failed proof
     // leaves the original semantic refusal intact.
     for (auto j = i; j > first;) {
@@ -52,6 +101,7 @@ void ProjectSkippedBranches(abc::MethodBody& body) {
       const auto limit = static_cast<std::size_t>(end - code.begin());
       ranges.push_back({j, limit});
       i = limit - 1;
+      previous_branch = code.size();
       break;
     }
     first = i + 1;
@@ -71,11 +121,16 @@ void ProjectSkippedBranches(abc::MethodBody& body) {
     if (!source || *source <= range.jump || *source >= range.end) range.entered = true;
   };
   for (const auto& handler : body.handlers) observe(handler.offset, {});
-  for (std::size_t i = 0; i < code.size(); ++i)
+  bool coroutine = false;
+  for (std::size_t i = 0; i < code.size(); ++i) {
+    if (has_loop && !coroutine && HasCoroutine(code[i])) coroutine = true;
     if (code[i].branch_target) observe(*code[i].branch_target, i);
+  }
   for (const auto& range : ranges) {
-    if (range.entered) continue;
-    for (auto i = range.jump; i < range.end; ++i) {
+    if (range.entered || (range.loop && coroutine)) continue;
+    // Preserve the original branch and target for an otherwise decodable loop.
+    const auto start = range.loop ? range.jump + 1 : range.jump;
+    for (auto i = start; i < range.end; ++i) {
       auto& site = code[i];
       site.decoded = {.opcode = abc::Opcode::kNOP, .size = site.decoded.size};
       site.branch_target.reset();

@@ -850,7 +850,7 @@ std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(RecoveryFlow& flow, 
     return read;
   };
   const auto preserved = [&](LiveBinding from, LiveBinding to) {
-    if (from.binding != to.binding || flow.bindings[from.binding.value].MayBeChangedByUserCode()) return false;
+    if (from.binding != to.binding) return false;
     if (!versions) {
       std::vector<std::uint8_t> bindings;
       bindings.resize(flow.bindings.size());
@@ -859,7 +859,7 @@ std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(RecoveryFlow& flow, 
         const auto read = candidate.original && (candidate.copy ||
             std::holds_alternative<OriginalSavedDefinition>(candidate.original->origin))
             ? input_read(candidate) : result_read({i});
-        if (read && !flow.bindings[read->binding.value].MayBeChangedByUserCode()) bindings[read->binding.value] = 1;
+        if (read) bindings[read->binding.value] = 1;
       }
       versions.emplace(flow, live, bindings);
       std::vector<std::uint8_t>{}.swap(bindings);
@@ -887,7 +887,10 @@ std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(RecoveryFlow& flow, 
       if (literal && literal == input_literal(right)) return true;
       const auto input = input_definition(left);
       if (input && input == input_definition(right)) {
-        if (!cyclic_points()[flow.definitions[input->value].point.value]) return true;
+        const auto& definition = flow.definitions[input->value];
+        // A callback can update an exposed binding without an explicit write here.
+        if (!flow.bindings[definition.binding.value].MayBeChangedByUserCode() &&
+            !cyclic_points()[definition.point.value]) return true;
       }
     } else if (!normal_writes.empty() && normal_writes[a.value] && normal_writes[b.value] &&
         left.value == left.original->input && right.value == right.original->input) {
@@ -904,7 +907,8 @@ std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(RecoveryFlow& flow, 
       const auto from = saved ? input_read(right_before ? right : left) : result_read(right_before ? b : a);
       const auto to = saved ? input_read(right_before ? left : right) : result_read(right_before ? a : b);
       if (from && to) {
-        if (preserved(*from, *to)) return true;
+        if ((saved || !flow.bindings[from->binding.value].MayBeChangedByUserCode()) &&
+            preserved(*from, *to)) return true;
         if (saved) {
           // The slot may first capture a local copy and later capture the
           // same value directly. Resolve only unique, dominating copies and
@@ -1016,6 +1020,39 @@ std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(RecoveryFlow& flow, 
     pattern_saves.resize(repeated);
     flow.repeated_pattern_saves = std::move(pattern_saves);
   }
+  // If the original save has already been proved shadowed at every
+  // covered throw, it may share the count of an intervening equivalent
+  // save. Follow straight-line normal execution for the proposal only.
+  // ExceptionStageCountsMatch still proves pairing in both directions
+  // after refinement, including throws, bypasses and infinite paths.
+  std::vector<std::uint8_t> visited;
+  const auto paired = [&](FlowPoint point, ExprId fallback) {
+    if (visited.empty()) visited.resize(flow.events.size());
+    auto at = point;
+    do {
+      if (visited[at.value]) return fallback;
+      visited[at.value] = 1;
+      std::optional<FlowPoint> successor;
+      for (auto edge = flow.events[at.value].outgoing; edge; edge = flow.edges[*edge].outgoing) {
+        const auto& transfer = flow.edges[*edge];
+        if (transfer.completion == FlowCompletion::kThrow) continue;
+        if (transfer.completion != FlowCompletion::kNormal || successor) return fallback;
+        successor = transfer.to;
+      }
+      if (!successor) return fallback;
+      at = *successor;
+    } while (!boundaries[at.value]);
+    const auto& target = *boundaries[at.value];
+    if (target.kind != BoundaryKind::kStage || !owners[target.root.value].fixed) return fallback;
+    const auto from = flow.events[point.value].definition;
+    const auto to = flow.events[at.value].definition;
+    if (!from || !to) return fallback;
+    const auto slot = flow.definitions[from->value].binding;
+    if (slot != flow.definitions[to->value].binding ||
+        flow.bindings[slot.value].exposure != FlowBindingExposure::kPrivate ||
+        !same_saved_value(*from, *to)) return fallback;
+    return target.root;
+  };
   std::vector<FlowStageBoundary> result; result.reserve(query_count);
   for (std::size_t i = 0; i < query_count; ++i) {
     const auto point = queries[i]; const auto boundary = *boundaries[point.value];
@@ -1025,7 +1062,7 @@ std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(RecoveryFlow& flow, 
         // Keep every physical save. The bidirectional execution verifier
         // still rejects any bypass, throw, repetition or intervening boundary.
         if (boundary.kind == BoundaryKind::kExpression) continue;
-        root = *other;
+        root = paired(point, *other);
       }
     }
     result.push_back({point, root, boundary.kind});

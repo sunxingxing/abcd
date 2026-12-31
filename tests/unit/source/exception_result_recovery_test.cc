@@ -238,9 +238,11 @@ void EquivalentResultLiterals() {
   }
 }
 void ProjectedSavedReads() {
-  enum class Change { kNone, kMissingProjection, kDifferentOperand, kInterveningWrite, kWrongReadSite };
+  enum class Change { kNone, kMissingProjection, kDifferentOperand, kInterveningWrite, kWrongReadSite,
+                      kExposedCopy, kCopyCallback, kCopySuspend, kEffectSuspend, kDirectCallback };
   for (const auto change : {Change::kNone, Change::kMissingProjection, Change::kDifferentOperand,
-                            Change::kInterveningWrite, Change::kWrongReadSite}) {
+                            Change::kInterveningWrite, Change::kWrongReadSite, Change::kExposedCopy,
+                            Change::kCopyCallback, Change::kCopySuspend, Change::kEffectSuspend, Change::kDirectCallback}) {
     Fixture fixture(2, false);
     auto& flow = fixture.flow;
     auto& original = fixture.original;
@@ -274,6 +276,40 @@ void ProjectedSavedReads() {
     flow.definitions[1].binding = saved;
     flow.events[0].definition = FlowDefinitionId{2};
     flow.definitions.push_back({FlowPoint{0}, observed, FlowDefinitionKind::kInitializer});
+    constexpr SymbolId local{2};
+    constexpr ExprId copy_input{5};
+    const OriginalSourceDefinition origin{
+        OriginalResultDefinition{analysis::OpId{0}, analysis::ValueId{0}, copy_input}, local, copy_input};
+    const bool copied = change == Change::kExposedCopy || change == Change::kCopyCallback ||
+                        change == Change::kCopySuspend || change == Change::kEffectSuspend;
+    if (copied || change == Change::kDirectCallback) {
+      flow.bindings[observed.value].exposure = FlowBindingExposure::kObservable;
+      if (change == Change::kCopyCallback || change == Change::kDirectCallback || change == Change::kEffectSuspend) {
+        flow.events[3].kind = FlowEventKind::kEvaluation;
+        flow.events[3].effect = ExpressionEvaluation::kRequired;
+        flow.events[3].effects = SourceEffects{change == Change::kEffectSuspend
+            ? analysis::LanguageEffect::kSuspension : analysis::LanguageEffect::kUserCode};
+      }
+      if (change == Change::kCopySuspend) flow.events[3].kind = FlowEventKind::kSuspend;
+    }
+    if (copied) {
+      flow.bindings.resize(3);
+      flow.bindings[local.value].kind = BindingKind::kCompilerTemporary;
+      flow.bindings[local.value].exposure = FlowBindingExposure::kPrivate;
+      flow.expressions.push_back(FlowPoint{4});
+      flow.actions.push_back(FlowAction{FlowPoint{4}, FlowPoint{5}, {flow.terminal, {}}});
+      flow.events[4].kind = FlowEventKind::kRead;
+      flow.events[4].expression = copy_input;
+      flow.events[4].read = observed;
+      flow.events[5].kind = FlowEventKind::kDefinition;
+      flow.events[5].definition = FlowDefinitionId{3};
+      FlowDefinition copy{FlowPoint{5}, local, FlowDefinitionKind::kInitializer};
+      copy.copy = observed;
+      copy.value = copy_input;
+      copy.original = &origin;
+      flow.definitions.push_back(copy);
+      flow.events[7].read = local;
+    }
     if (change == Change::kInterveningWrite) {
       flow.events[5].definition = FlowDefinitionId{3};
       flow.definitions.push_back({FlowPoint{5}, observed, FlowDefinitionKind::kAssignment});
@@ -285,7 +321,7 @@ void ProjectedSavedReads() {
       test::Check(!VerifyExceptionStageRecovery(flow, nullptr, nullptr, nullptr, {}, projected_reads).empty());
       accepted = true;
     } catch (TreeStructureError error) { test::Check(error == TreeStructureError::kOwnership); }
-    test::Check(accepted == (change == Change::kNone));
+    test::Check(accepted == (change == Change::kNone || change == Change::kExposedCopy));
   }
 }
 void EquivalentReceiverSnapshots() {
@@ -405,6 +441,48 @@ void ComposedPrefixSnapshots() {
       test::Check(error == TreeStructureError::kOwnership);
     }
     test::Check(accepted == !different);
+  }
+}
+void ShadowedPrefix() {
+  // The first save belongs to the last throw, reached only after another
+  // expression that can itself throw. All three writes stay in the flow.
+  enum class Case { kEqual, kOtherValue, kBypass, kThrow, kRepeated };
+  for (bool reverse : {false, true}) for (auto mode : {Case::kEqual, Case::kOtherValue,
+           Case::kBypass, Case::kThrow, Case::kRepeated}) {
+    Fixture fixture(3, false);
+    auto& flow = fixture.flow;
+    for (auto& event : flow.events) event.owner = StmtId{0};
+    for (auto& definition : flow.definitions) flow.events[definition.point.value].definition.reset();
+    constexpr unsigned points[]{1, 2, 8};
+    constexpr unsigned entries[]{15, 3, 9};
+    const auto actions = flow.original_actions;
+    for (std::uint32_t i = 0; i < 3; ++i) {
+      auto& stage = fixture.original.exception_stages[i];
+      stage.entry = stage.operation;
+      auto& definition = flow.definitions[i];
+      auto& saved = *fixture.original.definitions.Find(stage.assignment);
+      saved.binding = definition.binding = SymbolId{0};
+      saved.origin = OriginalSavedDefinition{
+          analysis::IntegerLiteral{mode == Case::kOtherValue && i == 1 ? 8 : 7}, stage.operation};
+      definition.point = FlowPoint{points[i]};
+      auto& event = flow.events[points[i]];
+      event.kind = FlowEventKind::kDefinition;
+      event.definition = FlowDefinitionId{i};
+      flow.expressions[i] = FlowPoint{entries[i]};
+      flow.original_actions[i * 2 + 1] = actions[((i + 2) % 3) * 2 + 1];
+    }
+    if (mode == Case::kBypass) fixture.Link(0, 2);
+    if (mode == Case::kThrow) fixture.Link(1, flow.terminal.value, FlowCompletion::kThrow);
+    if (mode == Case::kRepeated) fixture.Link(2, 2);
+    if (reverse) fixture.ReversePoints();
+    bool accepted = false;
+    try {
+      flow.stage_boundaries = VerifyExceptionStageRecovery(flow);
+      accepted = ExceptionStageCountsMatch(flow);
+    } catch (TreeStructureError error) {
+      test::Check(error == TreeStructureError::kOwnership);
+    }
+    test::Check(accepted == (mode == Case::kEqual));
   }
 }
 void RetainedBeforeSnapshots() {
@@ -672,6 +750,7 @@ void Refusals() {
 }
 }  // namespace
 int main() {
+  ShadowedPrefix();
   Refusals();
   ConservativeCompletion();
   RelayedResult();
