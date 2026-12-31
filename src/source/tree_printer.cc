@@ -514,6 +514,8 @@ class TreePrinter {
     static_type_names_ = enclosing_names_;
     initializer_captures_ = initializer_captures;
     if (Tree().class_scope && !fields) throw Error::kUnsupportedContext;
+    if (Tree().callable == CallableKind::kAsyncGenerator && Tree().home_object == HomeObjectBinding::kClass)
+      throw Error::kUnsupportedContext;
     Site(TreePrintSite::kStructureVerification);
     CheckStructure();
     if (Tree().callable != CallableKind::kFunction && !IsArrowCallable(Tree().callable) &&
@@ -652,7 +654,11 @@ class TreePrinter {
         (fields && family_->parents.size() != family_->members.size())) throw Error::kUnsupportedContext;
     if (class_root_) {
       const auto& root = family_->members[family_->root.value].tree;
-      if ((!IsMethodCallable(root.callable) && root.callable != CallableKind::kBaseConstructor && root.callable != CallableKind::kDerivedConstructor) ||
+      const bool async_generator = root.callable == CallableKind::kAsyncGenerator &&
+          root.home_object == HomeObjectBinding::kClass && !root.self &&
+          root.invocation == InvocationForm::kDeclared &&
+          class_root_->MemberKind() == abc::ClassMethodKind::kOrdinary;
+      if ((!async_generator && !IsMethodCallable(root.callable) && root.callable != CallableKind::kBaseConstructor && root.callable != CallableKind::kDerivedConstructor) ||
           root.callable != class_root_->Callable() || root.inferred_name ||
           root.identity != class_root_->Identity() || root.method != class_root_->Target() ||
           (!class_root_->Constructor() && class_root_->Placement() != abc::ClassPlacement::kStatic &&
@@ -676,6 +682,8 @@ class TreePrinter {
       // retains its original callable kind and cannot observe its home object.
       // Other method callables use native object-method syntax. A private
       // method value can retain a name that differs from its destination key.
+      if (Tree().callable == CallableKind::kAsyncGenerator && Tree().home_object == HomeObjectBinding::kClass && !ClassRoot())
+        throw Error::kUnsupportedContext;
       if ((Tree().callable == CallableKind::kBaseConstructor || Tree().callable == CallableKind::kDerivedConstructor) && !ClassRoot())
         throw Error::kUnsupportedContext;
       owners_.push_back({Tree().owner, i});
@@ -2578,7 +2586,8 @@ class TreePrinter {
       // next method key with KEYWORD_TO_IDENT and retains its runtime name.
       if (keyword_key) Append("; ");
       if (!class_root_->Constructor() && class_root_->Placement() == abc::ClassPlacement::kStatic) Append("static ");
-      if (Tree().callable == CallableKind::kAsyncMethod) Append("async ");
+      if (Tree().callable == CallableKind::kAsyncMethod || Tree().callable == CallableKind::kAsyncGenerator)
+        Append("async ");
       if (IsGeneratorCallable(Tree().callable)) Append("*");
       AccessorPrefix(class_root_->MemberKind());
       if (const auto* site = class_root_->TemplateSite()) {

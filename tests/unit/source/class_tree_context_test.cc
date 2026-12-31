@@ -60,7 +60,7 @@ enum class YieldValuePlacement { kAdjacentStore, kEarlierStore, kFrameArgument }
 enum class ExceptionShape {
   kNone, kBranch, kModule, kForwarder, kDeadCopies, kLiveCopies, kReceiver, kReceiverCatch,
   kReceiverArgument, kReceiverPair, kReceiverNumericPair, kReceiverTypeof, kLiteral, kLexical,
-  kReceiverResult, kAsyncAwait, kGeneratorYield, kGeneratorCatch, kBufferedLexical, kBufferedArrayLexical, kNestedLiteral, kNestedCall,
+  kReceiverResult, kAsyncAwait, kAsyncGenerator, kGeneratorYield, kGeneratorCatch, kBufferedLexical, kBufferedArrayLexical, kNestedLiteral, kNestedCall,
   kNestedNegate, kNestedBitNot, kNestedDeadRead, kNestedDeadArray,
   kLiteralArgument, kLiteralArrayArgument, kLiteralArguments, kGuardedCatchLoop, kUnguardedCatchLoop,
   kIteratorHostAcquire, kIteratorHostCheck, kHostCallValue, kHostCallSaved, kHostCallRange,
@@ -80,6 +80,7 @@ void Run(DefaultEncoding encoding = DefaultEncoding::kNone, bool global_typeof =
   const bool buffered = exception == ExceptionShape::kBufferedLexical || array_buffer;
   const bool marker = encoding == DefaultEncoding::kReflectedLength;
   const bool defaults = !marker && encoding != DefaultEncoding::kNone;
+  const bool async_generator = exception == ExceptionShape::kAsyncGenerator;
   const bool generator = exception == ExceptionShape::kGeneratorYield || exception == ExceptionShape::kGeneratorCatch;
   const bool generator_catch = exception == ExceptionShape::kGeneratorCatch;
   const bool hosted_iterator = exception == ExceptionShape::kIteratorHostAcquire || exception == ExceptionShape::kIteratorHostCheck;
@@ -91,7 +92,7 @@ void Run(DefaultEncoding encoding = DefaultEncoding::kNone, bool global_typeof =
   constexpr std::uint32_t kPool = 64, kOwner = 80, kLiteral = 128, kCaller = 256,
       kConstructor = 300, kMember = 350, kCallerCode = 400, kMemberCode = 430, kName = 500;
   constexpr std::uint32_t kGeneratorCode = 600;
-  const auto member_code = generator ? kGeneratorCode : kMemberCode;
+  const auto member_code = generator || async_generator ? kGeneratorCode : kMemberCode;
   std::vector<std::uint8_t> bytes(800);
   const auto word = [&](std::size_t at, std::uint32_t value) {
     for (std::size_t i = 0; i < sizeof(value); ++i) bytes[at + i] = value >> (8 * i);
@@ -575,6 +576,26 @@ void Run(DefaultEncoding encoding = DefaultEncoding::kNone, bool global_typeof =
         kStore, 1, op(abc::Opcode::kASYNCFUNCTIONREJECT_V8), 0, kReturn,
         3, 37, 1, 0, 40, 5};
   }
+  if (async_generator) {
+    using enum abc::Opcode;
+    const auto op = [](abc::Opcode code) { return static_cast<std::uint8_t>(code); };
+    constexpr auto completed = static_cast<std::uint8_t>(analysis::GeneratorState::kCompleted);
+    constexpr std::uint8_t locals = 4, state = 0, payload = 1, done = 2, error = 3;
+    std::vector<std::uint8_t> code{op(kCREATEASYNCGENERATOROBJ_V8), locals, kStore, state};
+    const auto begin = static_cast<std::uint8_t>(code.size());
+    code.insert(code.end(), {kUndefined, op(kSUSPENDGENERATOR_V8), state, kLoad, state,
+        op(kRESUMEGENERATOR), kLoad, state, op(kGETRESUMEMODE),
+        kUndefined, kStore, payload, op(kLDTRUE), kStore, done,
+        kLoad, state, op(kSETGENERATORSTATE_IMM8), completed,
+        op(kASYNCGENERATORRESOLVE_V8_V8_V8), state, payload, done, kReturn});
+    const auto handler = static_cast<std::uint8_t>(code.size());
+    code.insert(code.end(), {kStore, error, kLoad, state, op(kSETGENERATORSTATE_IMM8), completed,
+        kLoad, error, op(kASYNCGENERATORREJECT_V8), state, kReturn});
+    member = {locals, 4, static_cast<std::uint8_t>(code.size()), 1};
+    member.insert(member.end(), code.begin(), code.end());
+    member.insert(member.end(), {begin, static_cast<std::uint8_t>(handler - begin), 1, 0,
+        handler, static_cast<std::uint8_t>(code.size() - handler)});
+  }
   if (generator) {
     const auto op = [](abc::Opcode code) { return static_cast<std::uint8_t>(code); };
     constexpr auto kThrow = static_cast<std::uint16_t>(abc::Opcode::kTHROW_PREF_NONE);
@@ -707,6 +728,8 @@ void Run(DefaultEncoding encoding = DefaultEncoding::kNone, bool global_typeof =
   index.methods[2].name_utf16_length = 3;
   if (exception == ExceptionShape::kAsyncAwait)
     index.methods[2].access_flags = static_cast<std::uint32_t>(abc::FunctionKind::kAsync) << kFunctionKindShift;
+  if (async_generator)
+    index.methods[2].access_flags = static_cast<std::uint32_t>(abc::FunctionKind::kAsyncGenerator) << kFunctionKindShift;
   if (generator && generator_encoding != GeneratorEncoding::kTagged)
     index.methods[2].access_flags = static_cast<std::uint32_t>(abc::FunctionKind::kGenerator) << kFunctionKindShift;
   const auto lookup = std::get<abc::MethodLookup>(abc::MethodLookup::Build(index.methods));
@@ -759,7 +782,7 @@ void Run(DefaultEncoding encoding = DefaultEncoding::kNone, bool global_typeof =
   Check(std::holds_alternative<ClassTreeContext>(context));
   const auto& value = std::get<ClassTreeContext>(context);
   Check(value.Name() == (quoted_method ? u"a-b" : u"run") && value.Frame().parameters == (has_rest ? encoded_length + 1U : 1U));
-  Check(value.Callable() == (generator ? CallableKind::kGeneratorMethod :
+  Check(value.Callable() == (async_generator ? CallableKind::kAsyncGenerator : generator ? CallableKind::kGeneratorMethod :
       exception == ExceptionShape::kAsyncAwait ? CallableKind::kAsyncMethod : CallableKind::kMethod));
   Check(value.Mode() == Strictness::kStrict);
   {
@@ -832,7 +855,7 @@ void Run(DefaultEncoding encoding = DefaultEncoding::kNone, bool global_typeof =
     Check(unlink(path) == 0);
     return;
   }
-  if (exception == ExceptionShape::kAsyncAwait || generator) {
+  if (exception == ExceptionShape::kAsyncAwait || generator || async_generator) {
     const FunctionContext owner{std::get<ClassTreeContext>(ClassTreeContext::Resolve(
         file, header, index, lookup, roles, sites, range.first, identity))};
     auto input = ReadFunctionFamily(file, header, index, lookup, roles, functions,
@@ -848,6 +871,8 @@ void Run(DefaultEncoding encoding = DefaultEncoding::kNone, bool global_typeof =
     auto printed = PrintClassFamilyDraft(family, *owner.ClassContext(), output);
     Check(std::holds_alternative<PrintedFamilyDraft>(printed));
     Check(!std::get<PrintedFamilyDraft>(printed).members[0].incomplete);
+    if (async_generator)
+      Check(output.str().find(static_member ? "static async *run(" : "async *run(") != std::string::npos);
     test::CheckPhasedFamilyEmission(file, header, index, lookup, roles, functions,
         sites, range.first, identity, output.str());
     std::ostringstream unowned;
@@ -859,11 +884,12 @@ void Run(DefaultEncoding encoding = DefaultEncoding::kNone, bool global_typeof =
     Check(unowned.str().empty());
     auto changed = index;
     for (const auto kind : {abc::FunctionKind::kAsyncArrow, abc::FunctionKind::kAsyncGenerator}) {
+      if (async_generator && kind == abc::FunctionKind::kAsyncGenerator) continue;
       changed.methods[2].access_flags = static_cast<std::uint32_t>(kind) << kFunctionKindShift;
       const auto refused = ClassTreeContext::Resolve(file, header, changed, lookup, roles, sites, range.first, identity);
       Check(std::get<ClassContextError>(std::get<ClassContextFailure>(refused).error) == ClassContextError::kKind);
     }
-    if (!generator) {
+    if (!generator && !async_generator) {
       // A valid generator identity cannot turn this async wrapper into yield.
       changed.methods[2].access_flags = static_cast<std::uint32_t>(abc::FunctionKind::kGenerator) << kFunctionKindShift;
       const FunctionContext wrong_owner{std::get<ClassTreeContext>(ClassTreeContext::Resolve(
@@ -1697,6 +1723,9 @@ int main(int argc, char** argv) {
         Run(DefaultEncoding::kNone, false, false, false, &std::cout, ExceptionShape::kAsyncAwait, profile, placement);
     return 0;
   }
+  if (argc == 1) for (const bool placement : {false, true})
+    Run(DefaultEncoding::kNone, false, false, false, nullptr, ExceptionShape::kAsyncGenerator,
+        abc::ProfileId::kDynamic1206, placement);
   if (argc == 1) for (const bool placement : {false, true})
     Run(DefaultEncoding::kNone, false, false, false, nullptr, ExceptionShape::kAsyncAwait,
         abc::ProfileId::kDynamic1206, placement);

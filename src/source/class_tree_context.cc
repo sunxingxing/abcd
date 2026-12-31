@@ -91,6 +91,20 @@ std::variant<ClassTreeContext, ClassContextFailure> ClassTreeContext::Resolve(
         Require(!generator_tag, Error::kKind);
         callable = CallableKind::kAsyncMethod;
         break;
+      case abc::FunctionKind::kAsyncGenerator: {
+        // The ordinary buffer supplies the class home and name. A matching
+        // generator entry only selects the coroutine reader. It must still
+        // prove the async resume, yield and completion protocol.
+        Require(expected_role == Role::kOrdinary &&
+            occurrence->creation.kind == abc::ClassKind::kOrdinary, Error::kKind);
+        const auto decoded = abc::DecodeMethodBody(file, header.profile, *method.code);
+        const auto* body = std::get_if<abc::MethodBody>(&decoded);
+        Require(body && std::ranges::any_of(body->instructions, [](const auto& site) {
+          return site.decoded.opcode == abc::Opcode::kCREATEASYNCGENERATOROBJ_V8;
+        }), Error::kKind);
+        callable = CallableKind::kAsyncGenerator;
+        break;
+      }
       case abc::FunctionKind::kGenerator:
         callable = CallableKind::kGeneratorMethod;
         break;
