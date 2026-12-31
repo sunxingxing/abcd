@@ -322,6 +322,64 @@ struct DecisionBytes {
   }
   std::vector<std::uint8_t> bytes;
 };
+void ClosedSelectionPrefix(bool member) {
+  // "prefix" + source.pick(source.ready ? "yes" : "no"). The prefix
+  // belongs to the addition outside the selected argument's call.
+  using namespace analysis;
+  using abc::Opcode;
+  DecisionBytes code;
+  constexpr std::uint8_t prefix = 0, method = 1, argument = 2, source = 3;
+  code.Emit(Opcode::kLDA_STR_ID16, {0, 0});
+  code.Emit(Opcode::kSTA_V8, {prefix});
+  if (member) {
+    code.Read(source, 0);
+    code.Emit(Opcode::kSTA_V8, {method});
+  }
+  code.Read(source, 1);
+  const auto fallback = code.Test();
+  code.Emit(Opcode::kLDA_STR_ID16, {1, 0});
+  const auto selected = code.Jump();
+  code.Bind(fallback);
+  code.Emit(Opcode::kLDA_STR_ID16, {2, 0});
+  code.Bind(selected);
+  code.Emit(Opcode::kSTA_V8, {argument});
+  code.Emit(Opcode::kLDA_V8, {member ? method : source});
+  if (member) code.Emit(Opcode::kCALLTHIS1_IMM8_V8_V8, {0, source, argument});
+  else code.Emit(Opcode::kCALLARG1_IMM8_V8, {0, argument});
+  code.Emit(Opcode::kADD2_IMM8_V8, {0, prefix});
+  code.Emit(Opcode::kRETURN);
+  const auto graph = Import(code.bytes, source, nullptr, abc::ProfileId::kDynamic1206, CallResultValues::kLanguage);
+  auto plan = std::get<EvaluationPlan>(BuildEvaluationPlan(graph, IncomingCells::kReject));
+  Check(!plan.closed_expressions.empty() && plan.closed_expressions.front() &&
+      plan.closed_expressions.front() == plan.operations.front().consumer);
+  Check(std::holds_alternative<std::uint64_t>(VerifyEvaluationPlan(graph, plan)));
+  FunctionSyntax syntax{};
+  syntax.callable = CallableKind::kFunction;
+  syntax.strictness = Strictness::kStrict;
+  syntax.names = {u"source", u"pick", u"ready"};
+  syntax.texts = {u"prefix", u"yes", u"no"};
+  syntax.parameters = {{NameId{0}, NameEvidence::kDebugRange}};
+  std::vector<ExpressionConstant> constants(graph.ops.size());
+  std::optional<std::size_t> getter;
+  std::uint32_t text = 0;
+  for (std::size_t i = 0; i < graph.ops.size(); ++i) {
+    if (std::holds_alternative<ValueString>(graph.ops[i].operation)) constants[i] = TextId{text++};
+    if (const auto* field = std::get_if<ValueNamedRead>(&graph.ops[i].operation)) {
+      constants[i] = NameId{field->name.value + 1};
+      getter = i;
+    }
+  }
+  const ExpressionConstants view{constants, syntax.names.size(), syntax.texts.size()};
+  const auto control = std::get<ControlPlan>(BuildControlPlan(graph));
+  const auto built = BuildFunctionTree(graph, control, plan, syntax, view);
+  Check(std::holds_alternative<ConstructedFunction>(built));
+  const auto& tree = std::get<ConstructedFunction>(built).tree;
+  Check(std::holds_alternative<TreeSemantics>(VerifyTreeSemantics(graph, control, plan, tree, view)));
+  // The property read has a single consumer too, but can throw or run a getter.
+  Check(getter && plan.operations[*getter].consumer && !plan.closed_expressions[*getter]);
+  plan.closed_expressions[*getter] = plan.operations[*getter].consumer;
+  Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph, plan)));
+}
 void SavedSpreadPredicate(bool copy) {
   // The member lookup precedes the selection in its argument. The same
   // call supplies the saved value tested by the final logical expression.
@@ -1392,6 +1450,8 @@ std::string BooleanDecision(unsigned count, abc::ProfileId profile) {
 }
 int main(int argc, char** argv) {
   if (argc == 1) {
+    ClosedSelectionPrefix(false);
+    ClosedSelectionPrefix(true);
     SavedSpreadPredicate(false);
     SavedSpreadPredicate(true);
     ArraySelectionPrefix();

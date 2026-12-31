@@ -4421,7 +4421,13 @@ std::vector<DiscardedSelection> BuildLogicalValues(const ValueProgram& graph, Ev
           : index.IsScopedContinuation(selected_region->branch) ? ScopedJoinPrefix(graph, selected_region->join, owner)
           : std::optional{owner};
     }
-    for (const auto& [producer, use] : selected) { plan.operations[producer.value] = {EvaluationKind::kInline, use, {}}; }
+    for (const auto& [producer, use] : selected) {
+      // A closed leaf can precede a nested selection yet feed its enclosing
+      // expression. Leave its unique cross-block use to the closed-value
+      // pass, independent of which selection domain owns the consumer.
+      if (closed_operands.Use(graph, plan, producer) == use) continue;
+      plan.operations[producer.value] = {EvaluationKind::kInline, use, {}};
+    }
     refresh(object, route, selected);
   }
   std::vector<ValueId> local_joint_values;
