@@ -7117,10 +7117,17 @@ std::variant<PrintedClassTree, TreePrintFailure, FamilyPrepareFailure> PrintClas
           if (std::holds_alternative<ThisExpr>(fields.expressions[i].expression) && !receivers[i])
             throw Failure::kUnsupportedContext;
         for (std::size_t i = 0; i <= indent; ++i) append("  ");
+        // This helper has the same private-method syntax as installed methods.
+        // Permit Ark re-emission only for the matching module destination.
+        if (globals && globals->module_enclosure &&
+            globals->family_destination == FamilySourceDestination::kArkTsModule &&
+            globals->module_enclosure->Identity() == tree.identity &&
+            tree.identity.contract == SourceContract::kLanguageSourceV10) {
+          append("/* APPROXIMATE: the synthetic private initializer can change reflection on Ark. */ ");
+          result.arkts = true;
+        } else result.javascript_only = true;
         append("#initializeFields() {\n");
-        // Private helper reflection on Ark differs from native fields.
         result.approximate = true;
-        result.javascript_only = true;
       }
       if (const auto* family = body.Family()) {
         if (const auto* captures = body.Captures()) {

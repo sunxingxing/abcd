@@ -1156,8 +1156,7 @@ static std::variant<std::size_t, InstanceInitializationError> FindBaseCall(
   const auto& code = body.instructions;
   if ((failure != Error::kLoad && failure != Error::kCall) || !body.tries.empty() ||
       kSourceResourceFailures != ResourceFailureScope::kExcluded || code.size() < 2 ||
-      code.front().decoded.opcode != abc::Opcode::kNEWLEXENV_IMM8 ||
-      code[1].decoded.opcode != abc::Opcode::kLDA_V8) return failure;
+      code.front().decoded.opcode != abc::Opcode::kNEWLEXENV_IMM8) return failure;
 
   // The entry allocation's accumulator is overwritten immediately. Resolve
   // local receiver spills and the class slot by frame identity, never by
@@ -1166,6 +1165,17 @@ static std::variant<std::size_t, InstanceInitializationError> FindBaseCall(
   const auto* method = std::get_if<analysis::SemanticMethod>(&lifted);
   if (!method) return FieldFailure(std::get<analysis::SemanticFailure>(lifted)) ==
       FieldError::kResourceLimit ? Error::kResourceLimit : failure;
+  // The entry frame must stay private. A literal load can discard the
+  // allocation's accumulator just as a register load can. Check the lifted
+  // data flow before admitting the rest of the captured initializer proof.
+  if (method->instructions.size() != code.size()) return failure;
+  const auto& overwrite = method->instructions[1];
+  const auto* assignment = std::get_if<analysis::ScalarAssignment>(&overwrite.operation);
+  const auto* input = assignment ? std::get_if<analysis::ScalarValue>(&assignment->expression) : nullptr;
+  if (!input || !std::holds_alternative<analysis::Accumulator>(assignment->destination) ||
+      std::holds_alternative<analysis::Accumulator>(*input) ||
+      overwrite.effects.normal != analysis::LanguageEffect::kNone ||
+      overwrite.effects.exceptional != analysis::ExceptionalCompletion::kImpossible) return failure;
   for (const auto& instruction : method->instructions) {
     if (std::holds_alternative<analysis::CurrentEnvironment>(instruction.operation) ||
         (&instruction != &method->instructions.front() &&

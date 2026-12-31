@@ -188,6 +188,20 @@ void BaseInitializerPrefixControl() {
   const auto byte = [](Op value) { return static_cast<std::uint8_t>(value); };
   constexpr auto call = static_cast<std::uint16_t>(Op::kCALLRUNTIME_CALLINIT_PREF_IMM8_V8);
   const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(2, 2, {.this_slot = true}));
+  const auto literal = [&](bool expose, std::uint8_t receiver) {
+    std::vector<std::uint8_t> bytes{byte(Op::kNEWLEXENV_IMM8), 1};
+    if (expose) bytes.insert(bytes.end(), {byte(Op::kSTA_V8), 1});
+    else bytes.push_back(byte(Op::kLDUNDEFINED));
+    bytes.insert(bytes.end(), {byte(Op::kLDA_V8), receiver,
+        byte(Op::kSTLEXVAR_IMM4_IMM4), 0, byte(Op::kLDLEXVAR_IMM4_IMM4), 0,
+        byte(Op::kSTA_V8), 0, byte(Op::kLDLEXVAR_IMM8_IMM8), 1, 0,
+        static_cast<std::uint8_t>(call), static_cast<std::uint8_t>(call >> 8), 0, 0,
+        byte(Op::kRETURNUNDEFINED)});
+    return FindBaseInstanceInitialization(test::Body(bytes), frame, {0});
+  };
+  test::Check(std::get<std::size_t>(literal(false, 2)) == 7);
+  test::Check(std::get<InstanceInitializationError>(literal(true, 2)) == InstanceInitializationError::kCall);
+  test::Check(std::get<InstanceInitializationError>(literal(false, 3)) == InstanceInitializationError::kReceiver);
   const auto spilled = [&](std::uint8_t receiver) {
     const std::array bytes{byte(Op::kNEWLEXENV_IMM8), std::uint8_t{1}, byte(Op::kLDA_V8), receiver,
         byte(Op::kSTLEXVAR_IMM4_IMM4), std::uint8_t{0}, byte(Op::kLDLEXVAR_IMM4_IMM4), std::uint8_t{0},

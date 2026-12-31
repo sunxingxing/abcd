@@ -1220,6 +1220,54 @@ void AsyncYieldCatchPaths() {
   }
 }
 
+void AwaitCatchCleanupCommit() {
+  using Op = abc::Opcode;
+  const auto byte = [](Op op) { return static_cast<std::uint8_t>(op); };
+  constexpr auto kThrow = static_cast<std::uint16_t>(Op::kTHROW_PREF_NONE);
+  constexpr auto profile = abc::ProfileId::kDynamic1206;
+  constexpr unsigned registers = 8;
+  for (const std::uint8_t slot : {3, 4}) {
+    for (const bool bypass : {false, true}) {
+      std::vector<std::uint8_t> code{byte(Op::kLDUNDEFINED),
+          byte(Op::kASYNCFUNCTIONAWAITUNCAUGHT_V8), 0, byte(Op::kSUSPENDGENERATOR_V8), 0,
+          byte(Op::kLDA_V8), 0, byte(Op::kRESUMEGENERATOR), byte(Op::kSTA_V8), 3,
+          byte(Op::kLDA_V8), 0, byte(Op::kGETRESUMEMODE), byte(Op::kSTA_V8), 4,
+          byte(Op::kLDAI_IMM32), static_cast<std::uint8_t>(CoroutineResumeMode::kThrow), 0, 0, 0,
+          byte(Op::kEQ_IMM8_V8), 0, 4, byte(Op::kJEQZ_IMM8), 6, byte(Op::kLDA_V8), 3,
+          static_cast<std::uint8_t>(kThrow), static_cast<std::uint8_t>(kThrow >> 8),
+          byte(Op::kNOP), byte(Op::kRETURNUNDEFINED)};
+      const abc::CodeOffset caught{static_cast<std::uint32_t>(code.size())};
+      // A handler branch may bypass a retained write inside a sealed cleanup.
+      code.insert(code.end(), {byte(Op::kSTA_V8), 6, byte(Op::kLDTRUE),
+          byte(Op::kJEQZ_IMM8), static_cast<std::uint8_t>(bypass ? 5 : 8),
+          byte(Op::kLDUNDEFINED), byte(Op::kSTA_V8), slot, byte(Op::kLDA_V8), slot,
+          byte(Op::kRETURN), byte(Op::kRETURNUNDEFINED)});
+      const abc::CodeOffset settlement{static_cast<std::uint32_t>(code.size())};
+      const abc::CodeOffset completion{settlement.value + 1};
+      code.insert(code.end(), {byte(Op::kRETURNUNDEFINED), byte(Op::kRETURNUNDEFINED)});
+      auto body = test::Body(code);
+      body.tries = {{{1}, caught.value - 1, 0, 1}};
+      body.handlers = {{{}, caught, settlement.value - caught.value}};
+      const auto awaits = std::get<std::vector<AwaitRegion>>(FindAwaitRegions(body, profile, registers));
+      test::Check(awaits.size() == 1);
+      ExceptionDispatch dispatch;
+      const auto flow = std::get<ExceptionFlow>(BuildCaptureFlow(body, profile, registers, nullptr, &dispatch));
+      const auto store = std::ranges::lower_bound(body.instructions, abc::CodeOffset{caught.value + 6}, {},
+          &abc::BodyInstruction::offset) - body.instructions.begin();
+      std::vector<std::uint8_t> retained(body.instructions.size(), 1), interior(body.instructions.size()),
+          covered(body.instructions.size());
+      interior[store] = 1;
+      const auto prove = [&] {
+        return ProveAwaitCatchInputsWithOriginalGraph(body, awaits, profile, registers, completion,
+            {flow, dispatch, retained, interior, {}, covered}, settlement);
+      };
+      test::Check(std::holds_alternative<AwaitCatchFailure>(prove()));
+      covered[store] = 1;
+      test::Check(std::holds_alternative<AwaitCatchProof>(prove()) == !bypass);
+    }
+  }
+}
+
 void YieldCatchAwaitCommits() {
   using Op = abc::Opcode;
   const auto byte = [](Op op) { return static_cast<std::uint8_t>(op); };
@@ -1317,6 +1365,7 @@ void RoundTrip(AsyncCompletionFailure error) {
 }
 }
 int main() {
+  AwaitCatchCleanupCommit();
   RejectionBoundary();
   DirectRejection();
   DelegateCoverage();

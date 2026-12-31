@@ -2686,10 +2686,20 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
       // Release SSA before checking catch inputs and reuse its original graph.
       const auto implicit_exit = asynchronous
           ? std::optional{code[explicit_exit.value_or(handler - kAsyncExitSize)].offset} : std::nullopt;
-      bool indexed_async_writes = false;
-      const auto cover_async_writes = [&] {
-        if (!asynchronous || indexed_async_writes) return;
-        indexed_async_writes = true;
+      bool indexed_writes = false;
+      const auto cover_retained_writes = [&] {
+        if (indexed_writes) return;
+        indexed_writes = true;
+        if (!result.yields.empty()) {
+          covered.resize(code.size());
+          // Interior seals control entry, not ordinary writes within RETURN
+          // cleanup. Their retained Commit kills the old value on that path
+          // only. Before and injected THROW still follow their own edges.
+          for (auto i = first; i < code.size(); ++i)
+            covered[i] |= retained[i] && interior[i] && protocol[i] == ProtocolPart::kSource &&
+                (pending_transport.empty() || !pending_transport[i]);
+        }
+        if (!asynchronous) return;
         // Only successful protocol commits can end a prior resume probe.
         // Delegate and settlement proofs own the reads. VerifyAsyncResumeModes
         // checked that no retained observer consumes the private definition.
@@ -2720,7 +2730,7 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
       if (implicit_exit && !await_regions.empty()) {
         const auto with_original_awaits = [&] {
           (void)original();
-          cover_async_writes();
+          cover_retained_writes();
           return analysis::ProveAwaitCatchInputsWithOriginalGraph(body, await_regions, profile, frame.registers,
               code[handler].offset, {*original_flow, original_dispatch, retained, interior, bare_exits, covered}, *implicit_exit);
         };
@@ -2735,21 +2745,12 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
         if (std::holds_alternative<analysis::AwaitCatchFailure>(proof)) return proof;
       }
       const auto with_original = [&] {
-        cover_async_writes();
+        cover_retained_writes();
         // A sealed branch target need not be an omitted write. The retained
         // done initializer always runs before suspension. On successful resume
         // the retained result/mode stores also replace older values. Injected
         // THROW bypasses them, but its handler starts independent probes for
         // both slots at every yield, including a re-entry into the same loop.
-        if (!result.yields.empty()) {
-          covered.resize(code.size());
-          // Interior seals control entry, not ordinary writes within RETURN
-          // cleanup. Their retained Commit kills the old value on that path
-          // only. Before and injected THROW still follow their own edges.
-          for (auto i = first; i < code.size(); ++i)
-            covered[i] |= retained[i] && interior[i] && protocol[i] == ProtocolPart::kSource &&
-                (pending_transport.empty() || !pending_transport[i]);
-        }
         for (const auto& item : yields) {
           if (item.prefix + kCreateYieldResult == item.suspend - 1)
             covered[item.prefix + kSaveYieldDone] = retained[item.prefix + kSaveYieldDone];
