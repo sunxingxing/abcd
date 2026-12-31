@@ -175,6 +175,6 @@ struct FamilyFileFailure {
     const ClassPrivateInstallation* private_class = nullptr,
     PrivateEntryAttempt* private_entry = nullptr,
     std::optional<abc::MethodPosition> module_entry = {},
-    const ClassPrivateFieldSites* template_fields = {});
+    const ClassPrivateFieldSites* template_fields = {}, EntryFrameAttempt* entry_frame = nullptr);
 }  // namespace abcd::source
 #endif

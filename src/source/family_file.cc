@@ -81,7 +81,7 @@ class FamilyReader {
                   LexicalBindingMode lexical_bindings,
                   const SendableModuleSlots* sendable_slots, const ClassPrivateInstallation* private_class,
                   PrivateEntryAttempt* private_entry, std::optional<abc::MethodPosition> module_entry,
-                  const ClassPrivateFieldSites* template_fields) {
+                  const ClassPrivateFieldSites* template_fields, EntryFrameAttempt* entry_frame) {
     private_entry_ = private_entry;
     class_sites_ = class_sites;
     class_mode_ = classes;
@@ -170,7 +170,8 @@ class FamilyReader {
       }
       const auto& root_fields = template_fields ? template_fields->sites : fields.sites;
       auto root_body = ReadMethod(root, owner, entry_frames, InputCaptureMode::kConditional,
-          root_modules, inherited ? &*inherited : nullptr, false, {}, root_fields, root_creator, class_site, private_class);
+          root_modules, inherited ? &*inherited : nullptr, false, {}, root_fields, root_creator, class_site, private_class,
+          module_entry == root ? entry_frame : nullptr);
       return root_body;
     }();
     if (!function.Phase() && modules_ && classes == FamilyClassMode::kRetainRoot) {
@@ -1015,14 +1016,14 @@ class FamilyReader {
       std::optional<CaptureCreation> occurrence = {},
       std::span<const analysis::PrivateFieldSite> private_fields = {},
       ClassCreator root_creator = {}, std::optional<analysis::InstructionId> class_site = {},
-      const ClassPrivateInstallation* private_class = nullptr) {
+      const ClassPrivateInstallation* private_class = nullptr, EntryFrameAttempt* entry_frame = nullptr) {
     Require(position.value < index_.methods.size() && index_.methods[position.value].code, Error::kMethod);
     MethodElapsed elapsed;
     MethodTiming timing(index_.methods[position.value].offset, elapsed);
     auto function = [&] {
       const MethodPerformanceScope performance(MethodPhase::kRead);
       return ReadMethodBody(position, owner, entry_frames, mode, modules_input, inherited, carried_environment,
-          occurrence, private_fields, root_creator, class_site, private_class);
+          occurrence, private_fields, root_creator, class_site, private_class, entry_frame);
     }();
     timing.Finish();
     function.Elapsed() = elapsed;
@@ -1034,7 +1035,7 @@ class FamilyReader {
       bool carried_environment, std::optional<CaptureCreation> occurrence,
       std::span<const analysis::PrivateFieldSite> private_fields,
       ClassCreator root_creator, std::optional<analysis::InstructionId> class_site,
-      const ClassPrivateInstallation* private_class) {
+      const ClassPrivateInstallation* private_class, EntryFrameAttempt* entry_frame) {
     // Regions that only rethrow are semantically absent: such a method stays
     // on the normal route, which erases them identically on its own decode.
     const auto count_hint = sites_.InstructionCount(position);
@@ -1177,7 +1178,7 @@ class FamilyReader {
     auto* private_attempt = cleanup_entry ? private_entry_ : private_creator ? &creator_attempt : nullptr;
     auto read = ReadFunctionValues(file_, header_, index_, position, identity_,
         InputCaptureMode::kConditional, modules_, owner, modules_input, body_mode, inherited, &lookup_,
-        count_hint, private_fields, private_attempt, private_class);
+        count_hint, private_fields, private_attempt, private_class, entry_frame);
     if (auto* error = std::get_if<FunctionFileFailure>(&read)) {
       if (private_creator && regions)
         if (const auto* cleanup = std::get_if<CleanupFailure>(error))
@@ -1377,10 +1378,10 @@ std::variant<FileFamily, FamilyFileFailure> ReadFunctionFamily(
     FamilySourceDestination destination, IteratorSurface iterator_surface, LexicalBindingMode lexical_bindings,
     const SendableModuleSlots* sendable_slots, const ClassPrivateInstallation* private_class,
     PrivateEntryAttempt* private_entry, std::optional<abc::MethodPosition> module_entry,
-    const ClassPrivateFieldSites* template_fields) {
+    const ClassPrivateFieldSites* template_fields, EntryFrameAttempt* entry_frame) {
   try { return FamilyReader(file, header, index, lookup, roles, sites, identity, modules, module_owner).Read(
       root, owner, classes, root_modules, first_owner, root_creator, class_sites, root_storage, root_binding,
-      destination, iterator_surface, lexical_bindings, sendable_slots, private_class, private_entry, module_entry, template_fields);
+      destination, iterator_surface, lexical_bindings, sendable_slots, private_class, private_entry, module_entry, template_fields, entry_frame);
   } catch (const FamilyFileFailure& failure) { return failure;
   } catch (const std::bad_alloc&) { return FamilyFileFailure{FamilyFileError::kResourceLimit, {}, {}, {}};
   } catch (const std::length_error&) { return FamilyFileFailure{FamilyFileError::kResourceLimit, {}, {}, {}}; }

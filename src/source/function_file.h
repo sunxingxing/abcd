@@ -125,6 +125,11 @@ struct PrivateEntryInput {
   PrivateClassSignature signature;
   analysis::PrivateNameWindow window;
 };
+// Owned by one verified record emission attempt. Only the root reader may
+// publish the original allocation PC, and only alongside a successful draft.
+struct EntryFrameAttempt {
+  std::optional<abc::CodeOffset> allocation;
+};
 struct PrivateEntryAttempt {
   bool selected = false;
   std::vector<PrivateEntryInput> input;
@@ -151,7 +156,7 @@ enum class FunctionBodyMode : std::uint8_t {
     std::uint32_t instruction_count_hint = 0,
     std::span<const analysis::PrivateFieldSite> private_fields = {},
     PrivateEntryAttempt* private_entry = nullptr,
-    const ClassPrivateInstallation* private_class = nullptr);
+    const ClassPrivateInstallation* private_class = nullptr, EntryFrameAttempt* entry_frame = nullptr);
 [[nodiscard]] std::variant<FileFunction, FunctionFileFailure> ReadFunctionCapturePrefix(
     const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&, abc::MethodPosition,
     RouteInputIdentity, const RecordModuleContext*, const FunctionContext&,

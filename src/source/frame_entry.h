@@ -1,0 +1,23 @@
+// Copyright 2027 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
+#ifndef ABCD_SOURCE_FRAME_ENTRY_H_
+#define ABCD_SOURCE_FRAME_ENTRY_H_
+
+#include "abcd/abc/method_body.h"
+#include <optional>
+
+namespace abcd::source {
+// V10 record draft only. Keeps the literal store at its original site.
+// The caller must disclose the assumption that captured frames are interchangeable.
+[[nodiscard]] std::optional<abc::CodeOffset> ProjectInvariantFrame(abc::MethodBody&, std::uint32_t, std::uint64_t);
+struct InitialFrameEntry {
+  std::size_t preheader, allocation;
+};
+// Prove only the first normal entry into an allocation, never later loop
+// iterations. The preheader is an unused instruction slot in the straight
+// line prefix, outside every branch and handler destination.
+[[nodiscard]] std::optional<InitialFrameEntry> FindInitialFrameEntry(
+    const abc::MethodBody&, std::uint32_t locals, std::uint64_t frame);
+}  // namespace abcd::source
+#endif
