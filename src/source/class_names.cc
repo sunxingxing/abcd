@@ -250,7 +250,11 @@ class NamePlan {
       if (!cls.constructor) continue;
       const auto& family = cls.constructor->Family();
       const auto& constructor = family.members[family.root.value].tree;
-      if (constructor.self && entry.named) {
+      // A sealed constructor uses the lexical class name to obtain the
+      // current superclass on each construction, even without a self symbol.
+      if (entry.named && (constructor.self ||
+          (constructor.callable == CallableKind::kDerivedConstructor &&
+           family.members[family.root.value].dynamic))) {
         // The lexical plan protects existing free reads. Check the converse
         // too: the new self read must not resolve to a local or parameter.
         const bool shadowed = std::ranges::any_of(constructor.symbols, [&](const auto& symbol) {

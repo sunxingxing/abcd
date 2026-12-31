@@ -451,9 +451,10 @@ ClassSelfInitialization Derive(const ClassSelfInitializationInput& input,
         const bool closed = m ? member.context && member.incoming &&
             member.context->Callable() == CallableKind::kAsyncArrow &&
             plan->MatchesOwner(*member.context)
-            : f && !initializer && !member.context && !member.incoming &&
-              family.members.size() == 1 && root.context.ClassSite() &&
-              root.context.Callable() == CallableKind::kMethod && plan->MatchesOwner(root.context);
+            : !initializer && !member.context && !member.incoming && family.members.size() == 1 &&
+              ((f && root.context.ClassSite() && root.context.Callable() == CallableKind::kMethod) ||
+               (!f && root.context.ConstructorSite() &&
+                root.context.Callable() == CallableKind::kDerivedConstructor)) && plan->MatchesOwner(root.context);
         q.Require(closed && !member.function.Storage() && !member.function.Defaults() &&
                       member.classes.empty() && member.children.empty() &&
                       member.objects.empty() && member.arrays.empty(),

@@ -1179,6 +1179,17 @@ class FamilyReader {
         Fail(std::move(*error));
       }
       auto function = std::get<FilePhasedFunction>(std::move(read));
+      // Repeated forwarding cannot be represented by one native rest
+      // parameter or one derived this binding. Keep the verified phased
+      // input for every case the original-body plan cannot cover.
+      if (function.DerivedFrame() && !sendable && !occurrence && result_.members.empty() &&
+          class_mode_ != FamilyClassMode::kRetainRoot && !private_creator &&
+          (!root_creator || class_site) && modules_ && owner->ConstructorSite()) {
+        auto plan = DynamicAsync::ReadMethod(file_, header_, index_, *owner, *modules_,
+            module_owner_, lookup_, roles_, sites_, root_creator);
+        if (plan && plan->MatchesOwner(*owner) && plan->Record() == modules_->record())
+          return FamilyFunction{std::move(plan)};
+      }
       if (occurrence && function.Phases().ConditionalBindingJoin()) {
         const auto refusal = function.OmissionRefusal();
         const auto* failed = refusal ? std::get_if<PhasedFlowFailure>(refusal.get()) : nullptr;

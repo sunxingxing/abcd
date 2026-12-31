@@ -7,6 +7,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 
 #include "abcd/source/record_module_context.h"
 #include "function_context.h"
@@ -39,7 +40,8 @@ class DynamicAsync {
       const FunctionContext&, FunctionOwnerId, const CaptureCells&,
       std::shared_ptr<const DynamicAsync>) const;
   std::optional<std::string> Render(const FunctionTree&,
-                                    std::span<const std::string>) const;
+                                    std::span<const std::string>,
+                                    std::string_view constructor = {}) const;
 
  private:
   struct Data;

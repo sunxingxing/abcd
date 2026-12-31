@@ -799,7 +799,8 @@ class TreePrinter {
         // as an ordinary function, a field initializer or a program body.
         const auto& member = family_->members[i];
         if (!ClassRoot() || fields || module || script || family_->members.size() != 1 ||
-            Tree().callable != CallableKind::kMethod || Tree().home_object != HomeObjectBinding::kClass ||
+            (Tree().callable != CallableKind::kMethod && Tree().callable != CallableKind::kDerivedConstructor) ||
+            Tree().home_object != HomeObjectBinding::kClass ||
             Tree().identity.contract != SourceContract::kLanguageSourceV10 ||
             !scope_ || !IsModuleFamilyDestination(scope_->family_destination) ||
             !scope_->module_enclosure || scope_->module_enclosure->Identity() != Tree().identity ||
@@ -5906,7 +5907,14 @@ class TreePrinter {
         auto& text = symbols.emplace_back();
         WriteIdentifier(name, [&](std::string_view bytes) { text.append(bytes); });
       }
-      const auto rendered = leaf.Render(Tree(), symbols);
+      std::string constructor;
+      if (Tree().callable == CallableKind::kDerivedConstructor) {
+        const auto found = Names().constructor_names.find(&Tree());
+        if (!ClassRoot() || found == Names().constructor_names.end() ||
+            !ClassBindingIdentifier(found->second)) throw Error::kUnsupportedContext;
+        WriteIdentifier(found->second, [&](std::string_view bytes) { constructor.append(bytes); });
+      }
+      const auto rendered = leaf.Render(Tree(), symbols, constructor);
       if (!rendered) throw Error::kUnsupportedContext;
       Result().approximate = true;
       Result().javascript_only = true;

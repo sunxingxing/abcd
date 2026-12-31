@@ -9,6 +9,7 @@
 #include <sstream>
 #include <stdexcept>
 
+#include "../analysis/derived_activation.h"
 #include "../analysis/dynamic_async_owner.h"
 #include "abcd/abc/call_type.h"
 #include "abcd/abc/string_entity.h"
@@ -66,7 +67,7 @@ struct Lower {
   const abc::FrameLayout& frame;
   const std::map<abc::PoolIndex, string>& keys;
   std::map<Id, string> extra;
-  bool root = false, sync = false;
+  bool root = false, sync = false, derived = false;
   std::optional<string> initial;
   std::map<Slot, string> imports;
   std::vector<string> parameters;
@@ -234,8 +235,9 @@ struct Lower {
     }
     for (auto& [r, v] : vars) v = unique(v);
     vars[acc] = "pendingValue";
-    for (unsigned p = 0; p < frame.parameters; ++p)
-      vars[frame.first_parameter.value + p] = parameters.at(p);
+    if (!derived)
+      for (unsigned p = 0; p < frame.parameters; ++p)
+        vars[frame.first_parameter.value + p] = parameters.at(p);
   }
   string var(Slot r) {
     if (!vars.contains(r)) vars[r] = unique("value");
@@ -443,6 +445,9 @@ struct Lower {
                 case BinaryOperator::kAdd:
                   rhs = left + " + " + right;
                   break;
+                case BinaryOperator::kInstanceOf:
+                  rhs = "(" + left + ") instanceof (" + right + ")";
+                  break;
                 case BinaryOperator::kGreater:
                   rhs = left + " > " + right;
                   break;
@@ -479,6 +484,26 @@ struct Lower {
               line(var(dst) + " = " + rhs + ";");
             }
           }
+        } else if (const auto* rest = std::get_if<RestCopy>(&op)) {
+          // Strict arguments is private and unmapped. Copy by index at
+          // every execution without iterating the source or sharing arrays.
+          require(derived && !rest->first_argument);
+          emit("rest",
+               "globalThis.Reflect.apply((...items) => items, void 0, "
+               "arguments)");
+        } else if (const auto* spread = std::get_if<SuperSpread>(&op)) {
+          require(derived);
+          emit(
+              "instance",
+              "globalThis.Reflect.construct(globalThis.Object.getPrototypeOf(" +
+                  read(acc) + "), [..." + var(spread->arguments.value) +
+                  "], new.target)");
+        } else if (const auto* check = std::get_if<SuperCheck>(&op)) {
+          require(derived && check->kind != SuperCheckKind::kNoop);
+          const bool bound = check->kind == SuperCheckKind::kRequireInitialized;
+          line(
+              "if (" + read(acc) + (bound ? " === " : " !== ") +
+              "hole) throw new globalThis.ReferenceError('Invalid receiver');");
         } else if (std::holds_alternative<LoadHole>(op)) {
           require(sync);
           a = "hole";
@@ -605,6 +630,10 @@ struct Lower {
                   "     Returned or thrown Hole is the token. Other "
                   "observations, including calls receiving it, may differ. */\n"
                   "  const hole = {};\n";
+      if (derived)
+        result << "  /* Each activation constructs a new receiver. Assumes "
+                  "standard "
+                  "argument copying, spread and construction intrinsics. */\n";
       if (root && std::ranges::any_of(graph, [](const auto& item) {
             return item.second.op && std::holds_alternative<PushEnvironment>(
                                          item.second.op->operation);
@@ -688,20 +717,28 @@ struct DynamicAsync::Data {
   std::optional<string> entry_literal;
   std::map<Id, std::shared_ptr<const Data>> children;
   string RenderMethod(abc::ProfileId, const std::map<Slot, string>&,
-                      const std::vector<string>&, bool) const;
+                      const std::vector<string>&, bool,
+                      std::string_view = {}) const;
 };
 // A closure freezes the current environment reference at creation. Reassigning
 // cells on the next allocation never redirects an older callback's writes.
 string DynamicAsync::Data::RenderMethod(abc::ProfileId profile,
                                         const std::map<Slot, string>& bindings,
                                         const std::vector<string>& formals,
-                                        bool root) const {
+                                        bool root,
+                                        std::string_view constructor) const {
   Lower plan{body, occurrence.frame, keys};
   plan.root = root;
+  plan.derived = occurrence.callable == CallableKind::kDerivedConstructor;
+  require(plan.derived == !constructor.empty());
   plan.initial = entry_literal;
   plan.sync = true;
   plan.reserved = {"globalThis", "stage", "pendingValue",
                    "reason",     "cells", "hole"};
+  if (plan.derived) {
+    require(root && plan.reserved.emplace(constructor).second);
+    plan.reserved.insert("arguments");
+  }
   for (const auto& [id, name] : bindings)
     require(plan.reserved.insert(name).second);
   string args;
@@ -719,7 +756,10 @@ string DynamicAsync::Data::RenderMethod(abc::ProfileId profile,
   plan.imports = bindings;
   plan.extra = expressions;
   plan.build(profile, {}, dispatch);
-  if (root && occurrence.frame.this_value)
+  if (plan.derived) {
+    plan.vars[occurrence.frame.function->value] = constructor;
+    plan.vars[occurrence.frame.this_value->value] = "hole";
+  } else if (root && occurrence.frame.this_value)
     plan.vars[occurrence.frame.this_value->value] = "this";
   for (const auto& [i, child] : children)
     plan.extra.emplace(
@@ -736,10 +776,20 @@ std::shared_ptr<const DynamicAsync> DynamicAsync::ReadMethod(
     const analysis::FunctionCreationSites& sites, ClassCreator creator) {
   try {
     const auto& identity = owner.Identity();
+    const bool derived = owner.Callable() == CallableKind::kDerivedConstructor;
+    if (derived)
+      require(owner.ConstructorSite() &&
+              owner.ConstructorSite()->creation.kind ==
+                  abc::ClassKind::kOrdinary &&
+              !owner.ClassContext()->InstanceInitializer() && !owner.Length() &&
+              owner.Frame().parameters == 1 && owner.Frame().function &&
+              owner.Frame().this_value && owner.Frame().new_target &&
+              kSourceResourceFailures == ResourceFailureScope::kExcluded);
+    else
+      require(owner.Callable() == CallableKind::kMethod && owner.ClassSite() &&
+              owner.ClassSite()->kind == abc::ClassMethodKind::kOrdinary &&
+              owner.ClassSite()->creation.kind == abc::ClassKind::kOrdinary);
     require(identity.contract == SourceContract::kLanguageSourceV10 &&
-            owner.Callable() == CallableKind::kMethod && owner.ClassSite() &&
-            owner.ClassSite()->kind == abc::ClassMethodKind::kOrdinary &&
-            owner.ClassSite()->creation.kind == abc::ClassKind::kOrdinary &&
             identity.profile == header.profile &&
             identity.abc_version == header.version &&
             identity.file_size == file.Size());
@@ -757,8 +807,9 @@ std::shared_ptr<const DynamicAsync> DynamicAsync::ReadMethod(
               !fn.Concurrent() && !fn.IsSendableFunction() &&
               (root || !fn.PrivateFieldOwner()) && !fn.ObjectDefinition() &&
               fn.ModuleDomain() == ModuleDomain::kOrdinary &&
-              fn.Length() == frame.parameters && method.offset == fn.Target() &&
-              method.code && method.owner_offset == context.record());
+              ((root && derived) || fn.Length() == frame.parameters) &&
+              method.offset == fn.Target() && method.code &&
+              method.owner_offset == context.record());
       const auto call = take<abc::CallType>(
           abc::ReadCallType(file, header, index, method.annotations));
       require(frame == take<abc::FrameLayout>(abc::BuildFrameLayout(
@@ -768,11 +819,27 @@ std::shared_ptr<const DynamicAsync> DynamicAsync::ReadMethod(
           abc::DecodeMethodBody(file, header.profile, *method.code));
       require(!body.instructions.empty() &&
               body.instructions.size() < UINT32_MAX);
-      if (root) {
+      if (derived && root) {
+        // Rebuild the proof from the original body, never the normalized
+        // phased copy. The proof covers every return and repeated binding.
+        const auto proof = AnalyzeActivations(body, frame, header.profile);
+        require(proof && proof->may_repeat && !proof->first_only.empty());
+        const auto allocation =
+            std::ranges::lower_bound(body.instructions, proof->allocation, {},
+                                     &abc::BodyInstruction::offset);
+        require(allocation != body.instructions.end() &&
+                allocation->offset == proof->allocation);
+        entry = RepeatedFrameEntry{
+            0, static_cast<Id>(allocation - body.instructions.begin()), 1};
+      } else if (root) {
         entry = TraceRepeatedFrame(body, frame);
         require(entry ? entry->slots != 0 : !body.tries.empty());
-      } else
+      } else {
         require(fn.Callable() == CallableKind::kArrow && fn.CreationSite());
+        if (derived)
+          require(
+              ReadOnlyActivationLeaf(body, frame, header.profile).has_value());
+      }
       auto routes = take<analysis::ExceptionDispatch>(
           analysis::BuildExceptionDispatch(body, header.profile));
       auto data = std::make_shared<Data>(Data{identity,
@@ -806,7 +873,9 @@ std::shared_ptr<const DynamicAsync> DynamicAsync::ReadMethod(
           if (r != acc && r >= frame.locals) {
             require(
                 (root && frame.this_value && r == frame.this_value->value) ||
-                (r >= frame.first_parameter.value && r < frame.registers));
+                (root && derived && r == frame.function->value) ||
+                (!(root && derived) && r >= frame.first_parameter.value &&
+                 r < frame.registers));
             ++data->reads[r];
           }
         for (auto r : step.outputs)
@@ -896,11 +965,12 @@ std::shared_ptr<const DynamicAsync> DynamicAsync::ReadMethod(
     for (const auto& [slot, unused] : data->imports)
       bindings.emplace(slot, "binding" + to_string(slot));
     std::vector<string> parameters;
-    for (unsigned i = 0; i < owner.Frame().parameters; ++i)
+    for (unsigned i = 0; i < owner.Length(); ++i)
       parameters.push_back("arg" + to_string(i));
     for (const auto& [slot, entry] : data->imports)
       data->free_names.push_back(entry.first);
-    (void)data->RenderMethod(identity.profile, bindings, parameters, true);
+    (void)data->RenderMethod(identity.profile, bindings, parameters, true,
+                             derived ? "Constructor" : "");
     return std::shared_ptr<const DynamicAsync>(
         new DynamicAsync(std::move(data)));
   } catch (Unsupported) {
@@ -1059,7 +1129,8 @@ std::optional<FamilyMember> DynamicAsync::BuildRoot(
     const FunctionContext& context, FunctionOwnerId owner,
     std::shared_ptr<const DynamicAsync> self) const {
   if (self.get() != this || !MatchesOwner(context) ||
-      context.Callable() != CallableKind::kMethod)
+      (context.Callable() != CallableKind::kMethod &&
+       context.Callable() != CallableKind::kDerivedConstructor))
     return {};
   return Build(context, owner, std::move(self), nullptr);
 }
@@ -1085,7 +1156,8 @@ std::optional<FamilyMember> DynamicAsync::Build(
   } else {
     tree.home_object = HomeObjectBinding::kClass;
     if (auto r = context.Frame().this_value;
-        r && data_->reads.contains(r->value)) {
+        context.Callable() == CallableKind::kMethod && r &&
+        data_->reads.contains(r->value)) {
       auto n = data_->reads.at(r->value);
       abi.receiver = {n, n};
     }
@@ -1113,7 +1185,7 @@ std::optional<FamilyMember> DynamicAsync::Build(
         {sym, {data_->module, {slot}}, ModuleAccess::kReadOnly, false});
   }
   abi.length = context.Length();
-  for (unsigned p = 0; p < context.Frame().parameters; ++p) {
+  for (unsigned p = 0; p < context.Length(); ++p) {
     auto text = to_string(p + 1);
     auto name = u"arg" + std::u16string(text.begin(), text.end());
     while (!names.insert(name).second) name += u"_";
@@ -1144,7 +1216,9 @@ std::optional<FamilyMember> DynamicAsync::Build(
   return member;
 }
 bool DynamicAsync::Covers(const FunctionTree& tree) const {
-  const bool root = data_->occurrence.callable == CallableKind::kMethod;
+  const bool root =
+      data_->occurrence.callable == CallableKind::kMethod ||
+      data_->occurrence.callable == CallableKind::kDerivedConstructor;
   if (root ? (tree.inferred_name.has_value() ||
               tree.home_object != HomeObjectBinding::kClass)
            : (!tree.inferred_name ||
@@ -1193,9 +1267,13 @@ bool DynamicAsync::Covers(const FunctionTree& tree) const {
          tree.captures.empty() && tree.strictness == Strictness::kStrict &&
          tree.body.value == 0 && tree.expressions.empty();
 }
-std::optional<string> DynamicAsync::Render(
-    const FunctionTree& tree, std::span<const string> names) const {
+std::optional<string> DynamicAsync::Render(const FunctionTree& tree,
+                                           std::span<const string> names,
+                                           std::string_view constructor) const {
   if (!Covers(tree) || names.size() != tree.symbols.size()) return {};
+  if ((tree.callable == CallableKind::kDerivedConstructor) !=
+      !constructor.empty())
+    return {};
   try {
     Lower plan{Body(), data_->occurrence.frame, data_->keys};
     plan.reserved = {"globalThis",   "runtime", "stage",   "run",
@@ -1208,9 +1286,10 @@ std::optional<string> DynamicAsync::Render(
               data_->imports.contains(m.target.symbol.value) && !m.local);
       plan.imports.emplace(m.target.symbol.value, names[m.symbol.value]);
     }
-    if (tree.callable == CallableKind::kMethod)
+    if (tree.callable == CallableKind::kMethod ||
+        tree.callable == CallableKind::kDerivedConstructor)
       return data_->RenderMethod(Identity().profile, plan.imports,
-                                 plan.parameters, true);
+                                 plan.parameters, true, constructor);
     plan.build(Identity().profile, data_->activation.transfers,
                data_->dispatch);
     return plan.render();

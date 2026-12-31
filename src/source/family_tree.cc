@@ -2165,12 +2165,18 @@ class FamilyTrees {
     // parent edge, but still needs its exact buffered class occurrence.
     const bool role = member.incoming
         ? context.CreationSite() && context.Callable() == CallableKind::kAsyncArrow
-        : !member.context && context.Callable() == CallableKind::kMethod &&
-              site && site->kind == abc::ClassMethodKind::kOrdinary &&
-              site->creation.kind == abc::ClassKind::kOrdinary &&
-              context.ClassContext()->Occurrence() && modules_ && modules_->record() == function.Record();
+        : !member.context && modules_ && modules_->record() == function.Record() &&
+              ((context.Callable() == CallableKind::kMethod && site &&
+                site->kind == abc::ClassMethodKind::kOrdinary &&
+                site->creation.kind == abc::ClassKind::kOrdinary && context.ClassContext()->Occurrence()) ||
+               (context.Callable() == CallableKind::kDerivedConstructor && context.ConstructorSite() &&
+                context.ConstructorSite()->creation.kind == abc::ClassKind::kOrdinary &&
+                !context.ClassContext()->InstanceInitializer()));
     Require(role && leaf && context.Identity().contract == SourceContract::kLanguageSourceV10 &&
-        leaf->MatchesOwner(context) && context.Length() == context.Frame().parameters &&
+        leaf->MatchesOwner(context) &&
+        (context.Callable() == CallableKind::kDerivedConstructor
+            ? !context.Length() && context.Frame().parameters == 1
+            : context.Length() == context.Frame().parameters) &&
         !context.Concurrent() && !context.IsSendableFunction() && !function.Defaults() &&
         !function.Storage() && member.children.empty() && member.classes.empty() &&
         member.objects.empty() && member.arrays.empty() && !member.object_descriptors &&
