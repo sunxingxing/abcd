@@ -16,6 +16,31 @@
 #include "abcd/native/product.h"
 
 namespace abcd::native::detail {
+// Both ordinary SSA and guarded landings describe a single pointer-sized
+// memory event. A displacement or an element index can be represented in
+// TargetLoadOperand. Stack coordinates and writeback need other evidence.
+inline bool PlainPointerRead(const Operation& op, const RegisterRoles& roles) {
+  return op.op == Op::kLoad &&
+         op.PlainFieldTransfer() && !op.memory.register_post_index &&
+         (op.memory.mode == AddressMode::kOffset ||
+          (op.memory.mode == AddressMode::kRegisterOffset && op.distance == 3 &&
+           op.right < roles.size && (op.right_extension.width == 32 || op.right_extension.width == 64))) &&
+         op.memory.bits == 64 && op.bits == 64 &&
+         op.dst < roles.size && op.dst != roles.zero && op.left < roles.size &&
+         op.left != roles.zero;
+}
+
+inline std::optional<artifact::ReadingCall::BaseSource> StaticPointerBase(
+    const Operation& op, std::size_t offset) {
+  using Source = artifact::ReadingCall::BaseSource;
+  if (op.op == Op::kRelativeAddress && op.symbolic_pc && op.bits == 64 && op.distance < 64)
+    return Source{offset, Source::Kind::kPcRelative, 0, static_cast<std::uint8_t>(op.distance),
+                  static_cast<std::uint64_t>(op.displacement)};
+  if (op.op == Op::kConstant && !op.symbolic_pc && op.GeneralData() && op.bits == 64)
+    return Source{offset, Source::Kind::kConstant, 0, 0, op.value};
+  return {};
+}
+
 // General-register writes on the successful edge of an ordinary transfer.
 // The data bank selects the load destinations, never the address bank.
 // A writeback replaces the base but does not supply a loaded value.

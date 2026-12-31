@@ -1726,14 +1726,7 @@ class RegisterValues {
   }
 
   bool PlainPointerRead(const Operation& op) const {
-    return op.op == Op::kLoad &&
-           op.PlainFieldTransfer() && !op.memory.register_post_index &&
-           (op.memory.mode == AddressMode::kOffset ||
-            (op.memory.mode == AddressMode::kRegisterOffset && op.distance == 3 &&
-             op.right < roles_.size && (op.right_extension.width == 32 || op.right_extension.width == 64))) &&
-           op.memory.bits == 64 && op.bits == 64 &&
-           op.dst < roles_.size && op.dst != roles_.zero && op.left < roles_.size &&
-           op.left != roles_.zero;
+    return detail::PlainPointerRead(op, roles_);
   }
 
   bool SpillOperand(const Operation& op) const {
@@ -3802,10 +3795,9 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
         if (base_query) {
           if (value.auxiliary_response) return {source};
           if (binding.destination == source) {
-            const auto& op = *flow.graph[value.first].operation;
-            if (base_query->PlainPointerRead(op) ||
-                (op.op == Op::kRelativeAddress && op.symbolic_pc && op.bits == 64 && op.distance < 64) ||
-                (op.op == Op::kConstant && !op.symbolic_pc && op.GeneralData() && op.bits == 64))
+            const auto& point = flow.graph[value.first];
+            if (base_query->PlainPointerRead(*point.operation) ||
+                detail::StaticPointerBase(*point.operation, point.Word(value.first) * 4))
               return {source};
           }
         }
@@ -3861,11 +3853,8 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
           if (op.op == Op::kCall)
             return Source{offset, Source::Kind::kNormalResponse,
                           value.auxiliary_response.value_or(layout->reading_register)};
-          else if (op.op == Op::kRelativeAddress)
-            return Source{offset, Source::Kind::kPcRelative, 0, static_cast<std::uint8_t>(op.distance),
-                          static_cast<std::uint64_t>(op.displacement)};
-          else if (op.op == Op::kConstant)
-            return Source{offset, Source::Kind::kConstant, 0, 0, op.value};
+          else if (auto source = detail::StaticPointerBase(op, offset))
+            return source;
           else if (op.op == Op::kLoad) {
             if (load_index.empty()) load_index.resize(plan.size(), absent);
             if (load_index[value.first] == absent) {

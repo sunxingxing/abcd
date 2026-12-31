@@ -1336,6 +1336,8 @@ struct JumpRegion {
   // Unique physical writers across all guarded landings, ordered by
   // transfer offset and register. No ordinary-entry values are imported.
   std::vector<ReadingInput> inputs{};
+  // Historical pointer reads supplying indirect call bases in this region.
+  std::vector<TargetBaseLoad> target_base_loads{};
 };
 
 struct OpenTailLeaf {

@@ -963,6 +963,118 @@ sum: add x0,x0,x1
           text.find("\"scalar\"(at(+188, read_u64(s.x2 + 8ull)))") != string::npos, text);
 }
 
+void JumpTargets(const string& cli, const string& clang, const string& linker, bool big, unsigned depth) {
+  cli_fixture::Workspace workspace;
+  std::ofstream("targets.s") << R"(
+.section .rodata
+offsets: .byte 0,1
+.text
+.type callback,%function
+.global dispatch
+.type dispatch,%function
+dispatch:
+  cmp w1,#1
+  b.hi done
+  adr x4,offsets
+  ldrb w5,[x4,w1,uxtw]
+  adr x7,first
+  add x7,x7,w5,uxtw #2
+  br x7
+done: ret
+first:
+  ldr x9,[x0]
+  blr x9
+  ldr x9,[x0,#8]
+  cbz x4,1f
+  mov x10,x9
+  b 2f
+1: mov x10,x9
+2: mov x0,xzr
+  blr x10
+  ldr x9,[x0]
+  mov w10,w9
+  blr x10
+  ldr x9,[x0]
+  blr x4
+  blr x9
+  adrp x9,:got:callback
+  ldr x9,[x9,:got_lo12:callback]
+  blr x9
+  mov x1,#48
+  ldr x9,[x1]
+  blr x9
+  ldr x9,[x0]
+  cbz x4,3f
+  ldr x9,[x0]
+3: blr x9
+  ldr x9,[x0]
+4: mov x10,x9
+  cbz w0,5f
+  mov x9,x4
+  b 4b
+5: blr x10
+  ldr x9,[x0]
+6: mov x9,x9
+  cbnz w1,6b
+  blr x9
+  ldr x8,[x3,#8]
+  .rept )" << depth - 1 << R"(
+  ldr x8,[x8,#24]
+  .endr
+  ldr x30,[x8,w2,sxtw #3]
+  cbz w1,7f
+  mov x8,xzr
+  blr x30
+  ret
+7: ldr x9,[x8,#16]
+  blr x9
+  ret
+.size dispatch,.-dispatch
+)";
+  RunChecked({"ccache", clang, big ? "--target=aarch64_be-linux-gnu" : "--target=aarch64-linux-gnu",
+              "-c", "targets.s"});
+  RunChecked({linker, "-shared", "targets.o", "-o", "targets.so"});
+  RunChecked({cli, "d", "targets.so", "-o", "out", "--json"}, 3);
+  const auto rows = Json::parse(Read("out/manifest.json")).at("entries");
+  const auto& region = rows.at(0).at("relative_continuation");
+  const auto& calls = region.at("calls");
+  Require(calls.size() == 12 && !rows[0].contains("source"), calls.dump());
+  for (const auto& call : calls)
+    Require(call.at("implementation") == "unknown" && call.at("transfer_resolution") == "unknown" &&
+            !call.contains("function") && !call.contains("target_va") && !call.contains("target_input") &&
+            !call.contains("link_symbol") && !call.contains("target_root"), call.dump());
+  // A bypass, a narrow copy, resumption, distinct reads of one address,
+  // and a backedge changing the source of a single copy all defeat proof.
+  for (auto i : {0, 2, 3, 4, 7, 8}) Require(!calls[i].contains("target_load"), calls[i].dump());
+  Require(calls[1].at("target_load") == Json{{"byte_offset", 40}, {"bits", 64}, {"value_known", false},
+              {"base_register", 0}, {"displacement", 8}} && !calls[1].contains("target_base_source") &&
+          calls[5].at("target_base_source").at("pc_offset") == 92 &&
+          calls[5].at("target_slot_import").at("name") == "callback" &&
+          calls[6].at("target_base_source") == Json{{"kind", "constant"}, {"byte_offset", 104}, {"absolute", 48}} &&
+          calls[9].at("target_load").at("byte_offset") == 156, calls.dump());
+  const auto& indexed = calls.at(10);
+  const auto& other = calls.back();
+  const auto& chain = region.at("target_base_loads");
+  Require(indexed.at("target_register") == 30 && indexed.at("target_load").at("byte_offset") == 172 + depth * 4 &&
+          indexed.at("target_load").at("index") == Json{{"register", 2}, {"width", 32}, {"scale", 8}, {"signed", true}} &&
+          indexed.at("target_base_source").at("byte_offset") == 172 + (depth - 1) * 4 &&
+          other.at("target_load").at("displacement") == 16 &&
+          other.at("target_base_source") == indexed.at("target_base_source") &&
+          chain.size() == depth, calls.dump());
+  for (unsigned i = 0; i < depth; ++i) {
+    const auto& load = chain.at(depth - i - 1);
+    Require(load.at("byte_offset") == 172 + i * 4 && !load.at("value_known") &&
+            load.at("base_register") == (i ? 8 : 3) && load.at("displacement") == (i ? 24 : 8) &&
+            (i ? load.at("base_source") == Json{{"kind", "load"}, {"byte_offset", 168 + i * 4}}
+               : !load.contains("base_source")), load.dump());
+  }
+  const auto text = Read("out/" + region.at("path").get<string>());
+  Require(text.find("+64 call via reg10, target loaded at +40 from [reg0 + 8]") != string::npos &&
+          text.find("declared slot import \"callback\"") != string::npos &&
+          text.find("from [reg8 + i32(reg2) * 8] (registers at load)") != string::npos &&
+          text.find("const u64 target = s.x30;") != string::npos, text.substr(0, 1200));
+}
+
 // Every landing shares the remaining suffix. Replaying discovery per slot
 // would expand this linear function into a quadratic number of statements.
 void SharedSuffix(const string& cli, const string& clang, const string& linker, unsigned count,
@@ -1027,6 +1139,8 @@ int main(int argc, char** argv) try {
   Require(argc == 4, "expected abcd, clang and ld.lld");
   for (unsigned count : {200, 201, 400, 800})
     for (bool transfer : {false, true}) SharedSuffix(argv[1], argv[2], argv[3], count, transfer);
+  for (unsigned depth : {200, 201, 400, 800}) JumpTargets(argv[1], argv[2], argv[3], false, depth);
+  JumpTargets(argv[1], argv[2], argv[3], true, 2);
   for (bool big : {false, true}) {
     RepeatedSite(argv[1], argv[2], argv[3], big);
     JumpCalls(argv[1], argv[2], argv[3], big);

@@ -1350,6 +1350,19 @@ std::string SlotNote(const Json& slot) {
          " (runtime value unknown)";
 }
 
+void WriteTargetLoad(std::ostream& out, const Json& edge, const Json& load) {
+  out << "target loaded at +" << load.at("byte_offset")
+      << " from " << LoadAddressText(load) << " (registers at load)";
+  if (const auto base = edge.find("target_base_source"); base != edge.end()) WriteBaseSource(out, *base);
+  if (const auto root = edge.find("target_root"); root != edge.end()) {
+    out << ", address chain from entry reg" << root->at("entry_register") << " still in";
+    for (const auto& reg : root->at("pre_transfer_registers")) out << " reg" << reg;
+    out << " before transfer";
+  }
+  if (const auto slot = edge.find("target_slot_import"); slot != edge.end())
+    out << ", " << SlotNote(*slot);
+}
+
 enum class DeclarationKind { kNone, kUnnamedImport, kImport, kDefinition, kPreemptible };
 
 DeclarationKind DeclarationOf(const Json& edge) {
@@ -1510,17 +1523,10 @@ bool WriteProjection(std::ostream& out, const Json& entries, Json& view,
         out << " // ";
         WriteDeclaration(out, edge, declaration);
       }
-      if (load != edge.end())
-        out << (named ? "; " : " // ") << "target loaded at +" << load->at("byte_offset")
-            << " from " << LoadAddressText(*load) << " (registers at load)";
-      if (const auto base = edge.find("target_base_source"); base != edge.end()) WriteBaseSource(out, *base);
-      if (const auto root = edge.find("target_root"); root != edge.end()) {
-        out << ", address chain from entry reg" << root->at("entry_register") << " still in";
-        for (const auto& reg : root->at("pre_transfer_registers")) out << " reg" << reg;
-        out << " before transfer";
+      if (load != edge.end()) {
+        out << (named ? "; " : " // ");
+        WriteTargetLoad(out, edge, *load);
       }
-      if (const auto slot = edge.find("target_slot_import"); slot != edge.end())
-        out << ", " << SlotNote(*slot);
       if (!state.empty()) out << (named || load != edge.end() ? "; " : " // ")
                               << "pre-transfer state only: " << state;
       bool first = true;
@@ -3516,6 +3522,9 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
           }
           if (!region->requests.empty()) {
             auto& continuation = entries.at(function)["relative_continuation"];
+            DescribeBaseLoads(continuation, region->target_base_loads, functions[function].start,
+                              description.module);
+            WriteBaseLoads(notes, continuation);
             auto remaining = std::span<const artifact::ReadingInput>(region->inputs);
             for (const auto& call : region->requests) {
               std::size_t count = 0;
@@ -3551,6 +3560,11 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                 } else {
                   WriteDeclaration(notes, request, declaration);
                 }
+                notes << '\n';
+              }
+              if (const auto load = request.find("target_load"); load != request.end()) {
+                notes << "// +" << call.offset << " call via reg" << request.at("target_register") << ", ";
+                WriteTargetLoad(notes, request, *load);
                 notes << '\n';
               }
               if (!inputs.empty() && !request.contains("projection")) {
