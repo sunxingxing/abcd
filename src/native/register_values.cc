@@ -3723,40 +3723,56 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       bases.base_query = this;
       std::optional<graph::PhiOriginSearch<EntryOrigins>> search;
       using Source = artifact::ReadingCall::BaseSource;
-      for (std::size_t i = 0; i < layout->reading_calls.size(); ++i) {
-        const auto& load = layout->reading_calls[i].target_load;
-        if (!load || load->offset % 4) continue;
-        const auto site = load->offset / 4;
-        if (site >= plan.size() || flow_.graph[site].Word(site) != site ||
-            !flow_.graph[site].operation || !PlainPointerRead(*flow_.graph[site].operation) ||
-            plan[site].right <= zero) continue;
+      std::pmr::vector<bool> scheduled(&memory_);
+      auto& loads = origins->base_load_sites;
+      const auto base_source = [&](std::size_t site) -> std::optional<Source> {
+        if (!flow_.graph[site].operation || !PlainPointerRead(*flow_.graph[site].operation) ||
+            plan[site].right <= zero) return {};
         if (!search) search.emplace(bases, &memory_);
         const auto origin = (*search)(bases.Origin(plan[site].right));
-        if (origin == absent) continue;
+        if (origin == absent) return {};
         const auto& value = info[origin];
         if (value.count) {
           for (auto mask = candidates & convention.inputs; mask; mask &= mask - 1) {
             const auto reg = std::countr_zero(mask);
-            if (entry[reg] != origin) continue;
-            origins->target_bases.emplace_back(i, Source{0, Source::Kind::kEntry,
-                                                         static_cast<std::uint8_t>(reg)});
-            break;
+            if (entry[reg] == origin)
+              return Source{0, Source::Kind::kEntry, static_cast<std::uint8_t>(reg)};
           }
         } else if (value.first < plan.size() && value.first != site) {
           const auto& producer = flow_.graph[value.first];
           const auto offset = producer.Word(value.first) * 4;
           const auto& op = *producer.operation;
           if (op.op == Op::kCall)
-            origins->target_bases.emplace_back(i, Source{offset, Source::Kind::kNormalResponse,
-                value.auxiliary_response.value_or(layout->reading_register)});
+            return Source{offset, Source::Kind::kNormalResponse,
+                          value.auxiliary_response.value_or(layout->reading_register)};
           else if (op.op == Op::kRelativeAddress)
-            origins->target_bases.emplace_back(i, Source{offset, Source::Kind::kPcRelative, 0,
-                static_cast<std::uint8_t>(op.distance), static_cast<std::uint64_t>(op.displacement)});
+            return Source{offset, Source::Kind::kPcRelative, 0, static_cast<std::uint8_t>(op.distance),
+                          static_cast<std::uint64_t>(op.displacement)};
           else if (op.op == Op::kConstant)
-            origins->target_bases.emplace_back(i, Source{offset, Source::Kind::kConstant, 0, 0, op.value});
-          else if (op.op == Op::kLoad)
-            origins->target_bases.emplace_back(i, Source{offset, Source::Kind::kLoad});
+            return Source{offset, Source::Kind::kConstant, 0, 0, op.value};
+          else if (op.op == Op::kLoad) {
+            if (scheduled.empty()) scheduled.resize(plan.size());
+            if (!scheduled[value.first]) {
+              scheduled[value.first] = true;
+              loads.emplace_back(value.first, std::nullopt);
+            }
+            return Source{offset, Source::Kind::kLoad};
+          }
         }
+        return {};
+      };
+      for (std::size_t i = 0; i < layout->reading_calls.size(); ++i) {
+        const auto& load = layout->reading_calls[i].target_load;
+        if (!load || load->offset % 4) continue;
+        const auto site = load->offset / 4;
+        if (site >= plan.size() || flow_.graph[site].Word(site) != site) continue;
+        if (auto source = base_source(site)) origins->target_bases.emplace_back(i, *source);
+      }
+      // Each historical load is queried once, independently of the number
+      // of consumers. The query can extend and reallocate the work list.
+      for (std::size_t i = 0; i < loads.size(); ++i) {
+        const auto source = base_source(loads[i].first);
+        loads[i].second = source;
       }
     }
     auto from_entry = [&](Id id, unsigned reg) {

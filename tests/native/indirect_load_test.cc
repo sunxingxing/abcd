@@ -148,6 +148,59 @@ void RepeatedBases(const string& cli, const string& clang, const string& linker,
   }
 }
 
+void LoadChain(const string& cli, const string& clang, const string& linker, unsigned depth) {
+  cli_fixture::Workspace workspace;
+  string body = "ldr x8,[x0,w1,sxtw #3]\n";
+  for (unsigned i = 1; i < depth; ++i) body += "ldur x8,[x8,#-8]\n";
+  // Two disjoint requests consume the same chain. The second address
+  // cannot be derived by re-reading memory at either transfer.
+  const auto row = Export(cli, clang, linker, body +
+      "cbz x2,1f\nldr x9,[x8,#16]\nblr x9\nret\n1: ldr x10,[x8,#32]\nblr x10\nret");
+  const auto& summary = row.at("call_summary");
+  const auto& calls = summary.at("calls");
+  const auto& loads = summary.at("target_base_loads");
+  Require(calls.size() == 2 && loads.size() == depth && !row.contains("source"), "shared chain");
+  for (const auto& call : calls)
+    Require(call.at("target_base_source").at("byte_offset") == 4 * (depth - 1) &&
+            call.at("implementation") == "unknown" && !call.contains("target_va"), call.dump());
+  for (unsigned i = 0; i < depth; ++i) {
+    const auto& node = loads.at(depth - 1 - i);
+    Require(node.at("byte_offset") == 4 * i && node.at("value_known") == false &&
+            node.at("base_register") == (i ? 8 : 0) && node.at("displacement") == (i ? -8 : 0), node.dump());
+    if (i)
+      Require(node.at("base_source") == Json{{"kind", "load"}, {"byte_offset", 4 * (i - 1)}}, node.dump());
+    else
+      Require(node.at("base_source") == Json{{"kind", "entry"}, {"register", 0}} &&
+              node.at("index") == Json{{"register", 1}, {"width", 32}, {"signed", true}, {"scale", 8}}, node.dump());
+  }
+  const auto text = Read("out/" + row.at("reading").at("path").get<string>());
+  const auto first = text.find("Pointer load at +0 from [reg0 + i32(reg1) * 8]");
+  Require(first != string::npos && text.find("Pointer load at +0 ", first + 1) == string::npos, "repeated chain");
+}
+
+void RetryLoads(const string& cli, const string& clang, const string& linker) {
+  cli_fixture::Workspace workspace;
+  const auto row = Export(cli, clang, linker,
+      ".inst 0xd503245f\nldr x8,[x0,#24]\nldr x9,[x8,#8]\nblr x9\nret");
+  const auto& view = row.at("conditional_reading");
+  const auto& nodes = view.at("target_base_loads");
+  Require(row.at("refused") == "requires_bti" && !view.at("observed_extensions").empty() &&
+          !row.value("call_summary", Json::object()).contains("target_base_loads") &&
+          nodes.size() == 1 && nodes.at(0).at("byte_offset") == 4 &&
+          view.at("calls").at(0).at("target_base_source").at("byte_offset") == 4, row.dump());
+  const auto text = Read("out/" + view.at("path").get<string>());
+  Require(text.find("Pointer load at +4 from [reg0 + 24]") != string::npos, text);
+}
+
+void LoadBoundary(const string& cli, const string& clang, const string& linker,
+                  const string& setup, const Json& expected) {
+  cli_fixture::Workspace workspace;
+  const auto row = Export(cli, clang, linker, setup + "ldr x8,[x4,#8]; ldr x9,[x8]; blr x9; ret");
+  const auto& summary = row.at("call_summary");
+  const auto& nodes = summary.at("target_base_loads");
+  Require(nodes.size() == 1 && nodes.at(0).value("base_source", Json(nullptr)) == expected, nodes.dump());
+}
+
 void BaseSource(const string& cli, const string& clang, const string& linker,
                 const string& setup, const Json& expected, const string& note = {}) {
   cli_fixture::Workspace workspace;
@@ -167,6 +220,13 @@ void BaseSource(const string& cli, const string& clang, const string& linker,
 
 int main(int argc, char** argv) try {
   Require(argc == 4, "expected abcd, clang and ld.lld");
+  RetryLoads(argv[1], argv[2], argv[3]);
+  LoadBoundary(argv[1], argv[2], argv[3], "ldr x4,[x0]; cbz x3,1f; ldr x4,[x0]; 1: ", nullptr);
+  LoadBoundary(argv[1], argv[2], argv[3], "ldr x4,[x0]; mov w4,w4; ", nullptr);
+  LoadBoundary(argv[1], argv[2], argv[3], "ldr x4,[x0]; blr x1; mov x4,x0; ",
+               {{"kind", "normal_response"}, {"byte_offset", 4}, {"register", 0}});
+  LoadBoundary(argv[1], argv[2], argv[3], "adr x4,.+32; mov x3,x4; mov x4,x3; ",
+               {{"kind", "pc_relative"}, {"pc_offset", 0}, {"alignment", 1}, {"addend", 32}});
   for (auto setup : {"adr x8, .+32; ", "adr x3, .+32; mov x8,x3; mov x3,x1; ",
                      "adr x3, .+32; mov x8,x3; cbz x2,1f; mov x8,x3; 1: "})
     BaseSource(argv[1], argv[2], argv[3], setup,
@@ -229,6 +289,7 @@ int main(int argc, char** argv) try {
                     "blr x1; ldr x19,[x3]; mov w19,w19; blr x19; ret"})
     Resumption(argv[1], argv[2], argv[3], body, std::nullopt);
   for (unsigned count : {2u, 200u, 201u, 400u, 800u}) {
+    LoadChain(argv[1], argv[2], argv[3], count);
     ManyPaths(argv[1], argv[2], argv[3], count);
     RepeatedResponses(argv[1], argv[2], argv[3], count);
     RepeatedBases(argv[1], argv[2], argv[3], count);

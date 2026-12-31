@@ -793,6 +793,13 @@ struct EntryGuarantees {
   bool operator==(const EntryGuarantees&) const = default;
 };
 
+// Indexed by the defining instruction's byte offset within one projection.
+// Each link identifies a historical read, never a reusable memory value.
+struct TargetBaseLoad {
+  TargetLoadOperand operand;
+  std::optional<ReadingCall::BaseSource> base_source;
+};
+
 // Local observations of decoded normal control, independent of a callee
 // contract. Unknown calls do not imply that any register or memory survives.
 struct CallSummary {
@@ -818,6 +825,7 @@ struct CallSummary {
   // Closed invocation contract, distinct from may-effects of local sites.
   EntryGuarantees entry_guarantees{};
   std::vector<ReadingCall> calls;
+  std::vector<TargetBaseLoad> target_base_loads{};
 };
 // Normal, sequential execution from a common entry. No ABI guarantees.
 struct OpenEntryEvidence {
@@ -1032,6 +1040,7 @@ struct RecoveryEvidence {
       std::optional<LocalChain> local_chain{};
     };
     std::optional<NonreturningCall> nonreturning_call{};
+    std::vector<TargetBaseLoad> target_base_loads{};
     ReadingAddresses addresses{};
     std::vector<ReadingCall> calls{};
     std::vector<ReadingInput> inputs{};

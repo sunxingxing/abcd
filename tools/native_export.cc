@@ -97,6 +97,54 @@ std::string PcBaseText(const Json& base) {
   return text;
 }
 
+Json DescribeBaseSource(const artifact::ReadingCall::BaseSource& base) {
+  using enum artifact::ReadingCall::BaseSource::Kind;
+  switch (base.kind) {
+    case kPcRelative: {
+      auto source = DescribePcBase(base.offset, base.alignment_shift, base.value);
+      source["kind"] = "pc_relative";
+      return source;
+    }
+    case kConstant: return {{"kind", "constant"}, {"byte_offset", base.offset}, {"absolute", base.value}};
+    case kEntry: return {{"kind", "entry"}, {"register", base.reg}};
+    case kLoad: return {{"kind", "load"}, {"byte_offset", base.offset}};
+    case kNormalResponse: return {{"kind", "normal_response"}, {"byte_offset", base.offset}, {"register", base.reg}};
+  }
+  throw std::logic_error("unknown address source");
+}
+
+void WriteBaseSource(std::ostream& out, const Json& base) {
+  out << ", base from ";
+  if (base.at("kind") == "entry") out << "entry reg" << base.at("register");
+  else if (base.at("kind") == "load") out << "load at +" << base.at("byte_offset");
+  else if (base.at("kind") == "pc_relative") out << PcBaseText(base);
+  else if (base.at("kind") == "constant")
+    out << "constant " << base.at("absolute") << " at +" << base.at("byte_offset");
+  else out << "reg" << base.at("register") << " after normal response at +" << base.at("byte_offset");
+}
+
+void DescribeBaseLoads(Json& view, std::span<const artifact::TargetBaseLoad> loads) {
+  if (loads.empty()) return;
+  auto& table = view["target_base_loads"] = Json::array();
+  for (const auto& load : loads) {
+    auto node = DescribeTargetLoad(load.operand);
+    node["value_known"] = false;
+    if (load.base_source) node["base_source"] = DescribeBaseSource(*load.base_source);
+    table.push_back(std::move(node));
+  }
+}
+
+void WriteBaseLoads(std::ostream& out, const Json& view) {
+  if (const auto loads = view.find("target_base_loads"); loads != view.end()) {
+    for (const auto& load : *loads) {
+      out << "// Pointer load at +" << load.at("byte_offset") << " from " << LoadAddressText(load)
+          << " (registers at load)";
+      if (const auto base = load.find("base_source"); base != load.end()) WriteBaseSource(out, *base);
+      out << ". Loaded value unknown.\n";
+    }
+  }
+}
+
 // Describe the operands at the original load, without rereading memory
 // or implying the observed index domain covers an array of that length.
 void DescribeLoad(Json& origin, std::string& header, const artifact::TargetLoad& load) {
@@ -1367,15 +1415,7 @@ bool WriteProjection(std::ostream& out, const Json& entries, Json& view,
       if (load != edge.end())
         out << (named ? "; " : " // ") << "target loaded at +" << load->at("byte_offset")
             << " from " << LoadAddressText(*load) << " (registers at load)";
-      if (const auto base = edge.find("target_base_source"); base != edge.end()) {
-        out << ", base from ";
-        if (base->at("kind") == "entry") out << "entry reg" << base->at("register");
-        else if (base->at("kind") == "load") out << "load at +" << base->at("byte_offset");
-        else if (base->at("kind") == "pc_relative") out << PcBaseText(*base);
-        else if (base->at("kind") == "constant")
-          out << "constant " << base->at("absolute") << " at +" << base->at("byte_offset");
-        else out << "reg" << base->at("register") << " after normal response at +" << base->at("byte_offset");
-      }
+      if (const auto base = edge.find("target_base_source"); base != edge.end()) WriteBaseSource(out, *base);
       if (const auto slot = edge.find("target_slot_import"); slot != edge.end())
         out << ", " << SlotNote(*slot);
       if (!state.empty()) out << (named || load != edge.end() ? "; " : " // ")
@@ -1464,6 +1504,7 @@ bool WriteReading(const std::filesystem::path& directory, Json& entries, const R
   std::ofstream out(directory / reading.at("path").get<std::string>(), std::ios::binary);
   if (!out) return false;
   out << "// Reading only. State s includes registers, flags and memory.\n";
+  if (caller.contains("call_summary")) WriteBaseLoads(out, caller.at("call_summary"));
   // The prefix ends at the first transfer. A later visit to that same
   // instruction after a call may use a different address or value.
   if (const auto region = caller.find("entry_region"); region != caller.end()) {
@@ -2305,32 +2346,12 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
               load["value_known"] = false;
               if (const auto& base = call.target_base_source) {
                 using Kind = artifact::ReadingCall::BaseSource::Kind;
-                auto& source = edge["target_base_source"];
-                switch (base->kind) {
-                  case Kind::kPcRelative:
-                    source = DescribePcBase(base->offset, base->alignment_shift, base->value);
-                    source["kind"] = "pc_relative";
-                    // Only this reading's own SSA proof applies after a response.
-                    // Keep loader metadata separate from transfer binding.
-                    if (description.module) {
-                      const artifact::TargetLoad::TableBase address{base->value, base->offset, base->alignment_shift};
-                      if (auto slot = DescribeSlotImport(*description.module, f.start, *call.target_load, address))
-                        edge["target_slot_import"] = std::move(*slot);
-                    }
-                    break;
-                  case Kind::kConstant:
-                    source = {{"kind", "constant"}, {"byte_offset", base->offset}, {"absolute", base->value}};
-                    break;
-                  case Kind::kEntry:
-                    source = {{"kind", "entry"}, {"register", base->reg}};
-                    break;
-                  case Kind::kLoad:
-                    source = {{"kind", "load"}, {"byte_offset", base->offset}};
-                    break;
-                  case Kind::kNormalResponse:
-                    source = {{"kind", "normal_response"}, {"byte_offset", base->offset},
-                              {"register", base->reg}};
-                    break;
+                edge["target_base_source"] = DescribeBaseSource(*base);
+                // Keep loader metadata separate from transfer binding.
+                if (base->kind == Kind::kPcRelative && description.module) {
+                  const artifact::TargetLoad::TableBase address{base->value, base->offset, base->alignment_shift};
+                  if (auto slot = DescribeSlotImport(*description.module, f.start, *call.target_load, address))
+                    edge["target_slot_import"] = std::move(*slot);
                 }
               }
             }
@@ -2370,6 +2391,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                                    {"has_return_site", summary.has_return_site},
                                    {"open_control", summary.open_control},
                                    {"calls", std::move(calls)}};
+            DescribeBaseLoads(row["call_summary"], summary.target_base_loads);
             if (summary.incomplete_continuation)
               row["call_summary"]["incomplete_continuation"] = true;
             if (summary.open_control && summary.reading_control_available)
@@ -2852,6 +2874,8 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                 for (const auto& call : body->calls) calls.push_back(describe_call(call));
                 std::ofstream out(*output / path, std::ios::binary);
                 out << header;
+                DescribeBaseLoads(view, body->target_base_loads);
+                WriteBaseLoads(out, view);
                 if (!WriteProjection(out, nullptr, view, {}, calls, body->text, body->inputs,
                                      body->positions, {})) return fail("conditional_call_projection");
                 out.close();
