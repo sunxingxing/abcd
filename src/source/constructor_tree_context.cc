@@ -14,13 +14,13 @@ std::optional<ClassTreeContext> ClassTreeContext::PrivateTemplate(
     RouteInputIdentity identity, abc::EntityOffset creator, abc::EntityOffset target,
     const PrivateNamePreparation& owner, const PrivateMethodSignature& method) {
   if ((method.function != abc::FunctionKind::kNone && method.function != abc::FunctionKind::kAsync) ||
-      method.kind != abc::ClassMethodKind::kOrdinary)
+      method.kind != abc::ClassMethodKind::kOrdinary || method.length > method.frame.parameters)
     return {};
   ClassTreeContext context;
   context.identity_ = identity;
   context.position_ = method.target;
   context.site_ = PrivateTemplateSite{creator, target, owner.class_site, owner.installation,
-      owner.creation, method.ordinal, method.slot, method.kind, method.placement};
+      owner.creation, method.ordinal, method.slot, method.kind, method.placement, method.length};
   context.frame_ = method.frame;
   context.callable_ = method.function == abc::FunctionKind::kAsync ? CallableKind::kAsyncMethod : CallableKind::kMethod;
   return context;

@@ -32,6 +32,7 @@ struct PrivateTemplateSite {
   analysis::LexicalSlot slot;
   abc::ClassMethodKind kind;
   abc::ClassPlacement placement;
+  std::uint16_t length;
 };
 class ClassCreator;
 class CreationTreeContext;
@@ -162,7 +163,7 @@ class ClassTreeContext {
     return DefinedMember() ? DefinedMember()->function.target : Site().target;
   }
   std::uint32_t Length() const {
-    if (TemplateSite()) return frame_.parameters;
+    if (const auto* method = TemplateSite()) return method->length;
     if (const auto* ctor = Constructor()) return ctor->creation.length;
     return DefinedMember() ? DefinedMember()->function.creation.length.value : Site().length;
   }

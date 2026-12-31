@@ -135,7 +135,7 @@ bool ClassTree::DraftPrepared() const {
           site->creator != creation.creator || site->class_site != creation.original_pc.value_or(creation.pc) ||
           site->installation != installed_methods->pc || site->ordinal != ordinal ||
           signature.ordinal != ordinal || site->slot != signature.slot ||
-          site->placement != signature.placement || site->kind != signature.kind) return false;
+          site->length != signature.length || site->placement != signature.placement || site->kind != signature.kind) return false;
       continue;
     }
     if (members[i]) {
@@ -440,7 +440,7 @@ std::variant<ClassPreparation, ClassTreeFailure> PrepareClassTree(
         return;
       }
       auto& failure = std::get<FamilyPrepareFailure>(body);
-      if (!member || recovery != RecoveryMode::kAllowPartial)
+      if (!member || private_class || recovery != RecoveryMode::kAllowPartial)
         throw ClassTreeFailure{failure};
       const auto* family = std::get_if<FamilyFileFailure>(&failure.cause);
       if (!family || !FindClassInputOmission(*family)) throw ClassTreeFailure{failure};
@@ -652,10 +652,10 @@ std::variant<ClassTree, ClassTreeFailure> BuildClassTree(
     next_owner += tree.constructor->Family().OwnerCount();
     const auto omission = [&](const auto& prepared, const auto& resolve) -> std::optional<ClassMemberOmission> {
       const auto* failed = std::get_if<FamilyPrepareFailure>(&prepared);
-      // Sendable verification requires every body. Keep the failing member's
-      // input proof available to the caller instead of synthesizing a gap
+      // Sendable and private classes require every body. Preserve the member
+      // failure for the record retry instead of synthesizing a gap
       // that the finished class must reject.
-      if (tree.sendable) return {};
+      if (tree.sendable || private_class) return {};
       if (!failed || recovery != RecoveryMode::kAllowPartial) return {};
       if (const auto* body = std::get_if<FamilyTreeFailure>(&failed->cause);
           body && body->family_root && body->method) {

@@ -61,6 +61,7 @@ struct PrivateMethodSignature {
   abc::ClassPlacement placement;
   abc::ClassMethodKind kind;
   abc::FunctionKind function;
+  std::uint16_t length;
   abc::FrameLayout frame;
 };
 // One immutable table per installed class, shared by all its members.
