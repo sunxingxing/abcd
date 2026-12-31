@@ -689,6 +689,15 @@ static std::variant<FileFunction, FunctionFileFailure> ReadFunctionValuesImpl(
       if (auto candidate = try_private_entry()) return std::move(*candidate);
       return verify_input();
     }();
+    if (owner && owner->ClassContext() && !owner->ClassContext()->Constructor() && !owner->Concurrent() &&
+        body_mode == FunctionBodyMode::kOriginal && !cleanup && !prefix && !private_class &&
+        private_fields.empty() && identity.contract == SourceContract::kLanguageSourceV10) {
+      if (const auto* failure = std::get_if<FunctionInputFailure>(&proven)) {
+        const auto* proof = std::get_if<analysis::SemanticProofFailure>(&failure->cause);
+        if (proof && proof->kind == analysis::SemanticProofError::kInternalValue &&
+            ProjectInitialSnapshot(body, frame, proof->pc)) proven = verify_input();
+      }
+    }
     std::optional<abc::CodeOffset> allocation;
     if (entry_frame && !entry_frame->allocation && modules && !owner && !modules_input && !inherited &&
         !cleanup && !prefix && !private_class && private_fields.empty() && !frame.parameters &&

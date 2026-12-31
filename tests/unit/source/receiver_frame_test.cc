@@ -73,9 +73,56 @@ void Verify(std::uint8_t receiver, std::uint8_t key) {
   body.handlers.push_back({{}, code[10].offset, 1});
   Check(apply() == code[12].offset);
 }
+void Snapshot(std::uint8_t scratch, std::uint8_t key) {
+  const auto original = test::Body({
+      B(O::kSTA_V8), scratch, B(O::kLDA_V8), scratch,
+      B(O::kLDAI_IMM32), key, 0, 0, 0, B(O::kSTA_V8), 1,
+      B(O::kJMP_IMM8), 6, B(O::kCALLARG0_IMM8), 0, B(O::kSTA_V8), 1,
+      B(O::kLDAI_IMM32), key, 0, 0, 0, B(O::kSTRICTNOTEQ_IMM8_V8), 0, 1,
+      B(O::kJEQZ_IMM8), 5, B(O::kLDA_V8), scratch, B(O::kRETURN),
+      B(O::kLDA_V8), scratch, B(O::kLDAI_IMM32), 3, 0, 0, 0,
+      B(O::kSTA_V8), scratch, B(O::kJMP_IMM8), 230});
+  const abc::FrameLayout frame{.locals = 4, .registers = 6};
+  auto body = original;
+  auto& code = body.instructions;
+  const auto apply = [&](unsigned i) { return source::ProjectInitialSnapshot(body, frame, code[i].offset); };
+  for (auto failure : {10, 12}) {
+    Check(apply(failure));
+    Check(code[1].decoded.opcode == O::kNOP && code[12].decoded.opcode == O::kNOP);
+    Check(code[4].branch_target == code[12].offset && code[4].decoded.branch_delta == 19);
+    for (unsigned i = 0; i < code.size(); ++i) {
+      Check(code[i].offset == original.instructions[i].offset);
+      Check(code[i].decoded.size == original.instructions[i].decoded.size);
+      if (i != 4) Check(code[i].branch_target == original.instructions[i].branch_target);
+      if (i != 1 && i != 12) Check(code[i].decoded.opcode == original.instructions[i].decoded.opcode);
+    }
+    body = original;
+  }
+  const auto reject = [&] {
+    Check(!apply(12));
+    Check(code[4].branch_target == original.instructions[4].branch_target);
+    Check(code[1].decoded.opcode == O::kLDA_V8 && code[12].decoded.opcode == O::kLDA_V8);
+    body = original;
+  };
+  code[13].decoded = code[5].decoded;
+  reject();
+  code[7].decoded.operands[0].raw_bits ^= 1;
+  reject();
+  code[15].branch_target = code[4].offset;
+  reject();
+  code[1].decoded.operands[0].raw_bits = 1;
+  reject();
+  body.tries.push_back({code[8].offset, 3});
+  reject();
+  body.handlers.push_back({{}, code[4].offset, 1});
+  reject();
+  Check(!apply(7));
+}
 }  // namespace
 
 int main() {
+  for (auto scratch : {0, 2, 3})
+    for (auto key : {0, 9, 255}) Snapshot(scratch, key);
   for (auto receiver : {2, 4, 5})
     for (auto key : {0, 7, 255}) Verify(receiver, key);
 }
