@@ -3529,6 +3529,18 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                   notes << "function_" << *call.function;
                   if (const auto name = request.find("entry_symbol"); name != request.end())
                     notes << ' ' << name->dump(-1, ' ', true, Json::error_handler_t::replace);
+                  // Only the destination owns this interface. Multiple
+                  // landings share the site, so read live slots without
+                  // substituting definitions from the ordinary entry.
+                  const auto& target = entries.at(*call.function);
+                  Json projection;
+                  const auto arguments = ReadingArguments(request, projection, target,
+                                                          EntryAddressUses(&target), {});
+                  if (!arguments.empty()) {
+                    notes << arguments << " on normal return -> ";
+                    WriteRegisterResult(notes, target.at(projection.at("entry_interface").get_ref<const std::string&>()));
+                    request["projection"] = std::move(projection);
+                  }
                 } else if (declaration == DeclarationKind::kUnnamedImport) {
                   notes << "unnamed import (runtime implementation unknown)";
                 } else {

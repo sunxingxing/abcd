@@ -735,6 +735,8 @@ void JumpBindings(const string& cli, const string& clang, const string& linker, 
   bl imported
   bl exported
   bl interior
+  bl reader
+  bl outputs
   b local
 )";
   std::ofstream("binding.s") << R"(
@@ -767,6 +769,16 @@ exported: ret
 local: add x0,x0,#2
 interior: ret
 .size local,.-local
+.type reader,%function
+reader: ldr w0,[x4,w1,sxtw #2]
+  ret
+.size reader,.-reader
+.type outputs,%function
+outputs: mov w8,#7
+  mov w9,#11
+  madd w0,w0,w8,w9
+  ret
+.size outputs,.-outputs
 )";
   RunChecked({"ccache", clang, big ? "--target=aarch64_be-linux-gnu" : "--target=aarch64-linux-gnu",
               "-c", "binding.s"});
@@ -781,10 +793,20 @@ interior: ret
     const auto& calls = region.at("calls");
     const auto& jumps = region.at("jumps");
     const auto& reference = rows.at(1).at("call_summary").at("calls");
-    Require(!rows[0].contains("source") && calls.size() == 3 && jumps.size() == 1 &&
-            reference.size() == 4, rows.dump());
+    Require(!rows[0].contains("source") && calls.size() == 5 && jumps.size() == 1 &&
+            reference.size() == 6, rows.dump());
     for (unsigned i = 0; i < reference.size(); ++i) {
-      auto edge = i < 3 ? calls.at(i) : jumps.at(0);
+      auto edge = i < calls.size() ? calls.at(i) : jumps.at(0);
+      if (i < 3) {
+        Require(!edge.contains("projection"), edge.dump());
+      } else {
+        const auto& projection = edge.at("projection");
+        const auto key = i == 3 ? "reader_interface" : i == 4 ? "register_projection" : "scalar_projection";
+        Require(projection.at("entry_interface") == key && !projection.contains("input_origins") &&
+                rows.at(edge.at("function").get<unsigned>()).contains(key), edge.dump());
+        if (i == 3) Require(projection.at("address_operands").at(0).at("register") == 4, edge.dump());
+        edge.erase("projection");
+      }
       Require(edge.at("byte_offset") == 32 + 4 * i && edge.at("image_relative"), edge.dump());
       edge["byte_offset"] = 4 * i;
       for (auto field : {"image_relative", "resume_offset", "target_location"}) edge.erase(field);
@@ -804,7 +826,9 @@ interior: ret
     const auto text = Read(out + "/" + region.at("path").get<string>());
     Require(text.find("+32 call declared import \"imported\" (runtime implementation unknown)") != string::npos &&
             text.find(direct ? "+36 call preemptible entry \"exported\"" : "+36 call PLT definition \"exported\"") != string::npos &&
-            text.find("+44 jump function_3 \"local\"") != string::npos, text);
+            text.find("+44 call function_4 \"reader\"(reg[1]:32, /* guest address */ reg[4]:64) on normal return -> reg[0]:32") != string::npos &&
+            text.find("+48 call function_5 \"outputs\"(reg[0]:32) on normal return -> reg[0]:32; writes reg[8]:64 reg[9]:64") != string::npos &&
+            text.find("+52 jump function_3 \"local\"(reg[0]:64) on normal return -> reg[0]:64") != string::npos, text);
   }
 }
 
