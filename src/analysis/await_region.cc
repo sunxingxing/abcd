@@ -1,7 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
-#include "abcd/analysis/await_region.h"
+#include "resume_transfer.h"
 #include "abcd/abc/profile_capabilities.h"
 
 #include <algorithm>
@@ -10,6 +10,7 @@
 #include <optional>
 #include <span>
 #include <stdexcept>
+#include <type_traits>
 
 #include "abcd/abc/control_transfer.h"
 #include "abcd/analysis/branch_condition.h"
@@ -163,9 +164,9 @@ std::optional<CoroutineTransfer> AwaitTransfer(const abc::DecodedInstruction& in
   return *transfer;
 }
 
-std::optional<AwaitRegion> ResumePrefix(std::span<const abc::BodyInstruction> sites,
+std::optional<ResumeTransfer> ResumePrefix(std::span<const abc::BodyInstruction> sites,
     std::uint64_t frame_size, const CoroutineTransfer& wait) {
-  if (sites.size() <= kSaveMode || !std::holds_alternative<Accumulator>(wait.value))
+  if (sites.size() <= kSaveMode + 1 || !std::holds_alternative<Accumulator>(wait.value))
     return std::nullopt;
   const auto suspended = LiftCoroutineInstruction(sites[kSuspend].decoded, frame_size);
   const auto* suspend = std::get_if<CoroutineTransfer>(&suspended);
@@ -183,10 +184,15 @@ std::optional<AwaitRegion> ResumePrefix(std::span<const abc::BodyInstruction> si
       !ReadsState(sites[kResume], frame_size, CoroutineReadKind::kResumeValue) ||
       !ReadsState(sites[kReadMode], frame_size, CoroutineReadKind::kResumeMode))
     return std::nullopt;
-  return AwaitRegion{sites[kAwait].offset, sites[kSuspend].offset,
+  return ResumeTransfer{sites[kAwait].offset, sites[kSuspend].offset,
                      sites[kResume].offset, sites[kSaveResult].offset,
                      sites[kReadMode].offset, sites[kSaveMode].offset,
-                     {}, {}, {}, *state, *result, *mode};
+                     sites[kSaveMode + 1].offset, *state, *result, *mode};
+}
+
+AwaitRegion ForDispatch(const ResumeTransfer& transfer) {
+  return {transfer.await, transfer.suspend, transfer.resume, transfer.result_store, transfer.mode,
+          transfer.mode_store, {}, {}, {}, transfer.state, transfer.result, transfer.resume_mode};
 }
 
 std::optional<Matched> MatchDispatch(std::span<const abc::BodyInstruction> sites,
@@ -217,7 +223,7 @@ std::optional<Matched> MatchDispatch(std::span<const abc::BodyInstruction> sites
                      predicate->op != UnaryOperator::kTrueOrNonzeroNumber) ||
       !sites[kBranch].branch_target)
     return std::nullopt;
-  auto region = *prefix;
+  auto region = ForDispatch(*prefix);
   region.branch = sites[kBranch].offset;
   // These branches are complementary on the comparison's Boolean result.
   const bool negated = binary->op == BinaryOperator::kNotEqual;
@@ -238,9 +244,10 @@ bool RejectsWith(std::span<const abc::BodyInstruction> sites,
 // the branch, both successors and all module guards intact.
 std::optional<AwaitRegion> ExplicitResume(std::span<const abc::BodyInstruction> sites,
     std::uint64_t frame_size, const CoroutineTransfer& wait) {
-  auto region = ResumePrefix(sites, frame_size, wait);
-  if (!region || sites.size() < kStepCount ||
+  const auto transfer = ResumePrefix(sites, frame_size, wait);
+  if (!transfer || sites.size() < kStepCount ||
       AccumulatorAccess(sites[kThrowMode], frame_size) != AccumulatorUse::kOverwrite) return {};
+  auto region = ForDispatch(*transfer);
   const auto stored = CopyRegister(sites[kThrowMode], frame_size, false);
   const auto load = sites[kThrowMode].decoded.opcode;
   if (!stored && ((load != abc::Opcode::kLDEXTERNALMODULEVAR_IMM8 &&
@@ -254,7 +261,7 @@ std::optional<AwaitRegion> ExplicitResume(std::span<const abc::BodyInstruction> 
     const auto* effect = std::get_if<RegisterEffect>(&access);
     if (!effect) return {};
     const auto* write = effect->write ? std::get_if<abc::RegisterId>(&*effect->write) : nullptr;
-    if (write && (*write == region->result || *write == region->resume_mode)) return {};
+    if (write && (*write == region.result || *write == region.resume_mode)) return {};
     if (sites[i + 1].decoded.opcode != abc::Opcode::kJEQZ_IMM8) continue;
     if (stored ? i != kCompareMode :
         !std::holds_alternative<OrdinaryCall>(LiftOrdinaryCall(sites[i - 1].decoded, frame_size))) return {};
@@ -262,13 +269,13 @@ std::optional<AwaitRegion> ExplicitResume(std::span<const abc::BodyInstruction> 
     const auto* equal = std::get_if<ScalarAssignment>(&compare);
     const auto* binary = equal ? std::get_if<BinaryExpression>(&equal->expression) : nullptr;
     const auto* mode = binary ? std::get_if<abc::RegisterId>(&binary->left) : nullptr;
-    if (!mode || *mode != region->resume_mode || binary->op != BinaryOperator::kEqual ||
+    if (!mode || *mode != region.resume_mode || binary->op != BinaryOperator::kEqual ||
         !std::holds_alternative<Accumulator>(binary->right) ||
         sites[i + 1].branch_target != sites[i + 4].offset ||
-        !RejectsWith(sites.subspan(i + 2), frame_size, region->result)) return {};
-    region->branch = sites[i + 1].offset;
-    region->reject = sites[i + 3].offset;
-    region->continuation = sites[i + 4].offset;
+        !RejectsWith(sites.subspan(i + 2), frame_size, region.result)) return {};
+    region.branch = sites[i + 1].offset;
+    region.reject = sites[i + 3].offset;
+    region.continuation = sites[i + 4].offset;
     return region;
   }
   return {};
@@ -438,15 +445,36 @@ bool ProveThrowModeRegisters(const abc::MethodBody& body, abc::ProfileId profile
   return pending == obligations.end();
 }
 // Strict interior excludes the continuation, whose original load is retained.
-const AwaitRegion* Interior(const std::vector<AwaitRegion>& regions,
-                            std::uint64_t pc) {
+template<class Region>
+const Region* Interior(const std::vector<Region>& regions, std::uint64_t pc) {
   auto it = std::lower_bound(regions.begin(), regions.end(), pc,
-      [](const AwaitRegion& region, std::uint64_t value) {
+      [](const Region& region, std::uint64_t value) {
         return region.await.value < value;
       });
   if (it == regions.begin()) return nullptr;
   --it;
-  return pc < it->continuation.value ? &*it : nullptr;
+  if constexpr (std::is_same_v<Region, ResumeTransfer>) return pc < it->next.value ? &*it : nullptr;
+  else return pc < it->continuation.value ? &*it : nullptr;
+}
+
+template<class Region>
+std::optional<AwaitRegionFailure> CheckBoundaries(
+    const abc::MethodBody& body, const std::vector<Region>& regions) {
+  for (const auto& site : body.instructions) {
+    if (site.branch_target && Interior(regions, site.branch_target->value))
+      return AwaitRegionFailure{AwaitRegionError::kInteriorEntry, site.offset};
+  }
+  for (const auto& region : body.tries) {
+    if (Interior(regions, region.offset.value) ||
+        Interior(regions, std::uint64_t(region.offset.value) + region.length))
+      return AwaitRegionFailure{AwaitRegionError::kExceptionBoundary, region.offset};
+  }
+  for (const auto& handler : body.handlers) {
+    if (Interior(regions, handler.offset.value) ||
+        Interior(regions, std::uint64_t(handler.offset.value) + handler.length))
+      return AwaitRegionFailure{AwaitRegionError::kExceptionBoundary, handler.offset};
+  }
+  return {};
 }
 
 // The optimizer can thread either resume edge through unconditional jumps.
@@ -625,6 +653,32 @@ AwaitRegions FindAwaitRegions(const abc::MethodBody& body, abc::ProfileId profil
                              std::uint64_t frame_size) {
   return FindAwaitRegions(body, profile, frame_size, std::nullopt);
 }
+ResumeTransfers FindResumeTransfers(const abc::MethodBody& body, abc::ProfileId profile,
+                                    std::uint64_t frame_size) {
+  if (!abc::HasPinnedRuntimeSemantics(profile))
+    return AwaitRegionFailure{AwaitRegionError::kUnsupportedProfile, {}};
+  try {
+    std::vector<ResumeTransfer> result;
+    const auto sites = std::span(body.instructions);
+    for (std::size_t i = 0; i < sites.size(); ++i) {
+      const auto op = sites[i].decoded.opcode;
+      if (op != abc::Opcode::kASYNCFUNCTIONAWAITUNCAUGHT_V8 &&
+          op != abc::Opcode::kDEPRECATED_ASYNCFUNCTIONAWAITUNCAUGHT_PREF_V8_V8) continue;
+      const auto wait = AwaitTransfer(sites[i].decoded, frame_size);
+      const auto prefix = wait ? ResumePrefix(sites.subspan(i), frame_size, *wait) : std::nullopt;
+      if (!prefix) return AwaitRegionFailure{AwaitRegionError::kUnsupportedShape, sites[i].offset};
+      result.push_back(*prefix);
+      i += kSaveMode;
+    }
+    if (!result.empty())
+      if (const auto failure = CheckBoundaries(body, result)) return *failure;
+    return result;
+  } catch (const std::bad_alloc&) {
+    return AwaitRegionFailure{AwaitRegionError::kResourceLimit, {}};
+  } catch (const std::length_error&) {
+    return AwaitRegionFailure{AwaitRegionError::kResourceLimit, {}};
+  }
+}
 static AwaitRegions FindRegions(const abc::MethodBody& body, abc::ProfileId profile,
                              std::uint64_t frame_size,
                              std::optional<abc::CodeOffset> terminal_settlement,
@@ -665,20 +719,7 @@ static AwaitRegions FindRegions(const abc::MethodBody& body, abc::ProfileId prof
     if (first_obligation &&
         !ProveThrowModeRegisters(body, profile, frame_size, obligations, accumulator.Graph()))
       return AwaitRegionFailure{AwaitRegionError::kUnsupportedShape, *first_obligation};
-    for (const auto& site : sites) {
-      if (site.branch_target && Interior(regions, site.branch_target->value))
-        return AwaitRegionFailure{AwaitRegionError::kInteriorEntry, site.offset};
-    }
-    for (const auto& region : body.tries) {
-      if (Interior(regions, region.offset.value) ||
-          Interior(regions, std::uint64_t(region.offset.value) + region.length))
-        return AwaitRegionFailure{AwaitRegionError::kExceptionBoundary, region.offset};
-    }
-    for (const auto& handler : body.handlers) {
-      if (Interior(regions, handler.offset.value) ||
-          Interior(regions, std::uint64_t(handler.offset.value) + handler.length))
-        return AwaitRegionFailure{AwaitRegionError::kExceptionBoundary, handler.offset};
-    }
+    if (const auto failure = CheckBoundaries(body, regions)) return *failure;
     return regions;
   } catch (const std::bad_alloc&) {
     return AwaitRegionFailure{AwaitRegionError::kResourceLimit, {}};
