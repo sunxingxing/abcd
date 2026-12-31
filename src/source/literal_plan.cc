@@ -1287,14 +1287,17 @@ std::variant<std::uint64_t, LiteralError> VerifyLiterals(
                 computed->name_setting == analysis::PropertyNameSetting::kPropertyKey && (nested || method) &&
                 result, Error::kNameSettingProof);
             const auto& rhs_op = graph.ops[result->op.value];
-            // JS coerces the key before the class expression. Ark performs
-            // the conversion at the store. Heritage evaluation can run user
-            // code, so a dynamic key needs an absent heritage. TreeStructure
-            // separately proves anonymity and excludes static initialization.
-            Require(std::holds_alternative<analysis::ValueFunctionCreation>(rhs_op.operation) ||
-                (std::holds_alternative<analysis::ValueClassCreation>(rhs_op.operation) &&
-                 (CoercionPrimitive(graph, key) || (rhs_op.use_count == 1 &&
-                  AbsentHeritage(graph, rhs_op, path.Resolve(graph.uses[rhs_op.first_use.value].operand))))),
+            // A dynamic key can run user code. A class with heritage must
+            // finish first, so require Ark's store-time key conversion.
+            if (std::holds_alternative<analysis::ValueClassCreation>(rhs_op.operation)) {
+              Require(nested && rhs_op.use_count == 1, Error::kNameSettingProof);
+              if (!CoercionPrimitive(graph, key) &&
+                  !AbsentHeritage(graph, rhs_op, path.Resolve(graph.uses[rhs_op.first_use.value].operand))) {
+                Require(contract == SourceContract::kLanguageSourceV10, Error::kNameSettingProof);
+                if (late_computed_keys.empty()) late_computed_keys.resize(graph.ops.size());
+                late_computed_keys[id.value] = 1;
+              }
+            } else Require(std::holds_alternative<analysis::ValueFunctionCreation>(rhs_op.operation),
                 Error::kNameSettingProof);
             if (nested_key)
               Require(path.Before(graph.ops[key_origin->op.value], graph.ops[result->op.value]), Error::kDefinition);

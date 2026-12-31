@@ -912,7 +912,12 @@ class StructureCheck {
             (CoercesKeyAfterValue(property.key_coercion) && property.computed_key &&
              object->kind == AggregateKind::kObject && property.effect == ObjectPropertyEffect::kDefine &&
              property.kind == ObjectPropertyKind::kData &&
-             property.name_setting == analysis::PropertyNameSetting::kNone), Error::kUnsupportedSyntax);
+             (property.name_setting == analysis::PropertyNameSetting::kNone ||
+              (property.key_coercion == PropertyKeyCoercion::kAfterValue &&
+               tree_.identity.contract == SourceContract::kLanguageSourceV10 &&
+               property.name_setting == analysis::PropertyNameSetting::kPropertyKey &&
+               property.value.value < tree_.expressions.size() &&
+               std::holds_alternative<ClassExpr>(tree_.expressions[property.value.value].expression)))), Error::kUnsupportedSyntax);
         RequireTree(property.key_coercion != PropertyKeyCoercion::kPortableAfterValue ||
             (tree_.strictness == Strictness::kStrict && ObjectSpreads(tree_.identity.contract)),
             Error::kUnsupportedSyntax);

@@ -183,6 +183,41 @@ void Proof() {
     Check(std::holds_alternative<LiteralError>(BuildLiteralPlan(ClosureLiteral(2, hazard))));
 
 }
+void ComputedDerivedClass() {
+  constexpr auto contract = SourceContract::kLanguageSourceV10;
+  for (const bool dynamic : {false, true}) {
+    Fixture fixture;
+    auto& graph = fixture.graph;
+    graph.values.push_back({EntryDefinition{ParameterEntry{0}}, ValueKinds::Language(), {}});
+    graph.values.push_back({EntryDefinition{ParameterEntry{1}}, ValueKinds::Language(), {}});
+    fixture.Add(ValueObjectAllocation{}, true, {});
+    graph.ops.back().normal = LanguageEffect::kAllocation;
+    fixture.Add(ValueClassCreation{{0}, {1}, 0, 0}, true, {{OperandRole::kHeritage, ValueId{1}}});
+    graph.uses.front().purpose = ReadPurpose::kProtocol;
+    graph.ops.back().normal = graph.ops.back().before_throw =
+        LanguageEffect::kHeapRead | LanguageEffect::kUserCode | LanguageEffect::kAllocation;
+    graph.ops.back().exceptional = ExceptionalCompletion::kMayThrow;
+    const auto key = dynamic ? ValueOperand{ValueId{0}} : ValueOperand{abcd::analysis::IntegerLiteral{7}};
+    fixture.Add(ValueComputedOwnWrite{PropertyNameSetting::kPropertyKey}, false,
+        {{OperandRole::kBase, ValueId{2}}, {OperandRole::kKey, key}, {OperandRole::kStoredValue, ValueId{3}}});
+    graph.ops.back().normal = graph.ops.back().before_throw =
+        LanguageEffect::kHeapRead | LanguageEffect::kHeapWrite | LanguageEffect::kUserCode;
+    graph.ops.back().exceptional = ExceptionalCompletion::kMayThrow;
+    fixture.Add(ValueReturn{}, false, {{OperandRole::kReturnValue, ValueId{2}}});
+    graph.blocks = {{{0}, 4, {0}, 0}};
+    auto built = BuildLiteralPlan(graph, {}, {}, {}, nullptr, nullptr, contract);
+    Check(std::holds_alternative<LiteralPlan>(built));
+    auto& plan = std::get<LiteralPlan>(built);
+    Check(HasLateComputedKey(&plan, {2}) == dynamic);
+    const auto verify = [&] { return VerifyLiteralPlan(graph, plan, {}, {}, {}, nullptr, nullptr, contract); };
+    Check(std::holds_alternative<std::uint64_t>(verify()));
+    Check(std::holds_alternative<LiteralError>(
+        BuildLiteralPlan(graph, {}, {}, {}, nullptr, nullptr, SourceContract::kLanguageSourceV9)));
+    plan.late_computed_keys.resize(graph.ops.size());
+    plan.late_computed_keys[2] = !dynamic;
+    Check(std::holds_alternative<LiteralError>(verify()));
+  }
+}
 void ComputedProof() {
   constexpr auto contract = SourceContract::kLanguageSourceV10;
   for (const auto count : {1U, 200U, 201U, 400U, 800U}) {
@@ -257,4 +292,4 @@ void TreeProof() {
 }
 
 }
-int main() { StagedComputedProof(false); StagedComputedProof(true); Proof(); ComputedProof(); TreeProof(); }
+int main() { ComputedDerivedClass(); StagedComputedProof(false); StagedComputedProof(true); Proof(); ComputedProof(); TreeProof(); }

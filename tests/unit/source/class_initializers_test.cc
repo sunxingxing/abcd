@@ -516,6 +516,26 @@ void SendableReadSchedule() {
   }
   test::Check(reads == 2);
 }
+void PhasedPrototype(bool observed) {
+  using O = abc::Opcode;
+  const auto op = [](O value) { return static_cast<std::uint8_t>(value); };
+  std::vector<std::uint8_t> bytes{
+    op(O::kLDHOLE), op(O::kSTA_V8), 0,
+    op(O::kDEFINECLASSWITHBUFFER_IMM8_ID16_ID16_IMM16_V8), 0, 7, 0, 9, 0, 0, 0, 0,
+    op(O::kSTA_V8), 1, op(O::kLDA_V8), 1, op(O::kLDOBJBYNAME_IMM8_ID16), 0, 13, 0,
+    op(O::kSTA_V8), 2, op(O::kLDA_V8), 2};
+  if (observed) bytes.insert(bytes.end(), {op(O::kSTMODULEVAR_IMM8), 0});
+  bytes.push_back(op(O::kRETURNUNDEFINED));
+  const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(3, 0, {}));
+  const auto graph = ImportKeyPhases(test::Body(bytes), abc::ProfileId::kDynamic1301, frame);
+  const auto reads = std::get<ClassPrototypeReads>(FindClassPrototypeReads(graph));
+  test::Check(reads.reads.size() == 1);
+  const auto& read = reads.reads.front();
+  test::Check(graph.values[graph.ops[read.read.value].result->value].first_use.has_value());
+  const auto result = std::get<ClassProjection>(ProjectClassMembers(graph, {}, {}, nullptr, reads.reads));
+  test::Check(result.prototypes.size() == (observed ? 0U : 1U));
+  test::Check(result.owners[read.read.value] == (observed ? std::nullopt : std::optional{read.creation}));
+}
 void PhasedPrototypeObservations() {
   enum class Publication { kNone, kBeforeInstallation, kAfterInstallation };
   for (const auto publication : {Publication::kNone, Publication::kBeforeInstallation,
@@ -1510,6 +1530,8 @@ int main(int argc, char** argv) {
     test::Check(SendableClassStoreScale(402) < 3 * sendable_store_work);
     NativeSendableClassAliases();
     SendableReadSchedule();
+    PhasedPrototype(false);
+    PhasedPrototype(true);
     PhasedPrototypeObservations();
     for (const auto profile : {abc::ProfileId::kDynamic1206, abc::ProfileId::kDynamic1301}) {
       for (const auto copies : {0U, 1U, 200U, 201U})

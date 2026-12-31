@@ -2339,13 +2339,16 @@ std::variant<NoArrayPatternFold, ArrayPatternBody, abc::MetadataError> Normalize
           const auto boundary = InstructionAt(body, *entry);
           if (!match.bypass || !boundary || *boundary < match.bypass->required_end ||
               *boundary <= match.bypass->jump || edges.ExternalEntry(match.begin, *boundary)) continue;
-          // A bypass keeps its own exception dispatch. No protected
-          // instruction or handler removed here may extend into that arm.
-          if (std::ranges::any_of(match.regions, [&](std::size_t r) {
-                const auto& region = body.tries[r];
-                return std::uint64_t{region.offset.value} + region.length > entry->value ||
-                    body.handlers[region.first_handler].offset >= *entry;
-              })) continue;
+          // The original close interval may span another entry's try and
+          // handler. Preserve that pair in the retained arm. A pair split
+          // across the new boundary still prevents the fold.
+          std::erase_if(match.regions, [&](std::size_t r) {
+            const auto& region = body.tries[r];
+            const auto handler = body.handlers[region.first_handler].offset;
+            if (region.offset >= *entry && handler >= *entry) return true;
+            Require(std::uint64_t{region.offset.value} + region.length <= entry->value && handler < *entry);
+            return false;
+          });
           match.continuation = match.end;
           match.end = *boundary;
           match.redirect = match.bypass->jump;

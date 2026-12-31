@@ -1208,7 +1208,10 @@ class OperandCheck {
           const auto coercion = !late_key ? PropertyKeyCoercion::kBeforeValue :
               native_key ? PropertyKeyCoercion::kAfterValue : PropertyKeyCoercion::kPortableAfterValue;
           RequireMeaning(property.key_coercion == coercion &&
-              (!late_key || (definition && (native_key || ObjectSpreads(tree_.identity.contract)))),
+              (!late_key || (definition && (native_key || ObjectSpreads(tree_.identity.contract))) ||
+               (naming && native_key && tree_.identity.contract == SourceContract::kLanguageSourceV10 &&
+                property.value.value < tree_.expressions.size() &&
+                std::holds_alternative<ClassExpr>(tree_.expressions[property.value.value].expression))),
               Error::kOperator);
           if (!method) original_.operations[i].evidence.Edit().intrinsic_property = property_id;
           const auto previous = input_position_;

@@ -63,6 +63,7 @@ struct EvaluationSyntaxCensus {
   bool numeric_updates = false;
 };
 struct EvaluationInputChecks {
+  ClassPrototypeReads named_prototypes;
   bool notification = false;
   bool template_object = false;
   bool enumeration = false;
@@ -224,6 +225,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
     plan.call_spread_contract = array_source.contract;
     if (!facts.checks) {
       EvaluationInputChecks checked;
+      bool has_class = false, computed_name = false;
       for (std::uint32_t i = 0; i < graph.ops.size(); ++i) {
         const analysis::OpId id{i};
         const auto& op = graph.ops[i];
@@ -236,10 +238,31 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
         checked.enumeration |= op.life == analysis::ValueLife::kLive &&
             analysis::IsValueOperation<analysis::ValueEnumeration>(op.operation);
         checked.holes |= analysis::IsValueOperation<analysis::ValueHole>(op.operation);
+        if (flow == EvaluationFlow::kPhased && array_source.contract == SourceContract::kLanguageSourceV10 &&
+            op.life == analysis::ValueLife::kLive) {
+          has_class |= std::holds_alternative<analysis::ValueClassCreation>(op.operation);
+          const auto* own = std::get_if<analysis::ValueComputedOwnWrite>(&op.operation);
+          computed_name |= own && own->name_setting == analysis::PropertyNameSetting::kPropertyKey;
+        }
       }
-      facts.checks.emplace(checked);
+      // A computed name-setting store may uniquely own a class despite a
+      // compiler-generated read of its fixed prototype. Resolve only named
+      // keys here. ProjectClassMembers independently checks the identity
+      // and rejects observations through copies and exception snapshots.
+      if (has_class && computed_name && !array_source.names.empty()) {
+        auto found = FindClassPrototypeReads(graph);
+        if (const auto* error = std::get_if<ClassPrototypeError>(&found))
+          return *error == ClassPrototypeError::kResourceLimit ? Error::kResourceLimit :
+              *error == ClassPrototypeError::kWorkLimit ? Error::kWorkLimit : Error::kOwnership;
+        checked.named_prototypes = std::get<ClassPrototypeReads>(std::move(found));
+        std::erase_if(checked.named_prototypes.reads, [&](const auto& site) {
+          return !HasClassPrototypeKey(site, array_source.constants, array_source.names, {});
+        });
+      }
+      facts.checks.emplace(std::move(checked));
     }
     const auto& input = *facts.checks;
+    if (flow == EvaluationFlow::kPhased) prototype_reads = input.named_prototypes.reads;
     const bool has_template = input.template_object;
     const bool has_holes = input.holes;
     if(input.notification) {

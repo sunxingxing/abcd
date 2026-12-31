@@ -500,6 +500,34 @@ void Acquisition(const char* path, AcquisitionLayout layout) {
     Check(joined_body && joined_body->folds.size() == 1 && joined_body->folds.front().end == end);
     Check(std::find(joined_body->source_pcs.begin(), joined_body->source_pcs.end(), end) != joined_body->source_pcs.end());
   };
+  // A separately entered arm between the abrupt handler and the shared
+  // exit keeps its own try/handler. A handler in the fold cannot survive.
+  for (const bool crossing : {false, true}) {
+    SplitCloseContinuation(body, end, kSecond, kFirst);
+    const auto terminal = static_cast<std::uint8_t>(abc::Opcode::kRETURNUNDEFINED);
+    InsertStepJoin(body, end, test::Body({terminal, terminal}), false);
+    const auto handler = static_cast<std::uint32_t>(body.handlers.size());
+    body.tries.push_back({end, 1, handler, 1});
+    body.handlers.push_back({{}, crossing ? close : abc::CodeOffset{end.value + 1}, 1});
+    auto jump = test::Body({static_cast<std::uint8_t>(abc::Opcode::kJMP_IMM32), 0, 0, 0, 0}).instructions.front();
+    const auto& last = body.instructions.back();
+    jump.offset = {last.offset.value + last.decoded.size};
+    jump.branch_target = end;
+    jump.decoded.branch_delta = std::int64_t{end.value} - jump.offset.value;
+    body.instructions.push_back(jump);
+    const auto result = fold();
+    if (crossing) {
+      Check(std::holds_alternative<source::NoArrayPatternFold>(result));
+    } else {
+      const auto* folded = std::get_if<source::ArrayPatternBody>(&result);
+      Check(folded && folded->folds.size() == 1 && folded->folds.front().end == end);
+      Check(folded->body.tries.size() == 1 && folded->body.handlers.size() == 1);
+      const auto target = folded->body.tries.front().offset;
+      Check(folded->body.instructions.back().branch_target == target);
+      Check(folded->body.handlers.front().offset.value == target.value + 1);
+    }
+    body = unmodified;
+  }
   // Both routes may write the same live value or different dead values.
   SplitCloseContinuation(body, end, kSecond, kFirst);
   same_join();
