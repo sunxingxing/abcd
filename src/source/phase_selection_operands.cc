@@ -4652,6 +4652,7 @@ std::variant<InitialPhaseSelections, EvaluationError> BuildPhaseSelectionOperand
         return left.call < right.call;
       });
   try {
+    if (operands.size() == 1) RetainSelectedBase(graph, plan, operands.front());
     ApplyPhaseSelections(graph, plan, std::move(operands));
   } catch (EvaluationError error) {
     return error;

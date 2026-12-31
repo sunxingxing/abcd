@@ -27,6 +27,35 @@ namespace {
 using namespace abcd;
 using namespace abcd::analysis;
 using namespace abcd::source;
+void CheckSelectedBase() {
+  ValueProgram graph;
+  graph.ops.resize(3);
+  graph.ops[2].operation = ValueNamedRead{{0}};
+  graph.uses.push_back({OpId{2}, OperandRole::kBase, ReadPurpose::kOperand, ValueId{0}, {}, {}, {}, {}});
+  EvaluationPlan plan;
+  plan.operations.resize(3);
+  plan.operations[1] = {EvaluationKind::kInline, UseId{0}, {}};
+  PhaseSelectionOperand row{};
+  row.owner = PhaseCallReference{{0}, {1}};
+  row.execution = {2};
+  row.separate_stages = true;
+  test::Check(!RetainSelectedBase(graph, plan, row));
+  plan.exception_stage_domain = ExceptionStageDomain::kUniform;
+  row.separate_stages = false;
+  test::Check(!RetainSelectedBase(graph, plan, row));
+  row.separate_stages = true;
+  graph.uses[0].role = OperandRole::kArgument;
+  test::Check(!RetainSelectedBase(graph, plan, row));
+  graph.uses[0].role = OperandRole::kBase;
+  row.ancestors.push_back({{0},{2}});
+  test::Check(!RetainSelectedBase(graph, plan, row));
+  row.ancestors.clear();
+  test::Check(row.execution == OpId{2} && plan.operations[1].kind == EvaluationKind::kInline);
+  test::Check(RetainSelectedBase(graph, plan, row));
+  test::Check(row.execution == OpId{1} && plan.operations[1].kind == EvaluationKind::kRoot &&
+              !plan.operations[1].consumer);
+  test::Check(!RetainSelectedBase(graph, plan, row));
+}
 enum class Variant {
   kCondition, kConditionCopies, kConditionForeign, kConditionEscape,
   kMixedCondition, kMixedCopies, kMixedSplit, kMixedForeign, kMixedEscape,
@@ -1517,6 +1546,7 @@ void NestedCut(bool copy) {
 }
 }  // namespace
 int main(int argc, char** argv) {
+  CheckSelectedBase();
   if (argc == 2 && std::string_view(argv[1]) == "--catch-anchor") {
     CatchAtNonthrowingAnchor();
     return 0;

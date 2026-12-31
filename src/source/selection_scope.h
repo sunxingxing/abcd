@@ -3,6 +3,7 @@
 
 #ifndef ABCD_SOURCE_SELECTION_SCOPE_H_
 #define ABCD_SOURCE_SELECTION_SCOPE_H_
+#include "evaluation_plan.h"
 #include "logical_regions.h"
 #include "tree_checks.h"
 #include <algorithm>
@@ -13,6 +14,24 @@
 #include <variant>
 
 namespace abcd::source {
+// An enclosing property read would install its catch prefix before the
+// selected argument. The invocation installs a separate snapshot after
+// that argument. Keep the call at its commit and replay both owners.
+inline bool RetainSelectedBase(const analysis::ValueProgram& graph, EvaluationPlan& plan,
+                               PhaseSelectionOperand& selection) {
+  const auto* reference = selection.StagedCall();
+  if (!reference || selection.execution == reference->call || !selection.ancestors.empty() ||
+      plan.result_saved || plan.exception_stage_domain != ExceptionStageDomain::kUniform) return false;
+  auto& call = plan.operations[reference->call.value];
+  if (call.kind != EvaluationKind::kInline || !call.consumer) return false;
+  const auto& use = graph.uses[call.consumer->value];
+  const auto* owner = std::get_if<analysis::OpId>(&use.owner);
+  if (use.role != analysis::OperandRole::kBase || !owner ||
+      !std::holds_alternative<analysis::ValueNamedRead>(graph.ops[owner->value].operation)) return false;
+  selection.execution = reference->call;
+  call = {EvaluationKind::kRoot, {}, TemporaryReason::kCrossRegionValue};
+  return true;
+}
 using SelectionScopeOrdinal = std::uint32_t;
 // A branch owns a decision position directly. Additional completed call
 // prefixes agree with that owner or leave the position ambiguous.
