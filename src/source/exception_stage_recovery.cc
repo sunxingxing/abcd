@@ -936,6 +936,7 @@ std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(RecoveryFlow& flow, 
   // expression. Transfer the count obligation only when every covered
   // throw sees the same later, equivalent private write in this statement.
   struct StageOwner {
+    std::optional<FlowDefinitionId> shadow;
     std::optional<ExprId> replacement;
     bool fixed = false;
   };
@@ -949,7 +950,23 @@ std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(RecoveryFlow& flow, 
     if (owners.empty()) owners.resize(flow.expressions.size());
     auto& owner = owners[stage->root.value];
     if (owner.fixed) return;
-    if (from == to || !target || target->kind != BoundaryKind::kStage ||
+    // A later private save can have no expression boundary of its own.
+    // Record only a unique, equivalent reaching write that dominates the
+    // entire expected expression. A second stage must independently observe
+    // that very same write before we can propose a shared count.
+    if (!target && actual && from != to && !owner.replacement &&
+        (!owner.shadow || owner.shadow == actual) &&
+        order.Dominates(from, to) && order.Dominates(to, flow.expressions[stage->root.value])) {
+      const auto& write = flow.definitions[actual->value];
+      const auto& slot = flow.bindings[write.binding.value];
+      if (write.original && std::holds_alternative<OriginalSavedDefinition>(write.original->origin) &&
+          write.binding == flow.definitions[expected.value].binding &&
+          slot.exposure == FlowBindingExposure::kPrivate && !slot.MayBeChangedByUserCode()) {
+        owner.shadow = actual;
+        return;
+      }
+    }
+    if (owner.shadow || from == to || !target || target->kind != BoundaryKind::kStage ||
         target->root == stage->root || !order.Dominates(from, to) ||
         !order.Dominates(to, flow.expressions[stage->root.value]) ||
         !flow.ExpressionOwner(stage->root) ||
@@ -1032,7 +1049,7 @@ std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(RecoveryFlow& flow, 
   // ExceptionStageCountsMatch still proves pairing in both directions
   // after refinement, including throws, bypasses and infinite paths.
   std::vector<std::uint8_t> visited;
-  const auto paired = [&](FlowPoint point, ExprId fallback) {
+  const auto paired = [&](FlowPoint point, ExprId fallback, std::optional<FlowDefinitionId> shadow = {}) {
     if (visited.empty()) visited.resize(flow.events.size());
     auto at = point;
     do {
@@ -1049,7 +1066,9 @@ std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(RecoveryFlow& flow, 
       at = *successor;
     } while (!boundaries[at.value]);
     const auto& target = *boundaries[at.value];
-    if (target.kind != BoundaryKind::kStage || !owners[target.root.value].fixed) return fallback;
+    if (target.kind != BoundaryKind::kStage) return fallback;
+    const auto& owner = owners[target.root.value];
+    if (shadow ? (owner.fixed || owner.replacement || owner.shadow != shadow) : !owner.fixed) return fallback;
     const auto from = flow.events[point.value].definition;
     const auto to = flow.events[at.value].definition;
     if (!from || !to) return fallback;
@@ -1059,6 +1078,24 @@ std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(RecoveryFlow& flow, 
         !same_saved_value(*from, *to)) return fallback;
     return target.root;
   };
+  // Count the outer prefix with the immediately following inner prefix
+  // only when both are superseded in the same statement. Preserve every
+  // write and check the proposed counts after completion refinement.
+  for (std::size_t i = 0; !owners.empty() && i < query_count; ++i) {
+    const auto point = queries[i];
+    const auto& boundary = *boundaries[point.value];
+    auto& owner = owners[boundary.root.value];
+    if (boundary.kind != BoundaryKind::kStage || !owner.shadow || owner.fixed || owner.replacement) continue;
+    const auto root = paired(point, boundary.root, owner.shadow);
+    if (root == boundary.root || !flow.ExpressionOwner(root) ||
+        flow.ExpressionOwner(root) != flow.ExpressionOwner(boundary.root)) continue;
+    owner.replacement = root;
+    owners[root.value].fixed = true;
+  }
+  // Without a paired prefix this remains a fixed owner, just like any
+  // other write that has no boundary of its own.
+  for (auto& owner : owners) if (owner.shadow && !owner.replacement) owner.fixed = true;
+  visited.clear();
   std::vector<FlowStageBoundary> result; result.reserve(query_count);
   for (std::size_t i = 0; i < query_count; ++i) {
     const auto point = queries[i]; const auto boundary = *boundaries[point.value];

@@ -13,7 +13,7 @@ using namespace abcd::source;
 struct Fixture {
   OriginalFlow original;
   RecoveryFlow flow;
-  Fixture(std::uint32_t count, bool coincident, bool relayed = false) {
+  Fixture(std::uint32_t count, bool coincident, bool relayed = false, bool first_throw = true) {
     flow.original = &original;
     flow.events.resize(count * 6 + 1); flow.terminal = FlowPoint{count * 6};
     const FlowPoint thrown{relayed ? flow.terminal.value + 1 : flow.terminal.value};
@@ -65,7 +65,7 @@ struct Fixture {
       flow.events[write.value].kind = FlowEventKind::kDefinition;
       flow.events[write.value].definition = FlowDefinitionId{i};
       Link(entry.value, flow.terminal.value, FlowCompletion::kThrow);
-      Link(query.value, thrown.value, FlowCompletion::kThrow);
+      if (i || first_throw) Link(query.value, thrown.value, FlowCompletion::kThrow);
     }
     for (auto& definition : flow.definitions)
       definition.original = original.definitions.Find(*definition.write);
@@ -463,18 +463,20 @@ void ComposedPrefixSnapshots() {
     test::Check(accepted == !different);
   }
 }
-void ShadowedPrefix() {
+void ShadowedPrefix(bool shared) {
   // The first save belongs to the last throw, reached only after another
   // expression that can itself throw. All three writes stay in the flow.
   enum class Case { kEqual, kOtherValue, kBypass, kThrow, kRepeated };
   for (bool reverse : {false, true}) for (auto mode : {Case::kEqual, Case::kOtherValue,
            Case::kBypass, Case::kThrow, Case::kRepeated}) {
-    Fixture fixture(3, false);
+    // With a shared shadow, a later private write without its own
+    // boundary supplies both throws. No throw precedes the inner entry.
+    Fixture fixture(3, false, false, !shared);
     auto& flow = fixture.flow;
     for (auto& event : flow.events) event.owner = StmtId{0};
     for (auto& definition : flow.definitions) flow.events[definition.point.value].definition.reset();
-    constexpr unsigned points[]{1, 2, 8};
-    constexpr unsigned entries[]{15, 3, 9};
+    const unsigned points[]{1, 2, shared ? 3U : 8U};
+    const unsigned entries[]{15, shared ? 4U : 3U, 9};
     const auto actions = flow.original_actions;
     for (std::uint32_t i = 0; i < 3; ++i) {
       auto& stage = fixture.original.exception_stages[i];
@@ -489,8 +491,10 @@ void ShadowedPrefix() {
       event.kind = FlowEventKind::kDefinition;
       event.definition = FlowDefinitionId{i};
       flow.expressions[i] = FlowPoint{entries[i]};
-      flow.original_actions[i * 2 + 1] = actions[((i + 2) % 3) * 2 + 1];
+      const auto action = shared ? (i == 0 ? 5 : 3) : ((i + 2) % 3) * 2 + 1;
+      flow.original_actions[i * 2 + 1] = actions[action];
     }
+    if (shared) fixture.original.exception_stages.resize(2);
     if (mode == Case::kBypass) fixture.Link(0, 2);
     if (mode == Case::kThrow) fixture.Link(1, flow.terminal.value, FlowCompletion::kThrow);
     if (mode == Case::kRepeated) fixture.Link(2, 2);
@@ -770,7 +774,8 @@ void Refusals() {
 }
 }  // namespace
 int main() {
-  ShadowedPrefix();
+  ShadowedPrefix(false);
+  ShadowedPrefix(true);
   Refusals();
   ConservativeCompletion();
   RelayedResult();
