@@ -339,7 +339,8 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
     } else if (IsAsyncCallable(context.Callable())) {
       AsyncCompletion completion = FunctionEmitError::kKind;
       if (context.Concurrent()) {
-        auto projected = NormalizeConcurrentAsync(body, frame, header.profile);
+        auto projected = NormalizeConcurrentAsync(body, frame, header.profile,
+            identity.contract == SourceContract::kLanguageSourceV10 ? &approximate_async_prelude : nullptr);
         if (auto* failure = std::get_if<ConcurrentFailure>(&projected)) {
           failure->method = method.offset; failure->record = context.Concurrent()->location.record;
           throw PhasedFileFailure{*failure};

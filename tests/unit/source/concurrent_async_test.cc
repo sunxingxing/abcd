@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "../../../src/source/concurrent_async.h"
+#include "../../../src/source/exception_tree.h"
 #include "../../../src/source/concurrent_tree.h"
 #include "../../../src/source/family_file.h"
 #include "../../../src/source/module_aliases.h"
@@ -69,7 +70,7 @@ void ReadConcurrentMethods(const char* path, std::size_t grant) {
         return VerifyConcurrentAsync(sites, input);
       };
       const auto* sealed = compact.Async();
-      Check(sealed != nullptr);
+      Check(sealed != nullptr && sealed->approximate_prelude == prepared.TreeInput().approximate_async_prelude);
       Check(std::get<std::uint64_t>(check_sites(*sealed, graph)) == graph.ops.size());
       Check(std::get<ConcurrentFailure>(check_sites(*sealed, wrong)).kind == ConcurrentError::kCorrespondence);
       wrong = graph;
@@ -192,6 +193,22 @@ int main(int argc, char** argv) {
     bytes.insert(bytes.end(),{0x61,1,0xce,0,0xfb,0,0x64});
     auto raw=test::Body(bytes);raw.tries={{{3},handler-3,0,1}};raw.handlers={{{},{handler},7}};return raw;
   };
+  // An external module load may throw before promise creation. Preserve
+  // the raw PC and report the same timing difference as ordinary async.
+  auto early = test::Body({0x7e, 0, 0xae, 0x61, 0, 0x00, 0xcd, 0, 0xfb, 0, 0x64,
+                           0x61, 1, 0xce, 0, 0xfb, 0, 0x64});
+  early.tries = {{{5}, 6, 0, 1}};
+  early.handlers = {{{}, {11}, 7}};
+  Check(std::holds_alternative<AsyncCompletionFailure>(NormalizeConcurrentAsync(early, frame, profile)));
+  bool marked = false;
+  const auto projected = NormalizeConcurrentAsync(early, frame, profile, &marked);
+  Check(marked && std::holds_alternative<ConcurrentAsyncBody>(projected));
+  const auto& origins = std::get<ConcurrentAsyncBody>(projected).origins;
+  Check(origins.size() == 3 && origins.front().value == 0 && origins.back().value == 10);
+  auto broken = early;
+  broken.instructions[5].decoded.opcode = abc::Opcode::kLDUNDEFINED;
+  Check(!std::holds_alternative<ConcurrentAsyncBody>(NormalizeConcurrentAsync(broken, frame, profile, &marked)));
+  Check(!marked);
   auto full=complete(0);
   auto normalized=std::get<ConcurrentAsyncBody>(NormalizeConcurrentAsync(full,frame,profile));
   Check(normalized.body.instructions.size()==2 && normalized.origins.size()==2);
@@ -202,6 +219,9 @@ int main(int argc, char** argv) {
   for(std::size_t i=0;i<graph.origins.size();++i)graph.origins[i].original=normalized.origins[i];
   ConcurrentAsyncEvidence evidence{full,frame,profile};
   Check(std::holds_alternative<std::uint64_t>(VerifyConcurrentAsync(evidence,graph)));
+  auto forged = evidence;
+  forged.approximate_prelude = true;
+  Check(std::holds_alternative<ConcurrentFailure>(VerifyConcurrentAsync(forged, graph)));
   auto changed=graph;changed.origins[1].original=abc::CodeOffset{0};
   Check(std::holds_alternative<ConcurrentFailure>(VerifyConcurrentAsync(evidence,changed)));
   auto bad_state=full;bad_state.instructions[7].decoded.operands[0].raw_bits=1;
