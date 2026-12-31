@@ -208,9 +208,9 @@ std::vector<EntrySplit> FindEntrySplits(const abc::MethodBody& body) {
     return i < code.size() && code[i].branch_target &&
            abc::GetControlTransfer(code[i].decoded.opcode) == abc::ControlTransfer::kJump;
   };
-  // Use one shared scan budget for overlapping
-  // candidate suffixes. The copied effects and distinct jumps are bounded.
-  std::size_t budget = code.size();
+  // All entries into the same straight-line run share its first barrier.
+  // Build once on demand, before any branch or instruction is rewritten.
+  std::vector<std::size_t> barriers;
   for (std::size_t i = 0; i < code.size(); ++i) {
     const auto& site = code[i];
     if (HasCoroutine(site) || site.decoded.opcode == Op::kDEBUGGER) return {};
@@ -228,12 +228,16 @@ std::vector<EntrySplit> FindEntrySplits(const abc::MethodBody& body) {
     };
     if (!fits(entry) && !fits(i)) continue;
     const auto first = lookup(*site.branch_target);
-    auto last = first;
-    while (last < code.size() && SplittableEffect(code[last].decoded.opcode)) {
-      if (!budget) return {};
-      --budget;
-      ++last;
+    if (first == code.size()) continue;
+    if (barriers.empty()) {
+      barriers.resize(code.size());
+      auto next = code.size();
+      for (auto pos = code.size(); pos-- > 0;) {
+        if (!SplittableEffect(code[pos].decoded.opcode)) next = pos;
+        barriers[pos] = next;
+      }
     }
+    const auto last = barriers[first];
     if (first == last || !jump(last)) continue;
     auto header = lookup(*code[last].branch_target);
     std::optional<std::size_t> reload;

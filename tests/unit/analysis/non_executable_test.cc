@@ -48,6 +48,35 @@ void CheckShortLoopEntry() {
   }
 }
 void CheckSplitLoopEntry() {
+  // Three independent tests enter overlapping suffixes of one loop arm.
+  // A shared suffix must not make any earlier split disappear.
+  for (const unsigned length : {200u, 201u, 400u, 800u}) {
+    std::vector<std::uint8_t> bytes{
+        Byte(Op::kJEQZ_IMM16), 21, 0, Byte(Op::kJEQZ_IMM16), 19, 0, Byte(Op::kJEQZ_IMM16), 17, 0,
+        Byte(Op::kLDA_V8), 0,
+        Byte(Op::kJEQZ_IMM16), 10, 0, Byte(Op::kJEQZ_IMM16), 8, 0, Byte(Op::kJEQZ_IMM16), 6, 0,
+        Byte(Op::kRETURN)};
+    bytes.insert(bytes.end(), length, Byte(Op::kLDTRUE));
+    const auto back = static_cast<std::uint16_t>(9 - bytes.size());
+    bytes.insert(bytes.end(), {Byte(Op::kJMP_IMM16), static_cast<std::uint8_t>(back),
+                              static_cast<std::uint8_t>(back >> 8)});
+    auto body = test::Body(bytes);
+    const auto original = body.instructions.size();
+    const auto copy = analysis::CopyWithSkippedBranches(body);
+    Check(copy && copy->instructions.size() == original + 3 * length);
+    analysis::ProjectSkippedBranches(body);
+    for (const auto* result : std::array<const abc::MethodBody*, 2>{&*copy, &body}) {
+      const auto& code = result->instructions;
+      auto next = original;
+      for (unsigned arm = 0; arm < 3; ++arm) {
+        Check(code[arm].branch_target == code[next].offset);
+        Check(code[arm + 4].branch_target == abc::CodeOffset{21 + arm});
+        next += length - arm + 1;
+        Check(code[next - 1].branch_target == code[3].offset);
+      }
+      Check(next == code.size());
+    }
+  }
   // The call may run on entry, then again after each failed header test.
   const std::vector<std::uint8_t> program{
       Byte(Op::kLDTRUE), Byte(Op::kJEQZ_IMM16), 9, 0,
