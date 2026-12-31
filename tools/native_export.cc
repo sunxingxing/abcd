@@ -2057,6 +2057,93 @@ void DescribeHandler(Json& row, const artifact::ExceptionTable& table,
     return;
   }
 }
+bool Write(const std::filesystem::path& path, const std::string& value,
+           std::ios::openmode mode = std::ios::trunc) {
+  std::ofstream stream(path, std::ios::binary | mode);
+  stream << value;
+  stream.close();
+  return !stream.fail();
+}
+
+// Both tables are ordered by linked entry. The owner provides the bound
+// environment and checks for underflow before consulting the table.
+constexpr auto entry_lookup_end = R"cpp(  };
+  const u64 linked = pc - bias;
+  u64 first = 0, last = sizeof(entries) / sizeof(entries[0]);
+  while (first < last) {
+    const u64 mid = first + (last - first) / 2;
+    const auto& entry = entries[mid];
+    if (linked < entry.address) last = mid;
+    else if (linked > entry.address) first = mid + 1;
+    else {
+      if (bias > entry.limit || bias % entry.alignment) return false;
+      entry.invoke(s, context);
+      return true;
+    }
+  }
+  return false;
+}
+)cpp";
+
+// Only the per-instance modular proof licenses this adapter. Neither
+// symbol identity nor a fixed-image dispatch proof can substitute for it.
+class LoadedDispatch {
+ public:
+  bool Include(const artifact::RecoveryEvidence::OpenRelation& relation,
+               const artifact::OpenImageBinding& binding, const std::string& path) {
+    if (!relation.modular || !relation.maximum_bias || !binding.Valid() ||
+        binding.model != artifact::OpenImageBinding::Model::kRebased) return false;
+    ordinary_ |= relation.ordinary;
+    return entries_.try_emplace(binding.entry, *relation.maximum_bias, binding.stride, path).second;
+  }
+
+  bool Publish(const std::filesystem::path& directory, Json& manifest) const {
+    if (entries_.empty()) return true;
+    std::ostringstream source;
+    source << R"cpp(// One immutable loaded image. The host selects the instance before entry.
+template<class Host>
+struct LoadedInstance : Host {
+  using Host::Host;
+  const u64 instance_bias_ = Host::image_load_bias();
+  u64 image_load_bias() const { return instance_bias_; }
+  [[nodiscard]] bool try_entry(RegisterState& s, const u64 pc) {
+  const u64 bias = instance_bias_;
+  if (pc < bias) return false;
+  auto& context = *this;
+)cpp";
+    if (ordinary_)
+      source << "  static_assert(requires { context.call_with_resume(s, pc, pc); });\n";
+    source << R"cpp(  struct Entry {
+    u64 address, limit, alignment;
+    void (*invoke)(RegisterState&, LoadedInstance&);
+  };
+  static constexpr Entry entries[] = {
+)cpp";
+    for (const auto& [address, entry] : entries_) {
+      source << "    {" << address << "ull, " << entry.maximum_bias << "ull, " << entry.alignment
+             << "u, [](RegisterState& s, LoadedInstance& env) -> void {\n#include \"" << entry.path
+             << "\"\n    }},\n";
+    }
+    source << entry_lookup_end << "};\n";
+    constexpr auto file = "loaded-dispatch.inc";
+    if (!Write(directory / file, std::move(source).str())) return false;
+    manifest["loaded_dispatch"] = {{"path", file}, {"entries", entries_.size()},
+        {"type", "LoadedInstance"}, {"method", "try_entry"}, {"scope", "one_loaded_image"},
+        {"global_dispatch", false}, {"binding_verified", false}, {"hit", "one_open_adapter"},
+        {"miss", "unchanged_state"}, {"requires_explicit_resume", ordinary_}};
+    return true;
+  }
+
+ private:
+  struct Entry {
+    std::uint64_t maximum_bias;
+    unsigned alignment;
+    std::string path;
+  };
+  std::map<std::uint64_t, Entry> entries_;
+  bool ordinary_ = false;
+};
+
 // One fixed image per export. A hit executes a single adapter, never a
 // recursive chain. The environment owns any subsequent transfer.
 class OpenDispatch {
@@ -2385,14 +2472,6 @@ bool WriteManifest(const std::filesystem::path& path, Json manifest,
   return !out.fail();
 }
 
-bool Write(const std::filesystem::path& path, const std::string& value,
-           std::ios::openmode mode = std::ios::trunc) {
-  std::ofstream stream(path, std::ios::binary | mode);
-  stream << value;
-  stream.close();
-  return !stream.fail();
-}
-
 // One immutable backend per export. Share both successful prefixes and
 // refusals by the physical stub address, never by a symbol name or slot.
 class ProcedurePrefixes {
@@ -2497,23 +2576,7 @@ template<class Environment>
       source_ << "    {" << address << "ull, " << entry->maximum_bias.value_or(0) << "ull, "
               << (rebased ? entry->alignment : 1) << "u, &procedure_" << address << "<Bound>},\n";
     }
-    source_ << R"cpp(  };
-  const u64 linked = pc - bias;
-  u64 first = 0, last = sizeof(entries) / sizeof(entries[0]);
-  while (first < last) {
-    const u64 mid = first + (last - first) / 2;
-    const auto& entry = entries[mid];
-    if (linked < entry.address) last = mid;
-    else if (linked > entry.address) first = mid + 1;
-    else {
-      if (bias > entry.limit || bias % entry.alignment) return false;
-      entry.invoke(s, context);
-      return true;
-    }
-  }
-  return false;
-}
-)cpp";
+    source_ << entry_lookup_end;
     // Keep all unrelated host hooks (including optional observers) visible
     // to the caller. A handoff belongs to one request, even on reentry.
     source_ << R"cpp(
@@ -2711,6 +2774,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
         };
         std::vector<TableCall> table_calls;
         OpenDispatch open_dispatch;
+        LoadedDispatch loaded_dispatch;
         std::set<std::size_t> tail_destinations;
         artifact::ProcedureEntries procedure_entries(backend);
         ProcedurePrefixes procedure_prefixes(backend);
@@ -3107,6 +3171,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                   }
                   if (open.maximum_bias) {
                     const auto& binding = *facts.verification.open_binding;
+                    if (!loaded_dispatch.Include(open, binding, path)) return fail("invalid_loaded_entry");
                     boundary["modular_relation"]["binding"] = {
                         {"linked_entry", binding.entry}, {"extent_bytes", binding.bytes},
                         {"bias_alignment", binding.stride}, {"maximum_bias", *open.maximum_bias},
@@ -4261,6 +4326,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
           if (!definitions) return fail("write_profile_dependencies");
         }
         open_dispatch.DescribeCoverage(manifest);
+        if (!loaded_dispatch.Publish(*output, manifest)) return fail("write_loaded_dispatch");
         auto composition = open_dispatch.Composition();
         if (const auto count = composition.Entries()) {
           const bool chainable = composition.Chainable();

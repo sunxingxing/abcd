@@ -1252,6 +1252,19 @@ void DeclaredRequestValues(const Tools& tools, bool big) {
 
 void ProcedureCaller(const Tools& tools, bool big) {
   const string name = big ? "relay-be" : "relay-le";
+  const auto provider = name + "-provider";
+  using floating_guest::Function;
+  floating_guest::Assemble(provider,
+      Function("service", "add x0,x0,#7\nmov x9,x30\nblr x1\nmov x30,x9\nret") +
+      Function("alternate", "add x0,x0,#11\nmov x9,x30\nblr x1\nmov x30,x9\nret") +
+      Function("leaf", "add x0,x0,#1\nret"), big);
+  RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", provider + ".o", "-o", provider});
+  const auto destinations = Export(tools, provider, provider + "-out", 3);
+  const auto catalog = Json::parse(Read(provider + "-out/manifest.json"));
+  const auto& dispatch = catalog.at("loaded_dispatch");
+  Require(dispatch.at("entries") == 2 && dispatch.at("requires_explicit_resume") &&
+          !dispatch.at("binding_verified").get<bool>() && !dispatch.at("global_dispatch").get<bool>() &&
+          !catalog.contains("open_dispatch") && destinations.at(2).contains("source"), dispatch.dump());
   floating_guest::Assemble(name, floating_guest::Function("caller", "bl service\nbl service\nb service"), big);
   RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", name + ".o", "-o", name});
   const auto directory = name + "-out";
@@ -1268,19 +1281,38 @@ void ProcedureCaller(const Tools& tools, bool big) {
   };
   Write("relay.cc", "using u64=unsigned long long;\nconstexpr u64 base=0x100000000ull, start=base+" +
       caller.at("va").dump() + "ull, stub=base+" + edge.at("target_va").dump() + "ull, slot=base+" +
-      edge.at("link_symbol").at("slot_va").dump() + "ull;\n" + R"cpp(
+      edge.at("link_symbol").at("slot_va").dump() + "ull;\n" +
+      "constexpr u64 other=0x200000000ull, service=" + destinations.at(0).at("va").dump() +
+      "ull, alternate=" + destinations.at(1).at("va").dump() +
+      "ull, leaf=" + destinations.at(2).at("va").dump() + "ull;\n" + R"cpp(
 struct RegisterState {
-  u64 x16=0,x17=0,x30=0;
+  u64 x0=0,x1=56,x9=0,x16=0,x17=0,x30=0;
   unsigned reads=0,mode=0;
   template<unsigned Bits> u64 load_)cpp" + (big ? "be" : "le") + R"cpp((u64 address,bool,bool) {
     static_assert(Bits==64);
     if(address!=slot || x16!=(slot&~4095ull))throw 1;
     if(++reads==2 && mode==3)throw 7;
+    if(mode==4)return other+(reads==2?alternate:service);
     return 0x8000+reads*4;
   }
 };
 struct Reply {bool resumed; u64 destination;};
+)cpp" + "#include \"" + provider + "-out/" + dispatch.at("path").get<string>() + "\"\n" + R"cpp(
+struct Provider {
+  u64 bias,returned=0;
+  unsigned queries=0,visits=0;
+  explicit Provider(u64 value):bias(value){}
+  u64 image_load_bias(){if(++queries!=1)throw 8;return bias;}
+  Reply call_with_resume(RegisterState& s,u64 pc,u64 target){
+    if(pc!=bias+(visits==1?alternate:service)+8 || s.x30!=pc+4 || target!=56)throw 9;
+    ++visits;
+    return {true,pc+4};
+  }
+  void redirect(RegisterState&,u64,u64){throw 10;}
+  void return_to(RegisterState&,u64 address){returned=address;}
+};
 struct Host {
+  LoadedInstance<Provider> provider{other};
   unsigned queries=0,requests=0,sites=0,calls=0,tails=0,redirects=0,misses=0;
   u64 image_load_bias(){if(++queries!=1)throw 1;return base;}
   void observe_procedure_request(const RegisterState& s,u64 pc,u64 target,bool tail){
@@ -1293,17 +1325,25 @@ struct Host {
     if(pc!=stub+4 || count!=1 || ++sites!=requests)throw 3;
   }
   void verify(RegisterState& s,u64 pc,u64 entry,u64 branch,u64 dest){
-    if(pc!=start+calls*4 || entry!=stub || branch!=stub+12 || dest!=0x8000+requests*4 ||
+    const u64 expected=s.mode==4?other+(requests==2?alternate:service):0x8000+requests*4;
+    if(pc!=start+calls*4 || entry!=stub || branch!=stub+12 || dest!=expected ||
        s.x16!=slot || s.x17!=dest || s.reads!=requests || sites!=requests)throw 4;
   }
   Reply procedure_call_with_resume(RegisterState& s,u64 pc,u64 entry,u64 branch,u64 dest){
     verify(s,pc,entry,branch,dest);
+    if(s.mode==4){
+      ++calls;
+      if(!provider.try_entry(s,dest) || provider.returned!=pc+4)throw 11;
+      s.x30=99;
+      return {true,provider.returned};
+    }
     ++calls;s.x30=99;
     return {s.mode!=1,s.mode==2?dest:pc+4};
   }
   void procedure_tail(RegisterState& s,u64 pc,u64 entry,u64 branch,u64 dest){
     verify(s,pc,entry,branch,dest);
     if(s.x30!=99 || ++tails!=1)throw 5;
+    if(s.mode==4 && (!provider.try_entry(s,dest) || provider.returned!=99))throw 12;
   }
   Reply call_with_resume(RegisterState&,u64,u64){++misses;return {false,0};}
   void tail(RegisterState&,u64,u64){++misses;}
@@ -1311,9 +1351,25 @@ struct Host {
     if(pc!=start || dest!=0x8004 || ++redirects!=1)throw 6;
   }
 };
-)cpp" + include(module) + "void run(RegisterState& s, ProcedureRelay<Host>& env){\n" +
+)cpp" + include(module) + "namespace caller_image {\n" + include(manifest.at("loaded_dispatch")) +
+      "}\nvoid run(RegisterState& s, ProcedureRelay<Host>& env){\n" +
       include(caller.at("open_adapter")) + R"cpp(}
 int main(){
+  constexpr u64 biases[]{other,other+1,~3ull-service};
+  for(u64 bias : biases){
+    LoadedInstance<Provider> provider{bias};
+    RegisterState s;
+    if(provider.try_entry(s,bias+(bias==other?service+4:service)) ||
+       provider.try_entry(s,bias-1) || provider.try_entry(s,bias+leaf) ||
+       provider.visits || provider.queries!=1 || s.x0 || s.x30)return 6;
+  }
+  {
+    caller_image::LoadedInstance<ProcedureRelay<Host>> env;
+    RegisterState s;
+    s.mode=4;
+    if(!env.try_entry(s,start) || s.x0!=25 || s.x30!=99 || env.queries!=1 ||
+       env.provider.queries!=1 || env.provider.visits!=3 || env.calls!=2 || env.tails!=1)return 7;
+  }
   for(unsigned mode=0;mode<4;++mode){
     RegisterState s;
     ProcedureRelay<Host> env;
@@ -1354,6 +1410,7 @@ void FixedProcedureLookup(const Tools& tools) {
     const auto rows = Export(tools, name, directory, 3);
     const auto manifest = Json::parse(Read(directory + "/manifest.json"));
     const auto& module = manifest.at("procedure_prefixes");
+    Require(!manifest.contains("loaded_dispatch"), name);
     Require(rows.size() == count && module.at("entries").size() == count, name);
     string cases;
     for (const auto& row : rows) {
