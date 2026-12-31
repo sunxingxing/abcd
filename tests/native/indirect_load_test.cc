@@ -58,6 +58,12 @@ void Verify(const string& cli, const string& clang, const string& linker,
   Require(prefix.at("kind") == "call" && prefix.at("byte_offset") == call.at("byte_offset") &&
           prefix.at("target_register") == call.at("target_register"), row.dump());
   const auto& prior = prefix.at("target_load");
+  if (!index.is_null()) {
+    Require(prior.at("index") == index, prior.dump());
+    if (index.at("scale") == 1)
+      Require(!prior.contains("dispatch_table") && !prior.contains("slot_import") &&
+              text.find("GuestArray<64>") == string::npos, prior.dump() + text);
+  }
   for (const auto* key : {"byte_offset", "bits", "base_register", "displacement"})
     Require(prior.at(key) == operand.at(key), row.dump());
   Require(text.find("target loaded at +" + std::to_string(*expected) + " from [reg" +
@@ -306,12 +312,14 @@ void LoadBoundary(const string& cli, const string& clang, const string& linker,
   }
 }
 
-void IndexedBase(const string& cli, const string& clang, const string& linker) {
+void IndexedBase(const string& cli, const string& clang, const string& linker, bool scaled) {
   cli_fixture::Workspace workspace;
-  const auto row = Export(cli, clang, linker,
-      "adr x4,.+32; ldr x8,[x4,x1,lsl #3]; ldr x9,[x8]; blr x9; ret");
+  const auto row = Export(cli, clang, linker, scaled ?
+      "adr x4,.+32; ldr x8,[x4,x1,lsl #3]; ldr x9,[x8]; blr x9; ret" :
+      "adr x4,.+32; ldr x8,[x4,x1]; ldr x9,[x8]; blr x9; ret");
   const auto& node = row.at("call_summary").at("target_base_loads").at(0);
-  Require(node.at("base_source").at("kind") == "pc_relative" && node.contains("index") &&
+  Require(node.at("base_source").at("kind") == "pc_relative" &&
+          node.at("index").at("scale") == (scaled ? 8 : 1) &&
           !node.contains("linked_address") && !node.contains("slot_import"), node.dump());
 }
 
@@ -1332,7 +1340,7 @@ int main(int argc, char** argv) try {
   for (auto overlap : {"ldr w4,[x8,#16]", "ldr w4,[x8,#20]"})
     Pointee(argv[1], argv[2], argv[3], overlap, nullptr, 2);
   Pointee(argv[1], argv[2], argv[3], "ldp x4,x5,[x8,#8]; strh w3,[x8,#10]", nullptr, 4);
-  IndexedBase(argv[1], argv[2], argv[3]);
+  for (bool scaled : {false, true}) IndexedBase(argv[1], argv[2], argv[3], scaled);
   LoadBoundary(argv[1], argv[2], argv[3], "mov x4,#4096; ",
                {{"kind", "constant"}, {"byte_offset", 0}, {"absolute", 4096}});
   LoadBoundary(argv[1], argv[2], argv[3], "ldr x4,[x0]; cbz x3,1f; ldr x4,[x0]; 1: ", nullptr);
@@ -1384,6 +1392,7 @@ int main(int argc, char** argv) try {
                      "ldr x19,[x0]; blr x1; mov x8,x19; ", "ldr x8,[x0]; add x8,x8,#8; "})
     BaseSource(argv[1], argv[2], argv[3], setup, nullptr);
   for (auto body : {"blr x1; ldr x19,[x3]; blr x19; ret",
+                    "blr x1; ldr x19,[x3,w2,uxtw]; blr x19; ret",
                     "svc #0; ldr x19,[x3]; blr x19; ret",
                     "blr x1; ldr x8,[x3]; mov x19,x8; blr x19; ret",
                     "blr x1; ldr x19,[x3]; cbz x2,1f; mov x0,x1; 1: blr x19; ret",
@@ -1393,6 +1402,7 @@ int main(int argc, char** argv) try {
   Resumption(argv[1], argv[2], argv[3],
              "cbz x2,1f; blr x1; 1: blr x4; ldr x19,[x3]; b 2f; 2: blr x19; ret", 12);
   for (auto body : {"ldr x19,[x3]; blr x1; blr x19; ret",
+                    "ldr x19,[x3,w2,uxtw]; blr x1; blr x19; ret",
                     "ldr x19,[x3]; svc #0; blr x19; ret",
                     "blr x1; ldr x19,[x3]; blr x2; blr x19; ret",
                     "ldr x19,[x3]; 1: cbz x2,2f; blr x1; b 1b; 2: blr x19; ret",
@@ -1422,6 +1432,13 @@ int main(int argc, char** argv) try {
          {{"register", 1}, {"width", 64}, {"signed", false}, {"scale", 8}});
   Verify(argv[1], argv[2], argv[3], "ldr x9,[x4,w2,sxtw #3]; mov w2,w0", 4, 4, 0,
          {{"register", 2}, {"width", 32}, {"signed", true}, {"scale", 8}});
+  Verify(argv[1], argv[2], argv[3], "ldr x8,[x4,w2,sxtw]; mov x9,x8; mov w2,w0", 4, 4, 0,
+         {{"register", 2}, {"width", 32}, {"signed", true}, {"scale", 1}});
+  Verify(argv[1], argv[2], argv[3], "ldr x9,[x0,x1]; mov x0,x2", 4, 0, 0,
+         {{"register", 1}, {"width", 64}, {"signed", false}, {"scale", 1}});
+  Verify(argv[1], argv[2], argv[3], "mov x8,#4096; ldr x9,[x8,w2,uxtw]", 8, 8, 0,
+         {{"register", 2}, {"width", 32}, {"signed", false}, {"scale", 1}});
+  Verify(argv[1], argv[2], argv[3], "ldr x8,[x4,w2,sxtw]; mov w9,w8", std::nullopt);
   for (auto setup : {"ldr x8,[x0]; mov w9,w8", "cbz x1,1f; ldr x9,[x0]; b 2f; 1: ldr x9,[x0]; 2: nop",
                      "ldr x9,[x0]; mov x9,x1", "ldr x19,[x0]; blr x1; mov x9,x19"})
     Verify(argv[1], argv[2], argv[3], setup, std::nullopt);

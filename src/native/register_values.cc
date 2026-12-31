@@ -1436,7 +1436,7 @@ class RegisterValues {
     for (const auto& point : flow_.graph) {
       if (!point.operation) continue;
       const auto& op = *point.operation;
-      if (PointerLoad(op)) {
+      if (TrackTableOperands(op)) {
         dependencies[op.dst].Add(op.left);
         if (op.memory.Indexed() && op.right != roles_.zero) {
           dependencies[op.dst].Add(op.right);
@@ -1680,9 +1680,12 @@ class RegisterValues {
     return bounds;
   }
 
-  bool PointerLoad(const Operation& op) const {
+  bool TrackTableOperands(const Operation& op) const {
     if (flow_.entry_targets && OffsetElement(op)) return true;
-    return ((calls_ && calls_->collect_arguments) || flow_.entry_targets) && PlainPointerRead(op);
+    // Byte offsets can select overlapping pointers. Keep their definition
+    // identity without publishing slot, table or index-bound candidates.
+    return ((calls_ && calls_->collect_arguments) || flow_.entry_targets) &&
+           PlainPointerRead(op) && (!op.memory.Indexed() || op.distance == 3);
   }
 
   bool OffsetElement(const Operation& op) const {
@@ -2272,7 +2275,7 @@ class RegisterValues {
         // A base register can denote a frame address at another site. Record
         // the pre-load operands independently of speculative slot lifting,
         // especially when the destination overwrites the base itself.
-        const bool pointer = PointerLoad(op) && tracked_.Has(op.dst);
+        const bool pointer = TrackTableOperands(op) && tracked_.Has(op.dst);
         if (pointer) {
           reads_.push_back({i, ReadValue(block, op.left), Purpose::kPointerSlot});
           if (op.memory.Indexed())
@@ -2286,7 +2289,7 @@ class RegisterValues {
         }
         // Retain definition identity without asserting a memory value or
         // adding the base and index to the register demand closure.
-        if (calls_ && PlainPointerRead(op) && tracked_.Has(op.dst)) {
+        if ((calls_ || flow_.entry_targets) && PlainPointerRead(op) && tracked_.Has(op.dst)) {
           Slot(block, op.dst) = Define({0, Kind::kUnknown}, i);
           return;
         }
