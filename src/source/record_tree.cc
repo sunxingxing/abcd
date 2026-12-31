@@ -793,12 +793,15 @@ static RecordSourceResult BuildRecordTreePlan(const corpus::AbcFile& file, const
     std::optional<FileFunction> standalone;
     std::optional<FileFamily> family;
     MethodElapsed standalone_elapsed;
+    EntryFrameAttempt entry_frame;
+    auto* frame_attempt = mode == RecordSourceMode::kVerified && !entry_context &&
+        !enclosure->Shared() && !enclosure->HasLazy() ? &entry_frame : nullptr;
     FileFunction* function = nullptr;
     if (functions) {
       auto read = ReadFunctionFamily(file, header, index, lookup, roles, *functions, entry, identity, &context, entry_context ? &*entry_context : nullptr, owner,
           FamilyClassMode::kRetainRoot, nullptr, {}, nullptr, classes, nullptr, {},
           class_scope.family_destination, SelectIteratorSurface(&class_scope), lexical_bindings,
-          nullptr, nullptr, private_entry, entry);
+          nullptr, nullptr, private_entry, entry, nullptr, frame_attempt);
       if (const auto* error = std::get_if<FamilyFileFailure>(&read))
         return RouteRefusal{FamilyRouteFailure(FamilyPrepareFailure{*error})};
       family.emplace(std::get<FileFamily>(std::move(read)));
@@ -808,7 +811,8 @@ static RecordSourceResult BuildRecordTreePlan(const corpus::AbcFile& file, const
     } else {
       MethodTiming timing(index.methods[entry.value].offset, standalone_elapsed);
       auto loaded = ReadFunctionValues(file, header, index, entry, identity,
-          InputCaptureMode::kClosed, &context);
+          InputCaptureMode::kClosed, &context, nullptr, nullptr, FunctionBodyMode::kOriginal,
+          nullptr, nullptr, 0, {}, nullptr, nullptr, frame_attempt);
       timing.Finish();
       function = std::get_if<FileFunction>(&loaded);
       if (!function) {
@@ -1915,6 +1919,11 @@ static RecordSourceResult BuildRecordTreePlan(const corpus::AbcFile& file, const
         }
       }
       if (record_gap) output << capture_notice << gap_notice;
+      if (entry_frame.allocation) {
+        output << "/* APPROXIMATE: repeated entry frame allocation at PC " << entry_frame.allocation->value
+               << " is modeled with a single allocation. Assumes allocation succeeds and closures "
+                  "cannot distinguish iterations through mutation or parent environment access. */\n";
+      }
       if (conditional_export) {
         output << "/* APPROXIMATE: Until the first conditional assignment, including when it never runs, "
                   "an external reader may see undefined instead of an uninitialized export (TDZ). */\nlet ";
@@ -1935,7 +1944,7 @@ static RecordSourceResult BuildRecordTreePlan(const corpus::AbcFile& file, const
       // Lazy module declarations also require the ArkTS frontend. Choose its
       // module-name grammar before emitting exports, not only the file suffix.
       bool incomplete = false;
-      bool approximate = conditional_export;
+      bool approximate = conditional_export || entry_frame.allocation.has_value();
       bool arkts = needs_arkts;
       bool javascript_only = false;
       HostOperationSet host_operations;

@@ -3,6 +3,7 @@
 
 #include "../analysis/skipped_branches.h"
 #include "function_file.h"
+#include "frame_entry.h"
 #include "local_import_branch.h"
 #include "loop_forest.h"
 #include "private_method_load.h"
@@ -525,7 +526,7 @@ static std::variant<FileFunction, FunctionFileFailure> ReadFunctionValuesImpl(
     const InheritedModuleInput* inherited, const abc::MethodLookup* lookup,
     std::uint32_t instruction_count_hint, std::span<const analysis::PrivateFieldSite> private_fields,
     PrivateEntryAttempt* private_entry, const ClassPrivateInstallation* private_class,
-    const CaptureOccurrence* capture_cut) {
+    const CaptureOccurrence* capture_cut, EntryFrameAttempt* entry_frame) {
   using Error = FunctionFileError;
   try {
     if (!IsSourceContract(identity.contract) || identity.profile != header.profile || identity.abc_version != header.version ||
@@ -688,6 +689,27 @@ static std::variant<FileFunction, FunctionFileFailure> ReadFunctionValuesImpl(
       if (auto candidate = try_private_entry()) return std::move(*candidate);
       return verify_input();
     }();
+    std::optional<abc::CodeOffset> allocation;
+    if (entry_frame && !entry_frame->allocation && modules && !owner && !modules_input && !inherited &&
+        !cleanup && !prefix && !private_class && private_fields.empty() && !frame.parameters &&
+        body_mode == FunctionBodyMode::kOriginal && !method.code->try_count &&
+        identity.contract == SourceContract::kLanguageSourceV10 &&
+        kSourceResourceFailures == ResourceFailureScope::kExcluded &&
+        method.name == abc::kDefaultEntryMethod && method.owner_offset == modules->record() &&
+        module_storage == ModuleStorage::kIsolated && modules->OrdinarySynchronous(file, method.owner_offset)) {
+      if (const auto* failure = std::get_if<FunctionInputFailure>(&proven)) {
+        const auto* proof = std::get_if<analysis::SemanticProofFailure>(&failure->cause);
+        if (proof && proof->kind == analysis::SemanticProofError::kEnvironment) {
+          allocation = ProjectInvariantFrame(body, frame.locals, frame.registers);
+          if (allocation) {
+            auto retry = verify_input();
+            if (const auto* rejected = std::get_if<FunctionInputFailure>(&retry))
+              return FunctionFileFailure{*rejected};
+            proven = std::move(retry);
+          }
+        }
+      }
+    }
     // Verify the untouched input first. Only retry a failed environment
     // join, or an irreducible control graph with an import predicate.
     std::optional<std::variant<FunctionValues, FunctionValueFailure>> original;
@@ -826,6 +848,7 @@ static std::variant<FileFunction, FunctionFileFailure> ReadFunctionValuesImpl(
       gap = std::make_unique<RecordPrefixGap>(std::move(*prefix));
     }
     if (file.CheckReadConsistency()) throw Error::kChanged;
+    if (allocation) entry_frame->allocation = allocation;
     return FileFunction{std::move(body), frame, std::move(input), std::move(values),
         std::move(module_reads), {}, std::move(cleanup), {}, {}, std::move(gap), {}, delayed_instance_call};
   } catch (TreeStructureError error) {
@@ -842,9 +865,9 @@ std::variant<FileFunction, FunctionFileFailure> ReadFunctionValues(
     const ParentModuleInput* modules_input, FunctionBodyMode body_mode,
     const InheritedModuleInput* inherited, const abc::MethodLookup* lookup,
     std::uint32_t instruction_count_hint, std::span<const analysis::PrivateFieldSite> private_fields,
-    PrivateEntryAttempt* private_entry, const ClassPrivateInstallation* private_class) {
+    PrivateEntryAttempt* private_entry, const ClassPrivateInstallation* private_class, EntryFrameAttempt* entry_frame) {
   return ReadFunctionValuesImpl(file,header,index,position,identity,mode,modules,owner,modules_input,
-      body_mode,inherited,lookup,instruction_count_hint,private_fields,private_entry,private_class,nullptr);
+      body_mode,inherited,lookup,instruction_count_hint,private_fields,private_entry,private_class,nullptr,entry_frame);
 }
 
 std::variant<FileFunction, FunctionFileFailure> ReadFunctionCapturePrefix(
@@ -854,7 +877,7 @@ std::variant<FileFunction, FunctionFileFailure> ReadFunctionCapturePrefix(
     const InheritedModuleInput* inherited, const abc::MethodLookup& lookup,
     std::uint32_t instruction_count_hint, const CaptureOccurrence& cut) {
   return ReadFunctionValuesImpl(file,header,index,position,identity,InputCaptureMode::kConditional,modules,&owner,modules_input,FunctionBodyMode::kOriginal,inherited,&lookup,
-      instruction_count_hint,{},nullptr,nullptr,&cut);
+      instruction_count_hint,{},nullptr,nullptr,&cut,nullptr);
 }
 
 std::variant<std::shared_ptr<const ClassPrivateInstallations>, ClassInitializerError>
