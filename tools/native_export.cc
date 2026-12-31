@@ -1195,6 +1195,12 @@ void WriteCallbackObservation(std::ostream& out, const Json& group, bool forward
   out << '\n';
 }
 
+std::string SlotNote(const Json& slot) {
+  return "declared slot import " + slot.at("name").dump(-1, ' ', true, Json::error_handler_t::replace) +
+         " if load bias is a multiple of " + slot.at("requires_bias_multiple_of").dump() +
+         " (runtime value unknown)";
+}
+
 // A normal reading borrows transfer facts from its summary. The nested
 // exception projection has a distinct incoming state and owns its own facts.
 bool WriteProjection(std::ostream& out, const Json& entries, Json& view,
@@ -1340,6 +1346,8 @@ bool WriteProjection(std::ostream& out, const Json& entries, Json& view,
           out << "constant " << base->at("absolute") << " at +" << base->at("byte_offset");
         else out << "reg" << base->at("register") << " after normal response at +" << base->at("byte_offset");
       }
+      if (const auto slot = edge.find("target_slot_import"); slot != edge.end())
+        out << ", " << SlotNote(*slot);
       if (!state.empty()) out << (named || load != edge.end() ? "; " : " // ")
                               << "pre-transfer state only: " << state;
       bool first = true;
@@ -1415,12 +1423,6 @@ void WriteReadingRoutes(std::ostream& out, const Json& transfers, const Json& ca
           << (route->contains("exception_specification")
                   ? " with an unverified exception specification.\n" : ".\n");
   }
-}
-
-std::string SlotNote(const Json& slot) {
-  return "declared slot import " + slot.at("name").dump(-1, ' ', true, Json::error_handler_t::replace) +
-         " if load bias is a multiple of " + slot.at("requires_bias_multiple_of").dump() +
-         " (runtime value unknown)";
 }
 
 bool WriteReading(const std::filesystem::path& directory, Json& entries, const ReadingBody& body,
@@ -1517,21 +1519,21 @@ void DescribeVersion(Json& target, const artifact::UndefinedSymbol& symbol) {
   }
 }
 
-void DescribeSlotImport(Json& origin, std::string& header, const artifact::ModuleInfo& module,
-                        const artifact::Address& start, const artifact::TargetLoad& load) {
+std::optional<Json> DescribeSlotImport(const artifact::ModuleInfo& module, const artifact::Address& start,
+                                       const artifact::TargetLoadOperand& load,
+                                       const artifact::TargetLoad::TableBase& address) {
   // An absolute constant in a rebased image is not a linked address.
-  if (load.index_width) return;
-  const auto base = artifact::LoadCoordinate::From(start, load);
-  if (!base || !base->bias_alignment) return;
+  if (load.index_width) return {};
+  const auto base = artifact::LoadCoordinate::From(start, load, address);
+  if (!base || !base->bias_alignment) return {};
   const auto* write = module.FindFunctionSlot({base->address});
-  if (!write) return;
+  if (!write) return {};
   const auto* declaration = module.FindUndefined(write->symbol_index);
-  if (!declaration) return;
-  auto& slot = origin["slot_import"];
-  slot = {{"table", "dynamic"}, {"index", write->symbol_index}, {"name", declaration->name},
-          {"slot_va", base->address}, {"requires_bias_multiple_of", base->bias_alignment}};
+  if (!declaration) return {};
+  Json slot{{"table", "dynamic"}, {"index", write->symbol_index}, {"name", declaration->name},
+            {"slot_va", base->address}, {"requires_bias_multiple_of", base->bias_alignment}};
   DescribeVersion(slot, *declaration);
-  header += ", " + SlotNote(slot);
+  return slot;
 }
 
 Json DescribeModule(const artifact::ModuleInfo& module) {
@@ -2209,6 +2211,13 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                   case Kind::kPcRelative:
                     source = DescribePcBase(base->offset, base->alignment_shift, base->value);
                     source["kind"] = "pc_relative";
+                    // Only this reading's own SSA proof applies after a response.
+                    // Keep loader metadata separate from transfer binding.
+                    if (description.module) {
+                      const artifact::TargetLoad::TableBase address{base->value, base->offset, base->alignment_shift};
+                      if (auto slot = DescribeSlotImport(*description.module, f.start, *call.target_load, address))
+                        edge["target_slot_import"] = std::move(*slot);
+                    }
                     break;
                   case Kind::kConstant:
                     source = {{"kind", "constant"}, {"byte_offset", base->offset}, {"absolute", base->value}};
@@ -2921,8 +2930,12 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                       header += " uses the value loaded at +" + std::to_string(load.offset) +
                                 " from " + LoadAddressText(origin);
                       DescribeLoad(origin, header, load);
-                      if (description.module)
-                        DescribeSlotImport(origin, header, *description.module, f.start, load);
+                      if (description.module && load.table_base) {
+                        if (auto slot = DescribeSlotImport(*description.module, f.start, load, *load.table_base)) {
+                          header += ", " + SlotNote(*slot);
+                          origin["slot_import"] = std::move(*slot);
+                        }
+                      }
                       if (const auto key = artifact::DispatchTableKey::From(f.start, load)) {
                         const auto [it, fresh] = dispatch_ids.try_emplace(
                             *key, TableGroup{dispatch_tables.size(), {}, {}, {}});

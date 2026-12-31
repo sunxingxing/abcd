@@ -295,6 +295,9 @@ void ImportedPointerLoads(const Tools& tools, bool big) {
   Write(name + ".S", ".type request,%function\n.type object,%object\n" +
         floating_guest::Function("jump", page + load + "mov x9,x12\nbr x9") +
         floating_guest::Function("invoke", page + load + "blr x12\nret") +
+        floating_guest::Function("resumed", "blr x1\n" + page + load + "mov x9,x12\nblr x9\nret") +
+        floating_guest::Function("expired", page + "blr x1\n" + load + "blr x12\nret") +
+        floating_guest::Function("data_call", "blr x1\nadrp x9,:got:object\nldr x9,[x9,:got_lo12:object]\nblr x9\nret") +
         floating_guest::Function("changed", page + "mov x12,x1\n" + load + "br x12") +
         floating_guest::Function("prefix", page + "cbz x0,1f\nmov x12,x1\n1: " + load + "br x12") +
         floating_guest::Function("joined", page + "cbz x0,1f\nmov x12,x1\n1: " + load + "mov x9,x12\nbr x9") +
@@ -314,8 +317,29 @@ void ImportedPointerLoads(const Tools& tools, bool big) {
     const auto path = name + suffix;
     Write(path, image.bytes);
     const auto rows = Export(tools, path, path + "-out", 3);
-    Require(rows.size() == 6, rows.dump());
+    Require(rows.size() == 9, rows.dump());
     for (const auto& row : rows) {
+      if (row.at("symbol") == "resumed" || row.at("symbol") == "expired" ||
+          row.at("symbol") == "data_call") {
+        const auto& calls = row.at("call_summary").at("calls");
+        const auto& edge = calls.at(1);
+        const bool declared = row.at("symbol") == "resumed" && valid;
+        Require(calls.size() == 2 && !calls.front().contains("target_slot_import") &&
+                !row.contains("source") && !edge.contains("entry_transfer") &&
+                edge.at("target_load").at("value_known") == false &&
+                edge.at("implementation") == "unknown" && !edge.contains("link_symbol") &&
+                !edge.contains("target_va") && !edge.contains("function") &&
+                edge.contains("target_slot_import") == declared, row.dump());
+        const auto body = Read(std::filesystem::path(path + "-out") / row.at("reading").at("path").get<string>());
+        Require((body.find("declared slot import \"request\"") != string::npos) == declared, body);
+        if (declared) {
+          const auto& slot = edge.at("target_slot_import");
+          Require(slot.at("name") == "request" && slot.at("slot_va") == raw.Get(code) &&
+                  slot.at("requires_bias_multiple_of") == 4096 && slot.at("index") == (raw.Get(code + 8) >> 32) &&
+                  body.find("runtime value unknown") != string::npos, row.dump() + body);
+        }
+        continue;
+      }
       Require(!row.contains("source") && row.contains("entry_region"), row.dump());
       const auto& region = row.at("entry_region");
       const auto& stop = region.at("transfers").at(0);
@@ -325,6 +349,8 @@ void ImportedPointerLoads(const Tools& tools, bool big) {
         const auto& edge = row.at("call_summary").at("calls").at(0);
         const auto& operand = edge.at("target_load");
         Require(edge.at("entry_transfer") == 0 && edge.at("target_register") == 12 &&
+                edge.contains("target_slot_import") == valid &&
+                (!valid || edge.at("target_slot_import") == origin.at("slot_import")) &&
                 edge.at("implementation") == "unknown" && !edge.contains("link_symbol") &&
                 !edge.contains("target_va") && !edge.contains("function") &&
                 operand.at("value_known") == false && !operand.contains("slot_import") &&

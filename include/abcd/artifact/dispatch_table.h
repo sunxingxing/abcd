@@ -22,7 +22,13 @@ struct LoadCoordinate {
   // Address before adding any register index.
   static std::optional<LoadCoordinate> From(const Address& start, const TargetLoad& load) {
     if (!load.table_base) return {};
-    const auto& base = *load.table_base;
+    return From(start, load, *load.table_base);
+  }
+
+  // The caller supplies the base proven in the same projection as the
+  // operand. A normal response cannot inherit the entry prefix's proof.
+  static std::optional<LoadCoordinate> From(const Address& start, const TargetLoadOperand& load,
+                                            const TargetLoad::TableBase& base) {
     // Guest address addition is modular. The PC itself must be locatable.
     LoadCoordinate key{base.value + static_cast<std::uint64_t>(load.displacement), 0};
     if (base.pc_offset) {
