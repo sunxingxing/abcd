@@ -905,6 +905,7 @@ void VerifyResumeRegisters(const abc::MethodBody& body, const abc::FrameLayout& 
     const analysis::ExceptionSsa* shared,
     const analysis::NormalFlow* original_normal, std::span<const analysis::CompletionEdge> replaced_exceptions,
     std::vector<std::uint8_t>& private_transports, std::vector<GeneratorOrigin> origins,
+    std::vector<analysis::ResumeWrite>& resume_writes,
     std::vector<std::uint8_t>& covered, std::vector<std::uint8_t> visited,
     std::vector<analysis::SsaValueId> pending) {
   using namespace analysis;
@@ -1129,6 +1130,30 @@ void VerifyResumeRegisters(const abc::MethodBody& body, const abc::FrameLayout& 
       retained[site] = 1;
       source_entry = std::min(source_entry, site);
       return true;
+    }
+    // A demanded spill in the THROW discriminator executes on NEXT, after
+    // the RETURN arm has left. Preserve only an independent immediate/store
+    // pair in a sealed direct yield. Native THROW bypasses both instructions,
+    // so its handler must separately prove the slot unobserved.
+    const auto& code = body.instructions;
+    // A constant feeding either mode test is protocol storage, even if
+    // the same register is subsequently read as an ordinary source value.
+    if (!(visited[value.value] & (kReturnConstant | kThrowConstant)) &&
+        site && Op(code[site], Opcode::kSTA_V8) && Op(code[site - 1], Opcode::kLDAI_IMM32)) {
+      const auto end = std::ranges::upper_bound(yields, site, {}, &YieldProtocol::suspend);
+      if (end != yields.begin()) {
+        const auto& item = *std::prev(end);
+        const auto& resume = item.resume;
+        const auto begin = item.suspend + resume.return_body + kPreservingTailSize;
+        if (!resume.cleanup && resume.throw_test && site > begin && site < *resume.throw_test &&
+            retained[item.suspend + kStoreMode] && Reg(code[site]) != resume.origin.state) {
+          const auto input = read(site, Accumulator{});
+          if (!input || input != ssa->Write(node(site - 1, ExceptionPhase::kCommit))) return false;
+          retained[site - 1] = retained[site] = 1;
+          resume_writes.push_back({resume.origin.create, Reg(code[site])});
+          return true;
+        }
+      }
     }
     if (!(visited[value.value] & kErasedCopyCandidate) || !original_normal || !IsScalarTransport(original, site))
       return false;
@@ -2379,10 +2404,11 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
     failure = {Error::kKind, Check::kErasedDefinition, code[first].offset};
     const bool initial_observed = async_entry &&
         InitialSlotsObserved(body, first, handler, initial_slots, frame, failure);
-    bool needs_original = false, relocated_state = false;
+    bool needs_original = false, relocated_state = false, extended_throw = false;
     if (entry_resume) {
       const auto collect = [&](const ResumeRegion& resume) {
         relocated_state |= resume.origin.state != state;
+        extended_throw |= resume.throw_test.has_value();
         needs_original |= resume.origin.resume_mode == state || resume.return_test.has_value() || resume.throw_test.has_value() ||
             resume.discarded_accumulator.has_value() || resume.reads_cleanup_mode || resume.throw_copies != 0;
       };
@@ -2391,6 +2417,7 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
     }
     auto source_entry = prepared ? enter + 2 : first;
     bool verified_resume_registers = false;
+    std::vector<analysis::ResumeWrite> resume_writes;
     std::vector<std::uint8_t> covered;
     const auto verify_resume_registers = [&] {
       failure = {Error::kKind, Check::kOriginalRegisters, entry_resume->origin.suspend};
@@ -2400,7 +2427,7 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
         VerifyResumeRegisters(body, frame, graph, enter + 1,
             {enter, enter + kEntryPrefix, *entry_resume}, yields, delegates, retained, protocol,
             source_entry, failure, &*delegate_registers, original_normal ? &*original_normal : nullptr,
-            replaced_exceptions, pending_transport, std::move(delegate_origins.values), covered,
+            replaced_exceptions, pending_transport, std::move(delegate_origins.values), resume_writes, covered,
             std::move(false_done), std::move(done_inputs));
       } catch (Error error) {
         // Reuse the failed check's original SSA. Only a proved private state
@@ -2416,7 +2443,7 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
     // Select them before emission, but keep projection failures first: an
     // unclaimed VM instruction cannot be diagnosed as ordinary source.
     if (entry_resume && (entry_resume->return_test || entry_resume->throw_test ||
-        relocated_state ||
+        extended_throw || relocated_state ||
         std::ranges::any_of(delegates, [](const auto& item) {
           return std::holds_alternative<analysis::DelegateErasedDefinitions>(*item.origin.private_registers);
         }))) {
@@ -2699,7 +2726,7 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
           }
         }
         return analysis::ProveYieldCatchInputsWithOriginalGraph(body, result.yields, profile, frame.registers,
-            code[handler].offset, {*original_flow, original_dispatch, retained, interior, bare_exits, covered, pending_transport},
+            code[handler].offset, {*original_flow, original_dispatch, retained, interior, bare_exits, covered, pending_transport, resume_writes},
             implicit_exit, await_regions);
       };
       if (original_flow && (body.handlers.size() > 1 || !bare_exits.empty()) && !result.yields.empty())

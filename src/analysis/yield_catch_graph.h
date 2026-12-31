@@ -16,6 +16,10 @@ struct CompletedAsyncExit {
 // Owned by generator normalization on the same decoded layout used for
 // the yield/await certificates. The masks distinguish ordinary retained
 // writes from protocol commits that native THROW can bypass.
+struct ResumeWrite {
+  abc::CodeOffset creation;
+  abc::RegisterId slot;
+};
 struct OriginalYieldCatchGraph {
   const ExceptionFlow& flow;
   const ExceptionDispatch& dispatch;
@@ -30,6 +34,8 @@ struct OriginalYieldCatchGraph {
   std::span<const std::uint8_t> covered_commits = {};
   // Original instruction coordinates, after pending-return SSA verification.
   std::span<const std::uint8_t> return_transport = {};
+  // Retained on NEXT, bypassed when native THROW enters a local handler.
+  std::span<const ResumeWrite> resume_writes = {};
 };
 
 [[nodiscard]] std::variant<AwaitCatchProof, AwaitCatchFailure>
