@@ -1568,10 +1568,15 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
       if (pending) {
         // A normal edge copy can keep a selection as a statement. An
         // exceptional copy can require a separate save inside the literal.
-        // Retry only if one of these joins can reuse a proved binding.
+        // Check binding reuse separately from grouping identical saves.
         if (check_bindings) {
           for (const auto& group : plan.exception_emission.groups) {
-            if (pending_arrays[group.root.value]) pending_joins[group.handler.value] = 1;
+            if (!pending_arrays[group.root.value]) continue;
+            pending_joins[group.handler.value] = 1;
+            // A staged throw can block an arm even when none of its catch
+            // bindings can be reused. Uniform staging must still prove the
+            // same handler and saved values for the entire array interval.
+            literal_retry->uniform_catch = true;
           }
           if (const auto* order = analysis::PhasedAvailabilityScope::Dominators(graph)) {
             auto bindings = IndexCatchPhiBindings(graph, plan, *order, CatchPhiBindings::kReuse);
@@ -2227,6 +2232,8 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
         if (error == Error::kWorkLimit || error == Error::kResourceLimit) return retry;
       }
     }
+    if (refused.evaluation.input_check == EvaluationInputCheck::kArrayOperandUse && original_retry.uniform_catch)
+      literal_retry.uniform_catch = true;
     if (!literal_retry.pending_native_object && !literal_retry.uniform_catch && !literal_retry.retain_indexed_selections &&
         !literal_retry.native_after_retention && !original_retry.array_catch_bindings &&
         !literal_retry.failed_indexed && literal_retry.field_calls.empty()) return expanded;

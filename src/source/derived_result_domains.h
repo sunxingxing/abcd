@@ -19,6 +19,14 @@ namespace abcd::source {
 // so the other arm must still return the original initialized receiver.
 class DerivedResultDomains {
  public:
+  // Only the Phi formed at this return is fresh by construction. A
+  // predecessor edge observes the value after its source operation.
+  static bool JoinedAtReturn(const analysis::RegisterValue& value, analysis::ExceptionNodeId point,
+                             std::optional<std::uint8_t> edge) {
+    const auto* phi = std::get_if<analysis::PhiValue>(&value.origin);
+    return !edge && phi && phi->block.value == point.value;
+  }
+
   template <class Root>
   DerivedResultDomains(const analysis::ValueProgram& graph,
       const analysis::PhasedValueInput& input, std::span<const analysis::ValueId> canonical,
