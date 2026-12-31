@@ -164,12 +164,12 @@ class NativeBackend final : public Backend {
   NativeBackend(const Image& image, Description description,
                 native::Target target, native::AddressModel model, const Linkage& linkage,
                 std::optional<native::Decoder> decoder, std::vector<std::string_view>& observed,
-                std::span<const Function> unbound, bool inferred_ranges)
+                std::span<const Function> unbound, bool inferred_ranges, std::string_view platform_suffix)
       : image_(image),
         description_(description),
         target_(target),
         model_(model), linkage_(linkage), decoder_(std::move(decoder)), observed_(observed),
-        unbound_(unbound), inferred_ranges_(inferred_ranges) {}
+        unbound_(unbound), inferred_ranges_(inferred_ranges), platform_suffix_(platform_suffix) {}
   Description Describe() const override { return description_; }
   std::span<const Function> Functions() const override {
     return image_.functions;
@@ -329,15 +329,19 @@ class NativeBackend final : public Backend {
            description_.profile_origin != "explicit" && !inferred_ranges_;
   }
 
+  native::Target PlatformTarget() const {
+    auto target = target_;
+    target.roles.platform_use = native::PlatformRegisterUse::kCallerSaved;
+    return target;
+  }
+
   const native::CallIndex& PlatformCalls() const {
     // The failed child may already be cached in the selected ABI. Recheck
     // the entire dependency chain under one distinct register convention,
     // using the original decoder, ranges and linkage. Never transfer facts
     // or argument observations between the two indices.
     std::call_once(initialize_platform_, [&] {
-      auto target = target_;
-      target.roles.platform_use = native::PlatformRegisterUse::kCallerSaved;
-      platform_calls_.emplace(image_.functions, model_, target, native::detail::Solve<Policy>,
+      platform_calls_.emplace(image_.functions, model_, PlatformTarget(), native::detail::Solve<Policy>,
                               Policy::scalar, image_.entry_windows, std::cref(linkage_));
     });
     return *platform_calls_;
@@ -381,6 +385,21 @@ class NativeBackend final : public Backend {
       ProjectCheckedBody(index, *checked, evidence).caller_saved_platform_register = target_.roles.platform;
   }
 
+  void VerifyProfileLeaf(std::size_t index, const native::Target& target, std::string profile,
+                         std::size_t instructions, RecoveryEvidence::ConditionalBody& view) const {
+    if (!unbound_.empty() || inferred_ranges_ || index >= image_.functions.size()) return;
+    const auto& fn = image_.functions[index];
+    if (!fn.calls.empty() || !fn.embedded_data.empty() || fn.fragmented_instructions ||
+        fn.exceptions || !fn.refusal.empty()) return;
+    // Preserve the physical PC or original symbolic function identity,
+    // without any other functions or cached callee summaries.
+    auto independent = native::Recover<Policy>(fn.code, target, native::FunctionCodeBase(fn, index, model_));
+    if (auto* leaf = std::get_if<Source>(&independent); leaf && leaf->instructions == instructions) {
+      DefineFunction(*leaf, index);
+      if (leaf->text == view.text) view.verified_leaf_profile = std::move(profile);
+    }
+  }
+
   void ReadPlatformAlternative(std::size_t index, const Failure& primary, RecoveryEvidence& evidence) const {
     auto result = PlatformCalls().Recover(index, nullptr, Policy::scalar.inputs, image_.data_windows);
     if (auto* source = std::get_if<Source>(&result)) {
@@ -389,6 +408,11 @@ class NativeBackend final : public Backend {
       view.caller_saved_platform_register = target_.roles.platform;
       view.text = std::move(source->text);
       view.fragment = false;
+      if (!platform_suffix_.empty() && evidence.summary.calls.empty()) {
+        std::string profile(description_.profile);
+        profile += platform_suffix_;
+        VerifyProfileLeaf(index, PlatformTarget(), std::move(profile), source->instructions, view);
+      }
     } else {
       const auto& failure = std::get<Failure>(result);
       if (RejectedSave(failure)) {
@@ -429,23 +453,12 @@ class NativeBackend final : public Backend {
       DefineFunction(*source, index);
       auto& view = evidence.conditional_body.emplace(observed_, std::move(source->text), false,
                                                      unverified, inferred_ranges_);
-      if (!unbound_.empty() || inferred_ranges_ || !local.verification.closed ||
-          !local.summary.calls.empty() || index >= image_.functions.size()) return;
-      const auto& fn = image_.functions[index];
-      if (!fn.calls.empty() || !fn.embedded_data.empty() || fn.fragmented_instructions ||
-          fn.exceptions || !fn.refusal.empty()) return;
+      if (!local.verification.closed || !local.summary.calls.empty()) return;
       auto replay = ReplayDecoder(description_.profile, observed_);
       if (!replay) return;
       auto target = target_;
       target.decode = std::move(replay->second);
-      // Preserve the physical PC or original symbolic function identity,
-      // without any other functions or cached callee summaries.
-      auto independent = native::Recover<Policy>(fn.code, target, native::FunctionCodeBase(fn, index, model_));
-      if (auto* leaf = std::get_if<Source>(&independent);
-          leaf && leaf->instructions == source->instructions) {
-        DefineFunction(*leaf, index);
-        if (leaf->text == view.text) view.verified_leaf_profile = std::move(replay->first);
-      }
+      VerifyProfileLeaf(index, target, std::move(replay->first), source->instructions, view);
     } else if (!local.reading.empty()) {
       // Compose assumptions only within this decode. The original evidence
       // may refer to different instruction boundaries and renderer spans.
@@ -491,6 +504,7 @@ class NativeBackend final : public Backend {
   std::vector<std::string_view>& observed_;
   const std::span<const Function> unbound_;
   const bool inferred_ranges_;
+  const std::string_view platform_suffix_;
   mutable std::mutex alternative_mutex_;
   mutable std::optional<native::CallIndex> alternate_calls_;
   mutable std::once_flag initialize_platform_;
@@ -625,7 +639,7 @@ class ElfFactory final : public FrontendFactory {
          object.image.functions.size() != prior_count ? "symbols_and_control_flow" : "sized_function_symbols",
          profile, 64, static_cast<unsigned>(object.kind),
          object.image.data_order, object.entry, object.module ? &*object.module : nullptr, origin},
-        target, model, linkage, std::move(reading), observed, object.unbound_functions, inferred_ranges);
+        target, model, linkage, std::move(reading), observed, object.unbound_functions, inferred_ranges, scratch);
     return visitor(backend);
   }
 };

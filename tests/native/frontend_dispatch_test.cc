@@ -1860,7 +1860,7 @@ void PlatformRegister(const string& cli, const string& compiler) {
             Read(fs::path(writers + "-selected") / conditional_writer.at("path").get<string>()).ends_with(
                 Read(fs::path(writers + "-scratch") /
                      explicit_rows.at(0).at("checked_return").at("path").get<string>())), dependent.dump());
-    std::map<string, string> alternatives;
+    std::map<string, string> alternatives, profile_leaves;
     Assemble(stem, Function("wide", ".Lwide:\nadd x18,x0,x1\nmov x0,x18\nret") +
                    Function("narrow", "mov w18,w0\nmov x0,x18\nret") +
                    Function("preserved", "mov x19,x0\nret") +
@@ -1887,6 +1887,18 @@ void PlatformRegister(const string& cli, const string& compiler) {
         const bool conditional = profile.empty() && symbol != "both" && symbol != "preserved" &&
                                  symbol != "damaged";
         Require(row.contains("conditional_reading") == conditional, row.dump());
+        const auto& verification = row.at("semantic_verification");
+        const bool independent = conditional && !guarded && symbol != "caller";
+        Require(verification.contains("profile_leaf") == independent, row.dump());
+        if (independent) {
+          const auto& leaf = verification.at("profile_leaf");
+          const auto definition = Read(fs::path(dir) / leaf.at("path").get<string>());
+          Require(leaf.at("target_profile") == "arm64+x18-scratch" &&
+                  leaf.at("requires_caller_saved_platform_register") == 18 &&
+                  !verification.at("strict").get<bool>() && !leaf.at("global_dispatch").get<bool>() &&
+                  definition.find("Requires caller-saved platform register 18") != string::npos, row.dump());
+          profile_leaves.emplace(symbol, definition);
+        }
         if (conditional) {
           const auto& view = row.at("conditional_reading");
           const auto text = Read(fs::path(dir) / view.at("path").get<string>());
@@ -1926,6 +1938,7 @@ void PlatformRegister(const string& cli, const string& compiler) {
           ids.emplace(row.at("symbol").get<string>(), row.at("id").get<string>());
           const auto body = Read(fs::path(dir) / row.at("source").get<string>());
           Require(!body.empty() && alternatives.at(symbol).ends_with(body), row.dump());
+          if (symbol != "caller") Require(profile_leaves.at(symbol).ends_with(body), row.dump());
           bodies += body + "\n";
         } else if (row.at("symbol") != "caller") {
           Require(row.at("refused") == "platform_register_modified", row.dump());

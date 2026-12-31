@@ -3103,12 +3103,16 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
               view = {{"path", path}, {"fragment", body->fragment}, {"executable", false}};
               if (const auto& profile = body->verified_leaf_profile) {
                 const auto leaf = id + ".profile-leaf.inc";
-                const auto condition = "// Requires target profile " + *profile +
+                auto condition = "// Requires target profile " + *profile +
                     ". Not verified for the selected profile or enrolled in dispatch.\n";
+                if (const auto reg = body->caller_saved_platform_register)
+                  condition += "// Requires caller-saved platform register " + std::to_string(*reg) + ".\n";
                 if (!Write(*output / leaf, condition + body->text)) return fail("write_profile_leaf");
                 row["semantic_verification"]["profile_leaf"] = {
                     {"path", leaf}, {"target_profile", *profile},
                     {"scope", "independent_leaf"}, {"global_dispatch", false}};
+                if (const auto reg = body->caller_saved_platform_register)
+                  row["semantic_verification"]["profile_leaf"]["requires_caller_saved_platform_register"] = *reg;
               }
               if (body->requires_local_definitions) {
                 view["requires_local_definitions"] = true;

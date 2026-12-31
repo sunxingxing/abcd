@@ -42,6 +42,12 @@ struct FrameCase {
 };
 
 constexpr FrameCase accepted[]{
+    {"identity_add", "add x8,x19,#0\nmov x19,x0\nsub x19,x8,xzr"},
+    {"identity_zero", "eor x8,xzr,x20\nmov x20,x1\nbic x20,x8,xzr,lsl #5"},
+    {"identity_flags", "adds x8,x21,#0\nmov x21,x1\norr x21,x8,xzr"},
+    {"identity_meet", "mov x8,x22\nadd x9,x22,#0\nmov x22,x0\nand x22,x8,x9"},
+    {"identity_select", "mov x8,x23\nmov x9,x23\nmov x23,x0\ncmp x1,#0\ncsel x23,x8,x9,eq"},
+    {"identity_alias", "add x8,xzr,x24\nmov x24,x0\norr x8,x8,x8\neor x24,x8,xzr"},
     {"vector_copy", "fmov d0,x20\nmov x20,x1\nfmov d31,d0\nfmov x20,d31"},
     {"vector_origin", "fmov x9,d8\nfmov d8,x2\nfmov d8,x9"},
     {"vector_call", "str d15,[sp,#16]\nfmov d15,x23\nmov x23,#7\nbl leaf\nfmov x23,d15\nldr d15,[sp,#16]"},
@@ -83,6 +89,13 @@ constexpr FrameCase accepted[]{
 
 constexpr auto modified = "preserved_register_modified";
 constexpr FrameCase unsafe_saves[]{
+    {"identity_increment", "add x8,x19,#1\nmov x19,x1\nmov x19,x8", modified},
+    {"identity_narrow", "sub w8,w20,#0\nmov x20,x1\nmov x20,x8", modified},
+    {"identity_shift", "eor x8,xzr,x21,lsl #1\nmov x21,x1\nmov x21,x8", modified},
+    {"identity_extend", "add x8,x22,w1,sxtw\nmov x22,x1\nmov x22,x8", modified},
+    {"identity_conflict", "mov x8,x23\nmov x9,x24\ncmp x1,#0\ncsel x8,x8,x9,ne\nmov x23,x0\nmov x23,x8", modified},
+    {"identity_transform", "mov x8,x23\nmov x9,x23\ncmp x1,#0\ncsinc x8,x8,x9,ne\nmov x23,x0\nmov x23,x8", "unrestored_register"},
+    {"identity_loop", "mov x8,x23\nmov x9,x23\n1: cmp x1,#0\ncsel x8,x8,x9,eq\nmov x9,x24\ncbnz x0,1b\nmov x23,x0\nmov x23,x8", modified},
     {"vector_narrow", "fmov d0,x19\nfmov s0,w2\nmov x19,x1\nfmov x19,d0", modified},
     {"vector_lane", "fmov d31,x19\nins v31.s[1],w2\nmov x19,x1\nfmov x19,d31", modified},
     {"vector_conflict", "fmov d6,x20\ncbz x0,1f\nfmov d6,x21\n1: mov x20,x1\nfmov x20,d6", modified},
@@ -290,13 +303,14 @@ void RegisterSaves(const Tools& tools, bool big) {
       "add x0,x19,x30\nmov x1,x19\nmov x2,x30\nmov x19,x8\nmov x30,x9\nmov x3,x19\nret"), big);
   const auto rows = floating_guest::Export(tools, name, folder, 0);
   Require(rows.size() == 1 && rows.front().contains("source"), rows.dump());
-  const auto host = CompareFrame(tools, big, name, R"cpp(
+  const auto compare = [&](const string& image, const string& definition) {
+    const auto host = CompareFrame(tools, big, image, R"cpp(
 #include <cstdio>
 using u64 = unsigned long long;
 struct RegisterState {
   u64 x0=0, x1=0, x2=0, x3=0, x8=0, x9=0, x19=1ull<<48, x30=0x123456789ull;
 };
-)cpp" + floating_guest::Source(folder, rows.front()) + R"cpp(
+)cpp" + definition + R"cpp(
 int main() {
   RegisterState s;
   const auto before = s;
@@ -306,7 +320,17 @@ int main() {
   return std::fwrite(values, 8, 4, stdout) != 4;
 }
 )cpp");
-  Require(host == Snapshot{18, 7, 11, 1ll << 48}, name + " host=" + Json(host).dump());
+    Require(host == Snapshot{18, 7, 11, 1ll << 48}, image + " host=" + Json(host).dump());
+  };
+  compare(name, floating_guest::Source(folder, rows.front()));
+  const auto identity = name + "-identity";
+  Link(identity, start + Function("probe",
+      "add x8,x19,#0\neor x9,xzr,x30\nmov x19,#7\nmov x30,#11\n"
+      "add x0,x19,x30\nmov x1,x19\nmov x2,x30\nsub x19,x8,xzr\n"
+      "bic x30,x9,xzr,lsl #13\nmov x3,x19\nret"), big);
+  const auto repeated = floating_guest::Export(tools, identity, identity + "-out", 0);
+  Require(repeated.size() == 1 && repeated.front().contains("source"), repeated.dump());
+  compare(identity, floating_guest::Source(identity + "-out", repeated.front()));
   const auto mixed = name + "-mixed";
   Link(mixed, start + Function("probe",
       "fmov x8,d8\nfmov d8,x19\nfmov d31,x30\nmov x19,#31\nmov x30,#13\n"

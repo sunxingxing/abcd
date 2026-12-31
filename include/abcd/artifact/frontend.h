@@ -1128,7 +1128,7 @@ struct RecoveryEvidence {
     std::vector<ReadingCallPosition> positions{};
     std::vector<JumpBoundary> jumps{};
     std::vector<InstructionBoundary> stops{};
-    // An independent, call-free solve with this explicit ISA profile
+    // An independent, call-free solve with this explicit ISA and ABI profile
     // reproduced the complete definition. No host feature claim.
     std::optional<std::string> verified_leaf_profile{};
   };

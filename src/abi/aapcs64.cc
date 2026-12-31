@@ -27,6 +27,7 @@ struct Aapcs64::State::Saves {
   struct Origin {
     unsigned id;
     std::uint64_t link;
+    bool operator==(const Origin&) const = default;
     bool VectorLow() const { return id >= 32; }
     unsigned Register() const { return VectorLow() ? 8 + (id - 32) : id; }
   };
@@ -119,6 +120,30 @@ bool Aapcs64::VerifyUnwind(const State& state,
   }
   return !(required & ~seen);
 }
+
+namespace {
+// Transfer a full-word identity, not the instruction's effects. The lookup
+// returns either the exception-object predicate or a saved entry origin.
+template<class Lookup>
+auto CopiedOrigin(const native::Operation& op, const native::RegisterRoles& roles,
+                  Lookup lookup) -> decltype(lookup(0u)) {
+  if (op.bits != 64 || !op.GeneralData() || op.element_bits ||
+      op.left_view != native::RegisterView::kGeneral || op.left_extension.width ||
+      op.left_stack || op.right_stack || op.destination_stack || op.left >= roles.size)
+    return {};
+  if (op.PreservesLeftPrefix() && (op.immediate ? !op.value : op.right == roles.zero))
+    return lookup(op.left);
+  if (op.immediate || op.distance || op.right_extension.width || op.right >= roles.size)
+    return {};
+  if (op.left == roles.zero && (op.op == Op::kOr || op.op == Op::kAdd || op.op == Op::kXor))
+    return lookup(op.right);
+  if (op.op == Op::kSelect || op.op == Op::kAnd || op.op == Op::kOr) {
+    const auto left = lookup(op.left);
+    if (left && left == lookup(op.right)) return left;
+  }
+  return {};
+}
+}  // namespace
 
 bool Aapcs64::VerifyCleanup(State state, const native::RegisterRoles& roles,
                             const native::CleanupPath& path,
@@ -247,7 +272,7 @@ bool Aapcs64::VerifyCleanup(State state, const native::RegisterRoles& roles,
             !(op.op == Op::kReadFlags && op.dst == roles.zero))
           return "cleanup_flags";
         // Read before killing the destination, including self-copies.
-        const bool copy = op.bits == 64 && op.RegisterMove(roles.zero) && carries_object(op.right);
+        const bool copy = CopiedOrigin(op, roles, carries_object);
         if (!define(op.dst, copy)) return "cleanup_destination";
         current.flags |= op.flags;
         break;
@@ -551,18 +576,13 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
   };
   // Capture the source before killing the destination. Signed links require
   // their own modifier proof and remain confined to the stack-save path.
-  unsigned carrier = untracked;
-  if (op.GeneralData() && op.left_view == native::RegisterView::kGeneral &&
-      op.bits == 64 && op.RegisterMove(roles.zero) && !op.left_extension.width &&
-      op.right < roles.size && op.right != roles.zero) {
-    carrier = op.right;
-  } else if (op.CopiesAddressWord() && op.left < 32) {
+  auto copied = CopiedOrigin(op, roles, entry_origin);
+  if (op.CopiesAddressWord() && op.left < 32) {
     if (op.left_view == native::RegisterView::kGeneral)
-      carrier = op.left;
+      copied = entry_origin(op.left);
     else if (op.left_view != native::RegisterView::kVectorHigh && !op.source_lane)
-      carrier = vector_id(op.left);
+      copied = entry_origin(vector_id(op.left));
   }
-  const auto copied = entry_origin(carrier);
   auto write = [&](unsigned id, Offset from, bool reload) -> std::string_view {
     if (id >= untracked) return {};
     const Origin* saved = nullptr;

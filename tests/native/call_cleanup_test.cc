@@ -480,6 +480,9 @@ void Suite::Frames() {
 void Suite::Slots() {
   const auto pad = [](const string& ops) { return Replace(program, operation, ops); };
   // The payload is required at each resume, not in X0 at every step.
+  Execute(Export("object_identity", pad("add x3,x0,#0\nmov x0,x1\nadd x2,x3,x0\neor x0,x3,xzr")),
+          {.link = "40", .expected = normal});
+  Export("object_select", pad("mov x3,x0\ncmp x1,#0\ncsel x0,x3,x0,ne\nadd x2,x0,x1"));
   Execute(Export("object_copy", pad("mov x3,x0\nmov x0,x1\nadd x2,x3,x0\nmov x0,x3")),
           {.link = "40", .expected = normal});
   Execute(Export("object_join", pad("mov x3,x0\ncbz x1,1f\nmov x0,x1\nmov x0,x3\n1: add x2,x0,x1")),
@@ -492,6 +495,8 @@ void Suite::Slots() {
                                      "mov x4,#8\nldr x0,[sp,x4]\nadd x2,x0,x1")),
           {.link = "48", .expected = normal, .saves = 1, .read_indexed = true, .saved_object = true});
   const Input lost_object[]{
+      {"object_conflict", "mov x3,x0\ncmp x1,#0\ncsel x0,x3,x1,ne"},
+      {"object_changed", "mov x3,x0\ncmp x1,#0\ncsinc x0,x3,x0,ne"},
       {"object_narrow", "mov w3,w0\nmov x0,x3"},
       {"object_overwritten", "mov x3,x0\nmov w3,w1\nmov x0,x3"},
       {"object_one_arm", "cbz x1,1f\nmov x0,x1\n1: nop"},
