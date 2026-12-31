@@ -5,6 +5,7 @@
 #define ABCD_SOURCE_DERIVED_NATIVE_PROTOCOL_H_
 #include <algorithm>
 
+#include "../analysis/value_edits.h"
 #include "abcd/analysis/value_ir.h"
 #include "abcd/source/source_tree.h"
 namespace abcd::source {
@@ -43,6 +44,30 @@ inline bool IsInitializedGuardEntry(CallableKind callable,
   return entry && (std::holds_alternative<analysis::CallableEntry>(*entry) ||
       (callable == CallableKind::kBaseConstructor &&
        std::holds_alternative<analysis::ReceiverEntry>(*entry)));
+}
+// A phased LDA may leave a pure SSA copy between the entry and its guard.
+// Inspect the actual producer and its operand, never the current ABI slot.
+// One hop keeps the proof bounded even for many guards sharing a value.
+inline bool IsInitializedGuardInput(CallableKind callable, const analysis::ValueProgram& graph,
+                                    analysis::ValueId value) {
+  if (value.value >= graph.values.size()) return false;
+  const auto& definition = graph.values[value.value];
+  if (definition.life != analysis::ValueLife::kLive || !definition.domain.IsLanguage()) return false;
+  if (IsInitializedGuardEntry(callable, definition)) return true;
+  const auto* result = std::get_if<analysis::OpResult>(&definition.origin);
+  if (!result || result->op.value >= graph.ops.size()) return false;
+  const auto& copy = graph.ops[result->op.value];
+  if (copy.life != analysis::ValueLife::kLive || copy.result != value ||
+      !std::holds_alternative<analysis::ValueCopy>(copy.operation) || !analysis::CanErasePureOp(copy) ||
+      copy.use_count != 1 || copy.first_use.value >= graph.uses.size()) return false;
+  const auto& use = graph.uses[copy.first_use.value];
+  const auto* source = std::get_if<analysis::ValueId>(&use.operand);
+  if (use.life != analysis::ValueLife::kLive || use.owner != decltype(use.owner){result->op} ||
+      use.role != analysis::OperandRole::kInput || use.purpose != analysis::ReadPurpose::kOperand ||
+      !source || source->value >= graph.values.size()) return false;
+  const auto& entry = graph.values[source->value];
+  return entry.life == analysis::ValueLife::kLive && entry.domain.IsLanguage() &&
+      IsInitializedGuardEntry(callable, entry);
 }
 // Fresh protocol membership is checked at every consumer. The original-body
 // proof additionally owns identity, execution domains and effect ordering.

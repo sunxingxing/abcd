@@ -2450,9 +2450,8 @@ class FamilyTrees {
       const analysis::OpId guard{static_cast<std::uint32_t>(i)};
       const auto value = InitializedReceiverCheckInput(graph, guard);
       if (!value) continue;
-      const auto& definition = graph.values[value->value];
       std::optional<analysis::OpId> lexical_read;
-      if (!IsInitializedGuardEntry(callable, definition)) {
+      if (!IsInitializedGuardInput(callable, graph, *value)) {
         const auto load = CapturedReceiverLoad(graph, *value);
         if (!cells || !load || load->value >= cells->operations.size()) continue;
         const auto cell = cells->operations[load->value];
