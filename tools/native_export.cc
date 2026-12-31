@@ -2042,6 +2042,9 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
               edge["link_symbol"] = {{"table", call.relocation->symbol_table},
                                      {"index", call.relocation->symbol_index}};
             if (call.target_register) edge["target_register"] = *call.target_register;
+            if (call.target_load_offset)
+              edge["target_load"] = {{"byte_offset", *call.target_load_offset},
+                                     {"value_known", false}};
             if (call.target_input) {
               auto& origin = edge["target_input"];
               origin["entry_register"] = *call.target_input;

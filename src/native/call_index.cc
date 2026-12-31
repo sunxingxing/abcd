@@ -671,7 +671,9 @@ std::optional<Failure> ResolveSealedCalls(Flow& flow,
       auto failure = UnboundRegisterTarget(point, i, reads, read, observation,
                                            domain.project_frame_candidate ? guard_inputs : 0);
       if (collect_partial && flow.calls.size() > 1) flow.sealed_reads.emplace(std::move(reads));
-      else if (collect_partial && failure.call_origin) report_only = std::move(reads.reads);
+      else if (collect_partial && (failure.call_origin ||
+                                   reads.Find(i, RegisterFacts::Purpose::kTargetLoad)))
+        report_only = std::move(reads.reads);
       return failure;
     }
     op.value = read->value;
@@ -1841,6 +1843,12 @@ artifact::CallSummary CallIndex::DescribeCalls(std::size_t index, const Flow& fl
         const auto& read = partial.front();
         if (read.instruction == i && read.purpose == RegisterFacts::Purpose::kCallTarget &&
             read.value % 4 == 0) settled = &read;
+        // This reaching definition identifies the memory event, not the
+        // value stored there. An opaque reply can overwrite even saved
+        // registers, so never carry this witness across a resumption.
+        if (read.instruction == i && read.purpose == RegisterFacts::Purpose::kTargetLoad &&
+            read.value < flow.graph.size() && !after_resumption(i))
+          call.target_load_offset = flow.graph[read.value].Word(read.value) * 4;
         if (read.instruction == i && read.purpose == RegisterFacts::Purpose::kEntryTarget &&
             read.value < 32 && *call.target_register < 32 &&
             CanForwardTarget(target_.roles, *call.target_register, read.value)) {

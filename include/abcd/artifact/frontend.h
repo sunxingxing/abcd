@@ -733,6 +733,8 @@ struct ReadingCall {
   // Identity of the incoming value, never an address or a target set.
   std::optional<std::uint8_t> target_input{};
   bool input_requires_preservation = false;
+  // Physical definition only. Neither an immutable value nor a bound address.
+  std::optional<std::size_t> target_load_offset{};
 };
 // Positive guarantees for the specified implementation on entry. Missing
 // bits mean unknown. This projection never resolves a call to that entry.

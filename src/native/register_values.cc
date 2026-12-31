@@ -1157,14 +1157,16 @@ class RegisterValues {
         }
         continue;
       }
-      if (read.purpose == Purpose::kEntryTarget && fact.kind == Kind::kUnknown) {
+      if ((read.purpose == Purpose::kEntryTarget || read.purpose == Purpose::kCallTarget) &&
+          fact.kind == Kind::kUnknown) {
         const auto definition = unique(origins.Origin(read.value));
         if (definition != absent) {
           const auto site = values_[definition].site;
           if (PlainPointerRead(*flow_.graph[site].operation))
             result.reads.push_back({read.instruction, site, Purpose::kTargetLoad});
         }
-        continue;
+        if (read.purpose == Purpose::kEntryTarget) continue;
+        // The unresolved call still participates in frame projection.
       }
       if (read.purpose == Purpose::kCallTarget && fact.kind == Kind::kInput &&
           !fact.bits && !fact.index && fact.origin < roles_.size) {
@@ -2147,7 +2149,7 @@ class RegisterValues {
         }
         // Retain definition identity without asserting a memory value or
         // adding the base and index to the register demand closure.
-        if (flow_.entry_targets && PlainPointerRead(op) && tracked_.Has(op.dst)) {
+        if ((flow_.entry_targets || calls_) && PlainPointerRead(op) && tracked_.Has(op.dst)) {
           Slot(block, op.dst) = Define({0, Kind::kUnknown}, i);
           return;
         }
