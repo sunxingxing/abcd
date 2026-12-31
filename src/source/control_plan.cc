@@ -1636,9 +1636,7 @@ class MethodAnalysisContext::StructuralRecovery final {
     return {};
   }
   std::optional<std::uint32_t> ScopedFollow(std::uint32_t id, const RegionTask& task) {
-    // A bounded region keeps its enclosing lexical continuation. This
-    // preference decides which terminal arm continues at a virtual exit.
-    if (scopes_.Empty() || task.stop != exit_) return {};
+    if (scopes_.Empty()) return {};
     const auto block = graph_.Successors({id});
     if (block.arc_count != analysis::kMaxNormalSuccessors) return {};
     const auto a = graph_.Arc(block.first_arc).target.value;
@@ -1646,6 +1644,12 @@ class MethodAnalysisContext::StructuralRecovery final {
     const bool taken_required = scopes_.NeedsParent(a, dominance_);
     const bool fallthrough_required = scopes_.NeedsParent(b, dominance_);
     if (taken_required == fallthrough_required) return {};
+    // A closed abrupt suffix can be nested in an arm whose lexical stop
+    // is unreachable. Every reachable block is dominated by this header,
+    // so a stop outside its dominator subtree cannot be a continuation.
+    // Keep real joins and retained decision prefixes unchanged.
+    if (task.stop != exit_ && (task.retain_stop || !suffix_[id].closed ||
+        !exits_[id].AllAbrupt() || dominance_.Common(id, task.stop) == id)) return {};
     const auto [follow, other] = taken_required ? std::pair{a, b} : std::pair{b, a};
     // Keep the demanded suffix in the parent scope only when it has no
     // outside execution entry and the sibling cannot fall through past it.

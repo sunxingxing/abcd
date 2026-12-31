@@ -1012,6 +1012,37 @@ void LoopCaptureBoundaries() {
   }
 }
 
+void NestedCaptureBoundaries() {
+  // The outer decision has a separate terminal continuation at 5. Neither
+  // path through 10 reaches it. Two closures in this arm capture the same
+  // binding, so its declaration must follow the final guard in their scope.
+  const auto graph = Graph({{6,1},{3,2},{4,{}},{4,{}},{6,5},{},
+                            {8,7},{8,{}},{10,9},{10,{}},{12,11},{},{}});
+  const std::array entries{ControlId{0}};
+  const ControlGraphView view(graph);
+  for (const auto declaration : {11U,12U}) {
+    const std::array demands{ControlScopeDemand{{declaration},{7}},
+                             ControlScopeDemand{{declaration},{9}}};
+    const auto plan = BuildControlSkeleton(view, entries, demands);
+    VerifyControlSkeleton(view, entries, plan);
+    Require(plan.nodes[10].next == ControlId{declaration});
+  }
+  const std::array conflicting{ControlScopeDemand{{11},{7}}, ControlScopeDemand{{12},{9}}};
+  const auto unchanged = BuildControlSkeleton(view, entries, conflicting);
+  VerifyControlSkeleton(view, entries, unchanged);
+  Require(!unchanged.nodes[10].next);
+  // Arm 11 now reaches the real outer continuation. A capture cannot
+  // move that continuation into the sibling branch.
+  const auto joined = Graph({{6,1},{3,2},{4,{}},{4,{}},{6,5},{},
+                             {8,7},{8,{}},{10,9},{10,{}},{12,11},{5,{}},{}});
+  const ControlGraphView joined_view(joined);
+  const auto baseline = BuildControlSkeleton(joined_view, entries);
+  const std::array sibling{ControlScopeDemand{{12},{7}}};
+  const auto scoped = BuildControlSkeleton(joined_view, entries, sibling);
+  VerifyControlSkeleton(joined_view, entries, scoped);
+  Require(scoped.nodes[10] == baseline.nodes[10]);
+}
+
 void CaptureBoundaries() {
   const auto graph = Graph({{1, 2}, {}, {}});
   const ControlGraphView view(graph);
@@ -1690,6 +1721,7 @@ int main() {
   CheckReachingPaths();
   NormalPortIsolation();
   CaptureBoundaries();
+  NestedCaptureBoundaries();
   LoopCaptureBoundaries();
   NestedDecisionSlots();
   BoundedContinuations();
