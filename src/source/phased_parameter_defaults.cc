@@ -337,6 +337,7 @@ class Proof {
         }
         capture_.reset();
         member_.reset();
+        excluded_exit_.reset();
         Arm(missing, join, true, d, saved);
         Need(!d.initializer_ops.empty(), Error::kInitializer);
         std::optional<PhasedDefaultValue> fallback;
@@ -349,6 +350,10 @@ class Proof {
           std::optional<PhasedDefaultValue> literal;
           bool alternatives = true, closed = true;
           ForPhi(value, [&](const Atom& a, const OperandUse& use) {
+            if (excluded_exit_ && use.incoming) {
+              if (const auto* edge = std::get_if<EdgeId>(&*use.incoming);
+                  edge && g_.phases[g_.edges[edge->value].source.value].operation == excluded_exit_) return;
+            }
             alternatives &=
                 (a.kind == AtomKind::kFormal && a.value == d.ordinal) ||
                 a.kind == AtomKind::kInitializer;
@@ -685,6 +690,13 @@ class Proof {
     }
     if (member_ && member_->read == op) {
       Set(op, {AtomKind::kInitializer, op.value, *member_});
+    } else if (const auto* predicate = std::get_if<ValueUnary>(&o.operation);
+               initializer && predicate && predicate->op == UnaryOperator::kToBoolean &&
+               o.result && o.use_count == 1 && pure) {
+      const auto operand = Resolve(g_.uses[o.first_use.value].operand);
+      const auto* n = std::get_if<analysis::IntegerLiteral>(&operand.fallback);
+      if (operand.kind != AtomKind::kInitializer || !n) return false;
+      Set(op, {AtomKind::kInitializer, op.value, n->value ? SpecialValue::kTrue : SpecialValue::kFalse});
     } else if (const auto* unary = std::get_if<ValueUnary>(&o.operation);
                initializer && unary && unary->op == UnaryOperator::kNegate && o.result && o.use_count == 1) {
       // A proven positive int32 needs no user conversion and negates exactly.
@@ -780,6 +792,49 @@ class Proof {
     }
     return true;
   }
+  // A compiler may materialize a constant predicate as two literal arms.
+  // Only the selected arm contributes an incoming value at the outer join.
+  // Keep both arms in the replay and escape census.
+  BlockId ConstantArm(const FlowBlock& block, OpId test, BlockId join,
+                      PhasedParameterDefault& d) {
+    Need(!excluded_exit_ && g_.ops[test.value].life == ValueLife::kLive, Error::kDecision);
+    const auto* branch = std::get_if<ValueBranch>(&g_.ops[test.value].operation);
+    Need(branch && (branch->predicate == UnaryOperator::kFalseOrZero ||
+                    branch->predicate == UnaryOperator::kTrueOrNonzeroNumber), Error::kDecision);
+    const auto atom = Resolve(Operand(test, OperandRole::kCondition));
+    const auto* flag = std::get_if<SpecialValue>(&atom.fallback);
+    Need(atom.kind == AtomKind::kInitializer && flag &&
+         (*flag == SpecialValue::kTrue || *flag == SpecialValue::kFalse), Error::kDecision);
+    const bool taken = (*flag == SpecialValue::kTrue) ==
+                       (branch->predicate == UnaryOperator::kTrueOrNonzeroNumber);
+    const auto selected = block.successors[taken ? 0 : 1].target;
+    const auto excluded = block.successors[taken ? 1 : 0].target;
+    if (incoming_.empty()) {
+      incoming_.resize(g_.blocks.size());
+      for (const auto& edge : g_.edges) ++incoming_[edge.target.value];
+    }
+    for (const auto id : {selected, excluded}) {
+      Need(id.value < flow_.blocks.size() && id != join && !visited_[id.value], Error::kDecision);
+      const auto& arm = flow_.blocks[id.value];
+      Need(incoming_[g_.ops[arm.first_instruction].block.value] == 1, Error::kDecision);
+      Need(arm.successor_count == 1 && arm.successors[0].target == join, Error::kDecision);
+      for (unsigned i = arm.first_instruction; i < arm.first_instruction + arm.instruction_count; ++i) {
+        const auto& op = g_.ops[i];
+        Need(Invocation({i}) && op.normal == LanguageEffect::kNone &&
+             op.before_throw == LanguageEffect::kNone && op.exceptional == ExceptionalCompletion::kImpossible &&
+             (std::holds_alternative<ValueCopy>(op.operation) ||
+              std::holds_alternative<ValueJump>(op.operation)), Error::kDecision);
+      }
+    }
+    Replay(test);
+    Mark(test);
+    visited_[excluded.value] = 1;
+    const auto& dead = flow_.blocks[excluded.value];
+    for (unsigned i = dead.first_instruction; i < dead.first_instruction + dead.instruction_count; ++i)
+      Need(Execute({i}, true, &d), Error::kInitializer);
+    excluded_exit_ = OpId{dead.first_instruction + dead.instruction_count - 1};
+    return selected;
+  }
   void Arm(BlockId at, BlockId join, bool missing, PhasedParameterDefault& d,
            std::pmr::map<std::uint32_t, Atom>& undo) {
     while (at != join) {
@@ -788,8 +843,15 @@ class Proof {
       visited_[at.value] = 1;
       const auto& b = flow_.blocks[at.value];
       for (std::uint32_t i = b.first_instruction;
-           i < b.first_instruction + b.instruction_count; ++i)
+           i < b.first_instruction + b.instruction_count; ++i) {
+        if (missing && b.successor_count == 2 && i + 1 == b.first_instruction + b.instruction_count) {
+          Need(Invocation({i}), Error::kDecision);
+          at = ConstantArm(b, {i}, join, d);
+          break;
+        }
         Need(Invocation({i}) && Execute({i}, missing, &d, &undo), Error::kInitializer);
+      }
+      if (missing && b.successor_count == 2) continue;
       Need(b.successor_count == 1, Error::kDecision);
       at = b.successors[0].target;
     }
@@ -828,6 +890,8 @@ class Proof {
   std::vector<Atom> atoms_, cells_;
   std::vector<std::optional<OpId>> cell_stores_;
   std::vector<std::uint8_t> known_, visited_, prefix_, defaulted_;
+  std::optional<OpId> excluded_exit_;
+  std::vector<std::uint32_t> incoming_;
   std::vector<std::uint32_t> phi_first_;
   std::vector<ValueId> phis_;
   std::vector<std::vector<UseId>> phi_inputs_;
