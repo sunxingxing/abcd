@@ -236,6 +236,26 @@ bool CanElideEvaluation(const analysis::ValueProgram& graph,
   // A retained read/check pair owns one throwing event; raw load effects
   // alone cannot authorize erasing either member of that combined event.
   if (GuardedPeer(plan, id)) return false;
+  // A named Hole check on an already materialized language-valued phi
+  // cannot throw in the source domain. No defining operation is discharged:
+  // the incoming copies still demand their values. In particular, an eager
+  // approximate import keeps its original GetValue event and TDZ warning.
+  if (const auto* guard = std::get_if<ValueGuard>(&op.operation)) {
+    if (!guard->name || !plan.phis || plan.cells || !graph.phases.empty() ||
+        op.life != ValueLife::kLive || op.result || op.use_count != 1 ||
+        op.first_use.value >= graph.uses.size() || op.normal != LanguageEffect::kGuard ||
+        op.before_throw != LanguageEffect::kGuard || op.exceptional != ExceptionalCompletion::kMayThrow)
+      return false;
+    const auto& use = graph.uses[op.first_use.value];
+    const auto* owner = std::get_if<OpId>(&use.owner);
+    const auto* input = std::get_if<ValueId>(&use.operand);
+    if (!owner || *owner != id || use.life != ValueLife::kLive || use.incoming ||
+        use.role != OperandRole::kGuardValue || use.purpose != ReadPurpose::kOperand ||
+        !input || input->value >= graph.values.size()) return false;
+    const auto& value = graph.values[input->value];
+    return value.life == ValueLife::kLive && value.domain.IsLanguage() &&
+        std::holds_alternative<PhiDefinition>(value.origin);
+  }
   if (CanErasePureOp(op)) return true;
   // A raw callable ABI read can be transported through compiler-private
   // lexical storage even where source has no callable self binding. Exact

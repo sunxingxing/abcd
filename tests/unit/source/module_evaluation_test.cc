@@ -16,6 +16,78 @@ namespace {
 using namespace abcd;
 using namespace abcd::source;
 using namespace abcd::analysis;
+void JoinedGuard() {
+  // A call result and an approximate external read meet at a named
+  // Hole check. Both producing events must remain on their original arms.
+  using Op = abc::Opcode;
+  const auto b = [](Op op) { return static_cast<std::uint8_t>(op); };
+  constexpr auto guard = Op::kTHROW_UNDEFINEDIFHOLEWITHNAME_PREF_ID16;
+  const auto body = test::Body({b(Op::kLDA_V8), 1, b(Op::kJEQZ_IMM8), 8,
+      b(Op::kLDA_V8), 2, b(Op::kCALLARG0_IMM8), 0, b(Op::kJMP_IMM8), 4,
+      b(Op::kLDEXTERNALMODULEVAR_IMM8), 0, b(Op::kSTA_V8), 0,
+      b(guard), static_cast<std::uint8_t>(static_cast<unsigned>(guard) >> 8), 0, 0,
+      b(Op::kLDA_V8), 0, b(Op::kRETURN)});
+  const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(1, 2, {}));
+  RouteInputIdentity identity;
+  identity.profile = abc::ProfileId::kDynamic1206;
+  identity.abc_version = {12, 0, 6, 0};
+  identity.contract = SourceContract::kLanguageSourceV10;
+  const auto input = std::get<FunctionInput>(FunctionInput::Build(identity, {300}, {100}, body, frame,
+      InputCaptureMode::kClosed, nullptr, nullptr, GlobalReadValues::kUnknown, nullptr, {},
+      ModuleReadPolicy::kApproximateExternal, ModuleStorage::kIsolated));
+  auto values = std::get<FunctionValues>(BuildFunctionValues(input, body, frame));
+  auto& graph = values.graph;
+  test::Check(values.modules.pairs.size() == 1);
+  const auto pair = values.modules.pairs.front();
+  test::Check(pair.approximate && !pair.guard);
+  const std::vector<ModuleEvaluation> modules{
+      {pair, std::get<ValueModuleRead>(graph.ops[pair.read.value].operation), {{7}, {0}}}};
+  const auto plan = std::get<EvaluationPlan>(BuildEvaluationPlan(graph, IncomingCells::kReject, {}, modules));
+  const auto verified = [&] { return std::holds_alternative<std::uint64_t>(VerifyEvaluationPlan(graph, plan)); };
+  test::Check(verified());
+  const auto find = [&]<typename T>() {
+    auto it = std::ranges::find_if(graph.ops, [](const auto& op) { return std::holds_alternative<T>(op.operation); });
+    test::Check(it != graph.ops.end());
+    return static_cast<std::size_t>(it - graph.ops.begin());
+  };
+  const auto check = find.template operator()<ValueGuard>();
+  const auto call = find.template operator()<ValueInvoke>();
+  test::Check(plan.operations[check].kind == EvaluationKind::kElidedPure);
+  test::Check(plan.operations[call].kind != EvaluationKind::kElidedPure);
+  test::Check(plan.operations[pair.read.value].kind != EvaluationKind::kElidedPure && plan.modules[0].pair.approximate);
+  FunctionSyntax syntax{};
+  syntax.identity = identity; syntax.method = {300}; syntax.owner = {1};
+  syntax.callable = CallableKind::kFunction; syntax.strictness = Strictness::kStrict;
+  syntax.parameters.resize(frame.parameters);
+  syntax.names.push_back(u"moduleValue");
+  syntax.modules.push_back({{{7}, {0}}, {0}, ModuleAccess::kReadOnly, NameEvidence::kSynthesized});
+  const auto control = std::get<ControlPlan>(BuildControlPlan(graph));
+  std::vector<ExpressionConstant> operations(graph.ops.size());
+  const ExpressionConstants constants{operations, syntax.names.size(), 0};
+  const auto tree = std::get<ConstructedFunction>(BuildFunctionTree(graph, control, plan, syntax, constants)).tree;
+  const auto flow = std::get<TreeFlow>(VerifyTreeFlow(graph, control, plan, tree));
+  test::Check(flow.expressions[call] && flow.expressions[pair.read.value] && !flow.expressions[check]);
+  test::Check(std::holds_alternative<TreeSemantics>(VerifyTreeSemantics(graph, control, plan, tree, constants)));
+  auto& op = graph.ops[check];
+  auto& use = graph.uses[op.first_use.value];
+  auto& value = graph.values[std::get<ValueId>(use.operand).value];
+  test::Check(std::holds_alternative<PhiDefinition>(value.origin));
+  const auto domain = value.domain;
+  for (const auto bad : {ValueKinds{}, ValueKinds::Hole(), domain.Join(ValueKinds::Hole())}) {
+    value.domain = bad;
+    test::Check(!verified());
+  }
+  value.domain = domain;
+  op.before_throw = LanguageEffect::kUserCode;
+  test::Check(!verified());
+  op.before_throw = LanguageEffect::kGuard;
+  use.purpose = ReadPurpose::kProtocol;
+  test::Check(!verified());
+  use.purpose = ReadPurpose::kOperand;
+  test::Check(verified());
+  std::get<ValueGuard>(op.operation).name.reset();
+  test::Check(!verified());
+}
 test::ActionRegionCost Run(std::uint32_t count, bool external, bool barrier = true) {
   const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(1, 1, {false, false, false, false}));
   RouteInputIdentity identity;
@@ -159,6 +231,7 @@ void Initialized() {
 }
 }  // namespace
 int main() {
+  JoinedGuard();
   Initialized();
   for (auto count : {0U, 1U, 2U, 4096U})
     for (bool external : {false, true}) { Run(count, external); Run(count, external, false); }
