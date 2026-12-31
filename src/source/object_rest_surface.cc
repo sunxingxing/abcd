@@ -28,10 +28,31 @@ bool IsUndefined(const FunctionTree& tree, ExprId expression) {
   const auto* literal = std::get_if<TreeLiteral>(&tree.expressions[expression.value].expression);
   return literal && std::holds_alternative<UndefinedLiteral>(*literal);
 }
+}
+std::optional<DiscardedRestDefault> MatchDiscardedRestDefault(const FunctionTree& tree, const IfStmt& branch) {
+  if (branch.alternate) return {};
+  // An unused default can leave only a conditional allocation. Keep it
+  // in the initializer, but only assign it to an otherwise dead temporary.
+  const auto* test = std::get_if<BinaryExpr>(&tree.expressions[branch.condition.value].expression);
+  if (!test || test->operation != analysis::BinaryOperator::kStrictEqual ||
+      !IsUndefined(tree, test->right)) return {};
+  const auto* read = std::get_if<SymbolExpr>(&tree.expressions[test->left.value].expression);
+  if (!read || read->loading != analysis::ModuleLoading::kOrdinary ||
+      read->domain != analysis::ModuleDomain::kOrdinary || read->approximate_import) return {};
+  const auto* block = std::get_if<BlockStmt>(&tree.statements[branch.consequent.value].statement);
+  if (!block || block->label || block->child_count != 1) return {};
+  const auto body = tree.children[block->first_child];
+  const auto* effect = std::get_if<ExpressionStmt>(&tree.statements[body.value].statement);
+  if (!effect || !std::holds_alternative<EmptyArrayExpr>(tree.expressions[effect->expression.value].expression))
+    return {};
+  return DiscardedRestDefault{read->symbol, test->left, effect->expression};
+}
+namespace {
 struct DefaultSelection {
   SymbolId target;
   ExprId test, keep, fallback;
   std::size_t writes;
+  bool discarded = false;
 };
 std::optional<DefaultSelection> SelectUndefined(const FunctionTree& tree, StmtId statement) {
   const auto split = [&](ExprId condition, ExprId consequent, ExprId alternate,
@@ -62,7 +83,12 @@ std::optional<DefaultSelection> SelectUndefined(const FunctionTree& tree, StmtId
     return {};
   }
   const auto* branch = std::get_if<IfStmt>(&tree.statements[statement.value].statement);
-  if (!branch || !branch->alternate) return {};
+  if (!branch) return {};
+  if (!branch->alternate) {
+    const auto match = MatchDiscardedRestDefault(tree, *branch);
+    if (!match) return {};
+    return DefaultSelection{match->target, match->test, match->test, match->fallback, 1, true};
+  }
   const auto arm = [&](StmtId id) -> const AssignmentExpr* {
     if (const auto* block = std::get_if<BlockStmt>(&tree.statements[id.value].statement)) {
       if (block->label || block->child_count != 1) return nullptr;
@@ -226,6 +252,7 @@ class DefaultFields {
       ExprId expression;
       std::optional<ObjectRestDefaultSurface> fallback;
       if (selection) {
+        if (selection->discarded) RequireTree(!cell_store && reads_[output->value] == 1, kProof);
         const auto keep = Read(tree_, selection->keep);
         RequireTree(keep && PrivateTarget(tree_, *keep) && writes_[keep->value] == 1, kProof);
         const auto* embedded = std::get_if<AssignmentExpr>(&tree_.expressions[selection->test.value].expression);
@@ -239,7 +266,7 @@ class DefaultFields {
           RequireTree(read, kProof);
           assignment = std::get<ExpressionStmt>(tree_.statements[field.value].statement).expression;
         }
-        RequireTree(Target(*read) == keep && reads_[keep->value] == (embedded ? 1 : 2), kProof);
+        RequireTree(Target(*read) == keep && reads_[keep->value] == (embedded || selection->discarded ? 1 : 2), kProof);
         fallback = ObjectRestDefaultSurface{cursor, assignment, selection->fallback};
         cursor = field;
         expression = read->value;
@@ -320,6 +347,7 @@ void VerifyObjectRestSurface(const FunctionTree& tree,const OriginalFlow& origin
   RequireTree(query_count<=SIZE_MAX/references_per_field,TreeStructureError::kResourceLimit);
   std::vector<TreeScopedReference> queries(references_per_field * query_count);
   std::size_t query = 0;
+  std::vector<std::size_t> discarded_reads;
   bool requires_ark = false;
   std::vector<std::uint8_t> consumed,captured;consumed.resize(tree.statements.size());captured.resize(tree.symbols.size());for(auto binding:tree.closure_captures){captured[binding.value]=1;}
   const auto target=[&](SymbolId binding,ScopeId scope){RequireTree(binding.value<tree.symbols.size()&&PrivateTarget(tree,binding)&&!captured[binding.value],kProof);queries[query++]={binding,scope};};
@@ -390,9 +418,25 @@ void VerifyObjectRestSurface(const FunctionTree& tree,const OriginalFlow& origin
           RequireTree(fallback->statement.value < tree.statements.size() && !consumed[fallback->statement.value]++, kProof);
         const auto choice = SelectUndefined(tree, fallback->statement);
         RequireTree(choice && choice->target == field.target && choice->fallback == fallback->fallback, kProof);
+        if (choice->discarded) {
+          // Recheck the dead destination on the published tree. The existing
+          // target check excludes captured and externally visible bindings.
+          if (discarded_reads.empty()) {
+            discarded_reads.resize(tree.symbols.size());
+            for (const auto& node : tree.expressions) {
+              if (const auto* read = std::get_if<SymbolExpr>(&node.expression))
+                ++discarded_reads[read->symbol.value];
+              if (const auto* update = std::get_if<UpdateExpr>(&node.expression))
+                ++discarded_reads[update->symbol.value];
+            }
+          }
+          RequireTree(discarded_reads[field.target.value] == 1, kProof);
+        }
         const auto* raw = std::get_if<AssignmentExpr>(&tree.expressions[fallback->raw_assignment.value].expression);
         const auto raw_target = raw ? Target(*raw) : std::nullopt;
-        RequireTree(raw_target && *raw_target != field.target && Read(tree, choice->keep) == raw_target &&
+        RequireTree(raw_target && (choice->discarded ? !embedded && !field.cell_store && *raw_target == field.target
+                                                : *raw_target != field.target) &&
+            Read(tree, choice->keep) == raw_target &&
             (embedded ? choice->test == fallback->raw_assignment
                       : assignment == raw && Read(tree, choice->test) == raw_target) &&
             raw->value == field.expression, kProof);

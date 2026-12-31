@@ -8,6 +8,13 @@ namespace abcd::source {
 struct ObjectRestPlan;
 struct EvaluationPlan;
 struct OriginalFlow;
+// Structural match on an already checked tree. Publication separately
+// proves that the temporary has no other reads, writes or captures.
+struct DiscardedRestDefault {
+  SymbolId target;
+  ExprId test, fallback;
+};
+std::optional<DiscardedRestDefault> MatchDiscardedRestDefault(const FunctionTree&, const IfStmt&);
 struct ObjectRestDefaultSurface {
   StmtId statement;
   ExprId raw_assignment, fallback;

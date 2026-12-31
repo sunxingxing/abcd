@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "../../../src/source/object_rest_plan.h"
+#include "../../../src/source/object_rest_surface.h"
 #include "abcd/analysis/object_rest.h"
 #include "abcd/analysis/exception_edge.h"
 #include "abcd/analysis/value_import.h"
@@ -12,6 +13,36 @@
 using namespace abcd;using namespace abcd::analysis;using namespace abcd::source;
 namespace {
 void Check(bool x){if(!x)std::abort();}
+void DiscardedArrayDefault() {
+  FunctionTree tree{};
+  tree.expressions = {{SymbolExpr{{0}}, {0}}, {TreeLiteral{UndefinedLiteral{}}, {0}},
+      {BinaryExpr{BinaryOperator::kStrictEqual, {0}, {1}}, {0}}, {EmptyArrayExpr{}, {0}}};
+  tree.statements = {{BlockStmt{{0}, 0, 1, {}}, {0}}, {ExpressionStmt{{3}}, {0}}};
+  tree.children = {{1}};
+  IfStmt branch{{2}, {0}, {}};
+  const auto match = [&] { return MatchDiscardedRestDefault(tree, branch); };
+  const auto result = match();
+  Check(result && result->target == SymbolId{0} && result->test == ExprId{0} && result->fallback == ExprId{3});
+  branch.alternate = StmtId{1};
+  Check(!match());
+  branch.alternate.reset();
+  auto& test = std::get<BinaryExpr>(tree.expressions[2].expression);
+  test.operation = BinaryOperator::kEqual;
+  Check(!match());
+  test.operation = BinaryOperator::kStrictNotEqual;
+  Check(!match());
+  test.operation = BinaryOperator::kStrictEqual;
+  tree.expressions[1].expression = TreeLiteral{NullLiteral{}};
+  Check(!match());
+  tree.expressions[1].expression = TreeLiteral{UndefinedLiteral{}};
+  auto& block = std::get<BlockStmt>(tree.statements[0].statement);
+  block.child_count = 2;
+  Check(!match());
+  block.child_count = 1;
+  Check(match().has_value());
+  tree.expressions[3].expression = SymbolExpr{{0}};
+  Check(!match());
+}
 struct Fixture{ValueProgram g;EvaluationPlan p;};
 Fixture Make(std::uint32_t count, bool split_keys = false, bool same_source = true){
  Fixture f;auto& g=f.g;g.values.push_back({EntryDefinition{ParameterEntry{0}},ValueKinds::Language(),{}});
@@ -60,6 +91,7 @@ Fixture Phased(Fixture f) {
 bool Proves(const Fixture& f){try{return BuildObjectRests(f.g,f.p).entries.size()==1;}catch(TreeStructureError){return false;}}
 }
 int main(){
+ DiscardedArrayDefault();
  {SemanticInstruction intrinsic{};intrinsic.operation=ThrowOperation{ScalarValue{SpecialValue::kUndefined},ThrowKind::kPatternNonCoercible};intrinsic.effects.exceptional=ExceptionalCompletion::kAlwaysThrow;auto edge=ResolveExceptionEdge(intrinsic,{});Check(edge&&std::holds_alternative<PendingException>(edge->exception));intrinsic.operation=ThrowOperation{ScalarValue{SpecialValue::kUndefined}};edge=ResolveExceptionEdge(intrinsic,{});Check(edge&&std::holds_alternative<ThrownValue>(edge->exception));}
 
  for(auto count : {1U,2U,200U,201U,400U}) {
