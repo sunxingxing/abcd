@@ -128,6 +128,7 @@ bool Aapcs64::VerifyCleanup(State state, const native::RegisterRoles& roles,
   // volatile registers, flags and link are not normal call results.
   state.dirty |= std::uint64_t{1} << roles.link;
   state.link_origin = 0;
+  state.register_saves = {};
   if (path.first_machine >= path.graph.size()) return false;
   auto rows = path.FrameRows();
   const auto reads =
@@ -305,6 +306,13 @@ native::JoinResult Aapcs64::Join(State& previous, const State& incoming) {
   }
   changed |= (previous.entry_inputs & ~incoming.entry_inputs) != 0;
   previous.entry_inputs &= incoming.entry_inputs;
+  for (unsigned i = 0; i < previous.register_saves.size(); ++i) {
+    auto& save = previous.register_saves[i];
+    if (save && save != incoming.register_saves[i]) {
+      save = 0;
+      changed = true;
+    }
+  }
   const auto coverage = previous.initialized.Join(incoming.initialized);
   if (!coverage.failure.empty()) return coverage;
   changed |= coverage.changed;
@@ -410,6 +418,8 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
     const auto origin = (link_site ? *link_site + 3 : zero_modifier ? 5 : 1) + key_b;
     if (action == kSignCodeA || action == kSignCodeB) {
       if (state.link_origin) return "link_already_signed";
+      // A plain snapshot cannot discharge the new authentication obligation.
+      std::ranges::replace(state.register_saves, roles.link + 1, 0);
       state.link_origin = origin;
     } else {
       if (state.link_origin != origin) return "mismatched_link_authentication";
@@ -432,6 +442,7 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
     state.initialized.Forget();
     if (op.EnvironmentTransfer()) {
       state.entry_inputs = 0;
+      state.register_saves = {};
       return {};
     }
     // SYSL also overwrites a GPR. Continue through normal ABI checks.
@@ -525,8 +536,24 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
     return data_id(i ? (op.dst + i) % 32 : op.dst);
   };
   const unsigned count = structure || op.AtomicBlock() ? op.register_count : 1;
+  // Capture the source before killing the destination. Signed links require
+  // their own modifier proof and remain confined to the stack-save path.
+  std::uint8_t copied = 0;
+  if (op.GeneralData() && op.left_view == native::RegisterView::kGeneral &&
+      op.bits == 64 && op.RegisterMove(roles.zero) && !op.left_extension.width &&
+      op.right < roles.size && op.right != roles.zero) {
+    if (!protected_id(op.right)) {
+      copied = state.register_saves[op.right];
+    } else if (!(state.dirty & (std::uint64_t{1} << op.right)) &&
+               (op.right != roles.link || !state.link_origin)) {
+      copied = op.right + 1;
+    }
+  }
   auto write = [&](unsigned id, Offset from, bool reload) -> std::string_view {
-    if (id < 32) state.entry_inputs &= ~(std::uint32_t{1} << id);
+    if (id < 32) {
+      state.entry_inputs &= ~(std::uint32_t{1} << id);
+      state.register_saves[id] = id == op.dst && id != roles.zero && !protected_id(id) ? copied : 0;
+    }
     if (id == roles.platform && roles.ReservesPlatform()) return "platform_register_modified";
     if (!protected_id(id)) return {};
     const auto bit = std::uint64_t{1} << id;
@@ -534,6 +561,11 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
     // may substitute its old local for the value actually reloaded.
     if (preserved_writes && id < 32 && id != roles.link)
       *preserved_writes |= static_cast<std::uint32_t>(bit);
+    if (copied == id + 1 && id == op.dst) {
+      state.dirty &= ~bit;
+      if (id == roles.link) state.link_origin = 0;
+      return {};
+    }
     if (reload && full && state.slots) {
       const auto it = state.slots->origins.find(from);
       if (it != state.slots->origins.end() && it->second.id == id) {
@@ -546,7 +578,8 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
     // A dirty register can reach a fault without crossing an ABI exit.
     // Keep the write visible and propagate the obligation through joins.
     // A later spill of the dirty value cannot establish an entry save.
-    if (!check_preservation_at_exit && (!state.slots || !state.slots->counts[id]))
+    if (!check_preservation_at_exit && (!state.slots || !state.slots->counts[id]) &&
+        std::ranges::find(state.register_saves, id + 1) == state.register_saves.end())
       return id == roles.link ? "link_register_modified"
                               : "preserved_register_modified";
     state.dirty |= bit;
@@ -573,6 +606,7 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
           state.slots->origins.rbegin()->first > -8)))
       return "invalid_call_frame";
     state.entry_inputs = 0;  // X0-X7 are caller-saved.
+    state.register_saves = {};
     // No successor consumes a restored link on this path. The machine
     // operation still publishes the new link before entering the callee.
     if (!completion.MayReturnNormally()) return {};

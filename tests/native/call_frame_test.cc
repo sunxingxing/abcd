@@ -42,6 +42,10 @@ struct FrameCase {
 };
 
 constexpr FrameCase accepted[]{
+    {"register_save", "mov x8,x19\nmov x19,x0\nadd x0,x19,#1\nmov x19,x8"},
+    {"register_chain", "mov x9,x24\nmov x24,x1\nmov x10,x9\nmov x9,x0\nmov x24,x10"},
+    {"register_join", "mov x8,x20\ncbz x0,1f\nmov x8,x20\n1: mov x20,x1\nmov x20,x8"},
+    {"register_link", "mov x11,x30\nmov x30,x0\nmov x30,x11"},
     {"aligned_mask", "add x8,x29,#15\nand sp,x8,#-16", nullptr, "s.sp = s.x8 & "},
     {"negative_mask", "sub x8,x29,#1\nand sp,x8,#-16\nadd sp,sp,#16", nullptr, "s.sp = s.x8 & "},
     {"xor_low", "add x8,x29,#1\neor sp,x8,#1", nullptr, "s.sp = s.x8 ^ "},
@@ -63,6 +67,16 @@ constexpr FrameCase accepted[]{
 
 constexpr auto modified = "preserved_register_modified";
 constexpr FrameCase unsafe_saves[]{
+    {"register_partial", "cbz x0,1f\nmov x8,x19\n1: mov x19,x0\nmov x19,x8", modified},
+    {"register_conflict", "mov x8,x19\ncbz x0,1f\nmov x8,x20\n1: mov x19,x0\nmov x19,x8", modified},
+    {"register_narrow", "mov w8,w19\nmov x19,x0\nmov x19,x8", modified},
+    {"register_overwrite", "mov x8,x19\nmov w8,w8\nmov x19,x0\nmov x19,x8", modified},
+    {"register_call", "mov x8,x19\nbl leaf\nmov x19,x0\nmov x19,x8", modified},
+    {"register_pair", "mov x8,x19\nldp x7,x8,[sp]\nmov x19,x0\nmov x19,x8", modified},
+    {"register_status", "mov x8,x19\nstxr w8,x1,[x0]\nmov x19,x0\nmov x19,x8", modified},
+    {"register_writeback", "mov x8,x19\nldr x1,[x8],#8\nmov x19,x0\nmov x19,x8", modified},
+    {"register_wrong", "mov x8,x19\nmov x19,x0\nmov x19,x20", "unrestored_register"},
+    {"register_loop", "mov x8,x19\n1: mov x19,x0\nmov x19,x8\nmov x8,x1\ncbnz x0,1b", modified},
     {"masked_overlap", "add x8,x29,#7\nand sp,x8,#-16\nmov x9,sp\nstr x0,[x9]", modified},
     {"released_save", "add sp,x29,#32\nmov sp,x29", modified},
     {"lost_writeback", "add x8,sp,#16\nst1 {v0.16b},[x8],x1\nstr x0,[x8]", modified},
@@ -227,6 +241,42 @@ Snapshot CompareFrame(const Tools& tools, bool big, const string& name, const st
   return host;
 }
 
+void RegisterSaves(const Tools& tools, bool big) {
+  const string name = big ? "register-be" : "register-le";
+  const auto folder = name + "-out";
+  string start = entry;
+  start.insert(start.find("bl probe"), "mov x19,#1\nlsl x19,x19,#48\n");
+  Link(name, start + Function("probe",
+      "mov x8,x19\nmov x9,x30\nmov x19,#7\nmov x30,#11\n"
+      "add x0,x19,x30\nmov x1,x19\nmov x2,x30\nmov x19,x8\nmov x30,x9\nmov x3,x19\nret"), big);
+  const auto rows = floating_guest::Export(tools, name, folder, 0);
+  Require(rows.size() == 1 && rows.front().contains("source"), rows.dump());
+  const auto host = CompareFrame(tools, big, name, R"cpp(
+#include <cstdio>
+using u64 = unsigned long long;
+struct RegisterState {
+  u64 x0=0, x1=0, x2=0, x3=0, x8=0, x9=0, x19=1ull<<48, x30=0x123456789ull;
+};
+)cpp" + floating_guest::Source(folder, rows.front()) + R"cpp(
+int main() {
+  RegisterState s;
+  const auto before = s;
+  function_0(s);
+  if (s.x19 != before.x19 || s.x30 != before.x30) return 1;
+  u64 values[]{s.x0, s.x1, s.x2, s.x3};
+  return std::fwrite(values, 8, 4, stdout) != 4;
+}
+)cpp");
+  Require(host == Snapshot{18, 7, 11, 1ll << 48}, name + " host=" + Json(host).dump());
+  const auto links = name + "-links";
+  Link(links, Function("stale", "mov x8,x30\npaciasp\nmov x30,x8\nret") +
+              Function("signed_copy", "paciasp\nmov x8,x30\nmov x30,x0\nmov x30,x8\nret") +
+              Function("plain", "paciasp\nautiasp\nmov x8,x30\nmov x30,x0\nmov x30,x8\nret"), big);
+  const auto auth = floating_guest::Export(tools, links, links + "-out", 3, "arm64+pauth");
+  Require(auth.size() == 3 && auth.at(0).at("refused") == "link_register_modified" &&
+          auth.at(1).at("refused") == "link_register_modified" && auth.at(2).contains("source"), auth.dump());
+}
+
 void MaskedStack(const Tools& tools, bool big) {
   const string name = big ? "stack-be" : "stack-le";
   const auto folder = name + "-out";
@@ -292,10 +342,12 @@ int main(int argc, char** argv) try {
   }
   cli_fixture::Workspace workspace;
   FrameAliases(tools);
+  RegisterSaves(tools, false);
   MaskedStack(tools, false);
   SpilledTarget(tools, false);
   if (cli_fixture::Available("qemu-aarch64_be") || !tools.evidence.empty()) {
     MaskedStack(tools, true);
+    RegisterSaves(tools, true);
     SpilledTarget(tools, true);
   }
   return 0;
