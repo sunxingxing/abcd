@@ -263,6 +263,49 @@ void AddLocals(abc::MethodBody& body, abc::FrameLayout& expanded, std::uint32_t 
   }
 }
 
+void WideProtocol(abc::MethodBody body, const source::GeneratorNames& names,
+                  abc::CodeOffset begin, abc::CodeOffset end) {
+  // Expand the O0 pair's protocol registers into v256+ locals. Keep the
+  // binding destinations live after the join through one shared scratch.
+  const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(300, 0, {}));
+  constexpr auto mov = static_cast<std::uint8_t>(abc::Opcode::kMOV_V16_V16);
+  constexpr std::uint8_t scratch = 0;
+  for (std::size_t i = body.instructions.size(); i-- > 0;) {
+    auto& site = body.instructions[i];
+    if (site.offset < begin || site.offset >= end) continue;
+    const bool save = site.decoded.opcode == abc::Opcode::kSTA_V8;
+    for (auto& operand : std::span(site.decoded.operands).first(site.decoded.operand_count)) {
+      if (operand.kind != abc::OperandKind::kRegister) continue;
+      const auto slot = static_cast<std::uint8_t>(operand.raw_bits);
+      const bool binding = save && (slot == 4 || slot == 5);
+      if (!binding && (slot < 8 || slot > 13)) continue;
+      operand.raw_bits = scratch;
+      if (save) {
+        const auto high = static_cast<std::uint8_t>(!binding);
+        InsertStepJoin(body, body.instructions[i + 1].offset, test::Body({mov, slot, high, scratch, 0}), false);
+      } else {
+        InsertStepJoin(body, site.offset, test::Body({mov, scratch, 0, slot, 1}));
+      }
+      break;
+    }
+  }
+  const auto fold = [&] { return source::NormalizeArrayPatterns(body, {}, frame, names); };
+  const auto result = fold();
+  const auto* pattern = std::get_if<source::ArrayPatternBody>(&result);
+  Check(pattern && pattern->sites.size() == 4 && !pattern->approximate_rest_close);
+  for (const auto& site : pattern->sites) Check(site.record.value == 266);
+  const auto original = body;
+  auto acquire = std::ranges::find(body.instructions, begin, &abc::BodyInstruction::offset);
+  Check((acquire + 2)->decoded.opcode == abc::Opcode::kMOV_V16_V16);
+  (acquire + 2)->decoded.operands[1].raw_bits = 1;
+  Check(std::holds_alternative<source::NoArrayPatternFold>(fold()));
+  body = original;
+  InsertStepJoin(body, pattern->folds.front().end, test::Body({
+      static_cast<std::uint8_t>(abc::Opcode::kLDA_V8), scratch,
+      static_cast<std::uint8_t>(abc::Opcode::kRETURN)}));
+  Check(std::holds_alternative<source::NoArrayPatternFold>(fold()));
+}
+
 void WideAcquisition(const abc::MethodBody& original, abc::FrameLayout frame,
                      const source::GeneratorNames& names, abc::CodeOffset acquisition,
                      std::size_t expected_sites) {
@@ -382,6 +425,7 @@ void Acquisition(const char* path, AcquisitionLayout layout) {
   // The remaining edits use the original spill slots and replace the
   // redundant iterator reload in the unoptimized fixture.
   if (!reload) return;
+  WideProtocol(unmodified, names, begin, end);
   constexpr std::uint8_t kFirst = 4, kSecond = 5, kUnused = 6, kOther = 7;
   const auto anchor = std::ranges::find(original.body.instructions,
       original.sites.back().pc, &abc::BodyInstruction::offset);

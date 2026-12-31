@@ -497,19 +497,32 @@ class PatternParser {
     const auto& acquire = Next();
     Require(acquire.decoded.opcode == Opcode::kGETITERATOR_IMM8 || acquire.decoded.opcode == Opcode::kGETITERATOR_IMM16);
     Keep(match, begin_);
-    const auto iterator = Store();
+    const auto saved = Store();
     Keep(match, next_ - 1);
-    match.iterator = iterator; Use(iterator);
     AcquireNext();
     method_ = Store();
+    if (replay_ && method_ == saved) {
+      // A narrow STA can shuttle successive protocol values to wide locals.
+      // AcquireNext proved both slots alias the iterator until the next read.
+      // Keep the initial transfer; the original Step/Close replay and exit
+      // liveness still see every subsequent write to the shared scratch.
+      wide_scratch_ = saved;
+      const auto transfer = begin_ + 2;
+      Require(registers_.size() == 2 && WideTarget(body_.instructions[transfer]) == registers_[1]);
+      Keep(match, transfer);
+      std::swap(registers_[0], registers_[1]);
+      method_ = WideTarget(Next());
+      Use(method_);
+    }
+    match.iterator = iterator();
     SkipStableCopies();
     closed_ = Constant(Opcode::kLDFALSE);
     SkipStableCopies();
     done_ = Constant(Opcode::kLDFALSE);
-    Require(next_ < body_.instructions.size() && Distinct({iterator, method_, closed_, done_}));
+    Require(next_ < body_.instructions.size() && Distinct({iterator(), method_, closed_, done_}));
     if (!replay_) {
       result_ = Constant(Opcode::kLDUNDEFINED);
-      Require(Distinct({iterator, method_, closed_, done_, result_}));
+      Require(Distinct({iterator(), method_, closed_, done_, result_}));
     } else {
       // The prelude may refresh an already saved outer register version
       // before entering the step. Keep the protected entry as its anchor.
@@ -519,9 +532,9 @@ class PatternParser {
         // initializer can still supply the exhausted route's exact value.
         Next();
         if (next_ < body_.instructions.size() && body_.instructions[next_].decoded.opcode == Opcode::kSTA_V8) {
-          const auto slot = BindingOperand(Next());
+          const auto slot = wide_scratch_ ? Store() : BindingOperand(Next());
           Use(slot);
-          Require(Distinct({iterator, method_, closed_, done_, slot}));
+          Require(Distinct({iterator(), method_, closed_, done_, slot}));
           initialized_undefined_ = slot;
         }
       }
@@ -647,7 +660,21 @@ class PatternParser {
       for (auto b = a + 1; b != regs.end(); ++b) if (*a == *b) return false;
     return true;
   }
-  abc::RegisterId Store() { const auto reg = Operand(Expect(Opcode::kSTA_V8)); Use(reg); return reg; }
+  abc::RegisterId WideTarget(const abc::BodyInstruction& site) const {
+    Require(site.decoded.opcode == Opcode::kMOV_V16_V16 && Operand(site, 1) == wide_scratch_);
+    const auto dest = Operand(site);
+    Require(dest.value > UINT8_MAX);
+    return dest;
+  }
+  abc::RegisterId Store() {
+    auto reg = Operand(Expect(Opcode::kSTA_V8));
+    if (wide_scratch_) {
+      Require(reg == *wide_scratch_);
+      reg = WideTarget(Next());
+    }
+    Use(reg);
+    return reg;
+  }
   void Register(Opcode opcode, abc::RegisterId reg) { Require(Operand(Expect(opcode)) == reg); }
   void Load(abc::RegisterId reg) { Register(Opcode::kLDA_V8, reg); }
   abc::RegisterId Constant(Opcode opcode) { Expect(opcode); return Store(); }
@@ -1690,7 +1717,7 @@ class PatternParser {
       return proof;
     };
     std::optional<ArrayStepProof> proof;
-    const bool prefer_extension = extension && extension->prefer_replay;
+    const bool prefer_extension = extension && (extension->prefer_replay || wide_scratch_);
     if (prefer_extension && extension->index != end) proof = replay_extension();
     if (!proof) proof = replay(end, next_step, extension && extension->index == end
         ? std::move(extension->binding) : std::nullopt);
@@ -1885,6 +1912,7 @@ class PatternParser {
   const GeneratorNames& names_;
   ArrayPatternRegions& regions_index_;
   abc::RegisterId method_{}, closed_{}, done_{}, result_{};
+  std::optional<abc::RegisterId> wide_scratch_;
   std::vector<abc::RegisterId> registers_;
   ReplayContext* replay_;
   std::vector<abc::RegisterId> exhausted_;
