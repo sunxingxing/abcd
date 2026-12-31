@@ -502,6 +502,16 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
       }
     }
     plan.operations.resize(graph.ops.size());
+    // Classify only standalone checks. Keep the original graph and the
+    // full incoming phi schedule, including every observable producer.
+    if (!plan.cells && graph.phases.empty() && plan.phis) {
+      for (std::size_t i = 0; i < graph.ops.size(); ++i) {
+        if (!analysis::IsValueOperation<analysis::ValueGuard>(graph.ops[i].operation) ||
+            (!module_index.peers.empty() && module_index.peers[i])) continue;
+        if (CanElideEvaluation(graph, plan, {static_cast<std::uint32_t>(i)}))
+          plan.operations[i].kind = EvaluationKind::kElidedPure;
+      }
+    }
     if (plan.cells) {
       // Classify proved nonthrowing cell checks before literal/corridor planning.
       // Phased initialization uses completed-store facts, including catch paths.
