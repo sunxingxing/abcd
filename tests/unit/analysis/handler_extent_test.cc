@@ -186,6 +186,27 @@ void NestedHandlerExit(abc::ProfileId profile, bool split, bool written_extent, 
     test::Check(scope && scope->region == TryId{0} && scope->part == CatchPart::kHandler);
   }
 }
+void OutlinedHandlerLatch(abc::ProfileId profile, bool shared, bool recorded) {
+  // The normal arm jumps over the handler, whose loop latch was outlined
+  // after the normal arm's continuation. That continuation remains outside.
+  constexpr unsigned handler = 6, loop = 8, sibling = 16, latch = 18, exit = 20;
+  auto body = test::Body({G, 0, 0, 0, J, sibling - 4,
+      S, 0, G, 0, 0, 0, B, latch - 12, J, exit - 14,
+      J, static_cast<std::uint8_t>((shared ? latch : exit) - sibling),
+      J, static_cast<std::uint8_t>(loop - latch), U, R});
+  Region(body, 0, 4, handler, recorded ? sibling - handler : 0);
+  const auto actual = InferRegions(body, profile);
+  if (recorded) {
+    const auto* failure = std::get_if<CatchRegionFailure>(&actual);
+    test::Check(failure && failure->kind == CatchRegionError::kNormalEntry);
+    return;
+  }
+  const auto& layout = std::get<ExceptionRegions>(actual);
+  const CatchScope scope{{0}, CatchPart::kHandler};
+  test::Check(layout.scopes[2] == scope && !layout.scopes[6]);
+  test::Check((layout.scopes[3] == scope) == !shared);
+  test::Check((layout.scopes[7] == scope) == !shared);
+}
 void OutlinedHandlerReentry(abc::ProfileId profile, bool split, bool reenters,
                            bool observable, bool shared) {
   // Both the catch and its local continuation are inside the outer try. One
@@ -277,6 +298,31 @@ void SharedExceptionalCatchEntry(abc::ProfileId profile, bool split) {
   const auto& parent = layout->regions[1];
   test::Check(child.handler.end == parent.body.end && child.handler.end == parent.handler.begin &&
       parent.handler.begin == parent.handler.end && !layout->scopes[parent.handler.begin.value]);
+}
+void ForwardingLoopLatch(abc::ProfileId profile, bool outer, bool adjacent) {
+  constexpr auto rethrow = static_cast<std::uint16_t>(abc::Opcode::kTHROW_PREF_NONE);
+  // The second global read is outside the inner protection. A jump after
+  // it returns to the first read, not to the beginning of the inner try.
+  std::vector<std::uint8_t> bytes{N, G, 0, 0, 0, G, 0, 0, 0, J, 248};
+  if (!adjacent) bytes.push_back(N);
+  const auto handler = static_cast<unsigned>(bytes.size());
+  bytes.insert(bytes.end(), {static_cast<std::uint8_t>(rethrow),
+      static_cast<std::uint8_t>(rethrow >> 8), U, R});
+  auto body = test::Body(bytes);
+  Region(body, 0, 5, handler, 2);
+  if (outer) Region(body, 0, handler + 2, handler + 2, 2);
+  const auto strict = InferRegions(body, profile);
+  test::Check(std::get<CatchRegionFailure>(strict).kind == CatchRegionError::kNormalEntry);
+  const auto candidate = InferRegions(body, profile, CatchRegionLayout::kProposeForwarding);
+  if (!adjacent || !outer) {
+    const auto& failure = std::get<CatchRegionFailure>(candidate);
+    test::Check(failure.kind == (adjacent ? CatchRegionError::kDispatchMismatch : CatchRegionError::kNormalEntry));
+    return;
+  }
+  const auto& layout = std::get<ExceptionRegions>(candidate);
+  const auto& loop = layout.regions[0];
+  test::Check(layout.requires_forwarding && loop.outer_dispatch == TryId{1} &&
+      loop.forwarding_tail == InstructionId{2} && loop.body.end == loop.handler.begin);
 }
 void ForwardingTail(abc::ProfileId profile, bool split, bool outer, bool interior) {
   constexpr auto kThrow = static_cast<std::uint16_t>(abc::Opcode::kTHROW_PREF_NONE);
@@ -614,6 +660,9 @@ int main() {
       LoopEntryTail(profile, split, false);
       LoopEntryTail(profile, split, true);
     }
+    OutlinedHandlerLatch(profile, false, false);
+    OutlinedHandlerLatch(profile, false, true);
+    OutlinedHandlerLatch(profile, true, false);
     for (const bool written_extent : {false, true}) FirstDispatchedHandler(profile, written_extent);
     for (const bool split : {false, true}) for (const bool outer : {false, true})
       for (const bool interior : {false, true}) ForwardingTail(profile, split, outer, interior);
@@ -621,6 +670,9 @@ int main() {
       ShadowedProtection(profile, split, recorded, false);
       ShadowedProtection(profile, split, recorded, true);
     }
+    ForwardingLoopLatch(profile, true, true);
+    ForwardingLoopLatch(profile, true, false);
+    ForwardingLoopLatch(profile, false, true);
     for (const bool split : {false, true}) for (const bool reversed : {false, true})
       PrivateNestedCatchTail(profile, split, reversed);
     for (const bool split : {false, true}) SharedExceptionalCatchEntry(profile, split);

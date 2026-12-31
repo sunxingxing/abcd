@@ -303,6 +303,13 @@ std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
             if (!cut && node.phase == ExceptionPhase::kCommit && reachable[at.value] && eligible(arc.target))
               ++arrivals[flow.nodes[arc.target.value].instruction.value].inside;
             visit(arc.target);
+            // An outlined handler latch can follow a live sibling arm. A
+            // private backedge must remain in the handler, even when the
+            // latch only transports values. The run census preserves gaps.
+            if (node.phase == ExceptionPhase::kCommit && reachable[at.value] &&
+                flow.nodes[arc.target.value].instruction < node.instruction &&
+                mark[arc.target.value] == generation && (!cut || own[arc.target.value] == generation))
+              required_end = std::max(required_end, node.instruction.value + 1);
           }
         }
       };
@@ -602,6 +609,23 @@ std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
     bool separated_protection = false;
     for (const auto id : order) {
       auto& region = result.regions[id.value];
+      // A live latch immediately before a cleanup handler can return to
+      // the protected interior across effects dispatched to the outer try.
+      // This is only a proposal. Replay dispatch below and require protocol
+      // ownership to prove that the whole inner handler forwards to it.
+      if (layout == CatchRegionLayout::kProposeForwarding && region.body.begin < region.body.end &&
+          region.body.end < region.handler.begin) {
+        const auto latch = region.handler.begin.value - 1;
+        const auto& instruction = flow.instructions[latch];
+        const auto* jump = std::get_if<JumpOperation>(&instruction.operation);
+        if (jump && live[latch] != live[latch + 1] && IsHandlerTransport(instruction) &&
+            body.instructions[region.body.begin.value].offset < jump->target &&
+            jump->target < body.instructions[region.body.end.value].offset) {
+          region.forwarding_tail = region.body.end;
+          region.body.end = region.handler.begin;
+          result.requires_forwarding = true;
+        }
+      }
       while (!stack.empty() && result.regions[stack.back().value].handler.end <= region.body.begin) {
         stack.pop_back();
       }
