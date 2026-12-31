@@ -565,7 +565,7 @@ class ElfFactory final : public FrontendFactory {
         object.image.functions.push_back(std::move(entry));
       }
     object.symbol_windows.clear();
-    auto callees = native::DiscoverDirectCallees(object.call_windows, object.image.functions, target, model);
+    auto callees = native::DiscoverCalledFunctions(object.call_windows, object.image.functions, target, model);
     for (auto& callee : callees) object.image.functions.push_back(std::move(callee));
     object.call_windows.clear();
     // PLT declarations describe linker code only. An explicit profile

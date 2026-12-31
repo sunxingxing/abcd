@@ -1396,9 +1396,9 @@ std::vector<DeclaredRange> DiscoverDeclaredRanges(
     std::span<const artifact::CodeWindow> windows, std::span<const artifact::Function> established,
     std::span<const artifact::CodeWindow> executable, const Target& target, AddressModel model);
 
-// Only independent, sized callers can witness new entries in unclaimed
-// linked code. Returned code spans borrow the same file as the windows.
-std::vector<artifact::Function> DiscoverDirectCallees(
+// Unclaimed linked code requires a surviving call path from an independent
+// sized caller. Returned spans borrow the same file as the windows.
+std::vector<artifact::Function> DiscoverCalledFunctions(
     std::span<const artifact::CodeWindow> windows, std::span<const artifact::Function> established,
     const Target& target, AddressModel model);
 

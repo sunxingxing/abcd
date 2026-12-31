@@ -668,7 +668,7 @@ ret
               {"slot_va", address}, {"encoding", "fixed"}}}), rows.dump());
 }
 
-void DirectCallRanges(const Tools& tools, bool big) {
+void CalledRanges(const Tools& tools, bool big) {
   using floating_guest::Function;
   const string name = big ? "direct-ranges-be" : "direct-ranges-le";
   const auto invoke = [](const string& target) {
@@ -734,8 +734,107 @@ int main() {
   const auto variant = link("-variant", Function("caller", invoke("special")) +
       ".hidden special\n.variant_pcs special\nspecial:\nret\n", 3, false);
   Require(variant.size() == 1 && !variant[0].contains("source"), variant.dump());
+  const auto chain = link("-chain", Function("outer", invoke(".Lmiddle")) +
+      ".Lleaf:\nadd x0,x0,#9\nret\n.Lmiddle:\n" + invoke(".Lnext") +
+      "\n.Lnext:\n" + invoke(".Lleaf") + "\n", 0);
+  Require(chain.size() == 4 && chain[0].at("symbol") == "outer", chain.dump());
+  for (unsigned i = 0; i < chain.size(); ++i) {
+    const auto& row = chain[i];
+    Require(row.contains("source") && (i == 0 || row.at("evidence") == "direct_call"), row.dump());
+    if (i < 3)
+      Require(row.at("call_summary").at("calls").at(0).at("function") == i + 1, row.dump());
+  }
+  // A failed parent's other child must not become an independent root.
+  // A cycle of ordinary calls cannot keep itself alive after withdrawal.
+  const string orphan =
+      ".Lparent:\nbl .Lcycle\nbl .Lbroken\nbl .Lshared\nret\n"
+      ".Lcycle:\nbl .Lpeer\nret\n.Lpeer:\nbl .Lcycle\nret\n"
+      ".Lbroken:\n.inst 0xffffffff\n.Lshared:\nadd x0,x0,#6\nret\n";
+  const auto withdrawn = link("-orphan", Function("root", invoke(".Lparent")) + orphan, 3);
+  Require(withdrawn.size() == 1 && !withdrawn[0].contains("source"), withdrawn.dump());
+  const auto kept = link("-shared", Function("root", invoke(".Lparent")) +
+      Function("second", invoke(".Lother")) + orphan + ".Lother:\n" + invoke(".Lshared") + "\n", 3);
+  Require(kept.size() == 4 && !kept[0].contains("source") && kept[1].contains("source") &&
+          kept[2].contains("source") && kept[3].contains("source") && kept[3].at("size") == 8,
+          kept.dump());
+  // A call into a previously traversed interior cannot split its owner.
+  const auto interior = link("-inside", Function("outer", invoke(".Lowner")) +
+      ".Lowner:\nbl .Linside\n.Linside:\nret\n", 3);
+  Require(interior.size() == 1 && !interior[0].contains("source"), interior.dump());
+  const string indirect = "str x30,[sp,#-16]!\nadr x10,.Ltarget\nmov x9,x10\nblr x9\nldr x30,[sp],#16\nret";
+  const auto via_register = link("-register", Function("outer", indirect) +
+      ".Ltarget:\nadd x0,x0,#4\nret\n", 0);
+  Require(via_register.size() == 2 && via_register[1].at("evidence") == "register_call" &&
+          via_register[0].at("call_summary").at("calls")[0].at("target_evidence") == "register_dataflow" &&
+          via_register[1].contains("source"), via_register.dump());
+  const auto both = link("-both", Function("outer", indirect) + Function("peer", invoke(".Ltarget")) +
+      ".Ltarget:\nret\n", 0);
+  Require(both.size() == 3 && both[2].at("evidence") == "direct_call", both.dump());
+  const auto derived = link("-derived", Function("outer", invoke(".Lmiddle")) +
+      ".Lmiddle:\n" + indirect + "\n.Ltarget:\nadd x0,x0,#1\nret\n", 0);
+  Require(derived.size() == 3 && derived[1].at("evidence") == "direct_call" &&
+          derived[2].at("evidence") == "register_call", derived.dump());
+  const string order = big ? "be" : "le";
+  const auto nested = name + "-nested-host";
+  string program = R"(#include <cstdlib>
+using u64=unsigned long long;
+struct RegisterState {
+  u64 x0=123,x9=0,x10=0,x30=42,sp=32,base=0,slots[2]{};
+  u64 function_address(unsigned id) const {
+    constexpr u64 entries[]={)" + derived[0].at("va").dump() + "ull," +
+      derived[1].at("va").dump() + "ull," + derived[2].at("va").dump() + R"(ull};
+    if(id>=3)std::abort();
+    return base+entries[id];
+  }
+  template<unsigned bits> void store_)" + order + R"((u64 at,u64 value,bool stack,bool tag){
+    if(bits!=64 || at>=32 || at%16 || !stack || !tag)std::abort();
+    slots[at/16]=value;
+  }
+  template<unsigned bits> u64 load_)" + order + R"((u64 at,bool stack,bool tag){
+    if(bits!=64 || at>=32 || at%16 || !stack || !tag)std::abort();
+    return slots[at/16];
+  }
+};
+)";
+  for (unsigned i = 3; i--;) program += Source(name + "-derived-out", derived[i]) + "\n";
+  Write(nested + ".cc", program + R"(
+int main(){
+  const u64 biases[]{0x200000,0x180000000};
+  for(auto bias:biases){
+    RegisterState s;
+    s.base=bias;
+    function_0(s);
+    if(s.x0!=124 || s.sp!=32 || s.x30!=42 || s.x9!=s.function_address(2) ||
+       s.x10!=s.x9 || s.slots[0]!=s.function_address(0)+8 || s.slots[1]!=42)return 1;
+  }
+}
+)");
+  RunChecked({"ccache", tools.compiler, "-std=c++20", "-c", nested + ".cc", "-o", nested + ".o"});
+  RunChecked({tools.compiler, nested + ".o", "-o", nested});
+  RunChecked({"./" + nested});
+  const auto ambiguous = link("-diverge",
+      Function("outer", "adr x9,.Lone\ncbz x0,1f\nadr x9,.Ltwo\n1: blr x9\nret") +
+      ".Lone:\nret\n.Ltwo:\nret\n", 3);
+  Require(ambiguous.size() == 1 && !ambiguous[0].contains("source"), ambiguous.dump());
+  const auto partial = link("-partial",
+      Function("outer", "adr x9,.Lone\nblr x9\nblr x9\nret") + ".Lone:\nret\n", 3);
+  Require(partial.size() == 1 && !partial[0].contains("source"), partial.dump());
+  const auto surviving = link("-survivor", Function("root", invoke(".Lparent")) +
+      Function("second", invoke(".Lsecond")) + ".Lparent:\nbl .Ltarget\nbl .Lbad\nret\n.Lbad:\n"
+      ".inst 0xffffffff\n.Lsecond:\n" + indirect + "\n.Ltarget:\nret\n", 3);
+  Require(surviving.size() == 4 && !surviving[0].contains("source") && surviving[1].contains("source") &&
+          surviving[3].at("evidence") == "register_call", surviving.dump());
   if (big) return;
   for (unsigned count : {200u, 201u, 402u, 804u}) {
+    string nested = Function("outer", invoke(".Ln0"));
+    for (unsigned i = 0; i < count; ++i)
+      nested += ".Ln" + std::to_string(i) + ":\n" +
+                (i + 1 == count ? "ret" : invoke(".Ln" + std::to_string(i + 1))) + "\n";
+    const auto deep = link("-deep-" + std::to_string(count), nested, 0);
+    Require(deep.size() == count + 1, "lost nested call");
+    for (unsigned i = 0; i < count; ++i)
+      Require(deep[i].at("call_summary").at("calls").at(0).at("function") == i + 1 &&
+              deep[i + 1].contains("source"), deep[i].dump());
     string calls, bodies;
     for (unsigned i = 0; i < count; ++i) {
       const auto id = std::to_string(i);
@@ -2040,7 +2139,7 @@ int main(int argc, char** argv) try {
     SectionlessImports(tools, big);
     DefinedProcedures(tools, big);
     DeclaredRequestValues(tools, big);
-    DirectCallRanges(tools, big);
+    CalledRanges(tools, big);
     UnsizedProcedures(tools, big);
     EntryMemoryJumps(tools, big);
     ImportedPointerLoads(tools, big);

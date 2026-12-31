@@ -337,9 +337,34 @@ static std::optional<std::uint64_t> DiscoveryTarget(const Point& point, std::uin
   return call.value;
 }
 
-std::vector<DeclaredRange> DiscoverDeclaredRanges(
+namespace {
+using Windows = std::span<const artifact::CodeWindow>;
+
+artifact::Bytes WindowAt(Windows windows, std::uint64_t address) {
+  if (address % 4) return {};
+  const auto after = std::ranges::upper_bound(windows, address, {}, &artifact::CodeWindow::address);
+  if (after == windows.begin()) return {};
+  const auto& window = *std::prev(after);
+  const auto offset = address - window.address;
+  return offset < window.bytes.size() ? window.bytes.subspan(offset) : artifact::Bytes{};
+}
+
+struct CallExpansion {
+  Windows available;
+  std::vector<artifact::CodeWindow> children{};
+  std::vector<artifact::Evidence> evidence{};
+};
+
+bool WitnessesEntry(const Point& point) {
+  const auto& op = *point.operation;
+  return op.op == Op::kCall && (op.PlainDirectCall() ||
+      (op.register_target && point.target_observed && !op.AuthenticatesTarget()));
+}
+
+std::vector<DeclaredRange> DiscoverRanges(
     std::span<const artifact::CodeWindow> windows, std::span<const artifact::Function> established,
-    std::span<const artifact::CodeWindow> executable, const Target& machine, AddressModel model) {
+    std::span<const artifact::CodeWindow> executable, const Target& machine, AddressModel model,
+    CallExpansion* expansion) {
   if (windows.empty() || model == AddressModel::kSections || !DisjointWindows(windows) ||
       !std::ranges::is_sorted(executable, {}, &artifact::CodeWindow::address)) return {};
   struct Entry {
@@ -388,29 +413,72 @@ std::vector<DeclaredRange> DiscoverDeclaredRanges(
       const auto& [start, owner] = *std::prev(next);
       if (target - start < owner.bytes) return false;
     }
-    const auto after = std::ranges::upper_bound(executable, target, {}, &artifact::CodeWindow::address);
-    if (after == executable.begin()) return false;
-    const auto& section = *std::prev(after);
-    return section.bytes.size() >= 4 && target - section.address <= section.bytes.size() - 4;
+    return WindowAt(executable, target).size() >= 4;
   };
 
-  struct Dependency { std::size_t target, caller; };
+  struct Dependency { std::size_t target, caller; bool direct; };
   std::vector<Dependency> dependencies;
   std::vector<std::size_t> rejected;
   std::vector<DeclaredRange> ranges;
   std::vector<bool> linked(windows.size());
-  for (std::size_t i = 0; i < windows.size(); ++i) {
-    const auto [address, bytes] = windows[i];
+  struct Request { std::uint64_t address; std::size_t caller; bool direct; };
+  std::vector<Request> requests;
+  auto reject = [&](std::size_t id) {
+    if (ranges[id].bytes) {
+      ranges[id].bytes = 0;
+      rejected.push_back(id);
+    }
+  };
+  // Finish a whole generation before assigning its free suffixes. Descending
+  // insertion fixes the next upper bound before a new window is borrowed.
+  auto expand = [&] {
+    std::ranges::sort(requests, std::greater{}, &Request::address);
+    for (auto [address, caller, direct] : requests) {
+      auto next = entries.lower_bound(address);
+      if (next == entries.end() || next->first != address) {
+        auto bytes = WindowAt(expansion->available, address);
+        if (next != entries.begin()) {
+          const auto& [before, previous] = *std::prev(next);
+          if (address - before < previous.bytes) bytes = {};
+        }
+        if (bytes.empty()) {
+          reject(caller);
+          continue;
+        }
+        if (next != entries.end() && next->first - address < bytes.size())
+          bytes = bytes.first(next->first - address);
+        next = entries.emplace_hint(next, address, Entry{true, linked.size(), bytes.size()});
+        expansion->children.push_back({address, bytes});
+        linked.push_back(true);
+      }
+      dependencies.push_back({*next->second.window, caller, direct});
+    }
+    requests.clear();
+  };
+  for (std::size_t i = 0; i < linked.size(); ++i) {
+    const auto [address, bytes] = i < windows.size() ? windows[i] : expansion->children[i - windows.size()];
     const CodeBase anchor = model == AddressModel::kFixed
                                 ? CodeBase{artifact::VirtualAddress{address}}
                                 : CodeBase{FunctionBase{0}};
     detail::SparseFlow flow;
-    bool valid = entries.at(address).valid && !detail::DecodeSparse(bytes, address, anchor, machine, flow);
+    auto& owner = entries.at(address);
+    bool valid = owner.valid && !detail::DecodeSparse(bytes, address, anchor, machine, flow);
+    const auto words = flow.graph.extent();
+    // Never split or rescan a traversed interval, even on failure.
+    if (expansion && owner.valid) owner.bytes = words * 4;
+    const auto before = requests.size();
     if (valid) {
       for (auto site : flow.calls) {
-        const auto target = DiscoveryTarget(flow.graph[site], address + site * 4);
+        const auto& point = flow.graph[site];
+        const auto target = DiscoveryTarget(point, address + site * 4);
         const auto dest = target ? entries.find(*target) : entries.end();
-        if (dest == entries.end() && target && external_call(*flow.graph[site].operation, *target)) {
+        const auto& call = *point.operation;
+        if (dest == entries.end() && expansion && target && WitnessesEntry(point)) {
+          requests.push_back({*target, i, !call.register_target});
+          linked[i] = true;
+          continue;
+        }
+        if (dest == entries.end() && target && external_call(call, *target)) {
           linked[i] = true;
           continue;
         }
@@ -419,26 +487,57 @@ std::vector<DeclaredRange> DiscoverDeclaredRanges(
           break;
         }
         if (*target == address) continue;
+        // A tail cannot supply the missing path to a derived entry.
+        if (dest->second.window && *dest->second.window >= windows.size() && !WitnessesEntry(point)) {
+          valid = false;
+          break;
+        }
         linked[i] = true;
-        if (dest->second.window) dependencies.push_back({*dest->second.window, i});
+        if (dest->second.window) dependencies.push_back({*dest->second.window, i, !call.register_target});
       }
     }
-    const auto words = flow.graph.extent();
     ranges.push_back({i, valid ? words * 4 : 0, words == flow.instructions ? 0 : flow.instructions});
-    if (!valid) rejected.push_back(i);
+    if (!valid) {
+      requests.resize(before);
+      rejected.push_back(i);
+    }
+    if (i + 1 == linked.size() && !requests.empty()) expand();
   }
   // Every root has independent entry evidence. Only an invalid extent
   // or an unresolved edge withdraws a range, including through a cycle.
   if (!rejected.empty() && !dependencies.empty()) {
-    graph::ValueDependents<std::size_t> callers(windows.size(), std::span<const Dependency>(dependencies),
+    graph::ValueDependents<std::size_t> callers(ranges.size(), std::span<const Dependency>(dependencies),
         [](const auto& edge) { return edge.target; }, [](const auto& edge) { return edge.caller; },
         *std::pmr::get_default_resource());
     for (std::size_t i = 0; i < rejected.size(); ++i)
-      for (auto caller : callers.Users(rejected[i]))
-        if (ranges[caller].bytes) {
-          ranges[caller].bytes = 0;
-          rejected.push_back(caller);
+      for (auto caller : callers.Users(rejected[i])) reject(caller);
+  }
+  // A valid implementation alone is not entry evidence. After revocation
+  // an entire mutually recursive component may have lost its last witness.
+  if (ranges.size() > windows.size() && !rejected.empty()) {
+    graph::ValueDependents<std::size_t> callees(ranges.size(), std::span<const Dependency>(dependencies),
+        [](const auto& edge) { return edge.caller; }, [](const auto& edge) { return edge.target; },
+        *std::pmr::get_default_resource());
+    std::vector<bool> reached(ranges.size());
+    std::vector<std::size_t> work;
+    for (std::size_t i = 0; i < windows.size(); ++i)
+      if (ranges[i].bytes) work.push_back(i);
+    for (std::size_t i = 0; i < work.size(); ++i)
+      for (auto target : callees.Users(work[i]))
+        if (target >= windows.size() && !reached[target]) {
+          reached[target] = true;
+          work.push_back(target);
         }
+    for (std::size_t i = windows.size(); i < ranges.size(); ++i)
+      if (!reached[i]) ranges[i].bytes = 0;
+  }
+  if (expansion && !expansion->children.empty()) {
+    // Classify only after removing unsupported cycles. A rejected direct
+    // caller must not upgrade the evidence of a surviving register call.
+    expansion->evidence.resize(expansion->children.size(), artifact::Evidence::kRegisterCall);
+    for (const auto& edge : dependencies)
+      if (edge.direct && edge.target >= windows.size() && ranges[edge.caller].bytes)
+        expansion->evidence[edge.target - windows.size()] = artifact::Evidence::kDirectCall;
   }
   // Keep previously independent symbol IDs stable.
   std::vector<DeclaredRange> accepted;
@@ -447,13 +546,21 @@ std::vector<DeclaredRange> DiscoverDeclaredRanges(
       if (range.bytes && linked[range.window] == dependent) accepted.push_back(range);
   return accepted;
 }
+}  // namespace
 
-std::vector<artifact::Function> DiscoverDirectCallees(
+std::vector<DeclaredRange> DiscoverDeclaredRanges(
+    Windows windows, std::span<const artifact::Function> established, Windows executable,
+    const Target& machine, AddressModel model) {
+  return DiscoverRanges(windows, established, executable, machine, model, nullptr);
+}
+
+std::vector<artifact::Function> DiscoverCalledFunctions(
     std::span<const artifact::CodeWindow> windows, std::span<const artifact::Function> established,
     const Target& machine, AddressModel model) {
   using artifact::Evidence;
   if (windows.empty() || model == AddressModel::kSections || !DisjointWindows(windows)) return {};
-  std::map<std::uint64_t, artifact::Bytes> targets;
+  struct Candidate { artifact::Bytes bytes; Evidence evidence; };
+  std::map<std::uint64_t, Candidate> targets;
   for (const auto& fn : established) {
     const auto* start = std::get_if<artifact::VirtualAddress>(&fn.start);
     if (!start || (fn.evidence != Evidence::kDefinedFunction && fn.evidence != Evidence::kFrameRange) ||
@@ -467,37 +574,47 @@ std::vector<artifact::Function> DiscoverDirectCallees(
     flow.graph.SetLimit(fn.code.size() / 4);
     ReadingLimits limits;
     if (detail::ExtendFlow(fn.code, machine.decode, flow, base, 0, nullptr, &limits)) continue;
-    for (auto site : flow.calls) {
+    // Growing the graph can reveal new calls, but a failed proof can
+    // leave provisional targets in it. Retain only the original direct
+    // observations in that case. A missing continuation cannot be walked.
+    const auto initial = flow.calls.size();
+    const bool proven = flow.has_register_targets && !limits.first &&
+        !detail::ProveRegisterTargets(flow, start->value, base, fn.code, machine);
+    for (auto site : std::span(flow.calls).first(proven ? flow.calls.size() : initial)) {
       const auto& point = flow.graph[site];
-      if (point.operation->op != Op::kCall || !point.operation->PlainDirectCall()) continue;
+      const bool indirect = point.operation->register_target;
+      if ((indirect && !proven) || !WitnessesEntry(point)) continue;
       const auto address = DiscoveryTarget(point, start->value + site * 4);
       if (!address || *address % 4) continue;
-      const auto after = std::ranges::upper_bound(windows, *address, {}, &artifact::CodeWindow::address);
-      if (after == windows.begin()) continue;
-      const auto& window = *std::prev(after);
-      const auto offset = *address - window.address;
-      if (offset < window.bytes.size()) targets.try_emplace(*address, window.bytes.subspan(offset));
+      const auto bytes = WindowAt(windows, *address);
+      if (bytes.empty()) continue;
+      auto [it, inserted] = targets.try_emplace(*address, Candidate{bytes, Evidence::kRegisterCall});
+      if (!indirect) it->second.evidence = Evidence::kDirectCall;
     }
   }
   // All observed entries are boundaries, even if a later proof fails.
-  // Pass no external windows: every outgoing transfer must close over a
-  // verified declaration or another independently witnessed candidate.
+  // Outgoing transfers must close over the verified declarations or
+  // the surviving call graph.
   std::vector<artifact::CodeWindow> candidates;
   candidates.reserve(targets.size());
-  for (const auto& [address, bytes] : targets) {
+  for (const auto& [address, candidate] : targets) {
     if (!candidates.empty()) {
       auto& previous = candidates.back();
       if (previous.bytes.size() > address - previous.address)
         previous.bytes = previous.bytes.first(address - previous.address);
     }
-    candidates.push_back({address, bytes});
+    candidates.push_back({address, candidate.bytes});
   }
-  const auto ranges = DiscoverDeclaredRanges(candidates, established, {}, machine, model);
+  CallExpansion expansion{windows};
+  const auto ranges = DiscoverRanges(candidates, established, {}, machine, model, &expansion);
   std::vector<artifact::Function> result;
   result.reserve(ranges.size());
   for (const auto& range : ranges) {
-    const auto& window = candidates[range.window];
-    result.push_back({artifact::VirtualAddress{window.address}, Evidence::kDirectCall, {},
+    const auto& window = range.window < candidates.size() ? candidates[range.window]
+        : expansion.children[range.window - candidates.size()];
+    const auto evidence = range.window < candidates.size() ? targets.at(window.address).evidence
+        : expansion.evidence[range.window - candidates.size()];
+    result.push_back({artifact::VirtualAddress{window.address}, evidence, {},
                       window.bytes.first(range.bytes), {}});
     result.back().fragmented_instructions = range.fragmented_instructions;
   }
