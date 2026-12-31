@@ -30,6 +30,7 @@ int main(int argc, char** argv) try {
   cli_fixture::Workspace workspace;
   std::ofstream("input.s") << R"(
     .text
+    .p2align 2
     .global framed, bare, marker
     .set marker,0
     .type framed,%function
@@ -59,6 +60,7 @@ bare:
       if (get(start + i * stride + field, width) == value) return start + i * stride;
     throw std::runtime_error("missing ELF fixture entry " + std::to_string(value));
   };
+  const auto code = find(sections, count, 64, 8, 8, 6);
   const auto sym = find(sections, count, 64, 4, 4, 2);
   const auto dynsym = find(sections, count, 64, 4, 4, 11);
   const auto marker = find(get(dynsym + 24, 8), get(dynsym + 32, 8) / 24, 24, 6, 2, 0xfff1);
@@ -94,6 +96,10 @@ bare:
     for (auto pos : {frame, dynamic}) run(error + std::to_string(pos), {edit, {pos, 0, 4}}, error);
     run(error + "load", {edit, {load + 48, 3, 8}}, "load_alignment");
   };
+  check("section_zero", {sections + 4, 1, 4});
+  run("extended", {{sections + 4, 1, 4}, {56, 0xffff, 2}}, "section_zero");
+  check("section_range", {code + 16, UINT64_MAX - 3, 8});
+  check("section_alignment", {code + 16, UINT64_MAX - 2, 8});
   check("symbol_section", {marker + 6, count, 2});
   check("symbol_table", {sym + 56, 7, 8});
   check("section_name_table", {62, (sym - sections) / 64, 2});

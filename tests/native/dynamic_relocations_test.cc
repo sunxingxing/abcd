@@ -427,6 +427,16 @@ void CheckPacked(SharedObject image) {
     std::ranges::copy(header, image.bytes.begin() + stream);
     std::ranges::copy(data, image.bytes.begin() + stream + 4);
     image.Expect(0, 0, valid ? "" : "dynamic_binding_unverified", line);
+    if (image.sections) {
+      auto missing = image;
+      missing.Section(4, 0x60000002, 2, stream, length, 1, 0);
+      missing.Expect(0, 0, valid ? "" : "dynamic_binding_unverified", line);
+      auto wrong = missing;
+      wrong.Section(4, 0x60000002, 2, stream, length, 1, 2);
+      wrong.Expect(0, 0, "dynamic_binding_unverified", line);
+      missing.Tag(3, 6, SharedObject::symbols + 8);
+      missing.Expect(0, 0, "dynamic_binding_unverified", line);
+    }
   };
   // Start at 800. Two relative writes with shared type and stride,
   // followed by a negative delta to the first slot and an explicit addend.
@@ -443,6 +453,10 @@ void CheckPacked(SharedObject image) {
   check({2, 0xa0, 6, 2, 1, 0x83, 8, 0, 4}, false, __LINE__);
   check({2, 0xa0, 6, 2, 3, 0, 0x83, 8}, false, __LINE__);
   check({1, 0, 1, 0, 0x7f, 0x83, 8}, false, __LINE__);
+  check({1, 0, 1, 0, 0xa0, 6, 0x83, 8, 0}, true, __LINE__);
+  check({1, 0, 1, 0, 0xa0, 6, 0x83, 8, 0, 0, 0}, true, __LINE__);
+  check({1, 0, 1, 0, 0xa0, 6, 0x83, 8, 0, 1, 0}, false, __LINE__);
+  check({0, 0, 0}, false, __LINE__);
   check({0, 0, 1}, false, __LINE__);
   check({0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 2, 0}, false, __LINE__);
   if (!image.sections) {
@@ -673,6 +687,36 @@ void CheckDataMetadata(SharedObject image) {
     auto consumed = orphan;
     consumed.Put(image.rela + 8, 8, (U64{2} << 32) | 1025);
     check(consumed, "symbol_section");
+    for (unsigned width : {1u, 8u}) {
+      auto bounded = consumed;
+      // A stale function index can also name non-code storage. The VA
+      // and size must come from the independently matched loader table.
+      if (width == 8) bounded.Put(moved + 30, 2, 2);
+      bounded.Put(moved + 56, 8, image.slots + 16);
+      bounded.Put(moved + 64, 8, width);
+      const auto visit = SelectFrontend(bounded.bytes)->Visit(bounded.bytes, [&](const Backend& backend) {
+        RecoveryEvidence evidence;
+        const auto result = backend.Recover(0, nullptr, &evidence);
+        CHECK(std::get<Failure>(result).reason == "symbol_section");
+        CHECK(evidence.conditional_body && evidence.conditional_body->unverified_linkage);
+        CHECK(!evidence.conditional_body->fragment && !evidence.conditional_body->text.empty());
+        CHECK(backend.Describe().module->incomplete);
+        return 0;
+      });
+      CHECK(std::get<int>(visit) == 0);
+      auto invalid = bounded;
+      invalid.Put(moved + 56, 8, image.code);
+      check(invalid, "symbol_section");
+      invalid = bounded;
+      invalid.Put(moved + 56, 8, image.end);
+      check(invalid, "symbol_section");
+      invalid = bounded;
+      invalid.Put(image.rela + 8, 8, (U64{2} << 32) | 1026);
+      check(invalid, "symbol_section");
+      invalid = bounded;
+      invalid.Tag(5, 7, image.rela + 8);
+      check(invalid, "symbol_section");
+    }
     orphan.bytes[moved + 52] = 0x12;
     check(orphan, "symbol_section");
     orphan.bytes[moved + 52] = 0x11;

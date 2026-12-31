@@ -116,7 +116,11 @@ struct Segment {
   U64 file, filesz, memsz;
   U32 flags;
 };
-struct DirectoryError { Error original; };
+struct DirectoryError {
+  enum class Ranges { kFrames, kVerifiedDynamicSymbols };
+  Error original;
+  Ranges ranges = Ranges::kFrames;
+};
 struct Symbol {
   U32 section;
   U64 offset, size;
@@ -447,6 +451,8 @@ struct Parser {
   };
   std::vector<DynamicFunction> dynamic_functions{};
   std::set<U64> detached_symbols;
+  const Section* detached_relocations = nullptr;
+  bool verified_detached_table = false;
   // A linked relocation section may describe several data regions. Only
   // the exact loader table can discharge an out-of-section target.
   const Section* procedure_relocations = nullptr;
@@ -679,7 +685,8 @@ struct Parser {
     for (const auto& section : sections) {
       if (section.type == 0x60000002) {  // SHT_ANDROID_RELA
         if (android || !(section.flags & 2) || section.stride != 1 || section.info ||
-            section.link >= sections.size() || sections[section.link].type != 11) return false;
+            section.link >= sections.size() || (section.link && sections[section.link].type != 11))
+          return false;
         android = &section;
       }
       if (IsRelr(section.type)) {
@@ -893,12 +900,14 @@ struct Parser {
       return false;
     std::vector<artifact::ImportWrite> writes;
     bool verified_symbols = symbols_match && !out.module->incomplete;
-    auto record = [&](U64 at, U64 info, std::int64_t addend, bool procedure) {
+    auto record = [&](U64 at, U64 info, std::int64_t addend, bool procedure,
+                      bool checked_data_table = false) {
       const auto type = static_cast<U32>(info);
       const auto fixup = static_cast<DynamicFixup>(type);
       const auto index = info >> 32;
-      if (detached_symbols.contains(index)) return false;
       if (!SupportedFixup(fixup, index) || !writable(at, FixupBytes(type))) return false;
+      if (detached_symbols.contains(index))
+        return checked_data_table && verified_symbols && fixup == DynamicFixup::kGlobalData;
       if (!index || !verified_symbols) return true;
       const auto* symbol = out.module->FindUndefined(index);
       if (!symbol) return true;
@@ -944,6 +953,8 @@ struct Parser {
       // table may have the same indices but cannot identify imports.
       if (match != sections.end() && sections[match->link].type != 11)
         verified_symbols = false;
+      const bool checked_data = address == kRela && match != sections.end() &&
+                                &*match == detached_relocations;
       for (U64 pos = 0; pos < length; pos += 24) {
         const auto at = r.Get(*offset + pos, 8),
                    info = r.Get(*offset + pos + 8, 8);
@@ -955,13 +966,17 @@ struct Parser {
         if (sections.empty() && (info >> 32) >= symbol_count) return false;
         if (!type || type == 256) continue;
         const bool valid = record(at, info, std::bit_cast<std::int64_t>(r.Get(*offset + pos + 16, 8)),
-                                  address == kJumpRel);
+                                  address == kJumpRel, checked_data);
         // Preserve the existing cross-stream overlap diagnostics, including
         // invalid destinations. A standalone RELA table only contributes
         // validated writes to the optional function pointer index.
         if (index_writes || (valid && sections.empty() && verified_symbols))
           AddRelocation(0, at, type);
         if (!valid) return false;
+      }
+      if (checked_data) {
+        verified_detached_table = true;
+        linkage_conflict = true;
       }
       return true;
     };
@@ -978,7 +993,15 @@ struct Parser {
       const auto offset = FileOffset(start, length);
       if (!offset || (android && (android->addr != start || android->file != *offset ||
                                   android->size != length))) return false;
-      const auto symbols = android ? sections[android->link].size / 24 : symbol_count;
+      // A missing sh_link contributes no symbol identity. DynamicSymbolsMatch
+      // above independently requires a unique loader-backed DYNSYM. An
+      // explicit conflicting link was rejected during section discovery.
+      auto symbols = symbol_count;
+      if (android) {
+        const auto table = std::ranges::find(sections, 11u, &Section::type);
+        if (table == sections.end()) return false;
+        symbols = table->size / 24;
+      }
       U64 relative_prefix = count;
       auto accept = [&](U64 at, U64 info, std::int64_t addend, bool implicit) {
         if (relative_prefix) {
@@ -1103,6 +1126,7 @@ struct Parser {
             "unsupported_type");
     const auto ph = r.Get(32, 8), sh = r.Get(40, 8);
     auto np = r.Get(56, 2), ns = r.Get(60, 2), names = r.Get(62, 2);
+    bool invalid_zero = false;
     if (loader_only) {
       Require(out.kind == Kind::kShared && np && np != 0xffff, "program_table");
       ns = names = 0;
@@ -1114,7 +1138,11 @@ struct Parser {
       // Section index zero in a symbol continues to denote SHN_UNDEF.
       first_hash = r.Word(sh + 4) == 0x6ffffff6 && !Relative() && ns && np &&
                    np != 0xffff && names != 0xffff && r.Get(sh + 8, 8) == 2;
-      Require(first_hash || r.Word(sh + 4) == 0, "section_zero");
+      if (!first_hash && r.Word(sh + 4) != 0) {
+        // Never consume extended counts from an invalid reserved entry.
+        Require(ns && np && np != 0xffff && names != 0xffff, "section_zero");
+        invalid_zero = true;
+      }
       if (!ns) ns = r.Get(sh + 32, 8);
       if (np == 0xffff) np = r.Word(sh + 44);
       if (names == 0xffff) names = r.Word(sh + 40);
@@ -1160,6 +1188,7 @@ struct Parser {
       out.bti_compatible = (flags & 1) != 0;
       out.return_address_signing = (flags & 2) != 0;
     }
+    if (invalid_zero) throw DirectoryError{{"section_zero"}};
     sections.resize(ns);
     for (U64 i = first_hash ? 0 : 1; i < ns; ++i) {
       auto p = sh + 64 * i;
@@ -1169,6 +1198,10 @@ struct Parser {
            r.Word(p + 44),   r.Get(p + 56, 8)};
       auto align = r.Get(p + 48, 8);
       Require(!align || std::has_single_bit(align), "section_alignment");
+      // A wrapped extent cannot describe any mapped bytes. Discard the
+      // entire directory before asking the loader for independent ranges.
+      if (!Contains(UINT64_MAX, s.addr, s.size))
+        throw DirectoryError{{align && s.addr % align ? "section_alignment" : "section_range"}};
       if (align && s.addr % align) {
         // Section alignment is not used to locate opaque note bytes.
         // PT_GNU_PROPERTY is validated independently by Arm64Properties.
@@ -1179,7 +1212,6 @@ struct Parser {
                 "section_alignment");
         ++module.misaligned_notes;
       }
-      Require(Contains(UINT64_MAX, s.addr, s.size), "section_range");
       if (s.type != 8 && s.type != 0) r.Range(s.file, s.size);
       if (s.type == 2 || s.type == 11) {
         // sh_info ends the local symbol prefix, which may span the whole table.
@@ -1266,8 +1298,8 @@ struct Parser {
         index = 0;  // Linked VA domain without section identity.
       } else {
         // An orphan STT_OBJECT cannot define code, a mapping marker or a
-        // callable alias. Never reinterpret it as SHN_UNDEF. Both section
-        // and loader relocation consumers independently reject its index.
+        // callable alias. Never reinterpret it as SHN_UNDEF or publish its
+        // value. A consumer requires both section and loader validation.
         if (index >= sections.size() && dynamic && dynamic_header && !Relative() &&
             (info & 15) == 1 && off && r.Word(p) < strings_size) {
           detached_symbols.insert(off / 24);
@@ -1365,8 +1397,18 @@ struct Parser {
         Require((info >> 32) < symbols.size / 24, "relocation_symbol");
         const auto type = static_cast<U32>(info);
         if (type == 0 || type == 256) continue;
-        if (symbols.type == 11 && detached_symbols.contains(info >> 32))
-          throw DirectoryError{{"symbol_section"}};
+        if (symbols.type == 11 && detached_symbols.contains(info >> 32)) {
+          // Bounded non-code storage is enough to read unrelated code, but
+          // cannot establish symbol identity or the value written by ld.so.
+          const auto entry = symbols.file + (info >> 32) * 24;
+          const auto size = r.Get(entry + 16, 8);
+          Require(s.type == 4 && (s.flags & 2) &&
+                      static_cast<DynamicFixup>(type) == DynamicFixup::kGlobalData &&
+                      size && DataTarget(r.Get(entry + 8, 8), size) &&
+                      (!detached_relocations || detached_relocations == &s),
+                  "symbol_section");
+          detached_relocations = &s;
+        }
         const auto at = r.Get(s.file + off, 8);
         if (Relative()) {
           Require(s.info && at < sections[s.info].size, "relocation_target");
@@ -2027,7 +2069,7 @@ bool Matches(artifact::Bytes bytes) {
                     bytes.begin() + std::min<std::size_t>(4, bytes.size()),
                     magic);
 }
-static std::variant<Object, Error> ParseImage(artifact::Bytes bytes, const Error* directory) {
+static std::variant<Object, Error> ParseImage(artifact::Bytes bytes, const DirectoryError* directory) {
   if (!Matches(bytes) || bytes.size() < 64) return Error{"truncated_elf"};
   if (bytes[4] != 2 || bytes[6] != 1 || (bytes[5] != 1 && bytes[5] != 2))
     return Error{"unsupported_ident"};
@@ -2049,29 +2091,39 @@ static std::variant<Object, Error> ParseImage(artifact::Bytes bytes, const Error
       false};
   try {
     parser.Headers(directory != nullptr);
-    if (directory && (!parser.dynamic_header || !parser.frame_header)) return *directory;
+    const bool require_frame = directory && directory->ranges == DirectoryError::Ranges::kFrames;
+    if (directory && (!parser.dynamic_header || (require_frame && !parser.frame_header)))
+      return directory->original;
     parser.Symbols();
     parser.Relocations();
     const bool require_loader_tables = parser.procedure_relocations || parser.data_relocations;
     const bool code_stable = parser.IndexDynamicImage();
+    if (parser.detached_relocations)
+      Require(code_stable && parser.verified_detached_table, "symbol_section");
     Require(!parser.pending_local_symbols, "symbol_binding");
     if (parser.first_hash)
       Require(code_stable && parser.out.module.has_value(), "section_zero");
     if (require_loader_tables)
       Require(code_stable && !parser.procedure_relocations && !parser.data_relocations,
               "relocation_target");
+    // A consumed orphan proves section indices unreliable, even for other
+    // entries. The checked loader table establishes DYNSYM byte identity
+    // independently. Re-read it in VA space with no section interpretations.
+    if (parser.detached_relocations)
+      throw DirectoryError{{"symbol_section"}, DirectoryError::Ranges::kVerifiedDynamicSymbols};
     if (directory && (!code_stable || !parser.out.module || parser.linkage_conflict))
-      return *directory;
+      return directory->original;
+    if (directory) parser.out.module->incomplete = true;
     const bool stable = code_stable && !parser.linkage_conflict && !directory;
     if (code_stable) parser.FrameRanges();
     std::erase_if(parser.definitions,
                   [](const auto& item) { return !item.second.size; });
     Require(stable || !parser.sections.empty() || !parser.definitions.empty(),
             "dynamic_binding_unverified");
-    parser.Functions(code_stable, directory != nullptr);
+    parser.Functions(code_stable, require_frame);
     if (directory && std::ranges::none_of(parser.out.image.functions,
           [](const auto& fn) { return !fn.code.empty() && fn.refusal.empty(); }))
-      return *directory;
+      return directory->original;
     if (code_stable && !stable) {
       auto& image = parser.out.image;
       image.entry_windows.clear();
@@ -2087,7 +2139,7 @@ static std::variant<Object, Error> ParseImage(artifact::Bytes bytes, const Error
         rejected.versioned_symbols = std::move(body.versioned_symbols);
         rejected.preemptible = body.preemptible;
         rejected.refusal = body.refusal.empty()
-            ? (directory ? directory->reason : "dynamic_binding_unverified") : body.refusal;
+            ? (directory ? directory->original.reason : "dynamic_binding_unverified") : body.refusal;
       }
     }
     // Equal aliases share one extent. Any other overlap invalidates all
@@ -2129,7 +2181,7 @@ std::variant<Object, Error> Parse(artifact::Bytes bytes) {
   } catch (const DirectoryError& failure) {
     // Discard every section-derived fact before consulting the loader.
     // This pass has no section directory, so it cannot request another retry.
-    auto reading = ParseImage(bytes, &failure.original);
+    auto reading = ParseImage(bytes, &failure);
     if (std::holds_alternative<Error>(reading)) return failure.original;
     return reading;
   }

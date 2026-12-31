@@ -40,6 +40,7 @@ class PackedRela {
     bytes_ = bytes_.subspan(4);
     Word remaining, address, addend = 0;
     if (!Read(remaining) || remaining > INT64_MAX || !Read(address)) return false;
+    const bool has_records = remaining != 0;
     while (remaining) {
       constexpr Word same_info = 1, same_stride = 2, same_addend = 4, has_addend = 8;
       Word count, flags, step = 0, info = 0, change = 0;
@@ -69,7 +70,12 @@ class PackedRela {
         if (!visit(address, info, std::bit_cast<Delta>(addend), implicit)) return false;
       }
     }
-    return bytes_.empty();
+    // The declared count delimits the stream. Only inert zero fill may
+    // follow a complete, nonempty set of individually validated writes.
+    if (!has_records) return bytes_.empty();
+    for (const auto byte : bytes_)
+      if (byte) return false;
+    return true;
   }
 };
 }  // namespace abcd::elf
