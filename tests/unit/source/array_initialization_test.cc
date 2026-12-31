@@ -300,6 +300,82 @@ void Counterexamples() {
   Check(std::get<ArrayInitializationError>(VerifyArrayInitializationStructure(original.graph, forged)) ==
         ArrayInitializationError::kCorrespondence);
 }
+void DynamicSpreadStart() {
+  for (const bool retained : {false, true}) for (const bool second : {false, true}) {
+    Fixture f;
+    f.graph.values.push_back({EntryDefinition{ParameterEntry{0}}, ValueKinds::Language(), {}});
+    f.Add(ValueInvoke{InvokeReceiver::kUndefined, 0}, true, {{OperandRole::kCallee, ValueId{0}}});
+    auto& call = f.graph.ops.back();
+    call.normal = call.before_throw = LanguageEffect::kUserCode | LanguageEffect::kHeapRead | LanguageEffect::kHeapWrite;
+    call.exceptional = ExceptionalCompletion::kMayThrow;
+    const auto cursor = *call.result;
+    f.ReadLength(cursor);
+    if (retained) f.ReadLength(cursor);
+    f.Add(ValueArrayAllocation{}, true, {});
+    f.graph.ops.back().normal = LanguageEffect::kAllocation;
+    const auto array = *f.graph.ops.back().result;
+    for (unsigned n = 0; n < (second ? 2U : 1U); ++n) {
+      f.Add(ValueArraySpread{}, true, {{OperandRole::kDestination, array},
+          {OperandRole::kIndex, cursor}, {OperandRole::kSource, ValueId{0}}});
+      auto& spread = f.graph.ops.back();
+      spread.normal = spread.before_throw = LanguageEffect::kHeapRead | LanguageEffect::kHeapWrite |
+          LanguageEffect::kUserCode | LanguageEffect::kAllocation;
+      spread.exceptional = ExceptionalCompletion::kMayThrow;
+    }
+    f.Add(ValueReturn{}, false, {{OperandRole::kReturnValue, array}});
+    f.graph.blocks = {{{0}, static_cast<unsigned>(f.graph.ops.size()), {0}, 0}};
+    Sample sample{std::move(f.graph)};
+    sample.constants.resize(sample.graph.ops.size());
+    sample.constants[1] = NameId{0};
+    if (retained) sample.constants[2] = NameId{0};
+    sample.names.push_back(u"input");
+    const auto& graph = sample.graph;
+    constexpr auto contract = SourceContract::kLanguageSourceV10;
+    const auto plan = [&](SourceContract version) {
+      return BuildArrayInitializations(graph, version, sample.Constants(), sample.names);
+    };
+    Check(std::get<ArrayInitializationError>(plan(SourceContract::kLanguageSourceV9)) ==
+        ArrayInitializationError::kCursor);
+    if (second) {
+      Check(std::get<ArrayInitializationError>(plan(contract)) == ArrayInitializationError::kCursor);
+      continue;
+    }
+    const auto proof = std::get<ArrayInitializationPlan>(plan(contract));
+    Check(proof.steps.front().kind == ArrayStepKind::kOffsetSpread);
+    auto forged = proof;
+    forged.steps.front().kind = ArrayStepKind::kSpread;
+    Check(std::get<ArrayInitializationError>(VerifyArrayInitializations(graph, forged, contract,
+        sample.Constants(), sample.names)) == ArrayInitializationError::kCorrespondence);
+    const auto evaluation = std::get<EvaluationPlan>(BuildEvaluationPlan(graph, IncomingCells::kReject,
+        {}, {}, {}, {}, ClosureWrites::kUnknown, {}, {}, {}, nullptr, {}, {contract, sample.Constants(), sample.names}));
+    const auto control = std::get<ControlPlan>(BuildControlPlan(graph));
+    FunctionSyntax syntax{};
+    syntax.callable = CallableKind::kFunction;
+    syntax.strictness = Strictness::kStrict;
+    syntax.identity.contract = contract;
+    syntax.names = sample.names;
+    syntax.parameters = {{NameId{1}, NameEvidence::kDebugRange}};
+    const auto built = BuildFunctionTree(graph, control, evaluation, syntax, sample.Constants());
+    if (!retained) {
+      const auto* failure = std::get_if<FunctionTreeFailure>(&built);
+      Check(failure && std::get<ExpressionFailure>(failure->cause).kind == ExpressionError::kUnavailableValue);
+      continue;
+    }
+    Check(std::holds_alternative<ConstructedFunction>(built));
+    auto tree = std::get<ConstructedFunction>(built).tree;
+    Check(std::holds_alternative<TreeSemantics>(
+        VerifyTreeSemantics(graph, control, evaluation, tree, sample.Constants())));
+    std::ostringstream text;
+    Check(std::get<PrintedFunction>(PrintFunctionTree(tree, text)).approximate);
+    Check(text.str().find("APPROXIMATE") != std::string::npos && text.str().find("a.length = n") != std::string::npos);
+    for (auto& node : tree.expressions) {
+      auto* element = std::get_if<ArrayElement>(&node.expression);
+      if (element && element->spread_start) element->spread_start.reset();
+    }
+    Check(std::holds_alternative<TreeSemanticError>(
+        VerifyTreeSemantics(graph, control, evaluation, tree, sample.Constants())));
+  }
+}
 void Trees() {
   for (unsigned count : {1U, 200U, 201U, 400U, 800U}) for (bool split : {false, true}) for (bool late : {false, true}) {
     auto sample = Make(count, true, split, false, late);
@@ -1104,6 +1180,7 @@ void NativeFieldInArray(OwnWriteKind kind) {
 }
 
 int main() {
+  DynamicSpreadStart();
   NativeFieldInArray(OwnWriteKind::kStore);
   NativeFieldInArray(OwnWriteKind::kDefineField);
   for (const auto count : {1U, 200U, 201U, 400U, 800U}) CapturedArrayUpdates(count);

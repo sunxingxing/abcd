@@ -56,6 +56,7 @@ void VisitExpressionChildren(Tree& tree, Expression& expression, Visit visit) {
     else if constexpr (std::is_same_v<T, ArgumentSnapshotExpr>) arguments(node.slots);
     else if constexpr (std::is_same_v<T, ArrayExpr>) arguments(node.elements);
     else if constexpr (std::is_same_v<T, ArrayElement>) {
+      if (node.spread_start) visit(*node.spread_start);
       if (auto* value = std::get_if<ArrayValueElement>(&node.element)) visit(value->value);
       else if (auto* spread = std::get_if<ArraySpreadElement>(&node.element)) visit(spread->iterable);
     }

@@ -2350,6 +2350,19 @@ class TreePrinter {
   }
   void Expression(EmptyArrayExpr) { Append("[]"); }
   void Expression(ArrayExpr node) {
+    if (node.elements.count == 1) {
+      const auto id = Tree().arguments[node.elements.first];
+      const auto& element = std::get<ArrayElement>(Tree().expressions[id.value].expression);
+      if (element.spread_start) {
+        Result().approximate = true;
+        Append("/* APPROXIMATE: assumes a valid starting array length and no inherited indexed setters. "
+               "Iterator closing and overflow may differ. */ "
+               "((a, n, xs) => { a.length = n; for (const x of xs) a[a.length] = x; return a; })([], ");
+        Push(std::string_view(")"));
+        Push(ArgumentCursor{node.elements, 0});
+        return;
+      }
+    }
     Append("["); Push(std::string_view("]"));
     auto commas = std::uint64_t{node.trailing_elisions};
     if (node.elements.count && (commas || std::holds_alternative<ArrayElision>(
@@ -2362,6 +2375,12 @@ class TreePrinter {
     if (node.elisions_before) { Run(ArrayCommas{node.elisions_before}); Append(" "); }
     if (const auto* value = std::get_if<ArrayValueElement>(&node.element)) Push(ExpressionOperand{value->value, {ExpressionGrammar::kAssignmentValue}});
     else if (const auto* spread = std::get_if<ArraySpreadElement>(&node.element)) {
+      if (node.spread_start) {
+        Push(ExpressionOperand{spread->iterable, {ExpressionGrammar::kAssignmentValue}});
+        Push(std::string_view(", "));
+        Push(ExpressionOperand{*node.spread_start, {ExpressionGrammar::kAssignmentValue}});
+        return;
+      }
       Append("..."); Push(ExpressionOperand{spread->iterable, {ExpressionGrammar::kAssignmentValue}});
     }
   }

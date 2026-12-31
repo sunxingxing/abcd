@@ -46,6 +46,9 @@ inline constexpr std::string_view kCheckDeclaration =
     "}\n";
 
 inline bool NeedsSavedReceiver(const CallReferenceEvidence& reference) {
+  // An explicit receiver whose callee is not a property result cannot
+  // recover a native Reference. CanHost still verifies the saved inputs.
+  if (reference.kind == CallReferenceError::kNotPropertyResult && !reference.property) return true;
   return reference.kind == CallReferenceError::kReceiverIdentity ||
       reference.kind == CallReferenceError::kSavedAcrossEffect ||
       reference.kind == CallReferenceError::kSharedCallee ||

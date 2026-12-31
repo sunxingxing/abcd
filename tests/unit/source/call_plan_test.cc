@@ -254,6 +254,10 @@ void NonProperty() {
   Check(failure.kind == CallPlanError::kReference && failure.reference &&
       failure.reference->kind == CallReferenceError::kNotPropertyResult &&
       failure.reference->call == call && !failure.reference->property && !failure.reference->placement);
+  Check(NeedsSavedReceiver(*failure.reference));
+  auto unrelated = *failure.reference;
+  unrelated.kind = CallReferenceError::kJoinedReference;
+  Check(!NeedsSavedReceiver(unrelated));
 }
 void ScopedReceiverReplay() {
   Fixture fixture;

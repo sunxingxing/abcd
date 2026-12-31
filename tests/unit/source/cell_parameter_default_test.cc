@@ -140,6 +140,23 @@ CellParameterDefaultProof Build(const ValueProgram& g,const Input& in) {
   if(const auto* f=std::get_if<CellParameterDefaultFailure>(&r))std::cerr<<"proof refusal "<<static_cast<unsigned>(f->kind)<<" op "<<(f->location.operation?f->location.operation->value:99999)<<'\n';
   Check(std::holds_alternative<CellParameterDefaultProof>(r));return std::get<CellParameterDefaultProof>(std::move(r));
 }
+void RemovedInputOrigin() {
+  for (bool removed : {false, true}) {
+    auto graph = Chain(1, false, false, Adverse::kNone, true);
+    const auto nop = std::ranges::find_if(graph.ops, [](const auto& op) {
+      return std::holds_alternative<ValueNop>(op.operation);
+    });
+    Check(nop != graph.ops.end());
+    // Imported unreachable instructions already occupy removed NOP slots.
+    // A live NOP on the discarded path instead becomes a pure elision.
+    if (removed) nop->life = ValueLife::kRemoved;
+    Input input(graph, 1);
+    const auto body = Input::Take(DefaultBody::BuildCellParameter(
+        graph, input.environments, input.cells, input.parameters, 0));
+    const auto expected = removed ? OriginDisposition::kRetained : OriginDisposition::kElidedPure;
+    Check(body.Graph().origins[nop->origin.value].disposition == expected);
+  }
+}
 void Scale() {
   for(auto n:{1U,2U,200U,201U,400U,800U}) {
     auto g=Chain(n,true,true);Input in(g,n);auto proof=Build(g,in);Check(proof.Defaults().size()==n);
@@ -773,6 +790,7 @@ void Json() {
 }
 }
 int main(){
+  RemovedInputOrigin();
   for (auto n : {2U, 200U, 201U, 400U, 800U}) FunctionSignature(n, false, DefaultCapture::kNone);
   FunctionSignature(2, true, DefaultCapture::kNone);
   FunctionSignature(2, true, DefaultCapture::kOuter);
