@@ -16,18 +16,29 @@
 #include "abcd/native/product.h"
 
 namespace abcd::native::detail {
-// Both ordinary SSA and guarded landings describe a single pointer-sized
-// memory event. A displacement or an element index can be represented in
-// TargetLoadOperand. Stack coordinates and writeback need other evidence.
+// A physical load result is selected by its original destination. Two
+// halves of the same instruction are distinct even through later copies.
+inline std::optional<artifact::LoadPart> PointerResult(const Operation& op, unsigned reg,
+                                                       const RegisterRoles& roles) {
+  using enum artifact::LoadPart;
+  if (op.op != Op::kLoad || !op.PlainIntegerTransfer() || op.memory.discard_result ||
+      op.memory.register_post_index || op.memory.bits != 64 || op.bits != 64 ||
+      reg >= roles.size || reg == roles.zero ||
+      (!op.memory.stack && (op.left >= roles.size || op.left == roles.zero))) return {};
+  if (op.memory.Indexed() && (op.memory.pair || op.subtract_offset ||
+      (op.distance != 0 && op.distance != 3) || op.right >= roles.size ||
+      (op.right_extension.width != 32 && op.right_extension.width != 64))) return {};
+  if (op.memory.pair && reg == op.memory.second) return kSecond;
+  if (reg != op.dst) return {};
+  return op.memory.pair ? kFirst : kSingle;
+}
+
+// Ordinary SSA has one identity per pointer load and models indexed
+// callback candidates as element tables. Keep those stronger conditions.
 inline bool PlainPointerRead(const Operation& op, const RegisterRoles& roles) {
-  return op.op == Op::kLoad &&
-         op.PlainFieldTransfer() && !op.memory.register_post_index &&
-         (op.memory.mode == AddressMode::kOffset ||
-          (op.memory.mode == AddressMode::kRegisterOffset && op.distance == 3 &&
-           op.right < roles.size && (op.right_extension.width == 32 || op.right_extension.width == 64))) &&
-         op.memory.bits == 64 && op.bits == 64 &&
-         op.dst < roles.size && op.dst != roles.zero && op.left < roles.size &&
-         op.left != roles.zero;
+  return !op.memory.stack && (op.memory.mode == AddressMode::kOffset ||
+         (op.memory.mode == AddressMode::kRegisterOffset && op.distance == 3)) &&
+         PointerResult(op, op.dst, roles) == artifact::LoadPart::kSingle;
 }
 
 inline std::optional<artifact::ReadingCall::BaseSource> StaticPointerBase(

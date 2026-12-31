@@ -68,9 +68,16 @@ std::string Dump(const Json& value) {
   return value.dump(-1, ' ', false, Json::error_handler_t::replace);
 }
 
+void DescribeLoadPart(Json& node, artifact::LoadPart part) {
+  if (part != artifact::LoadPart::kSingle)
+    node["pair_element"] = part == artifact::LoadPart::kFirst ? 0 : 1;
+}
+
 Json DescribeTargetLoad(const artifact::TargetLoadOperand& load, unsigned bits = 64) {
-  Json origin{{"byte_offset", load.offset}, {"base_register", load.base},
-              {"displacement", load.displacement}, {"bits", bits}};
+  Json origin{{"byte_offset", load.offset}, {"displacement", load.displacement}, {"bits", bits}};
+  if (load.stack) origin["stack_base"] = true;
+  else origin["base_register"] = load.base;
+  DescribeLoadPart(origin, load.part);
   if (load.index_width)
     origin["index"] = {{"register", load.index}, {"width", load.index_width},
                        {"signed", load.index_signed}, {"scale", load.scale}};
@@ -78,7 +85,7 @@ Json DescribeTargetLoad(const artifact::TargetLoadOperand& load, unsigned bits =
 }
 
 std::string LoadAddressText(const Json& load) {
-  auto text = "[reg" + load.at("base_register").dump();
+  auto text = load.contains("stack_base") ? std::string("[sp") : "[reg" + load.at("base_register").dump();
   const auto displacement = load.at("displacement").get<std::int64_t>();
   if (displacement) text += (displacement > 0 ? " + " : " ") + std::to_string(displacement);
   if (const auto index = load.find("index"); index != load.end())
@@ -112,7 +119,12 @@ Json DescribeBaseSource(const artifact::ReadingCall::BaseSource& base) {
     }
     case kConstant: return {{"kind", "constant"}, {"byte_offset", base.offset}, {"absolute", base.value}};
     case kEntry: return {{"kind", "entry"}, {"register", base.reg}};
-    case kLoad: return {{"kind", "load"}, {"byte_offset", base.offset}};
+    case kLanding: return {{"kind", "landing"}, {"register", base.reg}};
+    case kLoad: {
+      Json node{{"kind", "load"}, {"byte_offset", base.offset}};
+      DescribeLoadPart(node, base.part);
+      return node;
+    }
     case kNormalResponse: return {{"kind", "normal_response"}, {"byte_offset", base.offset}, {"register", base.reg}};
   }
   throw std::logic_error("unknown address source");
@@ -121,7 +133,11 @@ Json DescribeBaseSource(const artifact::ReadingCall::BaseSource& base) {
 void WriteBaseSource(std::ostream& out, const Json& base) {
   out << ", base from ";
   if (base.at("kind") == "entry") out << "entry reg" << base.at("register");
-  else if (base.at("kind") == "load") out << "load at +" << base.at("byte_offset");
+  else if (base.at("kind") == "landing") out << "landing reg" << base.at("register");
+  else if (base.at("kind") == "load") {
+    out << "load at +" << base.at("byte_offset");
+    if (base.contains("pair_element")) out << " element " << base.at("pair_element");
+  }
   else if (base.at("kind") == "pc_relative") out << PcBaseText(base);
   else if (base.at("kind") == "constant")
     out << "constant " << base.at("absolute") << " at +" << base.at("byte_offset");
@@ -136,6 +152,7 @@ void WriteBaseLoads(std::ostream& out, const Json& view) {
     for (const auto& load : *loads) {
       out << "// Pointer load at +" << load.at("byte_offset") << " from " << LoadAddressText(load)
           << " (registers at load)";
+      if (load.contains("pair_element")) out << ", element " << load.at("pair_element");
       if (const auto base = load.find("base_source"); base != load.end()) WriteBaseSource(out, *base);
       if (const auto address = load.find("linked_address"); address != load.end()) {
         out << ", linked address " << address->at("va") << " if load bias is a multiple of "
@@ -1353,6 +1370,7 @@ std::string SlotNote(const Json& slot) {
 void WriteTargetLoad(std::ostream& out, const Json& edge, const Json& load) {
   out << "target loaded at +" << load.at("byte_offset")
       << " from " << LoadAddressText(load) << " (registers at load)";
+  if (load.contains("pair_element")) out << ", element " << load.at("pair_element");
   if (const auto base = edge.find("target_base_source"); base != edge.end()) WriteBaseSource(out, *base);
   if (const auto root = edge.find("target_root"); root != edge.end()) {
     out << ", address chain from entry reg" << root->at("entry_register") << " still in";
@@ -3526,6 +3544,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                               description.module);
             WriteBaseLoads(notes, continuation);
             auto remaining = std::span<const artifact::ReadingInput>(region->inputs);
+            auto states = std::span<const artifact::JumpRegion::TargetState>(region->target_states);
             for (const auto& call : region->requests) {
               std::size_t count = 0;
               while (count < remaining.size() && remaining[count].call_offset == call.offset) ++count;
@@ -3566,6 +3585,24 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                 notes << "// +" << call.offset << " call via reg" << request.at("target_register") << ", ";
                 WriteTargetLoad(notes, request, *load);
                 notes << '\n';
+              } else if (!states.empty() && states.front().call_offset == call.offset) {
+                const auto& state = states.front();
+                if (!call.target_register) return fail("inconsistent_jump_target_state");
+                auto& observation = request["target_observation"];
+                observation["register"] = *call.target_register;
+                if (state.reg != *call.target_register) observation["source_register"] = state.reg;
+                notes << "// +" << call.offset << " call via reg" << *call.target_register
+                      << ", target from reg" << state.reg;
+                if (state.response) {
+                  observation["evaluation"] = "normal_return";
+                  observation["definition_offset"] = *state.response;
+                  notes << " after normal response at +" << *state.response;
+                } else {
+                  observation["evaluation"] = "landing";
+                  notes << " at latest landing";
+                }
+                notes << " (runtime value unknown)\n";
+                states = states.subspan(1);
               }
               if (!inputs.empty() && !request.contains("projection")) {
                 // No shared stack snapshot is established across landings.
@@ -3589,7 +3626,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                 continuation["calls"].push_back(std::move(request));
               }
             }
-            if (!remaining.empty()) return fail("inconsistent_jump_inputs");
+            if (!remaining.empty() || !states.empty()) return fail("inconsistent_jump_inputs");
           }
           if (!Write(*output / path, std::move(notes).str() + jumps.Guard(function) + region->text))
             return fail("write_relative_continuation");

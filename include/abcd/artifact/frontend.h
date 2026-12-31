@@ -640,6 +640,7 @@ struct RelativeDestination {
   std::int64_t displacement;
   std::optional<VirtualAddress> address;
 };
+enum class LoadPart : std::uint8_t { kSingle, kFirst, kSecond };
 // A reaching definition at a particular guest read. These are physical
 // registers before the load, not function arguments or current values.
 struct TargetLoadOperand {
@@ -648,6 +649,9 @@ struct TargetLoadOperand {
   std::uint8_t base;
   std::uint8_t index = 0, index_width = 0, scale = 0;
   bool index_signed = false;
+  // For pairs the displacement already includes the selected element.
+  LoadPart part = LoadPart::kSingle;
+  bool stack = false;
   bool operator==(const TargetLoadOperand&) const = default;
 };
 // Entry-only facts extend the physical operand. They cannot be reused
@@ -762,12 +766,13 @@ struct ReadingCall {
   std::optional<TargetLoadOperand> target_load{};
   // Historical value used as the base at target_load, before indexing.
   struct BaseSource {
-    enum class Kind : std::uint8_t { kEntry, kLoad, kNormalResponse, kPcRelative, kConstant };
-    std::size_t offset;  // producer byte offset, unused for entry
+    enum class Kind : std::uint8_t { kEntry, kLoad, kNormalResponse, kPcRelative, kConstant, kLanding };
+    std::size_t offset;  // producer byte offset, unused for entry or landing
     Kind kind;
     std::uint8_t reg = 0;  // observed register for entry or response
     std::uint8_t alignment_shift = 0;  // align the producer PC before adding value
     std::uint64_t value = 0;  // absolute constant or modular PC addend
+    LoadPart part = LoadPart::kSingle;  // kLoad only
   };
   std::optional<BaseSource> target_base_source{};
   const ProcedureDefinition* procedure_definition = nullptr;  // Borrowed from the pinned image.
@@ -1338,6 +1343,14 @@ struct JumpRegion {
   std::vector<ReadingInput> inputs{};
   // Historical pointer reads supplying indirect call bases in this region.
   std::vector<TargetBaseLoad> target_base_loads{};
+  // A physical register sampled at the most recent landing, or on normal
+  // resumption of one particular call. Neither identifies an ABI argument.
+  struct TargetState {
+    std::size_t call_offset;
+    unsigned reg;
+    std::optional<std::size_t> response;
+  };
+  std::vector<TargetState> target_states{};
 };
 
 struct OpenTailLeaf {

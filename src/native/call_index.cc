@@ -1354,43 +1354,61 @@ void CallIndex::ReadWindow(std::size_t index, artifact::RecoveryEvidence& eviden
   if (evidence.reading.empty()) evidence.reading_window.reset();
 }
 
-static artifact::TargetLoadOperand TargetOperand(const Point&, std::size_t, const RegisterRoles&);
+static artifact::TargetLoadOperand TargetOperand(const Point&, std::size_t, const RegisterRoles&,
+                                                 artifact::LoadPart = artifact::LoadPart::kSingle);
 
 // A landing can receive arbitrary live state, including from a redispatch.
 // Track the last physical writer, not its value. The same load in a loop
 // still denotes the last execution of that load, never an immutable read.
 static std::vector<LocalArgument> JumpProducers(std::span<const Point> points,
                                                std::span<const std::size_t> entries,
-                                               std::span<artifact::ReadingCall> calls,
                                                const RegisterRoles& roles,
-                                               std::vector<artifact::TargetBaseLoad>& loads) {
+                                               artifact::JumpRegion& region) {
+  auto& calls = region.requests;
   using Writers = std::array<std::uint32_t, 32>;
   if (calls.empty() || points.size() > UINT32_MAX || roles.size > Writers{}.size())
     return {};
   struct State {
     Writers before{};
-    bool reached = false, queued = false, base_load = false;
+    bool reached = false, queued = false;
+    std::array<bool, 2> base_load{};
   };
   PhaseArena scratch;
   std::pmr::vector<State> states(points.size(), &scratch);
   // Two paths can copy one pointer at different sites. Keep their common
   // source independently of the last physical writer, only for indirect calls.
-  std::pmr::vector<Writers> sources(&scratch);
+  // No writer denotes the current landing, not the ordinary entry.
+  // A call writer denotes the host-supplied register on normal resumption.
+  struct Origin {
+    std::uint32_t writer;
+    std::uint8_t reg;
+    bool operator==(const Origin&) const = default;
+  };
+  using Origins = std::array<std::optional<Origin>, 32>;
+  std::pmr::vector<Origins> sources(&scratch);
   if (std::ranges::any_of(calls, [](const auto& call) { return call.target_register.has_value(); }))
     sources.resize(points.size());
   struct Contribution {
-    Writers writes{}, sources{};
+    Writers writes{};
+    Origins sources{};
+  };
+  const auto live_state = [&](std::uint32_t writer) {
+    Contribution state;
+    if (!sources.empty())
+      for (unsigned reg = 0; reg < roles.size; ++reg)
+        if (reg != roles.zero) state.sources[reg] = Origin{writer, static_cast<std::uint8_t>(reg)};
+    return state;
   };
   std::pmr::vector<std::size_t> pending(&scratch);
   // First contribution initializes the row. A conflicting edge can only
   // withdraw a writer (zero), so cyclic paths converge without retries
   // for identical contributions. Publish only after the queue drains.
-  const auto intersect = [&](Writers& row, const Writers& incoming) {
+  const auto intersect = [&](auto& row, const auto& incoming) {
     bool changed = false;
     for (unsigned reg = 0; reg < roles.size; ++reg) {
       auto& prior = row[reg];
       if (prior && prior != incoming[reg]) {
-        prior = 0;
+        prior = {};
         changed = true;
       }
     }
@@ -1409,7 +1427,8 @@ static std::vector<LocalArgument> JumpProducers(std::span<const Point> points,
     return changed;
   };
   graph::PropagateValues(pending, merge, [&](auto, const auto& offer) {
-    for (auto offset : entries) offer(offset / 4, Contribution{});
+    const auto landing = live_state(0);
+    for (auto offset : entries) offer(offset / 4, landing);
   }, [&](std::size_t site, const auto& offer) {
     const auto& point = points[site];
     const auto& op = *point.operation;
@@ -1418,11 +1437,14 @@ static std::vector<LocalArgument> JumpProducers(std::span<const Point> points,
     Contribution after{states[site].before};
     if (!sources.empty()) after.sources = sources[site];
     const auto writer = static_cast<std::uint32_t>(site + 1);
-    if (op.PlainIntegerTransfer() || op.PlainVectorDataTransfer()) {
+    if (op.op == Op::kCall) {
+      after = live_state(writer);
+    } else if (op.PlainIntegerTransfer() || op.PlainVectorDataTransfer()) {
       detail::VisitTransferWrites(op, [&](unsigned reg, detail::TransferWrite kind) {
         if (reg >= roles.size || reg == roles.zero) return;
         after.writes[reg] = kind == detail::TransferWrite::kLoad ? writer : 0;
-        after.sources[reg] = after.writes[reg];
+        if (after.writes[reg]) after.sources[reg] = Origin{writer, static_cast<std::uint8_t>(reg)};
+        else after.sources[reg].reset();
       });
     } else if (!Branch(op.op) && !op.PreservesRegisterFile() && !op.AdjustsStack()) {
       if (op.DerivesFrameAddress() || op.op == Op::kRelativeAddress ||
@@ -1430,10 +1452,11 @@ static std::vector<LocalArgument> JumpProducers(std::span<const Point> points,
         if (op.dst < roles.size && op.dst != roles.zero && !op.NoDataResult()) {
           after.writes[op.dst] = writer;
           const bool copy = op.bits == 64 && op.RegisterMove(roles.zero) && op.right < roles.size;
-          after.sources[op.dst] = copy ? after.sources[op.right] : writer;
+          after.sources[op.dst] = copy ? after.sources[op.right]
+                                       : Origin{writer, static_cast<std::uint8_t>(op.dst)};
         }
       } else {
-        // Includes resumed calls: no ABI preservation in a jump fragment.
+        // An opaque effect supplies no register identity.
         after = {};
       }
     }
@@ -1442,31 +1465,53 @@ static std::vector<LocalArgument> JumpProducers(std::span<const Point> points,
     });
   }, [&](std::size_t site) -> bool& { return states[site].queued; });
   using Source = artifact::ReadingCall::BaseSource;
+  const auto state_source = [&](Origin origin) -> std::optional<Source> {
+    if (!origin.writer) return Source{0, Source::Kind::kLanding, origin.reg};
+    const auto site = origin.writer - 1;
+    if (points[site].operation->op != Op::kCall) return {};
+    return Source{points[site].Word(site) * 4, Source::Kind::kNormalResponse, origin.reg};
+  };
+  struct Demand { std::size_t site; artifact::LoadPart part; };
+  std::pmr::vector<Demand> demand(&scratch);
   // Sample the base at the load, even when the load itself overwrites it.
   // Each demanded intermediate read enters the worklist at most once.
   const auto base_source = [&](std::size_t site) -> std::optional<Source> {
-    const auto id = sources[site][points[site].operation->left];
-    if (!id || id - 1 == site) return {};
-    const auto prior = id - 1;
+    const auto& load = *points[site].operation;
+    if (load.memory.stack) return {};
+    const auto origin = sources[site][load.left];
+    if (!origin) return {};
+    if (auto state = state_source(*origin)) return state;
+    const auto prior = origin->writer - 1;
+    if (prior == site) return {};
     const auto& op = *points[prior].operation;
     const auto offset = points[prior].Word(prior) * 4;
     if (auto source = detail::StaticPointerBase(op, offset)) return source;
-    if (!detail::PlainPointerRead(op, roles)) return {};
-    if (!states[prior].base_load) {
-      states[prior].base_load = true;
-      pending.push_back(prior);
+    const auto part = detail::PointerResult(op, origin->reg, roles);
+    if (!part) return {};
+    auto& queued = states[prior].base_load[*part == artifact::LoadPart::kSecond];
+    if (!queued) {
+      queued = true;
+      demand.push_back({prior, *part});
     }
-    return Source{offset, Source::Kind::kLoad};
+    return Source{offset, Source::Kind::kLoad, 0, 0, 0, *part};
   };
   std::vector<LocalArgument> result;
   for (auto& call : calls) {
     const auto site = static_cast<std::uint32_t>(call.offset / 4);
     // BLR reads its operand before replacing the link register.
     if (call.target_register && *call.target_register < roles.size) {
-      const auto id = sources[site][*call.target_register];
-      if (id && detail::PlainPointerRead(*points[id - 1].operation, roles)) {
-        call.target_load = TargetOperand(points[id - 1], id - 1, roles);
-        call.target_base_source = base_source(id - 1);
+      if (const auto origin = sources[site][*call.target_register]) {
+        if (auto state = state_source(*origin)) {
+          std::optional<std::size_t> response;
+          if (state->kind == Source::Kind::kNormalResponse) response = state->offset;
+          region.target_states.push_back({call.offset, state->reg, response});
+        } else {
+          const auto prior = origin->writer - 1;
+          if (auto part = detail::PointerResult(*points[prior].operation, origin->reg, roles)) {
+            call.target_load = TargetOperand(points[prior], prior, roles, *part);
+            call.target_base_source = base_source(prior);
+          }
+        }
       }
     }
     for (unsigned reg = 0; reg < roles.size; ++reg) {
@@ -1474,9 +1519,9 @@ static std::vector<LocalArgument> JumpProducers(std::span<const Point> points,
       if (writer && (call.tail || reg != roles.link)) result.emplace_back(site, reg, writer);
     }
   }
-  for (std::size_t i = 0; i < pending.size(); ++i) {
-    const auto site = pending[i];
-    loads.push_back({TargetOperand(points[site], site, roles), base_source(site)});
+  for (std::size_t i = 0; i < demand.size(); ++i) {
+    const auto [site, part] = demand[i];
+    region.target_base_loads.push_back({TargetOperand(points[site], site, roles, part), base_source(site)});
   }
   return result;
 }
@@ -1584,24 +1629,24 @@ std::optional<artifact::JumpRegion> CallIndex::RecoverJumpRegion(
     layout.jump_range_exit = true;
   }
   if (!requests.empty() || !jumps.empty()) {
-    layout.reading_calls = requests;
     layout.jump_registers = !jumps.empty();
     layout.open_call_base = start.value;
     if (rebased) layout.open_image_function = index;
   }
-  std::vector<artifact::TargetBaseLoad> loads;
-  const auto producers = JumpProducers(flow.graph, offsets, requests, target_.roles, loads);
-  std::vector<artifact::ReadingInput> inputs;
-  const ReadingOperands operands{producers, inputs};
+  artifact::JumpRegion region{{}, flow.instructions - stops.size(), std::move(stops),
+                              std::move(requests), limits.resume_outside, std::move(jumps)};
+  layout.reading_calls = region.requests;
+  const auto producers = JumpProducers(flow.graph, offsets, target_.roles, region);
+  const ReadingOperands operands{producers, region.inputs};
   StructuredFunction projection{flow.graph, layout, flow.instructions, target_.data_order};
   projection.jump_operands = &operands;
   auto result = target_.render(projection);
   auto* source = std::get_if<Source>(&result);
   if (!source) return {};
   std::ranges::sort(decode_stops, {}, &artifact::RecoveryEvidence::InstructionBoundary::offset);
-  return artifact::JumpRegion{std::move(source->text), flow.instructions - stops.size(),
-                              std::move(stops), std::move(requests), limits.resume_outside,
-                              std::move(jumps), std::move(decode_stops), std::move(inputs), std::move(loads)};
+  region.text = std::move(source->text);
+  region.decode_stops = std::move(decode_stops);
+  return region;
 }
 
 std::optional<artifact::EntryRegion> CallIndex::RecoverEntry(std::size_t index) const {
@@ -1668,10 +1713,13 @@ std::optional<artifact::EntryRegion> CallIndex::RecoverEntry(std::size_t index) 
 // Every projection must first prove a unique plain pointer read.
 // Read operands from the defining site, never from the later transfer.
 static artifact::TargetLoadOperand TargetOperand(const Point& point, std::size_t site,
-                                                const RegisterRoles& roles) {
+                                                const RegisterRoles& roles, artifact::LoadPart part) {
   const auto& op = *point.operation;
   artifact::TargetLoadOperand load{
-      point.Word(site) * 4, op.AccessDisplacement(), static_cast<std::uint8_t>(op.left)};
+      point.Word(site) * 4, op.AccessDisplacement(part == artifact::LoadPart::kSecond ? op.memory.bits / 8 : 0),
+      static_cast<std::uint8_t>(op.left)};
+  load.stack = op.memory.stack;
+  load.part = part;
   if (op.memory.Indexed() && op.right != roles.zero) {
     load.index = static_cast<std::uint8_t>(op.right);
     load.index_width = op.right_extension.width;
