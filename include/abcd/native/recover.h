@@ -1898,7 +1898,8 @@ class CallIndex {
       Flow& flow, std::vector<artifact::EntryStop> stops, std::uint32_t target_registers) const;
   artifact::Bytes EntryBytes(std::size_t index) const;
   void ReadWindow(std::size_t index, artifact::RecoveryEvidence& evidence) const;
-  void ReadControl(std::size_t index, Flow& flow, artifact::RecoveryEvidence& evidence) const;
+  void ReadControl(std::size_t index, Flow& flow, artifact::RecoveryEvidence& evidence,
+                   std::optional<std::size_t> resume_point = {}) const;
   void PlanCleanups(std::size_t index, const Flow& flow,
                     detail::CallEffects& effects) const;
   std::optional<Failure> Resolve(std::size_t index, Flow& flow,

@@ -1981,7 +1981,8 @@ std::optional<artifact::OpenTailLeaf> CallIndex::RecoverOpenLeaf(std::size_t ind
 }
 
 void CallIndex::ReadControl(std::size_t index, Flow& flow,
-                            artifact::RecoveryEvidence& evidence) const {
+                            artifact::RecoveryEvidence& evidence,
+                            std::optional<std::size_t> resume_point) const {
   const auto& summary = evidence.summary;
   if (!evidence.reading_window && (!summary.decoded || !summary.reading_control_available)) return;
   // A leaf can still describe the return transfer even when its caller
@@ -2110,13 +2111,12 @@ void CallIndex::ReadControl(std::size_t index, Flow& flow,
     evidence.reading_jumps.clear();
     return;
   }
-  // Retain a renderer-owned span only for a single unambiguous range
-  // exit on normal paths. Omitted handlers remain a separate obligation.
+  // A taken edge may target the same PC without being a call response.
   artifact::EntryRegion::StopStatement resume_stop;
-  const bool sole_exit = eligible && !jumps && !evidence.reading_window &&
-                         evidence.reading_stops.empty();
+  if (!eligible || evidence.reading_window) resume_point.reset();
   auto rendered = target_.render({flow.graph, layout, flow.instructions, target_.data_order,
-                                  nullptr, nullptr, nullptr, sole_exit ? &resume_stop : nullptr});
+                                  nullptr, nullptr, nullptr, resume_point ? &resume_stop : nullptr,
+                                  nullptr, resume_point});
   if (auto* source = std::get_if<Source>(&rendered)) {
     evidence.resume_stop = resume_stop;
     evidence.reading = std::move(source->text);
@@ -2236,14 +2236,17 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
            !flow.boundaries.environment_transfer && !flow.boundaries.other_exit;
   };
   // Only a rejected reading owns a synthetic continuation boundary.
+  std::optional<std::size_t> resume_point;
   const auto expose_prefix = [&](bool resume_outside) {
     auto& summary = evidence->summary;
     summary = DescribeCalls(index, root.flow, CallResolution::kProvisional, evidence);
     summary.incomplete_continuation = resume_outside && summary.reading_control_available;
     summary.open_control = true;
     if (!summary.reading_control_available) evidence->reading_stops.clear();
-    if (summary.incomplete_continuation)
+    if (summary.incomplete_continuation) {
+      resume_point = root.flow.graph.size();
       root.flow.graph.emplace_back().operation.emplace(Op::kRegionExit);
+    }
     for (const auto& stop : evidence->reading_stops)
       if (stop.taken_displacement)
         detail::AppendTakenBoundary(root.flow, stop.offset / 4, stop);
@@ -2539,7 +2542,7 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
     if (evidence && root.pending_resume) expose_prefix(true);
     if (evidence && (!evidence->summary.calls.empty() || !evidence->reading_jumps.empty() ||
                      !evidence->reading_stops.empty() || evidence->summary.incomplete_continuation))
-      ReadControl(index, root.flow, *evidence);
+      ReadControl(index, root.flow, *evidence, resume_point);
     return *failure;
   }
   using Step = graph::ComponentStep<std::size_t>;
@@ -2909,7 +2912,7 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
     const auto failure = root.MissingResume();
     if (evidence) {
       expose_prefix(true);
-      ReadControl(index, root.flow, *evidence);
+      ReadControl(index, root.flow, *evidence, resume_point);
     }
     return failure;
   }

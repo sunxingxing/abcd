@@ -888,6 +888,9 @@ struct StructuredFunction {
   OpenLowering* open = nullptr;
   artifact::EntryRegion::StopStatement* stop_statement = nullptr;
   std::vector<artifact::DispatchStop>* dispatch_stops = nullptr;
+  // Select one synthetic exit by graph identity. Without a selector,
+  // the caller requires a single stop across the entire emission.
+  std::optional<std::size_t> stop_point{};
   // Exclusive end of a contiguous store run in one reading block.
   std::size_t RepeatedStoreEnd(std::size_t first, std::size_t end) const;
 };

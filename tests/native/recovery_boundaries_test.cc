@@ -547,6 +547,10 @@ void DirectCalls() {
   CHECK(outside.reading_stops.size() == 1 && outside.reading_stops[0].taken_displacement == 8);
   CHECK(outside.reading.find("s.incomplete_taken_edge(0, 8)") != std::string::npos);
   CHECK(outside.reading.find("s.incomplete_before(8)") != std::string::npos);
+  CHECK(outside.resume_stop.begin < outside.resume_stop.end &&
+        outside.resume_stop.end <= outside.reading.size());
+  CHECK(outside.reading.substr(outside.resume_stop.begin, outside.resume_stop.end - outside.resume_stop.begin)
+            .find("s.incomplete_before(8)") != std::string::npos);
   // At the last word the explicit edge can be local, or alias the implicit
   // successor address. Neither case permits dropping the predicate.
   const auto end_loop = prefix({word, 0xb4ffffe0});
@@ -678,6 +682,10 @@ void DirectCalls() {
   CHECK(mixed.summary.calls.size() == 1 && !mixed.summary.calls.front().tail);
   CHECK(mixed.reading.find("s.incomplete_before(4)") != std::string::npos);
   CHECK(mixed.reading.find("s.incomplete_before(12)") != std::string::npos);
+  CHECK(mixed.resume_stop.begin < mixed.resume_stop.end && mixed.resume_stop.end <= mixed.reading.size());
+  CHECK(mixed.reading.substr(mixed.resume_stop.begin, mixed.resume_stop.end - mixed.resume_stop.begin)
+            .find("s.incomplete_before(12)") != std::string::npos);
+  CHECK(!split.resume_stop.end && !end_loop.resume_stop.end);
   CHECK(prefix({jump7}).reading.empty());  // A stop alone is not a body.
   // The ordinary path is independently readable. No proof can escape
   // through a local response or a guessed landing pad.

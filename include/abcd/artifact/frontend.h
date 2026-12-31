@@ -933,6 +933,22 @@ struct ReadingCallPosition {
   std::size_t local_entry = SIZE_MAX;
 };
 struct RecoveryEvidence {
+  // Unexecuted transfers in the reading projection, never call sites.
+  struct JumpBoundary {
+    std::size_t offset;
+    unsigned target_register;
+    // Only the executable projection binds these fields. The reading
+    // alone cannot authorize a jump or identify a callee.
+    unsigned witnessed_register = ~0u;
+    std::size_t witnessed_offset = ~std::size_t{};
+  };
+  struct InstructionBoundary {
+    std::size_t offset;
+    std::string_view reason;
+    // When present only the taken edge stops, after testing the condition.
+    // Otherwise stop before executing the instruction at offset.
+    std::optional<std::int64_t> taken_displacement{};
+  };
   // Presentation only. These observations never enter callable summaries.
   struct ConditionalBody {
     // Gates observed while recovering this body, not a platform profile.
@@ -949,6 +965,8 @@ struct RecoveryEvidence {
     std::vector<ReadingCall> calls{};
     std::vector<ReadingInput> inputs{};
     std::vector<ReadingCallPosition> positions{};
+    std::vector<JumpBoundary> jumps{};
+    std::vector<InstructionBoundary> stops{};
   };
   std::optional<ConditionalBody> conditional_body;
   // Independent outcome of the reading decoder, even when no displayable
@@ -989,23 +1007,7 @@ struct RecoveryEvidence {
   std::vector<ReadingRecord> reading_records{};
   std::vector<ReadingAccess> reading_accesses{};
   ReadingStrides reading_strides{};
-  // Unexecuted transfers in the reading projection, never call sites.
-  struct JumpBoundary {
-    std::size_t offset;
-    unsigned target_register;
-    // Only the executable projection binds these fields. The reading
-    // alone cannot authorize a jump or identify a callee.
-    unsigned witnessed_register = ~0u;
-    std::size_t witnessed_offset = ~std::size_t{};
-  };
   std::vector<JumpBoundary> reading_jumps;
-  struct InstructionBoundary {
-    std::size_t offset;
-    std::string_view reason;
-    // When present only the taken edge stops, after testing the condition.
-    // Otherwise stop before executing the instruction at offset.
-    std::optional<std::int64_t> taken_displacement{};
-  };
   std::vector<InstructionBoundary> reading_stops;
   // A distinct projection from unverified exception metadata. All offsets
   // are relative to the original function. No normal-entry facts survive.

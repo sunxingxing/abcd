@@ -6,6 +6,7 @@
 #include <fstream>
 #include <iostream>
 #include <string>
+#include <vector>
 
 #include <nlohmann/json.hpp>
 
@@ -16,12 +17,16 @@ using cli_fixture::RunChecked;
 using Json = nlohmann::json;
 using std::string;
 
+enum class SideExit { kNone, kRegister, kDisabled, kTaken };
+
 struct Case {
   string symbol;
   string provider = "libc.so", version = "LIBC";
   bool weak = false, branch = false, resume = false, bti = false, expected = false;
   bool handlers = false;
   bool landing = false;
+  SideExit side = SideExit::kNone;
+  int jump_count = 1;
 };
 
 void Check(const Case& test, const string& cli, const string& clang, const string& linker) {
@@ -42,24 +47,49 @@ void Check(const Case& test, const string& cli, const string& clang, const strin
   const string table = test.handlers ?
       string(".cfi_endproc\n.protected action\n.section .gcc_except_table,\"a\",%progbits\n"
              ".Ltable: .byte 255,255,1,4,0,4,") + (test.landing ? "8,0\n" : "0,0\n") : "";
+  string side;
+  int side_bytes = 0;
+  const int base = test.bti ? 4 : 0;
+  Json jumps = Json::array();
+  switch (test.side) {
+    case SideExit::kNone: break;
+    case SideExit::kRegister:
+      for (int i = 0; i < test.jump_count; ++i) {
+        side += i % 2 ? "cbnz w5,3f\nbr x16\n3:\n" : "cbz x1,4f\nbr x7\n4:\n";
+        jumps.push_back({{"byte_offset", base + side_bytes + 4}, {"target_register", i % 2 ? 16 : 7}});
+        side_bytes += 8;
+      }
+      break;
+    case SideExit::kDisabled:
+      side = "cbz x2,5f\n.inst 0xd503245f\n5:\n";
+      side_bytes = 8;
+      break;
+    case SideExit::kTaken:
+      side = "cbz x2,.+8\n";  // Same destination as the call's normal reply.
+      side_bytes = 4;
+      break;
+  }
   assemble("caller", ".global action\n.type action,%function\n" +
                      (test.weak ? ".weak " + symbol + "\n" : "") + "action:\n" +
-                     frame + (test.bti ? ".inst 0xd503245f\n" : "") +
+                     frame + (test.bti ? ".inst 0xd503245f\n" : "") + side +
                      (test.landing ? "blr x3\nb 2f\nret\n2:\n" : "") +
                      (test.branch ? "cbnz w0,1f\nret\n1:\n" : "") + "bl " + symbol +
                      (test.resume ? "\nbrk #1" : "") + "\n.size action,.-action\n" + table);
   RunChecked({linker, "-shared", "caller.o", "provider.so", "-o", "caller.so"});
-  const auto result = cli_fixture::RunSeparate({cli, "d", "caller.so", "-o", "out", "--json"});
+  std::vector<string> args{cli, "d", "caller.so", "-o", "out", "--json"};
+  if (test.side == SideExit::kDisabled) args.insert(args.end(), {"--target-profile", "arm64"});
+  const auto result = cli_fixture::RunSeparate(args);
   Require(result.status == 0 || result.status == 3, result.output + result.error);
   const auto entries = Json::parse(Read("out/manifest.json")).at("entries");
   Require(entries.size() == 1, entries.dump());
   const auto& row = entries.at(0);
   const auto conditional = row.value("conditional_reading", Json::object());
+  const bool partial = test.handlers || side_bytes;
   Require(!row.contains("source") && conditional.contains("requires_no_normal_return") == test.expected,
           row.dump());
   if (test.bti) {
     Require(!conditional.at("observed_extensions").empty() && row.at("refused") == "requires_bti" &&
-            conditional.at("fragment") == (!test.expected || test.handlers), row.dump());
+            conditional.at("fragment") == (!test.expected || partial), row.dump());
     const auto& verification = row.at("semantic_verification");
     const auto& retry = verification.at("extension_retry");
     Require(verification.at("feature_disabled") == true && retry.at("feature_disabled") == false &&
@@ -69,12 +99,18 @@ void Check(const Case& test, const string& cli, const string& clang, const strin
     if (test.bti) Require(conditional.contains("exception_boundary") == test.handlers, row.dump());
     return;
   }
-  const int offset = (test.branch ? 8 : 0) + (test.bti ? 4 : 0) + (test.landing ? 12 : 0);
+  const int offset = (test.branch ? 8 : 0) + base + (test.landing ? 12 : 0) + side_bytes;
   if (!test.bti) {
     const auto& reading = row.at("reading");
-    Require(row.at("refused") == "fallthrough_outside" && reading.at("incomplete_before") == offset + 4 &&
-            Read("out/" + reading.at("path").get<string>()).find("incomplete_before") != string::npos,
+    const auto original = Read("out/" + reading.at("path").get<string>());
+    Require(((test.side == SideExit::kDisabled && row.at("refused") == "requires_bti") || row.at("refused") ==
+                (test.side == SideExit::kTaken ? "external_target" : "fallthrough_outside")) &&
+            reading.at("incomplete_before") == offset + 4 &&
+            original.find("incomplete_before(" + std::to_string(offset + 4) + ")") != string::npos &&
+            original.find("unexpected_normal_return") == string::npos,
             row.dump());
+    for (const auto* key : {"jump_boundaries", "instruction_boundaries"})
+      Require(reading.value(key, Json::array()) == conditional.value(key, Json::array()), row.dump());
   }
   Require(conditional.contains("exception_boundary") == test.handlers, row.dump());
   if (test.handlers) {
@@ -84,13 +120,31 @@ void Check(const Case& test, const string& cli, const string& clang, const strin
             boundary.at("on_throw_or_fault") == "stop", row.dump());
     if (!test.bti) Require(row.at("reading").contains("exception_boundary"), row.dump());
   }
-  Require(conditional.at("fragment") == test.handlers && conditional.at("executable") == false &&
+  Require(conditional.at("fragment") == partial && conditional.at("executable") == false &&
           conditional.at("requires_no_normal_return") == Json{{"byte_offset", offset}, {"binding_verified", false}},
           conditional.dump());
   const auto text = Read("out/" + conditional.at("path").get<string>());
   Require((text.find("Exception handlers are not projected") != string::npos) == test.handlers, text);
   const auto stop = text.find("unexpected_normal_return");
-  Require(text.find("incomplete_before") == string::npos && stop != string::npos &&
+  Require(conditional.value("jump_boundaries", Json::array()) == jumps, row.dump());
+  if (side_bytes)
+    Require(row.at("recovery_level") == "partial" && conditional.at("continuation") == "bounded_paths",
+            row.dump());
+  std::size_t cursor = 0;
+  for (const auto& jump : jumps) {
+    cursor = text.find("incomplete_before(" + jump.at("byte_offset").dump() + ")", cursor);
+    Require(cursor != string::npos, text);
+    ++cursor;
+  }
+  if (test.side == SideExit::kDisabled)
+    Require(text.find("incomplete_before(4)") != string::npos &&
+            conditional.at("instruction_boundaries").at(0).at("reason") == "requires_bti", row.dump());
+  if (test.side == SideExit::kTaken)
+    Require(text.find("incomplete_taken_edge(0, 8)") != string::npos &&
+            conditional.at("instruction_boundaries").at(0).at("taken_displacement") == 8, row.dump());
+  Require((side_bytes || text.find("incomplete_before") == string::npos) &&
+          text.find("incomplete_before(" + std::to_string(offset + 4) + ")") == string::npos &&
+          stop != string::npos &&
           text.find("unexpected_normal_return", stop + 1) == string::npos &&
           text.find("normal_return_of") < stop && (text.find("return_to(") != string::npos) == test.branch, text);
 }
@@ -99,6 +153,12 @@ void Check(const Case& test, const string& cli, const string& clang, const strin
 int main(int argc, char** argv) try {
   Require(argc == 4, "expected abcd, clang and ld.lld");
   const Case cases[]{
+      {.symbol = "abort", .expected = true, .side = SideExit::kRegister},
+      {.symbol = "abort", .expected = true, .side = SideExit::kDisabled},
+      {.symbol = "abort", .expected = true, .side = SideExit::kTaken},
+      {.symbol = "abort", .bti = true, .expected = true, .side = SideExit::kRegister},
+      {.symbol = "abort", .expected = true, .handlers = true, .side = SideExit::kRegister},
+      {.symbol = "abort", .weak = true, .side = SideExit::kRegister},
       {.symbol = "abort", .expected = true},
       {.symbol = "__stack_chk_fail", .branch = true, .expected = true},
       {.symbol = "abort", .bti = true, .expected = true},
@@ -114,6 +174,9 @@ int main(int argc, char** argv) try {
       {.symbol = "other", .branch = true},
   };
   for (const auto& test : cases) Check(test, argv[1], argv[2], argv[3]);
+  for (int count : {2, 200, 201, 400, 800})
+    Check({.symbol = "exit", .expected = true, .side = SideExit::kRegister, .jump_count = count},
+          argv[1], argv[2], argv[3]);
   for (const auto* name : {"abort", "exit", "_Exit", "_exit", "quick_exit", "__stack_chk_fail",
                            "__assert_fail", "__assert_perror_fail", "err", "errx", "verr", "verrx",
                            "pthread_exit", "longjmp", "_longjmp", "siglongjmp", "__longjmp_chk"})

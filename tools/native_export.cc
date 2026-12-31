@@ -31,6 +31,18 @@
 namespace abcd::tools {
 namespace {
 using Json = nlohmann::json;
+void DescribeBoundaries(Json& view, std::span<const artifact::RecoveryEvidence::InstructionBoundary> stops,
+                        std::span<const artifact::RecoveryEvidence::JumpBoundary> jumps) {
+  if (!stops.empty() || !jumps.empty()) view["continuation"] = "bounded_paths";
+  for (const auto& stop : stops) {
+    Json boundary{{"byte_offset", stop.offset}, {"reason", stop.reason}};
+    if (stop.taken_displacement) boundary["taken_displacement"] = *stop.taken_displacement;
+    view["instruction_boundaries"].push_back(std::move(boundary));
+  }
+  for (const auto& jump : jumps)
+    view["jump_boundaries"].push_back({{"byte_offset", jump.offset}, {"target_register", jump.target_register}});
+}
+
 std::string Dump(const Json& value) {
   return value.dump(-1, ' ', false, Json::error_handler_t::replace);
 }
@@ -2587,6 +2599,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
               if (body->fragment) header += "// Partial control flow. Unshown paths remain unknown.\n";
               auto& view = row["conditional_reading"];
               view = {{"path", path}, {"fragment", body->fragment}, {"executable", false}};
+              DescribeBoundaries(view, body->stops, body->jumps);
               if (body->omits_handlers) {
                 view["exception_boundary"] = exception_boundary();
                 header += "// Stop on throw or fault. Exception handlers are not projected.\n";
@@ -2727,20 +2740,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
               }
               if (summary.incomplete_continuation)
                 row["reading"]["incomplete_before"] = f.code.size();
-              if (!facts.reading_stops.empty()) {
-                row["reading"]["continuation"] = "bounded_paths";
-                for (const auto& stop : facts.reading_stops) {
-                  Json boundary{{"byte_offset", stop.offset}, {"reason", stop.reason}};
-                  if (stop.taken_displacement) boundary["taken_displacement"] = *stop.taken_displacement;
-                  row["reading"]["instruction_boundaries"].push_back(std::move(boundary));
-                }
-              }
-              if (!facts.reading_jumps.empty()) {
-                row["reading"]["continuation"] = "bounded_paths";
-                for (const auto& stop : facts.reading_jumps)
-                  row["reading"]["jump_boundaries"].push_back(
-                      {{"byte_offset", stop.offset}, {"target_register", stop.target_register}});
-              }
+              DescribeBoundaries(row["reading"], facts.reading_stops, facts.reading_jumps);
             }
             if (failure.call_origin) {
               const auto& origin = *failure.call_origin;

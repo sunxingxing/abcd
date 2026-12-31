@@ -16,6 +16,16 @@
 
 namespace abcd::artifact {
 namespace {
+void PreserveReadingBoundaries(RecoveryEvidence::ConditionalBody& view, const RecoveryEvidence& local) {
+  view.omits_handlers = local.summary.reading_omits_handlers;
+  view.stops = local.reading_stops;
+  // Do not transfer open-adapter witnesses into a hypothetical reading.
+  view.jumps.reserve(local.reading_jumps.size());
+  for (const auto& jump : local.reading_jumps)
+    view.jumps.push_back({jump.offset, jump.target_register});
+  view.fragment |= view.omits_handlers || !view.stops.empty() || !view.jumps.empty();
+}
+
 // Keep the ABI assumption out of the solver and its transitive contracts.
 void ProjectTerminalImport(const ModuleInfo& module, std::size_t bytes, RecoveryEvidence& evidence) {
   const auto& summary = evidence.summary;
@@ -39,8 +49,7 @@ void ProjectTerminalImport(const ModuleInfo& module, std::size_t bytes, Recovery
   }
   if (!witnessed) return;
   auto& view = evidence.conditional_body.emplace(RecoveryEvidence::ConditionalBody{});
-  view.omits_handlers = summary.reading_omits_handlers;
-  view.fragment = view.omits_handlers;
+  PreserveReadingBoundaries(view, evidence);
   view.nonreturning_import_offset = call.offset;
   view.text = evidence.reading;
   view.text.replace(stop.begin, stop.end - stop.begin,
@@ -222,12 +231,11 @@ class NativeBackend final : public Backend {
         }
       }
       const auto& summary = local.summary;
-      const bool fragment = summary.reading_omits_handlers || summary.reading_environment_boundary ||
-          summary.incomplete_continuation || local.reading_window || !local.reading_jumps.empty() ||
-          !local.reading_stops.empty();
+      const bool fragment = summary.reading_environment_boundary ||
+          summary.incomplete_continuation || local.reading_window;
       auto& view = evidence.conditional_body.emplace(observed_, std::move(local.reading), fragment,
                                                      unverified, inferred_ranges_);
-      view.omits_handlers = summary.reading_omits_handlers;
+      PreserveReadingBoundaries(view, local);
       view.calls = std::move(local.summary.calls);
       view.inputs = std::move(local.reading_inputs);
       view.positions = std::move(local.reading_positions);

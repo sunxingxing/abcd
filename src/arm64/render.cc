@@ -3815,7 +3815,8 @@ static void AppendReply(string& output, ReplyProtocol protocol, std::size_t inde
 native::Result Render(const native::StructuredFunction& function) {
   using native::Transfer;
   native::PredicateCursor predicate_cursor(function, kRegisters);
-  const auto& [graph, plan, count, order, cleanups, cleanup_body, open, stop_statement, dispatch_stops] = function;
+  const auto& [graph, plan, count, order, cleanups, cleanup_body, open, stop_statement,
+               dispatch_stops, stop_point] = function;
   // Consume the requested protocol before resetting per-emission proofs.
   const bool supervisor_events = open && open->supervisor_events;
   const bool range_exit = open && open->range_exit;
@@ -4634,7 +4635,7 @@ native::Result Render(const native::StructuredFunction& function) {
           ? " // unresolved jump via " + Reg(o.left, 64) : string{};
       const auto begin = body.size();
       emit("  return s.incomplete_before(" + to_string(point.Word(i) * 4) + ");" + jump + "\n");
-      if (stop_statement) {
+      if (stop_statement && (!stop_point || *stop_point == i)) {
         // Multiple emitted copies need a separate all-sites proof.
         if (stop_statement->end) stop_statement->end = string::npos;
         else *stop_statement = {begin, body.size()};
