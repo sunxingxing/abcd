@@ -1077,7 +1077,7 @@ class FamilyReader {
           private_class || private_creator || !private_fields.empty())
         return {};
       auto plan = DynamicAsync::ReadMethod(file_, header_, index_, *owner, *modules_,
-          module_owner_, lookup_, roles_, sites_);
+          module_owner_, lookup_, roles_, sites_, root_creator);
       if (!plan || !plan->MatchesOwner(*owner) || plan->Record() != modules_->record()) return {};
       return plan;
     };
