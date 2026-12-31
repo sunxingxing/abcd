@@ -3658,6 +3658,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     const RegisterProjection& flow;
     std::span<const ScalarBinding> bindings;
     unsigned zero_register;
+    const RegisterValues* pointer_reads = nullptr;
     auto size() const { return info.size(); }
     ir::PhiRow Row(Id id) const {
       const auto site = info[id].first;
@@ -3674,6 +3675,8 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       const auto& value = info[source];
       if (!value.count && value.first < bindings.size()) {
         const auto& binding = bindings[value.first];
+        if (pointer_reads && binding.destination == source &&
+            pointer_reads->PlainPointerRead(*flow.graph[value.first].operation)) return {source};
         if (binding.call_result_bits == 64 && binding.destination == source &&
             flow.graph[value.first].operation->op == Op::kCall) return {source};
       }
@@ -3696,6 +3699,43 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     for (auto mask = candidates & convention.inputs; mask; mask &= mask - 1) {
       const auto id = entry[std::countr_zero(mask)];
       if (id) info[id].entry_phi = true;
+    }
+    if (origins && layout && !layout->reading_calls.empty()) {
+      // Loads are terminals only for this query. Keep their SCC results
+      // separate from the entry/response search used by call snapshots.
+      auto bases = sealed;
+      bases.pointer_reads = this;
+      std::optional<graph::PhiOriginSearch<EntryOrigins>> search;
+      using Source = artifact::ReadingCall::BaseSource;
+      for (std::size_t i = 0; i < layout->reading_calls.size(); ++i) {
+        const auto& load = layout->reading_calls[i].target_load;
+        if (!load || load->offset % 4) continue;
+        const auto site = load->offset / 4;
+        if (site >= plan.size() || flow_.graph[site].Word(site) != site ||
+            !flow_.graph[site].operation || !PlainPointerRead(*flow_.graph[site].operation) ||
+            plan[site].right <= zero) continue;
+        if (!search) search.emplace(bases, &memory_);
+        const auto origin = (*search)(bases.Origin(plan[site].right));
+        if (origin == absent) continue;
+        const auto& value = info[origin];
+        if (value.count) {
+          for (auto mask = candidates & convention.inputs; mask; mask &= mask - 1) {
+            const auto reg = std::countr_zero(mask);
+            if (entry[reg] != origin) continue;
+            origins->target_bases.emplace_back(i, Source{0, Source::Kind::kEntry,
+                                                         static_cast<std::uint8_t>(reg)});
+            break;
+          }
+        } else if (value.first < plan.size() && value.first != site) {
+          const auto& producer = flow_.graph[value.first];
+          const auto offset = producer.Word(value.first) * 4;
+          if (producer.operation->op == Op::kCall)
+            origins->target_bases.emplace_back(i, Source{offset, Source::Kind::kNormalResponse,
+                static_cast<std::uint8_t>(layout->reading_register)});
+          else
+            origins->target_bases.emplace_back(i, Source{offset, Source::Kind::kLoad});
+        }
+      }
     }
     auto from_entry = [&](Id id, unsigned reg) {
       return reg < entry.size() && entry[reg] && info[entry[reg]].entry_phi &&
@@ -5742,8 +5782,14 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
     if (layout->reading_origins) {
       // A single dereference is enough to describe an entry access.
       // Nominate it for SSA origin checks, not post-call preservation.
-      written |= (observed_bases | fixed_bases) & convention.inputs;
-      if (observed_bases || std::popcount(seen_bases) > 1)
+      // A single indexed target load may be the only use of an input
+      // or its full-width copy. The index is not the address base.
+      std::uint32_t target_bases = 0;
+      for (const auto& call : layout->reading_calls)
+        if (call.target_load && call.target_load->base < 32)
+          target_bases |= std::uint32_t{1} << call.target_load->base;
+      written |= (observed_bases | fixed_bases | target_bases) & convention.inputs;
+      if (observed_bases || std::popcount(seen_bases) > 1 || (full_copies & target_bases))
         written |= copied_inputs & convention.inputs;
     }
   }

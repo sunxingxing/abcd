@@ -740,6 +740,14 @@ struct ReadingCall {
   bool input_requires_preservation = false;
   // Physical definition only. Neither an immutable value nor a bound address.
   std::optional<TargetLoadOperand> target_load{};
+  // Historical value used as the base at target_load, before indexing.
+  struct BaseSource {
+    enum class Kind : std::uint8_t { kEntry, kLoad, kNormalResponse };
+    std::size_t offset;  // producer byte offset, unused for entry
+    Kind kind;
+    std::uint8_t reg = 0;  // observed register for entry or response
+  };
+  std::optional<BaseSource> target_base_source{};
 
   // Compare independent projections of the same function in this visit.
   // Matching the memory event does not bind its contents.

@@ -49,6 +49,9 @@ void Verify(const string& cli, const string& clang, const string& linker,
                {"base_register", base}, {"displacement", displacement}};
   if (!index.is_null()) operand["index"] = index;
   Require(call.at("target_load") == operand, call.dump());
+  if (base < 8)
+    Require(call.contains("target_base_source") &&
+            call.at("target_base_source") == Json{{"kind", "entry"}, {"register", base}}, call.dump());
   Require(!call.contains("function") && !call.contains("link_symbol") && !call.contains("target_va"),
           call.dump());
   const auto& prefix = row.at("entry_region").at("transfers").at(call.at("entry_transfer").get<unsigned>());
@@ -123,14 +126,43 @@ void RepeatedResponses(const string& cli, const string& clang, const string& lin
     const auto& fresh = calls.at(1 + 2 * i);
     const auto& stale = calls.at(2 + 2 * i);
     Require(fresh.at("target_load").at("byte_offset") == 4 + 20 * i &&
+            !fresh.contains("target_base_source") && !stale.contains("target_base_source") &&
             !stale.contains("target_load") && !fresh.contains("entry_transfer") &&
             !stale.contains("entry_transfer"), fresh.dump() + stale.dump());
+  }
+}
+
+void BaseSource(const string& cli, const string& clang, const string& linker,
+                const string& setup, const Json& expected, const string& note = {}) {
+  cli_fixture::Workspace workspace;
+  const auto row = Export(cli, clang, linker, setup + "ldr x9,[x8,#16]; blr x9; ret");
+  const auto& call = row.at("call_summary").at("calls").back();
+  const auto text = Read("out/" + row.at("reading").at("path").get<string>());
+  Require(call.at("target_load").at("base_register") == 8 &&
+          call.at("implementation") == "unknown" && !row.contains("source"), row.dump());
+  if (expected.is_null()) {
+    Require(!call.contains("target_base_source") && text.find("base from ") == string::npos, call.dump() + text);
+  } else {
+    Require(call.contains("target_base_source") && call.at("target_base_source") == expected &&
+            text.find("base from " + note) != string::npos, call.dump() + text);
   }
 }
 }  // namespace
 
 int main(int argc, char** argv) try {
   Require(argc == 4, "expected abcd, clang and ld.lld");
+  for (auto setup : {"ldr x8,[x0]; ", "ldr x4,[x0]; mov x8,x4; mov x4,x1; ",
+                     "ldr x4,[x0]; mov x8,x4; cbz x2,1f; mov x8,x4; 1: ",
+                     "ldr x8,[x0]; 1: subs x2,x2,#1; b.ne 1b; "})
+    BaseSource(argv[1], argv[2], argv[3], setup, {{"kind", "load"}, {"byte_offset", 0}}, "load at +0");
+  BaseSource(argv[1], argv[2], argv[3], "mov x8,x3; ",
+             {{"kind", "entry"}, {"register", 3}}, "entry reg3");
+  BaseSource(argv[1], argv[2], argv[3], "blr x1; mov x8,x0; ",
+             {{"kind", "normal_response"}, {"byte_offset", 0}, {"register", 0}},
+             "reg0 after normal response at +0");
+  for (auto setup : {"ldr x4,[x0]; mov w8,w4; ", "ldr x8,[x0]; cbz x2,1f; ldr x8,[x0]; 1: ",
+                     "ldr x19,[x0]; blr x1; mov x8,x19; ", "ldr x8,[x0]; add x8,x8,#8; "})
+    BaseSource(argv[1], argv[2], argv[3], setup, nullptr);
   for (auto body : {"blr x1; ldr x19,[x3]; blr x19; ret",
                     "svc #0; ldr x19,[x3]; blr x19; ret",
                     "blr x1; ldr x8,[x3]; mov x19,x8; blr x19; ret",
@@ -157,6 +189,7 @@ int main(int argc, char** argv) try {
   for (auto setup : {"ldr x9,[x0,#16]", "ldr x8,[x0,#16]; mov x9,x8"})
     Verify(argv[1], argv[2], argv[3], setup, 4, 0, 16);
   Verify(argv[1], argv[2], argv[3], "ldr x9,[x9]; mov x0,x1", 4, 9);
+  Verify(argv[1], argv[2], argv[3], "ldr x3,[x3]; mov x9,x3", 4, 3);
   Verify(argv[1], argv[2], argv[3], "ldur x9,[x3,#-8]; mov x3,x0", 4, 3, -8);
   Verify(argv[1], argv[2], argv[3], "ldr x9,[x0,x1,lsl #3]; str x2,[x0]", 4, 0, 0,
          {{"register", 1}, {"width", 64}, {"signed", false}, {"scale", 8}});

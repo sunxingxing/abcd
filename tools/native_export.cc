@@ -1321,6 +1321,12 @@ bool WriteProjection(std::ostream& out, const Json& entries, Json& view,
       if (load != edge.end())
         out << (named ? "; " : " // ") << "target loaded at +" << load->at("byte_offset")
             << " from " << LoadAddressText(*load) << " (registers at load)";
+      if (const auto base = edge.find("target_base_source"); base != edge.end()) {
+        out << ", base from ";
+        if (base->at("kind") == "entry") out << "entry reg" << base->at("register");
+        else if (base->at("kind") == "load") out << "load at +" << base->at("byte_offset");
+        else out << "reg" << base->at("register") << " after normal response at +" << base->at("byte_offset");
+      }
       if (!state.empty()) out << (named || load != edge.end() ? "; " : " // ")
                               << "pre-transfer state only: " << state;
       bool first = true;
@@ -2183,6 +2189,22 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
             if (call.target_load) {
               auto& load = edge["target_load"] = DescribeTargetLoad(*call.target_load);
               load["value_known"] = false;
+              if (const auto& base = call.target_base_source) {
+                using Kind = artifact::ReadingCall::BaseSource::Kind;
+                auto& source = edge["target_base_source"];
+                switch (base->kind) {
+                  case Kind::kEntry:
+                    source = {{"kind", "entry"}, {"register", base->reg}};
+                    break;
+                  case Kind::kLoad:
+                    source = {{"kind", "load"}, {"byte_offset", base->offset}};
+                    break;
+                  case Kind::kNormalResponse:
+                    source = {{"kind", "normal_response"}, {"byte_offset", base->offset},
+                              {"register", base->reg}};
+                    break;
+                }
+              }
             }
             if (call.target_input) {
               auto& origin = edge["target_input"];

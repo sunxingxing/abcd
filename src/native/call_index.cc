@@ -2128,6 +2128,8 @@ void CallIndex::ReadControl(std::size_t index, Flow& flow,
   if (auto* source = std::get_if<Source>(&rendered)) {
     evidence.resume_stop = resume_stop;
     evidence.reading = std::move(source->text);
+    for (const auto& [call, source] : origins.target_bases)
+      evidence.summary.calls[call].target_base_source = source;
     evidence.reading_bases = origins.entry_bases;
     evidence.reading_records = std::move(origins.records);
     evidence.reading_accesses = std::move(origins.fixed_accesses);
