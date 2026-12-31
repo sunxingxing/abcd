@@ -1775,6 +1775,70 @@ template<bool FollowTails, class Machine, class Host>
 
 // Keep only the two static labels while aggregating the CLI report. The
 // corresponding JSON objects are needed for one function at a time.
+// One refusal names one site. Follow only that site, never all outgoing
+// calls. This explains a diagnostic, not the complete call graph or an ABI
+// proof. Reasons are static keys and survive streaming destruction of rows.
+struct CallBlocker {
+  enum class State : std::uint8_t { kNew, kVisiting, kResolved };
+  std::string_view reason;
+  std::size_t next = SIZE_MAX;
+  std::size_t endpoint = SIZE_MAX;
+  State state = State::kNew;
+
+  void Observe(const artifact::Failure& failure, const artifact::CallSummary& summary) {
+    reason = failure.reason;
+    if (reason != "unproven_callee") return;
+    for (const auto& call : summary.calls) {
+      if (call.offset != failure.offset) continue;
+      if (!call.function || call.preemptible || call.requires_preservation || next != SIZE_MAX) {
+        next = SIZE_MAX;
+        return;
+      }
+      next = *call.function;
+    }
+  }
+};
+
+void ResolveBlockers(std::span<CallBlocker> blockers) {
+  using State = CallBlocker::State;
+  std::vector<std::size_t> path;
+  for (std::size_t i = 0; i < blockers.size(); ++i) {
+    if (blockers[i].state != State::kNew || blockers[i].next == SIZE_MAX) continue;
+    auto id = i;
+    while (blockers[id].state == State::kNew && blockers[id].next < blockers.size()) {
+      path.push_back(id);
+      blockers[id].state = State::kVisiting;
+      id = blockers[id].next;
+    }
+    const auto& end = blockers[id];
+    const auto endpoint = end.state == State::kNew ? id : end.endpoint;
+    for (auto step : path) {
+      blockers[step].endpoint = endpoint;
+      blockers[step].state = State::kResolved;
+    }
+    path.clear();
+  }
+}
+
+void DescribeBlocker(Json& entry, std::span<const CallBlocker> blockers, std::size_t id) {
+  const auto& edge = blockers[id];
+  if (edge.next >= blockers.size()) return;
+  auto& out = entry["callee_dependency"];
+  out["function"] = edge.next;
+  if (edge.endpoint == SIZE_MAX) {
+    out["status"] = "dependency_cycle";
+    return;
+  }
+  out["endpoint"] = edge.endpoint;
+  const auto reason = blockers[edge.endpoint].reason;
+  if (reason.empty()) {
+    out["status"] = "source_without_applicable_contract";
+  } else {
+    out["status"] = "refused";
+    out["reason"] = reason;
+  }
+}
+
 struct RecoveryLabels {
   const char* level;
   const char* representation;
@@ -1805,7 +1869,8 @@ bool MaterializeReadingCalls(Json& entry) {
 // and discard each tree before serializing its successor. Dump still owns
 // all escaping, number formatting and invalid UTF-8 replacement.
 bool WriteManifest(const std::filesystem::path& path, Json manifest,
-                   std::span<const RecoveryLabels> labels) {
+                   std::span<const RecoveryLabels> labels,
+                   std::span<const CallBlocker> blockers) {
   std::ofstream out(path, std::ios::binary);
   if (!out || manifest.at("entries").size() != labels.size()) return false;
   out.put('{');
@@ -1820,6 +1885,7 @@ bool WriteManifest(const std::filesystem::path& path, Json manifest,
     std::size_t index = 0;
     for (auto& entry : it.value()) {
       if (index) out.put(',');
+      DescribeBlocker(entry, blockers, index);
       const auto& label = labels[index++];
       entry["recovery_level"] = label.level;
       entry["source_recovery"] = {{"representation", label.representation},
@@ -1922,6 +1988,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
           return fail("new_output_required");
         std::size_t emitted = 0, regions = 0, checked_returns = 0, conditional = 0;
         Json entries = Json::array();
+        std::vector<CallBlocker> blockers(functions.size());
         entries.get_ref<Json::array_t&>().reserve(functions.size());
         artifact::ReturnUseIndex return_uses;
         artifact::CallbackProjections callbacks(functions.size());
@@ -2457,6 +2524,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
             ++emitted;
           } else {
             auto failure = std::get<artifact::Failure>(recovered);
+            blockers[entries.size()].Observe(failure, summary);
             row["refused"] = failure.reason;
             if (auto& body = facts.conditional_body) {
               const auto path = id + ".conditional.txt";
@@ -3293,7 +3361,8 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
         if (!dispatch_tables.empty()) manifest["dispatch_tables"] = std::move(dispatch_tables);
         if (!callback_tables.empty()) manifest["callback_tables"] = std::move(callback_tables);
         manifest["entries"] = std::move(entries);
-        if (!WriteManifest(*output / "manifest.json", std::move(manifest), labels))
+        ResolveBlockers(blockers);
+        if (!WriteManifest(*output / "manifest.json", std::move(manifest), labels, blockers))
           return fail("write_manifest");
         if (json)
           std::cout << summary_text << '\n';
