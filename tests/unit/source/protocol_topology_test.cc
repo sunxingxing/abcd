@@ -25,9 +25,14 @@ void CompactedAccessScope() {
   topology.loops.owners = {LoopId{0}, LoopId{1}, std::nullopt};
   topology.mapping.loop_scope = ControlLoopScopeDemand{{0}, {9}};
   VerifyLoopScopeDemand(topology);
-  // Missing phase, phase outside the loop, and wrong enclosing loop.
+  topology.mapping.loop_scope = ControlLoopScopeDemand{{1}, {3}, true};
+  VerifyLoopScopeDemand(topology);
+  // Unknown phases and headers cannot certify an exclusion. Neither
+  // can a natural member of the loop or one of its nested loops.
   for (const auto demand : {ControlLoopScopeDemand{{0}, {1}}, ControlLoopScopeDemand{{0}, {17}},
-                            ControlLoopScopeDemand{{1}, {3}}}) {
+                            ControlLoopScopeDemand{{1}, {3}}, ControlLoopScopeDemand{{0}, {1}, true},
+                            ControlLoopScopeDemand{{2}, {17}, true}, ControlLoopScopeDemand{{1}, {9}, true},
+                            ControlLoopScopeDemand{{0}, {9}, true}}) {
     topology.mapping.loop_scope = demand;
     try {
       VerifyLoopScopeDemand(topology);

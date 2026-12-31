@@ -1105,7 +1105,8 @@ class FamilyTrees {
               } else if constexpr (std::is_same_v<Escape, ForwardAccessScopeEscape>) {
                 return ForwardCaptureScopeDemand{graph.ops[escape.declaration.value].block, escape.landings};
               } else {
-                return ControlLoopScopeDemand{escape.loop_header, graph.ops[escape.access.value].block};
+                const auto site = escape.exclude_allocation ? escape.allocation : escape.access;
+                return ControlLoopScopeDemand{escape.loop_header, graph.ops[site.value].block, escape.exclude_allocation};
               }
             }, *failure->cell_scope_escape);
             const auto retried = phase->RetryLexicalScope(scope);

@@ -25,6 +25,7 @@ struct IteratorBodyScope {
 };
 // Lexical composition of already discovered natural loops. A contained region
 // can enter inside an enclosing loop without being a new dominance root there.
+struct LoopExitBoundary { ControlNodeId header, allocation; };
 struct ControlLoopLayout {
   std::vector<NaturalLoop> loops;
   std::vector<std::optional<LoopId>> owners;
@@ -51,6 +52,8 @@ struct ControlLoopLayout {
   // Only the protocol owner can prove that every native loop header
   // has a mapped exhaustion. Partial constraints cannot identify ordinary loops.
   bool complete_iterator_exhaustions = false;
+  // Keep the same physical boundary during discovery and exit convergence.
+  std::optional<LoopExitBoundary> boundary = {};
 };
 enum class ControlFallback : std::uint8_t { kNone, kForward };
 // A nested exit orders its continuation at the enclosing statement. The

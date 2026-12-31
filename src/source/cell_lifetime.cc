@@ -325,8 +325,20 @@ class Planner {
           const auto at = result.blocks[graph_.ops[store->value].block.value];
           Require(at.has_value(), Error::kScopeEscape);
           const auto interval = intervals[at->value];
-          Require(intervals[allocation_scope->value].begin <= interval.begin &&
-              interval.end <= intervals[allocation_scope->value].end, Error::kScopeEscape);
+          const auto scope = intervals[allocation_scope->value];
+          if (interval.begin < scope.begin || scope.end < interval.end) {
+            // A loop exit may have absorbed the allocation of a cell used
+            // by the following loop. Request a new layout, never a hoist.
+            // The rebuilt plan must still prove containment and activation.
+            if (escape && exceptions_) {
+              const auto* loop = std::get_if<CellLoopScope>(&result.scopes[allocation_scope->value].origin);
+              if (loop) {
+                const auto header = control_.loops[loop->loop.value].header;
+                *escape = LoopCellScopeEscape{allocation->allocation, *store, {header.value}, true};
+              }
+            }
+            throw Error::kScopeEscape;
+          }
           // A smaller source scope may start later only once per original
           // environment activation. Crossing a loop would create fresh cells
           // for an old allocation and is never admitted by containment alone.
