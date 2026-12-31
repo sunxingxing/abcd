@@ -7,6 +7,7 @@
 #include "abcd/analysis/lexical.h"
 #include <algorithm>
 #include <map>
+#include "abcd/analysis/register_effect.h"
 
 namespace abcd::source {
 namespace {
@@ -28,6 +29,8 @@ class EntryValues {
     }
     return true;
   }
+  // An unknown register read cannot support the next decision.
+  void ForgetAccumulator() { accumulator_.reset(); }
   std::optional<bool> Taken(const UnaryExpression& test) const {
     if (!accumulator_ || !std::holds_alternative<Accumulator>(test.input)) return {};
     const auto nonzero = std::visit([](auto value) { return value != 0; }, *accumulator_);
@@ -62,14 +65,17 @@ class EntryValues {
   std::map<std::uint32_t, Constant> values_;
   std::optional<Constant> accumulator_;
 };
-}  // namespace
 
-std::optional<InitialFrameEntry> FindInitialFrameEntry(
-    const abc::MethodBody& body, std::uint32_t locals, std::uint64_t frame) {
+struct FirstDispatch {
+  std::optional<std::size_t> jump, arm;
+};
+std::optional<InitialFrameEntry> FirstAllocation(
+    const abc::MethodBody& body, std::uint32_t locals, std::uint64_t frame, FirstDispatch* dispatch) {
   using namespace analysis;
   using Transfer = abc::ControlTransfer;
   const auto& code = body.instructions;
-  if (locals > frame || !body.tries.empty() || !body.handlers.empty()) return {};
+  const bool receiver = dispatch != nullptr;
+  if (locals > frame || (!receiver && (!body.tries.empty() || !body.handlers.empty()))) return {};
   std::optional<std::size_t> allocation, preheader;
   std::optional<abc::CodeOffset> earliest_target;
   bool prefix = true;
@@ -79,8 +85,12 @@ std::optional<InitialFrameEntry> FindInitialFrameEntry(
     if (!transfer || *transfer == Transfer::kSuspend || site.decoded.opcode == abc::Opcode::kDEBUGGER) return {};
     if (site.branch_target && (!earliest_target || *site.branch_target < *earliest_target))
       earliest_target = site.branch_target;
-    if (prefix && site.decoded.opcode == abc::Opcode::kNOP) preheader = i;
-    if (*transfer != Transfer::kFallthrough) prefix = false;
+    if (prefix && (site.decoded.opcode == abc::Opcode::kNOP ||
+        (receiver && site.decoded.opcode == abc::Opcode::kLDA_V8))) preheader = i;
+    if (prefix && *transfer != Transfer::kFallthrough) {
+      if (dispatch && *transfer == Transfer::kJump) dispatch->jump = i;
+      prefix = false;
+    }
     auto lexical = LiftLexicalInstruction(site.decoded, frame);
     if (const auto* push = std::get_if<PushEnvironment>(&lexical)) {
       if (allocation || !push->slots || push->scope) return {};
@@ -92,16 +102,33 @@ std::optional<InitialFrameEntry> FindInitialFrameEntry(
   if (!allocation || !preheader || *preheader >= *allocation || !earliest_target ||
       code[*preheader].offset >= *earliest_target ||
       code[*preheader].decoded.size != code[*allocation].decoded.size) return {};
+  if (dispatch && (!dispatch->jump || code[*dispatch->jump].offset >= *earliest_target)) return {};
+  // No abrupt edge may bypass the first allocation or re-enter its
+  // preheader. Test covered instructions with prefix counts after tracing.
+  for (const auto& handler : body.handlers)
+    if (handler.offset <= code[dispatch ? *dispatch->jump : *preheader].offset) return {};
   // The incoming accumulator is unknown, so it must be overwritten before
   // any use. Each site is visited at most once. A loop with no proved first
   // activation is not an entry certificate.
   EntryValues values;
   std::vector<bool> seen(code.size());
   bool branched = false;
+  bool after_jump = false, local_write = false;
   for (auto i = *preheader + 1; i < code.size();) {
     if (seen[i] || i <= *preheader) return {};
     if (i == *allocation) {
       if (!branched) return {};
+      if (!body.tries.empty()) {
+        std::vector<std::size_t> visits(code.size() + 1);
+        for (std::size_t j = 0; j < code.size(); ++j)
+          visits[j + 1] = visits[j] + (j <= *preheader || seen[j] || j == i);
+        const auto before = [&](std::uint64_t pc) {
+          const auto at = std::ranges::lower_bound(code, pc, {}, [](const auto& item) { return item.offset.value; });
+          return visits[at - code.begin()];
+        };
+        for (const auto& region : body.tries)
+          if (before(region.offset.value) != before(std::uint64_t{region.offset.value} + region.length)) return {};
+      }
       return InitialFrameEntry{*preheader, i};
     }
     seen[i] = true;
@@ -112,7 +139,12 @@ std::optional<InitialFrameEntry> FindInitialFrameEntry(
     if (transfer == Transfer::kFallthrough) {
       const auto scalar = LiftScalarInstruction(insn, frame);
       const auto* assign = std::get_if<ScalarAssignment>(&scalar);
-      if (!assign || !values.Copy(*assign, locals)) return {};
+      if (after_jump && assign && std::holds_alternative<abc::RegisterId>(assign->destination))
+        local_write = true;
+      if (!assign || !values.Copy(*assign, locals)) {
+        if (!receiver || insn.opcode != abc::Opcode::kLDA_V8) return {};
+        values.ForgetAccumulator();
+      }
       ++i;
       continue;
     }
@@ -123,14 +155,30 @@ std::optional<InitialFrameEntry> FindInitialFrameEntry(
       auto taken = values.Taken(*test);
       if (!taken) return {};
       branched = true;
-      if (!*taken) { ++i; continue; }
+      // Only the first, non-reentrant jump may skip the pure comparisons.
+      // No changes to locals may be lost before the selected arm.
+      if (dispatch && (!after_jump || local_write)) return {};
+      if (!*taken) {
+        ++i;
+        if (dispatch) dispatch->arm = i;
+        continue;
+      }
     } else if (transfer != Transfer::kJump) return {};
     if (!site.branch_target) return {};
     const auto target = std::ranges::lower_bound(code, *site.branch_target, {}, &abc::BodyInstruction::offset);
     if (target == code.end() || target->offset != *site.branch_target) return {};
+    if (dispatch && dispatch->jump == i) after_jump = true;
     i = target - code.begin();
+    if (dispatch && transfer == Transfer::kBranch) dispatch->arm = i;
   }
   return {};
+}
+
+}  // namespace
+
+std::optional<InitialFrameEntry> FindInitialFrameEntry(
+    const abc::MethodBody& body, std::uint32_t locals, std::uint64_t frame) {
+  return FirstAllocation(body, locals, frame, nullptr);
 }
 
 std::optional<abc::CodeOffset> ProjectInvariantFrame(abc::MethodBody& body, std::uint32_t locals, std::uint64_t frame) {
@@ -173,5 +221,99 @@ std::optional<abc::CodeOffset> ProjectInvariantFrame(abc::MethodBody& body, std:
   code[path->preheader].decoded = allocation;
   allocation = {.opcode = abc::Opcode::kNOP, .size = allocation.size};
   return code[index].offset;
+}
+
+// The exact receiver is stored on every activation. No surviving read may
+// distinguish a fresh slot from the preceding activation's immutable value.
+// The first allocation must still be followed by the original initializer.
+std::optional<abc::CodeOffset> ProjectReceiverFrame(abc::MethodBody& body, const abc::FrameLayout& frame) {
+  using namespace analysis;
+  if (!frame.this_value || frame.this_value->value < frame.locals || frame.this_value->value >= frame.registers)
+    return {};
+  FirstDispatch dispatch;
+  const auto path = FirstAllocation(body, frame.locals, frame.registers, &dispatch);
+  if (!path || !dispatch.jump || !dispatch.arm) return {};
+  auto& code = body.instructions;
+  const auto allocation = path->allocation;
+  std::optional<std::size_t> initialized;
+  bool receiver = false;
+  for (std::size_t i = 0; i < code.size(); ++i) {
+    const auto& op = code[i].decoded;
+    const auto effect = LiftRegisterEffect(op, frame.registers);
+    const auto* use = std::get_if<RegisterEffect>(&effect);
+    if (!use) return {};
+    if (use->write) {
+      const auto* reg = std::get_if<abc::RegisterId>(&*use->write);
+      if (reg && *reg == *frame.this_value) return {};
+    }
+    const auto lexical = LiftLexicalInstruction(op, frame.registers);
+    if (i == allocation) {
+      if (std::get<PushEnvironment>(lexical).slots != 1) return {};
+    } else if (i > allocation && !initialized) {
+      if (op.opcode == abc::Opcode::kNOP) continue;
+      if (op.opcode == abc::Opcode::kLDA_V8 && op.operands[0].raw_bits == frame.this_value->value) {
+        receiver = true;
+        continue;
+      }
+      const auto* store = std::get_if<LexicalStore>(&lexical);
+      if (!receiver || !store || store->address.depth.value || store->address.slot.value ||
+          !std::holds_alternative<Accumulator>(store->value)) return {};
+      initialized = i;
+    } else if (const auto* read = std::get_if<LexicalLoad>(&lexical)) {
+      if (i <= path->preheader || read->address.depth.value || read->address.slot.value) return {};
+    } else {
+      const auto* error = std::get_if<LexicalError>(&lexical);
+      if (!error || *error != LexicalError::kUnsupportedOpcode) return {};
+    }
+  }
+  if (!initialized) return {};
+  const auto first = code[allocation].offset;
+  const auto last = code[*initialized].offset;
+  const auto inside = [&](abc::CodeOffset target) { return target > first && target <= last; };
+  for (const auto& site : code)
+    if (site.branch_target && inside(*site.branch_target)) return {};
+  for (const auto& handler : body.handlers)
+    if (inside(handler.offset)) return {};
+  for (const auto& region : body.tries)
+    if (region.offset <= last && std::uint64_t{region.offset.value} + region.length > first.value) return {};
+  // The accumulator at the initial jump differs from the comparison
+  // result. The selected arm must overwrite it without reading either.
+  const auto target = code[*dispatch.arm].offset;
+  const auto next_effect = [&](std::size_t at) {
+    while (at < code.size() && code[at].decoded.opcode == abc::Opcode::kNOP) ++at;
+    return at;
+  };
+  const auto replaces_accumulator = [&](std::size_t at) {
+    if (at >= code.size()) return false;
+    const auto effect = LiftRegisterEffect(code[at].decoded, frame.registers);
+    const auto* use = std::get_if<RegisterEffect>(&effect);
+    if (!use || !use->write || !std::holds_alternative<Accumulator>(*use->write)) return false;
+    for (unsigned i = 0; i < use->read_count; ++i)
+      if (std::holds_alternative<Accumulator>(use->reads[i])) return false;
+    return true;
+  };
+  const auto kill = next_effect(*dispatch.arm);
+  if (!replaces_accumulator(kill)) return {};
+  // Only discard an arm-local reload with a definite overwrite. A later
+  // dispatch may still use the same register as a live result or argument.
+  const bool discard = code[kill].decoded.opcode == abc::Opcode::kLDA_V8 &&
+      replaces_accumulator(next_effect(kill + 1));
+  auto& jump = code[*dispatch.jump];
+  const auto width = jump.decoded.operands[0].width_bits;
+  if (width != 8 && width != 16 && width != 32) return {};
+  const auto delta = std::int64_t{target.value} - jump.offset.value;
+  const auto bound = std::int64_t{1} << (width - 1);
+  if (delta < -bound || delta >= bound) return {};
+  jump.branch_target = target;
+  jump.decoded.branch_delta = delta;
+  jump.decoded.operands[0].raw_bits = static_cast<std::uint64_t>(delta) & ((std::uint64_t{1} << width) - 1);
+  if (discard) {
+    auto& dead = code[kill].decoded;
+    dead = {.opcode = abc::Opcode::kNOP, .size = dead.size};
+  }
+  auto& push = code[allocation].decoded;
+  code[path->preheader].decoded = push;
+  push = {.opcode = abc::Opcode::kNOP, .size = push.size};
+  return first;
 }
 }  // namespace abcd::source

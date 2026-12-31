@@ -168,6 +168,9 @@ void NamedTdz() {
   tree.identity.contract = SourceContract::kLanguageSourceV9;
   Expect(tree, TreeStructureError::kUnsupportedSyntax);
   tree.identity.contract = SourceContract::kLanguageSourceV10;
+  tree.repeated_receiver_frame = abc::CodeOffset{19};
+  Expect(tree, TreeStructureError::kUnsupportedSyntax);
+  tree.repeated_receiver_frame.reset();
   const auto effects = NormalValueEffects(tree.expressions[5].expression, {}, kSourceResourceFailures);
   Check(effects.normal == analysis::LanguageEffect::kNone &&
       effects.before_throw == analysis::LanguageEffect::kGuard &&

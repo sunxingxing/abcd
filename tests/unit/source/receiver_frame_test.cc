@@ -1,0 +1,81 @@
+// Copyright 2027 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
+#include "../../../src/source/frame_entry.h"
+#include "analysis/ssa_fixture.h"
+
+namespace {
+using namespace abcd;
+using test::Check;
+using O = abc::Opcode;
+constexpr auto B(O op) { return static_cast<std::uint8_t>(op); }
+
+abc::MethodBody Example(std::uint8_t receiver, std::uint8_t key) {
+  return test::Body({
+      B(O::kLDA_V8), 0, B(O::kLDAI_IMM32), key, 0, 0, 0, B(O::kSTA_V8), 1,
+      B(O::kJMP_IMM8), 6, B(O::kCALLARG0_IMM8), 0, B(O::kSTA_V8), 1,
+      B(O::kLDAI_IMM32), key, 0, 0, 0, B(O::kSTRICTNOTEQ_IMM8_V8), 0, 1,
+      B(O::kJEQZ_IMM8), 5, B(O::kLDLEXVAR_IMM4_IMM4), 0, B(O::kRETURN),
+      B(O::kLDA_V8), 0, B(O::kNEWLEXENV_IMM8), 1, B(O::kLDA_V8), receiver,
+      B(O::kSTLEXVAR_IMM4_IMM4), 0, B(O::kJMP_IMM8), 231});
+}
+void Verify(std::uint8_t receiver, std::uint8_t key) {
+  const auto original = Example(receiver, key);
+  const abc::FrameLayout frame{.locals = 2, .this_value = abc::RegisterId{receiver}, .registers = 6};
+  auto body = original;
+  auto& code = body.instructions;
+  const auto apply = [&] { return source::ProjectReceiverFrame(body, frame); };
+  const auto reject = [&] {
+    Check(!apply());
+    Check(code.front().decoded.opcode == O::kLDA_V8 && code[12].decoded.opcode == O::kNEWLEXENV_IMM8);
+    body = original;
+  };
+  Check(apply() == code[12].offset && code.front().decoded.opcode == O::kNEWLEXENV_IMM8);
+  Check(code[11].decoded.opcode == O::kNOP && code[12].decoded.opcode == O::kNOP && !apply());
+  for (std::size_t i = 0; i < code.size(); ++i) {
+    Check(code[i].offset == original.instructions[i].offset);
+    if (i == 3) {
+      Check(code[i].branch_target == code[11].offset && code[i].decoded.branch_delta == 19);
+    } else Check(code[i].branch_target == original.instructions[i].branch_target);
+    Check(code[i].decoded.size == original.instructions[i].decoded.size);
+    if (i != 0 && i != 11 && i != 12) Check(code[i].decoded.opcode == original.instructions[i].decoded.opcode);
+  }
+  body = original;
+  code[15].branch_target = code[3].offset;
+  reject();
+  body.handlers.push_back({{}, code[3].offset, 1});
+  reject();
+  code[11].decoded = code[2].decoded;
+  reject();
+  code[13].decoded.operands[0].raw_bits = 1;
+  reject();
+  code[5].decoded.operands[0].raw_bits = receiver;
+  reject();
+  code[9].decoded = code[14].decoded;
+  reject();
+  code[9].decoded.operands[0].raw_bits = 1;
+  reject();
+  code[6].decoded.operands[0].raw_bits ^= 1;
+  reject();
+  code[3].branch_target = code[4].offset;
+  reject();
+  code[15].branch_target = code[13].offset;
+  reject();
+  body.handlers.push_back({{}, code[14].offset, 1});
+  reject();
+  body.handlers.push_back({{}, code[0].offset, 1});
+  reject();
+  body.tries.push_back({code[6].offset, 5});
+  reject();
+  body.tries.push_back({code[13].offset, 2});
+  reject();
+  body.tries.push_back({code[4].offset, 2, 0, 1});
+  body.handlers.push_back({{}, code[10].offset, 1});
+  Check(apply() == code[12].offset);
+}
+}  // namespace
+
+int main() {
+  for (auto receiver : {2, 4, 5})
+    for (auto key : {0, 7, 255}) Verify(receiver, key);
+}

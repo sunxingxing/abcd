@@ -65,7 +65,7 @@ enum class ExceptionShape {
   kNestedNegate, kNestedBitNot, kNestedDeadRead, kNestedDeadArray,
   kLiteralArgument, kLiteralArrayArgument, kLiteralArguments, kGuardedCatchLoop, kUnguardedCatchLoop,
   kIteratorHostAcquire, kIteratorHostCheck, kHostCallValue, kHostCallSaved, kHostCallRange,
-  kHostCallSavedReceiver, kHostCallSavedReceiverNormal
+  kHostCallSavedReceiver, kHostCallSavedReceiverNormal, kRepeatedReceiver
 };
 void Run(DefaultEncoding encoding = DefaultEncoding::kNone, bool global_typeof = false,
          bool object_initializer = false, bool snapshot = false, std::ostream* evidence = nullptr,
@@ -561,6 +561,20 @@ void Run(DefaultEncoding encoding = DefaultEncoding::kNone, bool global_typeof =
           op(abc::Opcode::kJMP_IMM8), kHandlerBytes, kReturn,
           0, kTryEnd, kSingleTry, kCatchAll, kHandlerPc, kHandlerBytes};
     }
+  if (exception == ExceptionShape::kRepeatedReceiver) {
+    using O = abc::Opcode;
+    const auto op = [](O value) { return static_cast<std::uint8_t>(value); };
+    // The initial scalar comparison must establish the receiver cell.
+    // Each subsequent call to the parameter may repeat, return or throw.
+    member = {2, 4, 41, 1,
+        kLoad, 0, op(O::kLDAI_IMM32), 7, 0, 0, 0, kStore, 1, op(O::kJMP_IMM8), 8,
+        kLoad, 5, op(O::kCALLARG0_IMM8), 0, kStore, 1,
+        op(O::kLDAI_IMM32), 7, 0, 0, 0, op(O::kSTRICTNOTEQ_IMM8_V8), 1, 1,
+        op(O::kJEQZ_IMM8), 5, op(O::kLDLEXVAR_IMM4_IMM4), 0, kReturn,
+        kLoad, 0, op(O::kNEWLEXENV_IMM8), 1, kLoad, 4, op(O::kSTLEXVAR_IMM4_IMM4), 0,
+        op(O::kJMP_IMM8), 229, kReturn,
+        11, 4, 1, 0, 40, 1};
+  }
   }
   if (exception == ExceptionShape::kAsyncAwait) {
     const auto op = [](abc::Opcode code) { return static_cast<std::uint8_t>(code); };
@@ -783,6 +797,42 @@ void Run(DefaultEncoding encoding = DefaultEncoding::kNone, bool global_typeof =
   auto fingerprint = std::get<corpus::FileFingerprint>(file.Fingerprint());
   auto identity = MakeRouteInputIdentity(fingerprint, header);
   if (snapshot) identity.contract = SourceContract::kLanguageSourceV5;  // Pinned ABI oracle, no CLI.
+  if (exception == ExceptionShape::kRepeatedReceiver) {
+    for (const auto contract : {SourceContract::kLanguageSourceV9, SourceContract::kLanguageSourceV10}) {
+      identity.contract = contract;
+      auto resolved = ClassTreeContext::Resolve(file, header, index, lookup, roles, sites, range.first, identity);
+      FunctionContext owner(std::get<ClassTreeContext>(std::move(resolved)));
+      auto read = FilePhasedFunction::Read(file, header, index, owner, nullptr, InputCaptureMode::kConditional,
+          nullptr, nullptr, analysis::EnvironmentCarryMode::kTopologyOnly, IteratorSurface::kNative,
+          LexicalBindingMode::kStrict, nullptr, {}, 0, {}, nullptr, &lookup);
+      if (contract == SourceContract::kLanguageSourceV9) {
+        Check(std::holds_alternative<PhasedFileFailure>(read));
+      } else {
+        Check(std::holds_alternative<FilePhasedFunction>(read));
+        const auto& method = std::get<FilePhasedFunction>(read);
+        Check(method.TreeInput().repeated_receiver_frame == abc::CodeOffset{32});
+        const FamilyDestination placement{Strictness::kStrict, nullptr, FunctionFragment::kClassMember};
+        auto prepared = PreparedFamily::PrepareClass(file, header, index, lookup, roles,
+            functions, sites, range.first, identity, placement);
+        Check(std::holds_alternative<PreparedFamily>(prepared));
+        std::ostringstream output;
+        const auto printed = std::get<PreparedFamily>(prepared).PrintDraft(placement, output);
+        Check(std::holds_alternative<PrintedFamilyDraft>(printed));
+        const auto& members = std::get<PrintedFamilyDraft>(printed).members;
+        Check(members.size() == 1 && members.front().approximate && !members.front().incomplete);
+        const auto text = output.str();
+        const auto loop = text.find("while (true)");
+        const auto binding = text.find("= this;", loop);
+        const auto call = text.find("arg0()", binding);
+        const auto caught = text.find("catch (", call);
+        const auto branch = text.find("!== 7", caught);
+        Check(loop < binding && binding < call && call < caught && caught < branch && branch != text.npos);
+        Check(text.find("arg0()", call + 1) == text.npos);
+        Check(text.find("APPROXIMATE: repeated receiver frames at PC 32") != text.npos);
+      }
+    }
+    return;
+  }
   auto context = ClassTreeContext::Resolve(file, header, index, lookup, roles, sites, range.first, identity);
   Check(std::holds_alternative<ClassTreeContext>(context));
   const auto& value = std::get<ClassTreeContext>(context);
@@ -1692,6 +1742,7 @@ void Run(DefaultEncoding encoding = DefaultEncoding::kNone, bool global_typeof =
 }
 }  // namespace
 int main(int argc, char** argv) {
+  if (argc == 1) Run(DefaultEncoding::kNone, false, false, false, nullptr, ExceptionShape::kRepeatedReceiver);
   if (argc == 2 && std::string_view(argv[1]) == "--rest-caught-json") {
     for(const auto profile:{abc::ProfileId::kDynamic1202,abc::ProfileId::kDynamic1206,abc::ProfileId::kDynamic1301})
       for(const bool placement:{false,true})

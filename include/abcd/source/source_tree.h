@@ -650,6 +650,7 @@ struct FunctionTree {
   bool ark_async_generator_return = false;
   bool approximate_async_prelude = false;
   bool approximate_rest_close = false;
+  std::optional<abc::CodeOffset> repeated_receiver_frame{};
   Strictness strictness;
   std::optional<SymbolId> self;
   ScopeId parameter_scope;

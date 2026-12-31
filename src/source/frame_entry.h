@@ -5,6 +5,7 @@
 #define ABCD_SOURCE_FRAME_ENTRY_H_
 
 #include "abcd/abc/method_body.h"
+#include "abcd/abc/frame_layout.h"
 #include <optional>
 
 namespace abcd::source {
@@ -19,5 +20,9 @@ struct InitialFrameEntry {
 // line prefix, outside every branch and handler destination.
 [[nodiscard]] std::optional<InitialFrameEntry> FindInitialFrameEntry(
     const abc::MethodBody&, std::uint32_t locals, std::uint64_t frame);
+// Local evidence only. The caller must separately exclude nested writes,
+// observations of parent frames, and non-ordinary receiver bindings.
+[[nodiscard]] std::optional<abc::CodeOffset> ProjectReceiverFrame(
+    abc::MethodBody&, const abc::FrameLayout&);
 }  // namespace abcd::source
 #endif

@@ -130,6 +130,9 @@ void CheckCallable(const FunctionTree& tree) {
   }
   RequireTree(tree.strictness == Strictness::kStrict || tree.strictness == Strictness::kSloppy,
               Error::kUnsupportedSyntax);
+  RequireTree(!tree.repeated_receiver_frame || (tree.callable == CallableKind::kMethod &&
+      tree.identity.contract == SourceContract::kLanguageSourceV10 && !tree.concurrent &&
+      tree.module_domain == analysis::ModuleDomain::kOrdinary), Error::kUnsupportedSyntax);
   RequireTree(!tree.approximate_rest_close || tree.identity.contract == SourceContract::kLanguageSourceV10,
               Error::kUnsupportedSyntax);
   if (tree.concurrent)
