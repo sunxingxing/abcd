@@ -196,6 +196,83 @@ void Check(const Case& test, const string& cli, const string& clang, const strin
           text.find("normal_return_of") < stop &&
           (text.find("return_to(") != string::npos) == (test.branch || test.sibling), text);
 }
+void CheckChains(const string& cli, const string& clang, const string& linker, bool imported) {
+  cli_fixture::Workspace workspace;
+  const auto assemble = [&](const string& stem) {
+    RunChecked({"ccache", clang, "--target=aarch64-linux-gnu", "-c", stem + ".s", "-o", stem + ".o"});
+  };
+  std::ofstream("exports") << "LIBC { global: abort; };\n";
+  const string definition = ".global abort\n.type abort,%function\nabort: ret\n.size abort,.-abort\n";
+  std::ofstream code("chain.s");
+  const auto emit = [&](const string& name, const string& body) {
+    code << ".type " << name << ",%function\n" << name << ":\n" << body
+         << "\n.size " << name << ",.-" << name << "\n";
+  };
+  code << ".text\n.global root\n";
+  emit("root", "bl step0");
+  constexpr int depth = 800;
+  for (int i = 0; i < depth; ++i)
+    emit("step" + std::to_string(i), i + 1 == depth ? "cbz w1,1f\nmov x0,x3\n1: bl abort"
+                                                   : "bl step" + std::to_string(i + 1));
+  emit("shared", "bl step0");
+  emit("returning", "cbz w3,1f\nret\n1: bl abort");
+  emit("jumping", "cbz w3,1f\nbr x9\n1: bl abort");
+  emit("tail", "cbz w3,1f\nb step0\n1: bl abort");
+  emit("unknown", "bl observer");
+  emit("cycle_a", "bl cycle_b");
+  emit("cycle_b", "bl cycle_a");
+  emit("handler", ".cfi_startproc\n.cfi_personality 0x1b,handler\n.cfi_lsda 0x1b,.Ltable\n"
+                  "bl abort\n.cfi_endproc\n.pushsection .gcc_except_table,\"a\",%progbits\n"
+                  ".Ltable: .byte 255,255,1,4,0,4,0,0\n.popsection");
+  for (string target : {"returning", "jumping", "tail", "unknown", "cycle_a", "handler"})
+    emit("via_" + target, "bl " + target);
+  std::vector<string> link{linker, "-shared", "chain.o", "-o", "chain.so"};
+  if (imported) {
+    std::ofstream("provider.s") << ".text\n" << definition;
+    assemble("provider");
+    RunChecked({linker, "-shared", "provider.o", "-soname", "libc.so", "--version-script=exports", "-o", "provider.so"});
+    link.push_back("provider.so");
+  } else {
+    code << definition;
+    link.insert(link.end(), {"-soname", "libc.so", "--version-script=exports"});
+  }
+  code.close();
+  assemble("chain");
+  RunChecked(link);
+  const auto result = cli_fixture::RunSeparate({cli, "d", "chain.so", "-o", "out", "--json"});
+  Require(result.status == 0 || result.status == 3, result.error);
+  const auto rows = Json::parse(Read("out/manifest.json")).at("entries");
+  int accepted = 0, rejected = 0;
+  for (const auto& row : rows) {
+    const auto name = row.at("symbol").get<string>();
+    const auto view = row.value("conditional_reading", Json::object());
+    if (name.starts_with("via_") || name.starts_with("cycle_")) {
+      Require(!view.contains("requires_no_normal_return"), row.dump());
+      ++rejected;
+      continue;
+    }
+    if (name != "root" && name != "shared" && !name.starts_with("step")) continue;
+    const auto hops = name.starts_with("step") ? depth - 1 - std::stoi(name.substr(4)) : depth;
+    const auto& condition = view.at("requires_no_normal_return");
+    if (!hops) {
+      Require(!condition.contains("local_chain"), row.dump());
+      continue;
+    }
+    const auto& chain = condition.at("local_chain");
+    Require(!row.contains("source") && row.at("refused") == "fallthrough_outside" &&
+            row.at("reading").at("incomplete_before") == 4 && condition.at("binding_verified") == false &&
+            condition.at("byte_offset") == 0 && chain.at("hops") == hops &&
+            chain.at("endpoint_function") == rows.at(depth).at("id") && chain.at("endpoint_offset") == 8 &&
+            chain.at("normal_paths_only") && chain.at(imported ? "import" : "definition").at("name") == "abort",
+            row.dump());
+    if (imported)
+      Require(chain.at("import").at("required_version").at("dependency") == "libc.so", row.dump());
+    else Require(chain.at("soname") == "libc.so", row.dump());
+    ++accepted;
+  }
+  Require(accepted == depth + 1 && rejected == 8, "missing chain cases");
+}
+
 void CheckDefinition(const string& cli, const string& clang, const string& linker) {
   cli_fixture::Workspace workspace;
   for (bool direct : {false, true}) {
@@ -257,6 +334,7 @@ void CheckDefinition(const string& cli, const string& clang, const string& linke
 
 int main(int argc, char** argv) try {
   Require(argc == 4, "expected abcd, clang and ld.lld");
+  for (bool imported : {true, false}) CheckChains(argv[1], argv[2], argv[3], imported);
   CheckDefinition(argv[1], argv[2], argv[3]);
   const Case cases[]{
       {.symbol = "abort", .expected = true, .addresses = true},

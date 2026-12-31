@@ -2809,7 +2809,26 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
               if (const auto& terminal = body->nonreturning_call) {
                 auto& condition = view["requires_no_normal_return"];
                 condition = {{"byte_offset", terminal->offset}, {"binding_verified", false}};
-                if (terminal->definition) {
+                if (const auto& chain = terminal->local_chain) {
+                  auto& endpoint = condition["local_chain"];
+                  const auto function = "function_" + std::to_string(chain->endpoint_function);
+                  endpoint = {{"hops", chain->hops}, {"endpoint_function", function},
+                              {"endpoint_offset", chain->endpoint_offset}, {"normal_paths_only", true}};
+                  if (auto* imported = std::get_if<std::reference_wrapper<const artifact::UndefinedSymbol>>(
+                          &chain->declaration)) {
+                    const auto& symbol = imported->get();
+                    auto& entry = endpoint["import"];
+                    entry = {{"index", symbol.index}, {"name", symbol.name}, {"weak", symbol.weak}};
+                    DescribeVersion(entry, symbol);
+                  } else {
+                    endpoint["definition"] = DescribeSymbol(
+                        std::get<std::reference_wrapper<const artifact::VersionedSymbol>>(chain->declaration));
+                    endpoint["soname"] = description.module->name;
+                  }
+                  header += "// Normal paths only. Assumes no normal reply at " + function + " +" +
+                            std::to_string(chain->endpoint_offset) + " after " + std::to_string(chain->hops) +
+                            " local call(s).\n// Assumes the local call at +";
+                } else if (terminal->definition) {
                   condition["definition"] = DescribeSymbol(*terminal->definition);
                   condition["soname"] = description.module->name;
                   header += "// Assumes the call to the versioned definition at +";

@@ -1023,6 +1023,13 @@ struct RecoveryEvidence {
     struct NonreturningCall {
       std::size_t offset;
       const VersionedSymbol* definition = nullptr;
+      // The endpoint symbol belongs to this module. No runtime binding.
+      struct LocalChain {
+        std::size_t hops, endpoint_function, endpoint_offset;
+        std::variant<std::reference_wrapper<const UndefinedSymbol>,
+                     std::reference_wrapper<const VersionedSymbol>> declaration;
+      };
+      std::optional<LocalChain> local_chain{};
     };
     std::optional<NonreturningCall> nonreturning_call{};
     ReadingAddresses addresses{};

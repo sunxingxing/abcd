@@ -1983,6 +1983,28 @@ artifact::CallSummary CallIndex::DescribeCalls(std::size_t index, const Flow& fl
   return result;
 }
 
+std::optional<artifact::ReadingCall> CallIndex::SoleResumeCall(std::size_t index) const {
+  if (index >= functions_.size() || model_ == AddressModel::kSections) return {};
+  const auto& fn = functions_[index];
+  const auto* start = std::get_if<artifact::VirtualAddress>(&fn.start);
+  if (!start || fn.preemptible || !fn.refusal.empty() || !fn.calls.empty() ||
+      fn.exceptions || fn.fragmented_instructions || fn.code.size() > UINT64_MAX - start->value)
+    return {};
+  const CodeBase base = model_ == AddressModel::kFixed ? CodeBase{*start} : CodeBase{FunctionBase{index}};
+  Flow flow;
+  ReadingLimits limits;
+  // No stop sink. A second missing edge or an undecoded path invalidates
+  // the entire observation, even if the final call was discovered first.
+  DecodeFlow(fn.code, target_.decode, flow, base, {}, fn.embedded_data, &limits);
+  if (!limits.verified || !limits.resume_outside || flow.has_exit || flow.has_register_targets ||
+      flow.boundaries.environment_transfer) return {};
+  const auto summary = DescribeCalls(index, flow, CallResolution::kProvisional);
+  if (summary.open_control || summary.calls.empty()) return {};
+  const auto& call = summary.calls.back();
+  if (call.tail || call.offset != fn.code.size() - 4) return {};
+  return call;
+}
+
 std::optional<artifact::OpenTailLeaf> CallIndex::RecoverOpenLeaf(std::size_t index) const {
   if (model_ != AddressModel::kFixed || index >= functions_.size()) return {};
   const auto& fn = functions_[index];

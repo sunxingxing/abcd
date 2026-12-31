@@ -1418,6 +1418,9 @@ class CallIndex {
                         std::span<const std::size_t> checked,
                         std::span<const artifact::DispatchProposal> additional = {}) const;
   std::optional<artifact::CodeLocation> LocateCode(artifact::VirtualAddress address) const;
+  // The only way out of this normal projection is the final call's reply.
+  // No assumption about whether the reply occurs is made here.
+  std::optional<artifact::ReadingCall> SoleResumeCall(std::size_t index) const;
   std::vector<std::size_t> InitialFunctionTable(const artifact::DataWindow& object) const;
 
  private:

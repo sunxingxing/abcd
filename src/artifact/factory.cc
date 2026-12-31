@@ -3,7 +3,10 @@
 
 #include <algorithm>
 #include <functional>
+#include <map>
 #include <mutex>
+#include <ranges>
+#include <set>
 
 #include "abcd/abi/aapcs64.h"
 #include "abcd/abi/linux_arm64.h"
@@ -47,9 +50,61 @@ const VersionedSymbol* TerminalDefinition(const Backend& backend, const ReadingC
   return version.name == call.symbol ? &version : nullptr;
 }
 
+using Terminal = RecoveryEvidence::ConditionalBody::NonreturningCall;
+using Declaration = decltype(Terminal::LocalChain::declaration);
+
+std::optional<Declaration> TerminalDeclaration(const Backend& backend, const ModuleInfo& module,
+                                               const ReadingCall& call) {
+  if (call.imported) {
+    const auto* symbol = module.FindUndefined(call.imported->symbol_index);
+    if (!symbol || call.preemptible || call.procedure_definition || !abi::DeclaresNoNormalReturn(*symbol)) return {};
+    return std::cref(*symbol);
+  }
+  const auto* definition = TerminalDefinition(backend, call);
+  if (!definition || !abi::DeclaresNoNormalReturn(*definition, module.name)) return {};
+  return std::cref(*definition);
+}
+
+// One primary decode and immutable linkage per backend. Cache both closed
+// suffixes and refusals. A cycle without a declaration cannot seed itself.
+class TerminalChains {
+ public:
+  std::optional<Terminal::LocalChain> Find(const Backend& backend, const ModuleInfo& module,
+                                           const native::CallIndex& calls, std::size_t index) {
+    std::lock_guard lock(mutex_);
+    std::vector<std::size_t> path;
+    std::set<std::size_t> visiting;
+    std::optional<Terminal::LocalChain> result;
+    while (visiting.insert(index).second) {
+      if (auto it = suffixes_.find(index); it != suffixes_.end()) {
+        result = it->second;
+        break;
+      }
+      path.push_back(index);
+      const auto call = calls.SoleResumeCall(index);
+      if (!call) break;
+      if (!call->function) {
+        if (auto symbol = TerminalDeclaration(backend, module, *call))
+          result.emplace(0, index, call->offset, *symbol);
+        break;
+      }
+      index = *call->function;
+    }
+    for (auto id : std::views::reverse(path)) {
+      if (result) ++result->hops;
+      suffixes_.emplace(id, result);
+    }
+    return result;
+  }
+ private:
+  std::mutex mutex_;
+  std::map<std::size_t, std::optional<Terminal::LocalChain>> suffixes_;
+};
+
 // Keep the ABI assumption out of the solver and its transitive contracts.
 void ProjectTerminalCall(const Backend& backend, const ModuleInfo& module, std::size_t bytes,
-                         RecoveryEvidence& evidence) {
+                         RecoveryEvidence& evidence, const native::CallIndex& calls,
+                         TerminalChains* chains = nullptr) {
   const auto& summary = evidence.summary;
   const auto stop = evidence.resume_stop;
   if (module.incomplete || module.incomplete_versions || evidence.conditional_body || !summary.incomplete_continuation ||
@@ -58,15 +113,18 @@ void ProjectTerminalCall(const Backend& backend, const ModuleInfo& module, std::
     return;
   const auto& call = summary.calls.back();
   if (call.tail || call.target_register || call.requires_preservation ||
-      call.offset != bytes - 4 || call.function)
+      call.offset != bytes - 4)
     return;
-  const VersionedSymbol* definition = nullptr;
-  if (call.imported) {
-    const auto* symbol = module.FindUndefined(call.imported->symbol_index);
-    if (!symbol || call.preemptible || call.procedure_definition || !abi::DeclaresNoNormalReturn(*symbol)) return;
+  Terminal terminal{call.offset};
+  if (call.function) {
+    if (!chains || call.preemptible || call.imported || call.procedure_definition) return;
+    terminal.local_chain = chains->Find(backend, module, calls, *call.function);
+    if (!terminal.local_chain) return;
   } else {
-    definition = TerminalDefinition(backend, call);
-    if (!definition || !abi::DeclaresNoNormalReturn(*definition, module.name)) return;
+    const auto declaration = TerminalDeclaration(backend, module, call);
+    if (!declaration) return;
+    if (auto* definition = std::get_if<std::reference_wrapper<const VersionedSymbol>>(&*declaration))
+      terminal.definition = &definition->get();
   }
   // The renderer can place another path after the terminal reply.
   // Reject intersecting edits and rebase only the untouched suffix.
@@ -78,7 +136,7 @@ void ProjectTerminalCall(const Backend& backend, const ModuleInfo& module, std::
   if (!witnessed) return;
   auto& view = evidence.conditional_body.emplace(RecoveryEvidence::ConditionalBody{});
   PreserveReadingBoundaries(view, evidence);
-  view.nonreturning_call.emplace(call.offset, definition);
+  view.nonreturning_call = terminal;
   // Only the reply marker changes. Keep the original reading independent.
   view.addresses = evidence.reading_addresses;
   view.text = evidence.reading;
@@ -126,7 +184,8 @@ class NativeBackend final : public Backend {
       ReadAlternative(index, *evidence);
     if (evidence && description_.module && index < image_.functions.size() &&
         std::holds_alternative<Failure>(result))
-      ProjectTerminalCall(*this, *description_.module, image_.functions[index].code.size(), *evidence);
+      ProjectTerminalCall(*this, *description_.module, image_.functions[index].code.size(), *evidence,
+                          Calls(), &terminal_chains_);
     if (evidence && !evidence->conditional_body && unbound_.empty() &&
         model_ == native::AddressModel::kRebased) {
       if (const auto* failure = std::get_if<Failure>(&result);
@@ -365,7 +424,8 @@ class NativeBackend final : public Backend {
       // Compose assumptions only within this decode. The original evidence
       // may refer to different instruction boundaries and renderer spans.
       if (description_.module && unbound_.empty() && index < image_.functions.size()) {
-        ProjectTerminalCall(*this, *description_.module, image_.functions[index].code.size(), local);
+        ProjectTerminalCall(*this, *description_.module, image_.functions[index].code.size(), local,
+                            *alternate_calls_);
         if (local.conditional_body) {
           local.conditional_body->extensions = observed_;
           evidence.conditional_body = std::move(local.conditional_body);
@@ -408,6 +468,7 @@ class NativeBackend final : public Backend {
   mutable std::once_flag initialize_local_;
   mutable std::optional<native::CallIndex::LocalDefinitionReading> local_reading_;
   mutable std::once_flag initialize_;
+  mutable TerminalChains terminal_chains_;
   mutable std::optional<native::CallIndex> calls_;
 };
 class ElfFactory final : public FrontendFactory {
