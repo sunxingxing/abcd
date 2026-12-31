@@ -3150,6 +3150,14 @@ bool PairedFields(const Operation& op) {
   return op.memory.pair && op.ReadingFieldAccess();
 }
 
+// An immediate update has a fixed footprint relative to the old base.
+// This only describes the event, never the cursor after it advances.
+bool WritebackField(const Operation& op) {
+  return op.memory.Writeback() && !op.memory.stack && !op.memory.register_post_index &&
+         !op.memory.discard_result &&
+         (op.PlainFieldTransfer() || op.PlainFieldPair() || op.PlainVectorTransfer());
+}
+
 bool AddressSum(const Operation& op) {
   return op.op == Op::kAdd && op.bits == 64 && !op.immediate && !op.flags &&
          !op.left_stack && !op.destination_stack && op.GeneralData();
@@ -3266,6 +3274,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
   auto tail = tails.begin();
   auto memory_call = state_calls.begin();
   auto* origins = layout && mode == JoinMode::kStateRegions ? layout->reading_origins : nullptr;
+  bool extra_writebacks = false;
   const bool track_pairs = mode == JoinMode::kStateRegions && layout &&
                            (ReadingPairs(layout) || (!layout->points.empty() && layout->reading_calls.empty())) &&
                            !transfer && ordinary.empty() &&
@@ -3341,8 +3350,15 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       }
       // Entry and loop-carried bases need pairs even when no preserved
       // register is observed on a call's normal edge.
-      if ((effect.plain_memory || ((origins || observations) && op.PlainFieldPair())) && plan[i].right)
-        projection.local_base_sites.push_back(static_cast<Id>(i));
+      if (plan[i].right) {
+        if (effect.plain_memory || ((origins || observations) && op.PlainFieldPair())) {
+          projection.local_base_sites.push_back(static_cast<Id>(i));
+        } else if (origins && !layout->reading_calls.empty() && WritebackField(op)) {
+          // Bind read the operand before the successful-edge kill below.
+          projection.local_base_sites.push_back(static_cast<Id>(i));
+          extra_writebacks = true;
+        }
+      }
       const StateCall* returning = nullptr;
       if (memory_call != state_calls.end() && op.PlainDirectCall()) {
         while (memory_call != state_calls.end() && memory_call->site < i) ++memory_call;
@@ -3965,7 +3981,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       if (!loads.empty()) {
         for (const auto site : projection.local_base_sites) {
           const auto& op = *flow_.graph[site].operation;
-          if (!op.ReadingFieldAccess()) continue;
+          if (!op.ReadingFieldAccess() && !WritebackField(op)) continue;
           const auto origin = (*search)(bases.Origin(plan[site].right));
           if (origin == absent || info[origin].count) continue;
           const auto producer = info[origin].first;
@@ -3990,6 +4006,13 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
           if (!load.valid || !detail::CoalesceDirect(load.pointee, detail::MemberAnchor::kInterior))
             load.pointee.clear();
       }
+      // Only the historical query consumes the extra sites. Restore the
+      // original sparse list for local naming and entry/response layouts.
+      if (extra_writebacks)
+        std::erase_if(projection.local_base_sites, [&](Id site) {
+          const auto& op = *flow_.graph[site].operation;
+          return op.memory.Writeback() && !op.PlainFieldPair();
+        });
     }
     auto from_entry = [&](Id id, unsigned reg) {
       return reg < entry.size() && entry[reg] && info[entry[reg]].entry_phi &&

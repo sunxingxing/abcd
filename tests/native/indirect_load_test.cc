@@ -363,6 +363,29 @@ void NestedPair(const string& cli, const string& clang, const string& linker, un
           !summary.at("calls")[0].contains("target_root"), summary.dump());
 }
 
+void UpdatingChain(const string& cli, const string& clang, const string& linker, bool big) {
+  cli_fixture::Workspace workspace;
+  const auto row = Export(cli, clang, linker,
+      "ldr x4,[x0]; ldp x5,x6,[x4,#-16]!; ldr x7,[x4,#48]; "
+      "ldr x9,[x6],#32; ldr w2,[x6,#20]; blr x9; ret", big);
+  const auto& summary = row.at("call_summary");
+  const auto& nodes = summary.at("target_base_loads");
+  Require(nodes.size() == 2, summary.dump());
+  const auto& pair = nodes[0];
+  const auto& root = nodes[1];
+  auto pointer = Field(-8, 64);
+  pointer["uses"]["address"] = true;
+  Require(root.at("pointee_accesses") == Json::array({Field(-16, 64), pointer}) &&
+          root.at("pointee_sites").size() == 2 &&
+          root.at("pointee_sites")[1].at("offset") == 4 &&
+          pair.at("pair_element") == 1 && pair.at("displacement") == -8 &&
+          pair.at("pointee_accesses") == Json::array({Field(0, 64)}) &&
+          pair.at("pointee_sites").size() == 1 &&
+          pair.at("pointee_sites")[0].at("offset") == 12 &&
+          summary.at("calls")[0].at("target_base_source") ==
+              Json{{"kind", "load"}, {"byte_offset", 4}, {"pair_element", 1}}, summary.dump());
+}
+
 void RetryLoads(const string& cli, const string& clang, const string& linker) {
   cli_fixture::Workspace workspace;
   const auto row = Export(cli, clang, linker,
@@ -1423,11 +1446,25 @@ int main(int argc, char** argv) try {
     Pointee(argv[1], argv[2], argv[3], setup, Json::array({target}));
   for (auto overlap : {"ldr w4,[x8,#16]", "ldr w4,[x8,#20]"})
     Pointee(argv[1], argv[2], argv[3], overlap, nullptr, 2);
+  // A copy advances independently. The access that updates it still
+  // consumes the old pointer, the next use of the updated copy does not.
+  Pointee(argv[1], argv[2], argv[3], "mov x5,x8; ldr w4,[x5,#-4]!; ldr w6,[x5,#32]",
+          Json::array({Field(-4, 32), target}));
+  Pointee(argv[1], argv[2], argv[3], "mov x5,x8; str w4,[x5],#12; str w6,[x5,#32]",
+          Json::array({Field(0, 32, false, true), target}));
+  Pointee(argv[1], argv[2], argv[3], "mov x5,x8; ldp w4,w6,[x5,#-8]!",
+          Json::array({Field(-8, 32), Field(-4, 32), target}));
+  Pointee(argv[1], argv[2], argv[3], "mov x5,x8; stp w4,w6,[x5],#16",
+          Json::array({Field(0, 32, false, true), Field(4, 32, false, true), target}));
+  Pointee(argv[1], argv[2], argv[3], "mov x5,x8; ldr q4,[x5],#16",
+          Json::array({Field(0, 128), target}));
+  Pointee(argv[1], argv[2], argv[3], "mov x5,x8; str w4,[x5,#20]!", nullptr, 2);
   Pointee(argv[1], argv[2], argv[3], "ldp x4,x5,[x8,#8]; strh w3,[x8,#10]", nullptr, 4);
   for (bool scaled : {false, true}) IndexedBase(argv[1], argv[2], argv[3], scaled);
   for (bool big : {false, true}) PhysicalTargets(argv[1], argv[2], argv[3], big);
   for (bool big : {false, true}) PairBases(argv[1], argv[2], argv[3], big);
   for (unsigned part : {0u, 1u}) NestedPair(argv[1], argv[2], argv[3], part);
+  for (bool big : {false, true}) UpdatingChain(argv[1], argv[2], argv[3], big);
   LoadBoundary(argv[1], argv[2], argv[3], "mov x4,#4096; ",
                {{"kind", "constant"}, {"byte_offset", 0}, {"absolute", 4096}});
   LoadBoundary(argv[1], argv[2], argv[3], "ldr x4,[x0]; cbz x3,1f; ldr x4,[x0]; 1: ", nullptr);
