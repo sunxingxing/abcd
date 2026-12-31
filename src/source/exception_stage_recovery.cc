@@ -16,6 +16,7 @@
 #include "exception_copy_emission.h"
 #include "forwarded_exclusion.h"
 #include "flow_read_versions.h"
+#include "recovery_projection.h"
 #include "recovery_scratch.h"
 #include "tree_print_trace.h"
 
@@ -968,7 +969,12 @@ std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(RecoveryFlow& flow, 
     const auto range = reaching.At(expected.query);
     need(!range.empty());
     for (const auto& fact : range) {
-      need(same_saved_value(fact.definition, expected.definition, true));
+      if (same_saved_value(fact.definition, expected.definition, true)) continue;
+      // A proposed snapshot move can put another write before the throw.
+      // Reject the entire move before it changes the committed projection.
+      if (projection && !projection->transported_reads.empty())
+        throw UnpairedExceptionStages{flow.events.size(), flow.ActiveEdgeCount()};
+      need(false);
     }
     // Several bytecode exits may share the same native throw port.
     const bool unique = range.size() == 1 &&

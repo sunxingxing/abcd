@@ -3350,6 +3350,7 @@ std::variant<RecoveryFlow,TreeStructureError> BuildRecoveryFlow(
     FlowBuilder(tree,projection,storage).Run(topology, nullptr);
     return storage;
   }
+  catch(const UnpairedExceptionStages&){return Error::kOwnership;}
   catch(Error error){return error;}catch(const std::bad_alloc&){return Error::kResourceLimit;}
   catch(const std::length_error&){return Error::kResourceLimit;}
 }

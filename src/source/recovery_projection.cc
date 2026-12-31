@@ -876,6 +876,8 @@ std::variant<RecoveryProjection, UnpairedExceptionStages, TreeStructureError> Tr
       return rejected;
     }
     return result;
+  } catch (const UnpairedExceptionStages& conflict) {
+    return conflict;
   } catch(TreeStructureError error){return error;}
   catch(const std::bad_alloc&){return TreeStructureError::kResourceLimit;}
   catch(const std::length_error&){return TreeStructureError::kResourceLimit;}
