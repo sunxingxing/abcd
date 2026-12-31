@@ -11,13 +11,15 @@ struct Object {
   std::uint64_t entry;
   artifact::Image image;
   std::vector<artifact::CodeWindow> code_windows{};
-  // A symbol supplies an entry, not an extent. The declaration has no
+  // A symbol or loader hook supplies an entry. The declaration has no
   // code until the selected decoder proves a closed body in this window.
   struct SymbolWindow {
     artifact::Function declaration;
     artifact::CodeWindow window;
   };
   std::vector<SymbolWindow> symbol_windows{};
+  // Physical destinations of direct calls, without entry or ABI evidence.
+  std::vector<artifact::CodeWindow> executable_sections{};
   std::optional<artifact::ModuleInfo> module{};
   // Indices into module.import_writes for unique loader jump slots.
   // Keep entry discovery windows separate from linkage inspection.

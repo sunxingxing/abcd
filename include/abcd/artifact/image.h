@@ -51,8 +51,10 @@ enum class Evidence {
   kDirectCall,
   kRegisterCall,
   kFrameRange,
-  kSymbolControlFlow
+  kSymbolControlFlow,
+  kDynamicControlFlow
 };
+enum class DynamicEntry { kNone, kInit, kFini, kInitFini };
 struct DirectCallFixup {
   std::uint64_t offset;  // Bytes from this function's entry.
   SectionOffset target;
@@ -207,6 +209,7 @@ struct Function {
   // Linked images publish sorted distinct aliases and versions in dynamic index order.
   std::vector<std::string_view> aliases{};
   std::vector<VersionedSymbol> versioned_symbols{};
+  DynamicEntry dynamic_entry = DynamicEntry::kNone;
 };
 enum class SymbolKind { kUnknown, kFunction, kData, kThreadLocal };
 struct RequiredVersion {

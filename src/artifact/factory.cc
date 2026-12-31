@@ -447,19 +447,21 @@ class ElfFactory final : public FrontendFactory {
         }
       }
     }
-    // Keep existing function indices stable. Only accept one closed root
-    // per symbol window; a discovered neighbour needs its own evidence.
     const auto prior_count = object.image.functions.size();
-    for (auto& candidate : object.symbol_windows) {
-      const auto& window = candidate.window;
-      const auto discovered = native::DiscoverFunctions({&window, 1}, window.address, target, model);
-      if (discovered.size() != 1) continue;
-      auto& entry = candidate.declaration;
-      entry.evidence = Evidence::kSymbolControlFlow;
-      entry.code = discovered.front().code;
-      entry.fragmented_instructions = discovered.front().fragmented_instructions;
-      object.image.functions.push_back(std::move(entry));
-    }
+    std::vector<CodeWindow> windows;
+    windows.reserve(object.symbol_windows.size());
+    for (const auto& candidate : object.symbol_windows) windows.push_back(candidate.window);
+    const auto ranges = native::DiscoverDeclaredRanges(windows, object.image.functions,
+                                                        object.executable_sections, target, model);
+    for (auto kind : {Evidence::kSymbolControlFlow, Evidence::kDynamicControlFlow})
+      for (const auto& range : ranges) {
+        auto& candidate = object.symbol_windows[range.window];
+        auto& entry = candidate.declaration;
+        if (entry.evidence != kind) continue;
+        entry.code = candidate.window.bytes.first(range.bytes);
+        entry.fragmented_instructions = range.fragmented_instructions;
+        object.image.functions.push_back(std::move(entry));
+      }
     object.symbol_windows.clear();
     // PLT declarations describe linker code only. An explicit profile
     // remains authoritative for both the body and the stub.

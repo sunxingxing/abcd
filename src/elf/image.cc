@@ -132,6 +132,7 @@ struct Symbol {
   std::vector<artifact::VersionedSymbol> versions{};
   bool framed = false;
   bool named_dynamic = false;
+  artifact::DynamicEntry dynamic_entry = artifact::DynamicEntry::kNone;
 };
 struct Parser {
   Reader r;
@@ -202,6 +203,7 @@ struct Parser {
   bool position_independent_executable = false;
   bool has_code_symbol = false;
   bool complete_frame_ranges = false;
+  std::optional<U64> initializer{}, finalizer{};
   // ET_REL offsets belong to a section. Linked aliases share a VA, even
   // across symbol tables. A size-less alias carries PCS evidence too.
   std::set<Key> variant_pcs{};
@@ -308,6 +310,8 @@ struct Parser {
     kSymbols = 6,
     kStringSize = 10,
     kSymbolEntry = 11,
+    kInit = 12,
+    kFini = 13,
     kSoname = 14,
     kGnuHash = 0x6ffffef5,
     kRela = 7,
@@ -784,9 +788,15 @@ struct Parser {
           bind_now |= (value & 8) != 0;  // DF_BIND_NOW
           if (value & 4) supported = false;
           break;  // DF_TEXTREL
+        case kInit:
+        case kFini: {
+          // Duplicates withdraw this declaration only. Zero cannot be
+          // an entry candidate, even if a later tag supplies an address.
+          auto& entry = tag == kInit ? initializer : finalizer;
+          entry = entry ? 0 : value;
+          break;
+        }
         // Metadata without additional relocation streams.
-        case 12:
-        case 13:
         case 15:
         case 16:
         case 21:
@@ -1900,6 +1910,7 @@ struct Parser {
 
   static artifact::Function Declaration(Symbol& sym, artifact::Address address) {
     artifact::Function f{address, sym.evidence, sym.name, {}, {}};
+    f.dynamic_entry = sym.dynamic_entry;
     f.preemptible = sym.preemptible;
     f.versioned_symbols = std::move(sym.versions);
     if (!sym.aliases.empty()) {
@@ -1915,13 +1926,27 @@ struct Parser {
   void SymbolWindows() {
     if (Relative() || sections.empty() || !out.module || !out.module->import_writes ||
         (HasFrameMetadata() && !complete_frame_ranges) ||
-        std::ranges::none_of(definitions, [](const auto& item) {
+        (!initializer && !finalizer && std::ranges::none_of(definitions, [](const auto& item) {
           return !item.second.size && item.second.named_dynamic;
-        })) return;
+        }))) return;
     // Bound disjoint decoder inputs before removing size-less aliases.
     // No boundary below is itself evidence for a function end.
     VisitCodeSections([&](const Section& section) {
       const auto id = static_cast<U32>(&section - sections.data());
+      const auto code = Code(section.addr, section.size);
+      if (!code.empty()) out.executable_sections.push_back({section.addr, code});
+      using artifact::DynamicEntry;
+      auto declare = [&](std::optional<U64> target, DynamicEntry role) {
+        if (!target || !*target || *target % 4 || *target < section.addr ||
+            *target - section.addr >= section.size || UsesVariantPcs(id, *target)) return;
+        const auto offset = *target - section.addr;
+        auto& sym = definitions[{id, offset}];
+        sym.section = id;
+        sym.offset = offset;
+        sym.dynamic_entry = sym.dynamic_entry == DynamicEntry::kNone ? role : DynamicEntry::kInitFini;
+      };
+      declare(initializer, DynamicEntry::kInit);
+      declare(finalizer, DynamicEntry::kFini);
       U64 occupied = 0;
       for (auto it = definitions.lower_bound({id, 0});
            it != definitions.end() && it->first.first == id; ++it) {
@@ -1930,7 +1955,8 @@ struct Parser {
           occupied = std::max(occupied, sym.offset + std::min(sym.size, section.size - sym.offset));
           continue;
         }
-        if (!sym.named_dynamic || sym.conflict || sym.offset < occupied || sym.offset >= section.size)
+        if ((!sym.named_dynamic && sym.dynamic_entry == DynamicEntry::kNone) ||
+            sym.conflict || sym.offset < occupied || sym.offset >= section.size)
           continue;
         const auto address = section.addr + sym.offset;
         if (address % 4 || UsesVariantPcs(id, address)) continue;
@@ -1956,6 +1982,8 @@ struct Parser {
         if (!length) continue;
         const auto bytes = Code(address, length);
         if (bytes.empty()) continue;
+        sym.evidence = sym.named_dynamic ? artifact::Evidence::kSymbolControlFlow
+                                         : artifact::Evidence::kDynamicControlFlow;
         out.symbol_windows.push_back({Declaration(sym, artifact::VirtualAddress{address}),
                                       {address, bytes}});
       }

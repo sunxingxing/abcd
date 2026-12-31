@@ -1378,6 +1378,15 @@ std::vector<artifact::Function> DiscoverFunctions(
     std::span<const artifact::CodeWindow> windows, std::uint64_t entry,
     const Target& target, AddressModel model);
 
+struct DeclaredRange {
+  std::size_t window, bytes, fragmented_instructions;
+};
+// Each disjoint window starts at an independently declared entry. A
+// transfer can depend on another range but cannot create a declaration.
+std::vector<DeclaredRange> DiscoverDeclaredRanges(
+    std::span<const artifact::CodeWindow> windows, std::span<const artifact::Function> established,
+    std::span<const artifact::CodeWindow> executable, const Target& target, AddressModel model);
+
 class CallIndex {
  public:
   class LocalDefinitionReading;

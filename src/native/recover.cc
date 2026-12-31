@@ -7,6 +7,7 @@
 #include <iterator>
 #include <map>
 
+#include "abcd/graph/value_dependents.h"
 #include "condition_values.h"
 #include "discovery.h"
 
@@ -316,19 +317,142 @@ std::optional<Failure> detail::DecodeSparse(artifact::Bytes code,
   return {};
 }
 
-std::vector<artifact::Function> DiscoverFunctions(
-    std::span<const artifact::CodeWindow> windows, std::uint64_t entry,
-    const Target& machine, AddressModel model) {
-  if (model == AddressModel::kSections || entry % 4) return {};
-  using Address = std::uint64_t;
-  Address previous_end = 0;
+static bool DisjointWindows(std::span<const artifact::CodeWindow> windows) {
+  std::uint64_t previous_end = 0;
   for (const auto& window : windows) {
     if (window.address < previous_end || window.address % 4 ||
         window.bytes.empty() || window.bytes.size() % 4 ||
         window.bytes.size() > UINT64_MAX - window.address)
-      return {};
+      return false;
     previous_end = window.address + window.bytes.size();
   }
+  return true;
+}
+
+static std::optional<std::uint64_t> DiscoveryTarget(const Point& point, std::uint64_t pc) {
+  const auto& call = *point.operation;
+  if (call.op != Op::kCall && call.op != Op::kTailCall) return {};
+  if (!call.register_target) return detail::RelativeTarget(pc, call.displacement);
+  if (!point.target_observed) return {};
+  return call.value;
+}
+
+std::vector<DeclaredRange> DiscoverDeclaredRanges(
+    std::span<const artifact::CodeWindow> windows, std::span<const artifact::Function> established,
+    std::span<const artifact::CodeWindow> executable, const Target& machine, AddressModel model) {
+  if (windows.empty() || model == AddressModel::kSections || !DisjointWindows(windows) ||
+      !std::ranges::is_sorted(executable, {}, &artifact::CodeWindow::address)) return {};
+  struct Entry {
+    bool valid;
+    std::optional<std::size_t> window;
+    std::size_t bytes;
+  };
+  std::map<std::uint64_t, Entry> entries;
+  auto declare = [&](std::uint64_t address, Entry entry) {
+    auto [it, fresh] = entries.emplace(address, entry);
+    if (!fresh) {
+      it->second.valid = false;
+      it->second.bytes = std::max(it->second.bytes, entry.bytes);
+    }
+  };
+  for (const auto& fn : established)
+    if (const auto* start = std::get_if<artifact::VirtualAddress>(&fn.start))
+      declare(start->value, {fn.refusal.empty() && !fn.code.empty() && !(start->value % 4) &&
+                             !(fn.code.size() % 4), {}, fn.code.size()});
+  for (std::size_t i = 0; i < windows.size(); ++i)
+    declare(windows[i].address, {true, i, windows[i].bytes.size()});
+  // Previously discovered entry ranges can coexist with declarations
+  // in a stripped executable. Never append an overlapping window.
+  std::uint64_t end = 0;
+  for (auto it = entries.begin(); it != entries.end(); ++it) {
+    auto& [start, entry] = *it;
+    const auto next = std::next(it);
+    if (start < end || (next != entries.end() && entry.bytes > next->first - start))
+      entry.valid = false;
+    if (entry.bytes > UINT64_MAX - start) {
+      entry.valid = false;
+      end = UINT64_MAX;
+    } else {
+      end = std::max(end, start + entry.bytes);
+    }
+    entry.bytes = end - start;
+  }
+
+  // An ordinary direct call has a local continuation even if its
+  // implementation is missing. Require a file-backed executable target
+  // outside all declared ranges. Never seed a function from this test.
+  auto external_call = [&](const Operation& call, std::uint64_t target) {
+    if (call.op != Op::kCall || call.register_target || target % 4) return false;
+    const auto next = entries.upper_bound(target);
+    if (next != entries.begin()) {
+      const auto& [start, owner] = *std::prev(next);
+      if (target - start < owner.bytes) return false;
+    }
+    const auto after = std::ranges::upper_bound(executable, target, {}, &artifact::CodeWindow::address);
+    if (after == executable.begin()) return false;
+    const auto& section = *std::prev(after);
+    return section.bytes.size() >= 4 && target - section.address <= section.bytes.size() - 4;
+  };
+
+  struct Dependency { std::size_t target, caller; };
+  std::vector<Dependency> dependencies;
+  std::vector<std::size_t> rejected;
+  std::vector<DeclaredRange> ranges;
+  std::vector<bool> linked(windows.size());
+  for (std::size_t i = 0; i < windows.size(); ++i) {
+    const auto [address, bytes] = windows[i];
+    const CodeBase anchor = model == AddressModel::kFixed
+                                ? CodeBase{artifact::VirtualAddress{address}}
+                                : CodeBase{FunctionBase{0}};
+    detail::SparseFlow flow;
+    bool valid = entries.at(address).valid && !detail::DecodeSparse(bytes, address, anchor, machine, flow);
+    if (valid) {
+      for (auto site : flow.calls) {
+        const auto target = DiscoveryTarget(flow.graph[site], address + site * 4);
+        const auto dest = target ? entries.find(*target) : entries.end();
+        if (dest == entries.end() && target && external_call(*flow.graph[site].operation, *target)) {
+          linked[i] = true;
+          continue;
+        }
+        if (dest == entries.end() || !dest->second.valid) {
+          valid = false;
+          break;
+        }
+        if (*target == address) continue;
+        linked[i] = true;
+        if (dest->second.window) dependencies.push_back({*dest->second.window, i});
+      }
+    }
+    const auto words = flow.graph.extent();
+    ranges.push_back({i, valid ? words * 4 : 0, words == flow.instructions ? 0 : flow.instructions});
+    if (!valid) rejected.push_back(i);
+  }
+  // Every root has independent entry evidence. Only an invalid extent
+  // or an unresolved edge withdraws a range, including through a cycle.
+  if (!rejected.empty() && !dependencies.empty()) {
+    graph::ValueDependents<std::size_t> callers(windows.size(), std::span<const Dependency>(dependencies),
+        [](const auto& edge) { return edge.target; }, [](const auto& edge) { return edge.caller; },
+        *std::pmr::get_default_resource());
+    for (std::size_t i = 0; i < rejected.size(); ++i)
+      for (auto caller : callers.Users(rejected[i]))
+        if (ranges[caller].bytes) {
+          ranges[caller].bytes = 0;
+          rejected.push_back(caller);
+        }
+  }
+  // Keep previously independent symbol IDs stable.
+  std::vector<DeclaredRange> accepted;
+  for (bool dependent : {false, true})
+    for (const auto& range : ranges)
+      if (range.bytes && linked[range.window] == dependent) accepted.push_back(range);
+  return accepted;
+}
+
+std::vector<artifact::Function> DiscoverFunctions(
+    std::span<const artifact::CodeWindow> windows, std::uint64_t entry,
+    const Target& machine, AddressModel model) {
+  if (model == AddressModel::kSections || entry % 4 || !DisjointWindows(windows)) return {};
+  using Address = std::uint64_t;
   const auto root = entry;
   using artifact::Evidence;
   struct Edge {
@@ -387,23 +511,11 @@ std::vector<artifact::Function> DiscoverFunctions(
     for (const auto i : flow.calls) {
       const auto& point = flow.graph[i];
       const auto& call = *point.operation;
-      Address target;
-      if (call.register_target) {
-        if (!point.target_observed) return {};
-        target = call.value;
-      } else {
-        const auto resolved =
-            detail::RelativeTarget(start + i * 4, call.displacement);
-        if (!resolved) return {};
-        target = *resolved;
-      }
-      if (target % 4) return {};
-      if (call.op == Op::kCall)
-        seed(target);
-      else if (call.op != Op::kTailCall)
-        return {};
+      const auto target = DiscoveryTarget(point, start + i * 4);
+      if (!target || *target % 4) return {};
+      if (call.op == Op::kCall) seed(*target);
       extent.edges.push_back(
-          {target, call.op == Op::kTailCall, call.register_target});
+          {*target, call.op == Op::kTailCall, call.register_target});
     }
   }
   // Rebuild evidence from final edges only. A provisional call removed by

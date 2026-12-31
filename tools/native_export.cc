@@ -2185,10 +2185,18 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
             if (symbol.version) entry["version"] = *symbol.version;
             row["versioned_symbols"].push_back(std::move(entry));
           }
+          switch (f.dynamic_entry) {
+            case artifact::DynamicEntry::kNone: break;
+            case artifact::DynamicEntry::kInit: row["dynamic_entry"] = "init"; break;
+            case artifact::DynamicEntry::kFini: row["dynamic_entry"] = "fini"; break;
+            case artifact::DynamicEntry::kInitFini: row["dynamic_entry"] = "init_fini"; break;
+          }
           if (f.evidence == artifact::Evidence::kFrameRange)
             row["evidence"] = "frame_range";
-          else if (f.evidence == artifact::Evidence::kSymbolControlFlow) {
-            row["evidence"] = "symbol_control_flow";
+          else if (f.evidence == artifact::Evidence::kSymbolControlFlow ||
+                   f.evidence == artifact::Evidence::kDynamicControlFlow) {
+            row["evidence"] = f.evidence == artifact::Evidence::kSymbolControlFlow
+                ? "symbol_control_flow" : "dynamic_control_flow";
             if (f.fragmented_instructions) row["reachable_instructions"] = f.fragmented_instructions;
           } else if (f.evidence == artifact::Evidence::kEntry)
             row["evidence"] = "entry";

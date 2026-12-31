@@ -12,6 +12,7 @@
 #include <map>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #include <nlohmann/json.hpp>
@@ -431,7 +432,86 @@ void EntryMemoryJumps(const Tools& tools, bool big) {
   }
 }
 
+void DynamicHooks(const Tools& tools, bool big) {
+  const string name = big ? "hooks-be" : "hooks-le";
+  floating_guest::Assemble(name,
+      ".text\n.global setup,finish\n.hidden setup,finish\n"
+      "setup:\nadd x0,x0,#2\nb worker\n.inst 0xffffffff\n"
+      "finish:\nsub x0,x0,#7\nret\n.inst 0xffffffff\n"
+      ".protected worker\n" + floating_guest::Function("worker", "add x0,x0,#5\nret"), big);
+  RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", "-s", "-soname", "hooks",
+              "-init", "setup", "-fini", "finish", name + ".o", "-o", name});
+  const Image original{Read(name), big};
+  const auto tags = original.TagValues(true);
+  const auto start = original.Get(tags.at(DT_INIT)), end = original.Get(tags.at(DT_FINI));
+  const auto rows = Export(tools, name, name + "-out", 0);
+  Require(rows.size() == 3 && rows[0].at("symbol") == "worker", rows.dump());
+  for (const auto& row : rows) {
+    if (row.at("symbol") == "worker") continue;
+    const bool init = row.at("va") == start;
+    Require((init || row.at("va") == end) && row.at("symbol") == "" && row.at("size") == 8 &&
+            row.at("evidence") == "dynamic_control_flow" && row.contains("source") &&
+            row.at("dynamic_entry") == (init ? "init" : "fini"), row.dump());
+    if (init) Require(row.at("call_summary").at("calls").at(0).at("function") == 0, row.dump());
+  }
+  auto change = [&](const string& suffix, uint64_t at, uint64_t value) {
+    auto image = original;
+    image.Set(at, value);
+    Write(name + suffix, image.bytes);
+    return Export(tools, name + suffix, name + suffix + "-out", 0);
+  };
+  const auto shared = change("-same", tags.at(DT_INIT), end);
+  Require(shared.size() == 2 && shared[1].at("dynamic_entry") == "init_fini", shared.dump());
+  const auto worker = rows[0].at("va").get<uint64_t>();
+  // The caller has a bounded continuation even when the linked callee
+  // has no function declaration. Do not assign that callee an extent.
+  const auto open = name + "-open";
+  floating_guest::Assemble(open, ".section .init,\"ax\",%progbits\n"
+      ".global setup\n.hidden setup\nsetup:\nstr x30,[sp,#-16]!\nbl .Lhelper\n"
+      "ldr x30,[sp],#16\nret\n.text\n.Lhelper:\nadd x0,x0,#1\nret\n" +
+      floating_guest::Function("anchor", "ret"), big);
+  RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", "-s",
+              "-init", "setup", open + ".o", "-o", open});
+  const auto partial = Export(tools, open, open + "-out", 3);
+  Require(partial.size() == 2 && partial[0].at("symbol") == "anchor" &&
+          partial[1].at("dynamic_entry") == "init" && partial[1].at("size") == 16 &&
+          partial[1].at("refused") == "unresolved_call_target" && !partial[1].contains("source") &&
+          !partial[1].at("reading").at("executable").get<bool>() &&
+          !partial[1].at("call_summary").at("calls").at(0).contains("function"), partial.dump());
+  const Image request{Read(open), big};
+  const auto call = request.Get(request.TagValues(true).at(DT_INIT)) + 4;
+  const auto site = request.Offset(call);
+  const auto data = request.Get(request.Segment(PT_DYNAMIC) + 16);
+  Require((data - call) % 4 == 0 && (data - call) / 4 < (1u << 25), open);
+  // A64 instructions are little endian even in the big-endian ELF.
+  Image words{request.bytes, false};
+  const auto instruction = words.Get(site, 4);
+  Require((instruction >> 26) == 0x25, open);
+  for (auto [suffix, replacement] : {
+           std::pair{"-data-call", 0x94000000ull | ((data - call) / 4)},
+           {"-unbound-tail", instruction & 0x7fffffffull}}) {
+    const auto path = open + suffix;
+    words.Set(site, replacement, 4);
+    Write(path, words.bytes);
+    const auto rejected = Export(tools, path, path + "-out", 0);
+    Require(rejected.size() == 1 && rejected[0].at("symbol") == "anchor", rejected.dump());
+  }
+  const auto owned = change("-owned", tags.at(DT_INIT), worker);
+  Require(owned.size() == 2 && owned[0].at("dynamic_entry") == "init" &&
+          owned[0].at("symbol") == "worker", owned.dump());
+  for (auto [suffix, at, value] : {
+           std::tuple{"-interior", tags.at(DT_INIT), worker + 4},
+           {"-unaligned", tags.at(DT_INIT), start + 1},
+           {"-data", tags.at(DT_INIT), original.Get(original.Segment(PT_DYNAMIC) + 16)},
+           {"-duplicate", tags.at(DT_SONAME) - 8, uint64_t{DT_INIT}}}) {
+    const auto result = change(suffix, at, value);
+    Require(result.size() == 2 && !result[0].contains("dynamic_entry") &&
+            result[1].at("dynamic_entry") == "fini", result.dump());
+  }
+}
+
 void UnsizedProcedures(const Tools& tools, bool big) {
+  DynamicHooks(tools, big);
   const string name = big ? "unsized-be" : "unsized-le";
   const auto entry = [](const string& symbol, const string& body) {
     return ".text\n.global " + symbol + "\n.type " + symbol + ",%function\n" + symbol + ":\n" + body + "\n";
@@ -492,6 +572,58 @@ int main() {
     RunChecked({"./" + host});
   };
   check(name);
+  // Independently bounded entries can justify each other's transfer
+  // destinations. A branch to an interior word cannot supply an entry.
+  const auto linked = name + "-dependencies";
+  const auto dependencies =
+      entry("forwarder", "add x0,x0,#3\nb relay") +
+      entry("relay", "b bounded") +
+      entry("independent", "ret") +
+      entry("invoke", "stp x29,x30,[sp,#-16]!\nbl independent\nldp x29,x30,[sp],#16\nret") +
+      entry("public_jump", "b public_entry") +
+      entry("lost_parent", "b lost_child") +
+      entry("lost_child", "b invalid_root") +
+      entry("cycle_head", "bl cycle_tail\nb invalid_root") +
+      entry("cycle_tail", "b cycle_head") +
+      entry("invalid_root", ".inst 0xffffffff") +
+      entry("interior", "b bounded+4") +
+      entry("interior_call", "bl bounded+4\nret") +
+      entry("unresolved", "br x11") +
+      floating_guest::Function("bounded", "add x0,x0,#5\nret") +
+      floating_guest::Function("public_entry", "ret") +
+      ".protected bounded,independent,relay,lost_child,invalid_root\n";
+  floating_guest::Assemble(linked, dependencies, big);
+  RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", "-Bsymbolic",
+              linked + ".o", "-o", linked});
+  const auto chain = Export(tools, linked, linked + "-out", 3);
+  Require(chain.size() == 7 && chain[0].at("symbol") == "bounded" &&
+          chain[1].at("symbol") == "public_entry" && chain[2].at("symbol") == "independent",
+          chain.dump());
+  for (auto [id, symbol, target, bytes] : {
+           std::tuple{3, "forwarder", 4, 8}, {4, "relay", 0, 4}, {5, "invoke", 2, 16}}) {
+    const auto& row = chain.at(id);
+    Require(row.at("symbol") == symbol && row.at("size") == bytes && row.contains("source") &&
+            row.at("evidence") == "symbol_control_flow" &&
+            row.at("call_summary").at("calls").at(0).at("function") == target, row.dump());
+  }
+  Require(chain[6].at("symbol") == "public_jump" && !chain[6].contains("source") &&
+          chain[6].at("refused") == "preemptible_call_target", chain[6].dump());
+  const auto host = linked + "-host";
+  Write(host + ".cc", "using u64=unsigned long long;\nstruct RegisterState { u64 x0; };\n" +
+      Source(linked + "-out", chain[0]) + "\n" + Source(linked + "-out", chain[4]) + "\n" +
+      Source(linked + "-out", chain[3]) + R"(
+int main() {
+  const u64 inputs[] = {0, 1, 1ull << 63, ~0ull};
+  for (auto input : inputs) {
+    RegisterState s{input};
+    function_3(s);
+    if (s.x0 != input + 8) return 1;
+  }
+}
+)");
+  RunChecked({"ccache", tools.compiler, "-std=c++20", "-O2", "-c", host + ".cc", "-o", host + ".o"});
+  RunChecked({tools.compiler, host + ".o", "-o", host});
+  RunChecked({"./" + host});
   // Independently described unwind ranges still own their original slots.
   const auto framed = floating_guest::Function("frame_owner", ".cfi_startproc\nret\n.cfi_endproc");
   floating_guest::Assemble(name + "-frames", framed + leaf, big);
@@ -526,6 +658,12 @@ int main() {
     string code;
     for (unsigned i = 0; i < count; ++i)
       code += entry("leaf_" + std::to_string(i), "ret\n.inst 0xffffffff");
+    // A single invalid root withdraws a chain in reverse dependency
+    // order without changing any independent declaration.
+    for (unsigned i = 0; i < count; ++i)
+      code += entry("parent_" + std::to_string(i), "b parent_" + std::to_string(i + 1)) +
+              ".protected parent_" + std::to_string(i + 1) + "\n";
+    code += entry("parent_" + std::to_string(count), ".inst 0xffffffff");
     floating_guest::Assemble(path, code);
     RunChecked({"aarch64-linux-gnu-ld", "-shared", path + ".o", "-o", path});
     const auto rows = Export(tools, path, path + "-out", 0);
