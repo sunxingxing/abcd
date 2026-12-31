@@ -2930,6 +2930,11 @@ if(BUILD_TESTING)
   target_link_libraries(local_import_branch_test PRIVATE abcd_source)
   add_test(NAME local_import_branch_test COMMAND local_import_branch_test)
 
+  add_executable(conditional_export_test tests/unit/source/conditional_export_test.cc)
+  target_include_directories(conditional_export_test PRIVATE tests/support)
+  target_link_libraries(conditional_export_test PRIVATE abcd_source)
+  add_test(NAME conditional_export_test COMMAND conditional_export_test)
+
   add_executable(record_import_tree_test tests/unit/source/record_import_tree_test.cc)
   target_link_libraries(record_import_tree_test PRIVATE abcd_source)
   add_test(NAME record_import_tree_test COMMAND record_import_tree_test)

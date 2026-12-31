@@ -25,6 +25,7 @@
 #include "sendable_module_binding.h"
 #include "sendable_metadata.h"
 #include "abcd/source/module_exports.h"
+#include "abcd/analysis/module_store.h"
 
 #include <algorithm>
 #include <numeric>
@@ -767,6 +768,7 @@ static RecordSourceResult BuildRecordTreePlan(const corpus::AbcFile& file, const
     const RecordPrefixGap* record_gap = nullptr;
     std::vector<std::uint8_t> uninitialized;
     std::size_t uninitialized_count = 0;
+    bool conditional_export = false;
     std::optional<RecordModuleContext> projected_stores;
     const auto retain_uninitialized = [&](std::size_t slot) {
       if (!record_gap && identity.contract != SourceContract::kLanguageSourceV10)
@@ -885,6 +887,61 @@ static RecordSourceResult BuildRecordTreePlan(const corpus::AbcFile& file, const
       if (!can_project()) return;
       projected_stores.emplace(RecordStoreProjection::Bind(context, slots->slot_count()));
       needs_arkts = true;
+    };
+    // Only reached for a previously refused first store outside the root
+    // control sequence. A new outer let can be observed before its first
+    // assignment. Exclude local readers, reentrant use of the entry, nested
+    // writers and requests that may directly resolve back to this record.
+    const auto conditional_sink = [&] {
+      if (!can_project() || mode != RecordSourceMode::kVerified || enclosure->Shared() ||
+          enclosure->HasLazy() || slots->slot_count() != 1 || aliases.size() != 1 ||
+          context.Storage(file, record.offset) != ModuleStorage::kIsolated ||
+          record.first_method > index.methods.size() || record.method_count > index.methods.size() - record.first_method)
+        return false;
+      const std::string_view descriptor = record.descriptor;
+      if (!descriptor.starts_with("L&") || !descriptor.ends_with("&;") || descriptor.size() <= 4) return false;
+      const auto own = descriptor.substr(2, descriptor.size() - 4);
+      constexpr std::string_view prefix = "@normalized:N&";
+      for (const auto request : module->requests) {
+        const auto decoded = abc::ReadEncodedStringEntity(file, header, request);
+        const auto* name = std::get_if<abc::EncodedStringView>(&decoded);
+        if (!name) return false;
+        auto fields = name->text;
+        if (fields.starts_with("@ohos:") || fields.starts_with("@hms:")) continue;
+        if (!fields.starts_with(prefix)) return false;
+        fields.remove_prefix(prefix.size());
+        for (int i = 0; i < 2; ++i) {
+          const auto end = fields.find('&');
+          if (end == fields.npos) return false;
+          fields.remove_prefix(end + 1);
+        }
+        const auto end = fields.find('&');
+        if (!end || end == fields.npos || fields.find('&', end + 1) != fields.npos) return false;
+        const auto path = fields.substr(0, end);
+        if (path == own || path.starts_with('/') || path.ends_with('/') ||
+            path.find("//") != path.npos || path.find_first_of(".\\:#?") != path.npos) return false;
+      }
+      using Op = abc::Opcode;
+      for (const auto& method : std::span(index.methods).subspan(record.first_method, record.method_count)) {
+        if (!method.code || method.owner_offset != record.offset) return false;
+        auto read = abc::BorrowMethodBody(file, header.profile, *method.code);
+        if (const auto* error = std::get_if<abc::BodyFailure>(&read)) {
+          if (error->kind == abc::BodyError::kResourceLimit) throw fail(Error::kResourceLimit);
+          return false;
+        }
+        for (const auto& site : std::get<std::shared_ptr<const abc::MethodBody>>(read)->instructions) {
+          const auto op = site.decoded.opcode;
+          if (op == Op::kDYNAMICIMPORT || op == Op::kDEPRECATED_DYNAMICIMPORT_PREF_V8 ||
+              op == Op::kDEPRECATED_LDMODULEVAR_PREF_ID32_IMM8 || op == Op::kDEPRECATED_STMODULEVAR_PREF_ID32 ||
+              (op == Op::kLDFUNCTION && method.offset == entry_method.offset)) return false;
+          const auto lifted = analysis::LiftModuleLoad(site.decoded);
+          if (const auto* load = std::get_if<analysis::ModuleLoad>(&lifted);
+              load && load->space == analysis::ModuleSpace::kLocal) return false;
+          if (method.offset != entry_method.offset &&
+              std::holds_alternative<analysis::ModuleStore>(analysis::LiftModuleStore(site.decoded))) return false;
+        }
+      }
+      return true;
     };
     if (!entry_context) {
     MethodTiming timing(index.methods[entry.value].offset,
@@ -1057,6 +1114,14 @@ static RecordSourceResult BuildRecordTreePlan(const corpus::AbcFile& file, const
       if (!store || std::holds_alternative<ModuleStoreConstant>(constants->operations[i])) continue;
       if (store->slot.value >= initializers.size()) return fail(Error::kExport);
       const auto initialized = initializers[store->slot.value];
+      if (!initialized && stores == 1 && conditional_sink()) {
+        conditional_export = true;
+        syntax.modules[external].local = false;
+        constants->operations[i] = ModuleStoreConstant{store->slot,
+            {owner, {static_cast<std::uint32_t>(external)}}, false};
+        ++placed;
+        continue;
+      }
       if (!initialized || !initialization_flow) return fail(Error::kInitializer);
       const auto& declaration = graph.ops[initialized->value];
       if (declaration.block == op.block ? declaration.order >= op.order :
@@ -1070,9 +1135,9 @@ static RecordSourceResult BuildRecordTreePlan(const corpus::AbcFile& file, const
     initialization_flow.reset();
     // A metadata slot with no store has no executable declaration. Preserve
     // the export in ArkTS only when no verified code uses the uninitialized
-    // slot. A failed placement or a conditional first write remains a refusal.
+    // slot. The conditional export already owns a declaration outside the loop.
     for (std::size_t slot = 0; slot < initializers.size(); ++slot)
-      if (!initializers[slot]) retain_uninitialized(slot);
+      if (!initializers[slot] && !conditional_export) retain_uninitialized(slot);
     if (uninitialized_count) {
       for (const auto& alias : bindings->aliases)
         if (is_uninitialized(alias.target.symbol.value)) return fail(Error::kInitializer);
@@ -1275,8 +1340,9 @@ static RecordSourceResult BuildRecordTreePlan(const corpus::AbcFile& file, const
       seen[slot] = true;
       const bool local = slot >= external;
       const auto& symbol = result->tree.symbols[alias.symbol.value];
-      if (alias.local != local || alias.access != (local ? ModuleAccess::kMutable : ModuleAccess::kReadOnly) ||
-          symbol.kind != (local ? BindingKind::kLocal : BindingKind::kModule) ||
+      const bool declared_here = local && !conditional_export;
+      if (alias.local != declared_here || alias.access != (local ? ModuleAccess::kMutable : ModuleAccess::kReadOnly) ||
+          symbol.kind != (declared_here ? BindingKind::kLocal : BindingKind::kModule) ||
           symbol.evidence != (local ? local_names.evidence[slot - external] : enclosure->Evidence()[slot]) ||
           symbol.name.value >= result->tree.names.size() ||
           result->tree.names[symbol.name.value] != names[slot]) return fail_with(Error::kModule, RecordModuleProofError::kSymbolBinding);
@@ -1797,6 +1863,7 @@ static RecordSourceResult BuildRecordTreePlan(const corpus::AbcFile& file, const
         !RecordStoreProjection::Publish(*enclosure, slots->slot_count(), print_owners, names))
       return fail(Error::kInitializer);
     const auto original_destination = class_scope.family_destination;
+    if (conditional_export && (projected_stores || !omitted_members.empty())) return fail(Error::kInitializer);
     std::optional<RecordCloseFrames> close_frames;
     if (!source.conditional_bindings.empty() && omitted_members.empty() && mode == RecordSourceMode::kVerified &&
         IsModuleFamilyDestination(class_scope.family_destination)) {
@@ -1848,6 +1915,12 @@ static RecordSourceResult BuildRecordTreePlan(const corpus::AbcFile& file, const
         }
       }
       if (record_gap) output << capture_notice << gap_notice;
+      if (conditional_export) {
+        output << "/* APPROXIMATE: Until the first conditional assignment, including when it never runs, "
+                  "an external reader may see undefined instead of an uninitialized export (TDZ). */\nlet ";
+        WriteIdentifier(names[external], [&](std::string_view text) { output << text; });
+        output << ";\n";
+      }
       if (!output) throw fail(Error::kWrite);
       const auto* stores = enclosure->Stores();
       if (stores && !stores->hole.empty()) {
@@ -1862,7 +1935,7 @@ static RecordSourceResult BuildRecordTreePlan(const corpus::AbcFile& file, const
       // Lazy module declarations also require the ArkTS frontend. Choose its
       // module-name grammar before emitting exports, not only the file suffix.
       bool incomplete = false;
-      bool approximate = false;
+      bool approximate = conditional_export;
       bool arkts = needs_arkts;
       bool javascript_only = false;
       HostOperationSet host_operations;
@@ -1887,7 +1960,7 @@ static RecordSourceResult BuildRecordTreePlan(const corpus::AbcFile& file, const
           if (const auto* error = std::get_if<TreePrintFailure>(&emitted)) return *error;
           const auto& positions = std::get<PrintedFunction>(emitted);
           incomplete = record_gap || positions.incomplete;
-          approximate = positions.approximate;
+          approximate |= positions.approximate;
           arkts |= positions.arkts;
           javascript_only |= positions.javascript_only;
           host_operations = positions.host_operations;
