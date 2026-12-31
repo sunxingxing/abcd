@@ -13,7 +13,7 @@ using namespace abcd::analysis;
 using namespace abcd::source;
 enum class Boundary { kShared, kEffect, kHandler, kMultiple, kAfterEffect, kAwaitMultiple,
                       kPhiInput, kPhiEffect, kPhiHandler, kPhiMultiple, kCatchCopies, kUniformCopies };
-enum class Lookup { kRead, kCall, kChangedSnapshot };
+enum class Lookup { kRead, kCall, kChangedSnapshot, kThrowingArgument, kPureArgument };
 std::uint64_t Run(unsigned splits, bool yield, Boundary boundary, bool consumer_event,
                   Lookup lookup = Lookup::kRead) {
   ValueProgram graph; EvaluationPlan plan; plan.flow = EvaluationFlow::kPhased;
@@ -47,7 +47,14 @@ std::uint64_t Run(unsigned splits, bool yield, Boundary boundary, bool consumer_
   const auto read = add(ValueNamedRead{{0}},OperandRole::kBase,ValueId{0},true);
   auto operand = read;
   if (lookup != Lookup::kRead) {
-    operand = add(ValueInvoke{InvokeReceiver::kExplicit, 0}, OperandRole::kCallee,
+    const bool argument = lookup == Lookup::kThrowingArgument || lookup == Lookup::kPureArgument;
+    std::optional<OpId> source;
+    if (argument) {
+      source = lookup == Lookup::kThrowingArgument
+          ? add(ValueNamedRead{{1}}, OperandRole::kBase, ValueId{0}, true)
+          : add(ValueUnary{UnaryOperator::kTypeOf}, OperandRole::kInput, ValueId{0}, false);
+    }
+    operand = add(ValueInvoke{InvokeReceiver::kExplicit, argument ? 1U : 0U}, OperandRole::kCallee,
         *graph.ops[read.value].result, true);
     const UseId receiver{static_cast<std::uint32_t>(graph.uses.size())};
     auto& base = graph.values[0];
@@ -57,6 +64,13 @@ std::uint64_t Run(unsigned splits, bool yield, Boundary boundary, bool consumer_
     graph.uses[base.first_use->value].previous = receiver;
     base.first_use = receiver;
     ++graph.ops[operand.value].use_count;
+    if (source) {
+      const auto value = *graph.ops[source->value].result;
+      graph.values[value.value].first_use = UseId{static_cast<std::uint32_t>(graph.uses.size())};
+      graph.uses.push_back({operand, OperandRole::kArgument, ReadPurpose::kOperand,
+          value, {}, {}, {}, {}});
+      ++graph.ops[operand.value].use_count;
+    }
   }
   for(unsigned i=0;i<splits;++i)block({});
   if(boundary==Boundary::kEffect || boundary==Boundary::kPhiEffect)
@@ -159,6 +173,9 @@ int main() {
   test::Check(Run(0, false, Boundary::kShared, true, Lookup::kCall));
   test::Check(Run(0, false, Boundary::kUniformCopies, true, Lookup::kCall));
   test::Check(!Run(0, false, Boundary::kUniformCopies, true, Lookup::kChangedSnapshot));
+  test::Check(Run(0, false, Boundary::kShared, true, Lookup::kThrowingArgument));
+  test::Check(Run(0, false, Boundary::kUniformCopies, true, Lookup::kPureArgument));
+  test::Check(!Run(0, false, Boundary::kUniformCopies, true, Lookup::kThrowingArgument));
   AwaitRegion region{};
   region.continuation = {23};
   const auto copied = [&] {
