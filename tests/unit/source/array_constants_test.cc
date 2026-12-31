@@ -8,6 +8,7 @@
 #include <sstream>
 #include "analysis/ssa_fixture.h"
 #include "../../../src/source/tree_constants.h"
+#include "../../../src/source/record_array.h"
 #include "../../../src/source/class_prototype.h"
 #include "../../../src/source/function_tree.h"
 #include "../../../src/source/tree_semantics.h"
@@ -84,6 +85,15 @@ int main(int argc, char**) {
           0, static_cast<std::uint8_t>(slot), 0, static_cast<std::uint8_t>(abc::Opcode::kRETURN)});
       const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(0, 0, {}));
       const auto input = std::get<analysis::SemanticMethod>(analysis::BuildSemanticMethod(body, profile, frame.registers));
+      // A primitive buffer cannot capture a selected lexical environment.
+      // A method entry must remain an observer even when the pool resolves.
+      const auto& array = std::get<analysis::BufferedArrayCreation>(input.instructions.front().operation);
+      const auto buffer = ReadBufferedArray(file, header, index, {kMethod}, array);
+      if (slot == kCounts.size()) {
+        test::Check(std::get<BufferedArrayError>(buffer) == BufferedArrayError::kValue);
+      } else {
+        test::Check(std::get<BufferedArray>(buffer).elements.size() == kCounts[slot]);
+      }
       const auto proof = std::get<analysis::SemanticProof>(analysis::VerifySemanticSource(body, input, frame.registers, frame.locals));
       const auto graph = std::get<analysis::ValueProgram>(analysis::ImportNormalValues(body, input, proof, frame));
       const auto decoded = ResolveTreeConstants(file, header, index, {kMethod}, graph);
