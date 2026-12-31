@@ -2177,6 +2177,18 @@ void TestOpenOperandEvidence() {
     }
   }
   const auto half_compare = *arm64::SelectDecoder("arm64+fp16");
+  for (unsigned word : {0x9eae0020u, 0x9eaf0020u, 0x1ee60020u, 0x1ee70020u,
+                        0x9ee60020u, 0x9ee70020u, 0x1ee04020u}) {
+    auto op = std::get<native::Operation>(half_compare(word, 0));
+    CHECK(op.op == Op::kBitMove && MatchesStateStep(word, op));
+    for (unsigned bit = 0; bit < 32; ++bit) {
+      // W and X both transfer exactly 16 bits for a half-precision FMOV.
+      if (bit == 31 && (word & 0x7ffefc00u) == 0x1ee60000u) continue;
+      CHECK(!MatchesStateStep(word ^ (1u << bit), op));
+    }
+    std::swap(op.left_view, op.data_view);
+    if (op.left_view != op.data_view) CHECK(!MatchesStateStep(word, op));
+  }
   for (unsigned word : {0x7ea2d420u, 0x7ee2d420u, 0x2ec21420u, 0x6ee2d420u,
                         0x5e22dc20u, 0x4e421c20u, 0x0e22fc20u, 0x5ee2fc20u,
                         0x4e22f420u, 0x4ee2f420u, 0x0e420420u, 0x4ea2c420u,
@@ -2421,9 +2433,9 @@ void TestOpenOperandEvidence() {
     CHECK(!MatchesStateStep(word ^ 1, op));
   }
   for (unsigned imm = 0; imm < 256; ++imm) {
-    for (auto base : {0x1e201006u, 0x1e601006u}) {
+    for (auto base : {0x1e201006u, 0x1e601006u, 0x1ee01006u}) {
       const auto word = base | (imm << 13);
-      auto op = decode(word);
+      auto op = std::get<native::Operation>(half_compare(word, 0));
       CHECK(MatchesStateStep(word, op));
       for (unsigned bit = 0; bit < 32; ++bit)
         CHECK(!MatchesStateStep(word ^ (1u << bit), op));
@@ -4012,6 +4024,9 @@ void TestSelectInputs() {
       auto op = std::get<native::Operation>(arm64::Baseline(word, 0));
       CHECK(op.op == (cond >= 14 || right == 1 ? Op::kBitMove : Op::kFloatSelect));
       CHECK(op.left == 1 && op.bits == 32 && !op.GeneralData());
+      CHECK(arm64::MatchesStateStep(word, op));
+      op.op = Op::kBitMove;
+      CHECK(arm64::MatchesStateStep(word, op) == (cond >= 14 || right == 1));
     }
   }
 }

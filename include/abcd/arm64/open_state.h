@@ -169,21 +169,34 @@ inline bool MatchesFloatLiteral(unsigned imm, unsigned width, std::uint64_t valu
 
 inline bool MatchesBitMove(std::uint32_t word, const native::Operation& op) {
   using enum native::RegisterView;
-  if (op.flags || op.element_bits || op.dst != (word & 31)) return false;
+  if (op.flags || op.element_bits || op.dst != (word & 31) || op.indexed_right ||
+      op.left_extension.width || op.right_extension.width || op.input_element_bits) return false;
+  const auto type = (word >> 22) & 3;
+  const bool scalar_width = type != 2 && op.bits == (type == 3 ? 16u : type ? 64u : 32u);
   if (op.immediate)
-    return (word & 0xffa01fe0u) == 0x1e201000u && op.data_view == kVectorLow &&
-           op.bits == ((word & (1u << 22)) ? 64 : 32) &&
+    return (word & 0xff201fe0u) == 0x1e201000u && op.data_view == kVectorLow && scalar_width &&
            MatchesFloatLiteral((word >> 13) & 255, op.bits, op.value);
   if (op.left != ((word >> 5) & 31)) return false;
-  if ((word & 0xffbffc00u) == 0x1e204000u)
-    return op.bits == ((word & (1u << 22)) ? 64 : 32) &&
-           op.data_view == kVectorLow && op.left_view == kVectorLow;
-  const bool wide = word >> 31;
-  if ((word & 0xfffefc00u) != (wide ? 0x9e660000u : 0x1e260000u) ||
-      op.bits != (wide ? 64 : 32)) return false;
+  if (op.data_view == kVectorLow && op.left_view == kVectorLow) {
+    if (!scalar_width) return false;
+    if ((word & 0xff3ffc00u) == 0x1e204000u) return true;
+    // FCSEL reads Rn regardless of NZCV only for AL/NV or identical inputs.
+    return (word & 0xff200c00u) == 0x1e200c00u &&
+           (((word >> 12) & 15) >= 14 || ((word >> 16) & 31) == op.left);
+  }
   const bool to_vector = word & (1u << 16);
-  return op.data_view == (to_vector ? kVectorLow : kGeneral) &&
-         op.left_view == (to_vector ? kGeneral : kVectorLow);
+  const auto transfer = [&](unsigned width, native::RegisterView lane) {
+    return op.bits == width && op.data_view == (to_vector ? lane : kGeneral) &&
+           op.left_view == (to_vector ? kGeneral : lane);
+  };
+  switch (word & 0xfffefc00u) {
+    case 0x9eae0000u: return transfer(64, kVectorHigh);
+    case 0x9e660000u: return transfer(64, kVectorLow);
+    case 0x1e260000u: return transfer(32, kVectorLow);
+    case 0x1ee60000u:
+    case 0x9ee60000u: return transfer(16, kVectorLow);
+    default: return false;
+  }
 }
 
 inline bool MatchesBroadcast(std::uint32_t word, const native::Operation& op) {
