@@ -45,6 +45,9 @@ struct Failure {
   // The instruction family is recognized, but an operand is not modeled.
   // This establishes a stop location, not validity or execution semantics.
   bool unmodeled_operand = false;
+  // A closed writer could not be attached to the root's ordinary
+  // continuation. Its effects still require an independent return check.
+  bool rejected_external_writer = false;
   static Failure Disabled(std::size_t offset, std::string_view reason) {
     return {offset, reason, Stage::kDecode, {}, true};
   }
@@ -988,6 +991,12 @@ struct RecoveryEvidence {
     // This reading alone assumes the platform register is caller-saved.
     // No alternate call proof is exported to the selected ABI.
     std::optional<unsigned> caller_saved_platform_register{};
+    // Normal continuation also requires the wrapper's SP and register
+    // comparisons to pass. This does not publish a callable adapter.
+    struct ReturnGuard {
+      std::uint32_t general, vector_low64;
+    };
+    std::optional<ReturnGuard> return_guard{};
     // Belongs to this decode, even when the primary decode failed earlier.
     bool omits_handlers = false;
     // The projection is total on normal paths only if this external
@@ -1000,6 +1009,9 @@ struct RecoveryEvidence {
     std::vector<InstructionBoundary> stops{};
   };
   std::optional<ConditionalBody> conditional_body;
+  // The alternate convention reached a writer. Give the selected
+  // convention's independent checked root first chance to handle it.
+  bool platform_writer_candidate = false;
   // Independent outcome of the reading decoder, even when no displayable
   // body survived. Never replaces the selected profile's refusal.
   std::optional<Failure> extension_refusal{};
@@ -1271,8 +1283,10 @@ class Backend {
   virtual std::string RenderReturnView(const ReturnUseSummary&) const { return {}; }
   // Sorted checked callees from this image. A false return stops every
   // enclosing adapter without restoring or otherwise changing guest state.
+  // For an independent root, the caller may append reading-only evidence
+  // to the result of Recover on the same function and image.
   virtual std::optional<CheckedSource> RecoverChecked(
-      std::size_t, std::span<const std::size_t> = {}) const { return {}; }
+      std::size_t, std::span<const std::size_t> = {}, RecoveryEvidence* = nullptr) const { return {}; }
   // Rendering only. The export scheduler owns the eligibility proof and
   // the corresponding already emitted state body in the same image.
   // Optional image-wide observer for one actual return, never a callable summary.

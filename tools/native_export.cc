@@ -2091,24 +2091,27 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
         std::map<std::size_t, std::vector<artifact::RecoveryEvidence::CallbackInput>> additional_inputs;
         artifact::CheckedContinuations continuations;
         artifact::MappingEffects mappings;
+        const auto describe_return_guard = [](Json& view, std::uint32_t general, std::uint32_t vector_low64) {
+          view["stack_pointer"] = true;
+          auto& registers = view["registers"] = Json::array();
+          for (; general; general &= general - 1)
+            registers.push_back(std::countr_zero(general));
+          for (; vector_low64; vector_low64 &= vector_low64 - 1)
+            view["vector_low64"].push_back(std::countr_zero(vector_low64));
+        };
         const auto write_checked = [&](std::size_t index, Json& row, const artifact::CheckedSource& checked) {
           const auto id = "function_" + std::to_string(index);
           const auto path = id + ".checked.inc";
           if (!Write(*output / path, checked.body.text)) return false;
-          auto registers = Json::array();
-          for (auto mask = checked.checked_registers; mask; mask &= mask - 1)
-            registers.push_back(std::countr_zero(mask));
           row["checked_return"] = {{"path", path}, {"entry", "checked_" + id},
-                                   {"registers", std::move(registers)}, {"stack_pointer", true},
                                    {"instructions", checked.body.instructions}};
+          describe_return_guard(row["checked_return"], checked.checked_registers, checked.checked_vector_low64);
           if (checked.guarded_dispatch)
             row["checked_return"]["requires_target_match"] = true;
           if (checked.incomplete_before)
             row["checked_return"]["incomplete_before"] = *checked.incomplete_before;
           if (checked.delegates_to_body)
             row["checked_return"]["state_body"] = row.at("source");
-          for (auto mask = checked.checked_vector_low64; mask; mask &= mask - 1)
-            row["checked_return"]["vector_low64"].push_back(std::countr_zero(mask));
           DescribeLocalAddressUses(row["checked_return"], checked.body);
           // These describe the body under the return guard. Never
           // publish them as callable facts on the refused function.
@@ -2661,6 +2664,18 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
               return Json{{"scope", "normal_paths_only"}, {"on_throw_or_fault", "stop"},
                           {"handlers", "not_projected"}};
             };
+            // The independent checked walk can expose a second refusal
+            // that was hidden by the first failed register restoration.
+            if (failure.reason == "preserved_register_modified" ||
+                failure.reason == "link_register_modified" ||
+                failure.reason == "unproven_callee") {
+              if (auto checked = backend.RecoverChecked(entries.size(), {}, &facts)) {
+                if (!write_checked(entries.size(), row, *checked)) return fail("write_checked_return");
+                continuations.ObserveChecked(entries.size());
+              } else if (failure.reason == "unproven_callee") {
+                continuations.Observe(entries.size(), summary);
+              }
+            }
             if (auto& body = facts.conditional_body) {
               const auto path = id + ".conditional.txt";
               std::string header = "// Reading only. No unconditional ABI or platform guarantee.\n";
@@ -2681,6 +2696,10 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                 view["requires_caller_saved_platform_register"] = *reg;
                 header += "// Assumes register " + std::to_string(*reg) +
                           " is caller-saved throughout the call chain.\n";
+              }
+              if (const auto& guard = body->return_guard) {
+                describe_return_guard(view["requires_checked_return"], guard->general, guard->vector_low64);
+                header += "// Continue only if the return check succeeds. Do not resume on false.\n";
               }
               DescribeBoundaries(view, body->stops, body->jumps);
               if (body->omits_handlers) {
@@ -2838,18 +2857,6 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
             row["stage"] = static_cast<unsigned>(failure.stage);
             if (failure.reason == "unproven_register_target")
               continuations.AwaitDispatch(entries.size());
-            // Keep the strict refusal and its accounting. An independently
-            // checked return is never a strict dependency of another body.
-            if (failure.reason == "preserved_register_modified" ||
-                failure.reason == "link_register_modified" ||
-                failure.reason == "unproven_callee") {
-              if (auto checked = backend.RecoverChecked(entries.size())) {
-                if (!write_checked(entries.size(), row, *checked)) return fail("write_checked_return");
-                continuations.ObserveChecked(entries.size());
-              } else if (failure.reason == "unproven_callee") {
-                continuations.Observe(entries.size(), summary);
-              }
-            }
             // A failure beyond a transfer says nothing about its prefix.
             // A rejected range may have an independently validated entry
             // window. Only the backend can authorize that projection.

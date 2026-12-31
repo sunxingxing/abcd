@@ -88,13 +88,12 @@ class NativeBackend final : public Backend {
     if (evidence && description_.module && index < image_.functions.size() &&
         std::holds_alternative<Failure>(result))
       ProjectTerminalImport(*description_.module, image_.functions[index].code.size(), *evidence);
-    if (evidence && !evidence->conditional_body && target_.roles.ReservesPlatform() &&
-        description_.profile_origin != "explicit" && !inferred_ranges_) {
+    if (evidence && CanReadPlatformAlternative(*evidence)) {
       if (const auto* failure = std::get_if<Failure>(&result);
           failure && (failure->reason == "platform_register_modified" ||
                       (failure->reason == "unproven_callee" &&
                        !evidence->verification.dependency_blocked_before_abi)))
-        ReadPlatformAlternative(index, *evidence);
+        ReadPlatformAlternative(index, *failure, *evidence);
     }
     return result;
   }
@@ -177,9 +176,16 @@ class NativeBackend final : public Backend {
     return result;
   }
   std::optional<CheckedSource> RecoverChecked(
-      std::size_t index, std::span<const std::size_t> available) const override {
-    auto result = Calls().RecoverChecked(index, available);
+      std::size_t index, std::span<const std::size_t> available, RecoveryEvidence* evidence) const override {
+    std::optional<Failure> refusal;
+    auto result = Calls().RecoverChecked(index, available, &refusal);
     if (result) DefineChecked(*result, index, {}, {});
+    // A possible alias of a save can hide a later platform write until
+    // the checked walk. Never import checked children from another ABI.
+    else if (available.empty() && evidence && CanReadPlatformAlternative(*evidence) &&
+             refusal && (refusal->reason == "platform_register_modified" ||
+                         (refusal->reason == "unproven_callee" && evidence->platform_writer_candidate)))
+      ReadCheckedPlatform(index, *evidence);
     return result;
   }
   std::optional<EntryRegion> RecoverEntry(std::size_t index) const override {
@@ -203,7 +209,12 @@ class NativeBackend final : public Backend {
   }
 
  private:
-  void ReadPlatformAlternative(std::size_t index, RecoveryEvidence& evidence) const {
+  bool CanReadPlatformAlternative(const RecoveryEvidence& evidence) const {
+    return !evidence.conditional_body && target_.roles.ReservesPlatform() &&
+           description_.profile_origin != "explicit" && !inferred_ranges_;
+  }
+
+  const native::CallIndex& PlatformCalls() const {
     // The failed child may already be cached in the selected ABI. Recheck
     // the entire dependency chain under one distinct register convention,
     // using the original decoder, ranges and linkage. Never transfer facts
@@ -214,13 +225,40 @@ class NativeBackend final : public Backend {
       platform_calls_.emplace(image_.functions, model_, target, native::detail::Solve<Policy>,
                               Policy::scalar, image_.entry_windows, std::cref(linkage_));
     });
-    auto result = platform_calls_->Recover(index, nullptr, Policy::scalar.inputs, image_.data_windows);
+    return *platform_calls_;
+  }
+
+  void ReadCheckedPlatform(std::size_t index, RecoveryEvidence& evidence) const {
+    auto checked = PlatformCalls().RecoverChecked(index);
+    if (!checked) return;
+    DefineChecked(*checked, index, {}, {});
+    auto& view = evidence.conditional_body.emplace(RecoveryEvidence::ConditionalBody{});
+    view.caller_saved_platform_register = target_.roles.platform;
+    view.return_guard.emplace(checked->checked_registers, checked->checked_vector_low64);
+    view.text = std::move(checked->body.text);
+  }
+
+  void ReadPlatformAlternative(std::size_t index, const Failure& primary, RecoveryEvidence& evidence) const {
+    auto result = PlatformCalls().Recover(index, nullptr, Policy::scalar.inputs, image_.data_windows);
     if (auto* source = std::get_if<Source>(&result)) {
       DefineFunction(*source, index);
       auto& view = evidence.conditional_body.emplace(RecoveryEvidence::ConditionalBody{});
       view.caller_saved_platform_register = target_.roles.platform;
       view.text = std::move(source->text);
       view.fragment = false;
+    } else {
+      const auto& failure = std::get<Failure>(result);
+      if (failure.reason == "preserved_register_modified" || failure.reason == "link_register_modified") {
+        ReadCheckedPlatform(index, evidence);
+      } else if (failure.reason == "unproven_callee" &&
+                 (failure.rejected_external_writer || failure.stage == Stage::kCallingConvention)) {
+        // A writer may have been bound only after relaxing the platform
+        // rule. If both walks reached it, prefer a primary checked body.
+        if (primary.reason == "platform_register_modified")
+          ReadCheckedPlatform(index, evidence);
+        else
+          evidence.platform_writer_candidate = true;
+      }
     }
   }
 

@@ -2167,13 +2167,18 @@ Result CallIndex::Recover(std::size_t index, std::vector<artifact::FunctionArgum
 }
 
 std::optional<artifact::CheckedSource> CallIndex::RecoverChecked(
-    std::size_t index, std::span<const std::size_t> available) const {
+    std::size_t index, std::span<const std::size_t> available, std::optional<Failure>* refusal) const {
+  if (refusal) refusal->reset();
   if (index >= functions_.size() || functions_[index].exceptions || target_.roles.link >= 32) return {};
   detail::CheckedReturns checked;
   checked.available = available;
   auto result = RecoverRoot(index, &checked);
+  if (const auto* failure = std::get_if<Failure>(&result)) {
+    if (refusal) *refusal = *failure;
+    return {};
+  }
   auto* source = std::get_if<Source>(&result);
-  if (!checked.registers || !source || source->scalar.result_bits || source->extra_outputs ||
+  if (!checked.registers || source->scalar.result_bits || source->extra_outputs ||
       (!checked.dependencies.empty() && source->stateful.result_bits) ||
       source->store_bits || source->load_result) return {};
   checked.registers.general |= std::uint32_t{1} << target_.roles.link;
@@ -2478,6 +2483,7 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
   };
   std::optional<Failure> route_failure;
   bool blocked_before_abi = false;
+  bool rejected_external_writer = false;
   auto reject = [&]() -> Result {
     // Only propagate through first dependencies. A preceding call could
     // change the continuation or leave a recursive component unresolved.
@@ -2551,8 +2557,9 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
       }
     }
     if (evidence) evidence->verification.dependency_blocked_before_abi = blocked_before_abi;
-    return Failure{root.flow.graph[site].Word(site) * 4, "unproven_callee",
-                   Stage::kControl};
+    Failure failure{root.flow.graph[site].Word(site) * 4, "unproven_callee", Stage::kControl};
+    failure.rejected_external_writer = rejected_external_writer && site == visited.back();
+    return failure;
   };
   if (auto failure = enter(root)) {
     publish(index, Published::Rejected(true));
@@ -2599,6 +2606,7 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
       caller.effects.private_writes = false;
       // Retain the closed callee's ranges for checked alias observations.
     } else if (!caller.flow.derives_stack || (ranges.empty() && !proof.abi.HasStoreOffset())) {
+      rejected_external_writer = &caller == &root && stateful;
       return false;
     }
     // Ordinary calls still need a footprint proof in the caller's ABI
@@ -2608,11 +2616,14 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
     caller.effects.state_calls.back().parameter_writes = ranges;
     return true;
   };
-  auto attach_leaf_writer = [](CallFrame& caller, std::size_t site, bool checked_child,
+  auto attach_leaf_writer = [&](CallFrame& caller, std::size_t site, bool checked_child,
                                std::uint32_t bases = UINT32_MAX) {
     const auto& op = *caller.flow.graph[site].operation;
-    if (!caller.effects.return_checks ||
-        (op.op != Op::kCall && !(checked_child && op.op == Op::kTailCall)) ||
+    if (!caller.effects.return_checks) {
+      rejected_external_writer = &caller == &root && op.op == Op::kCall && op.PlainDirectCall();
+      return false;
+    }
+    if ((op.op != Op::kCall && !(checked_child && op.op == Op::kTailCall)) ||
         (!op.PlainDirectCall() && !(checked_child && op.register_target))) return false;
     caller.effects.external_write_sites.push_back({site, bases});
     caller.effects.private_writes = false;
@@ -2747,7 +2758,10 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
     };
     auto result = solve_frame();
     if (frame.effects.return_checks) {
-      if (!closes || current || frame.self_edge || !frames.empty() || !frame.effects.has_return_path)
+      // A failed ABI transfer can stop before visiting the first return.
+      // Preserve that failure, but never accept a body without a return.
+      if (!closes || current || frame.self_edge || !frames.empty() ||
+          (!frame.effects.has_return_path && std::holds_alternative<Source>(result)))
         result = Failure{0, "unsupported_checked_control", Stage::kControl};
       output.emplace(std::move(result));
       return true;

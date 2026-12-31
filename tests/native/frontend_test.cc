@@ -254,7 +254,7 @@ struct ContinuationBackend final : Backend {
   }
   std::optional<EntryRegion> RecoverEntry(std::size_t) const override { return {}; }
   std::optional<CheckedSource> RecoverChecked(
-      std::size_t id, std::span<const std::size_t> children) const override {
+      std::size_t id, std::span<const std::size_t> children, RecoveryEvidence*) const override {
     CHECK(children.size() == 1 && (!chain || children.front() == id + 1));
     CheckedSource result{};
     result.dependencies.push_back(substitute ? children.front() + 1 : children.front());

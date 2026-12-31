@@ -1172,12 +1172,36 @@ void Profile(const string& cli) {
 void PlatformRegister(const string& cli, const string& compiler) {
   for (bool big : {false, true}) {
     const string stem = big ? "scratch-big" : "scratch-little";
+    const auto writers = stem + "-writers";
+    const string save = "str x30,[sp,#-16]!\n";
+    const string restore = "ldr x30,[sp],#16\nret";
+    Assemble(writers,
+        Function("dependent", save + "bl .Lplatform_writer\n" + restore) +
+        Function("ordinary", save + "bl .Lordinary_writer\n" + restore) +
+        Function("platform_writer", ".Lplatform_writer:\nmov x18,x1\nstr x18,[x0]\nstr x1,[x0,#8]\nret") +
+        Function("ordinary_writer", ".Lordinary_writer:\nstr x1,[x0]\nstr x1,[x0,#8]\nret"), big);
+    const auto selected = Export(cli, writers + ".o", writers + "-selected", 3);
+    const auto explicit_rows = Export(cli, writers + ".o", writers + "-scratch", 3, "arm64+x18-scratch");
+    const auto& dependent = selected.at(0);
+    Require(dependent.at("refused") == "unproven_callee" && !dependent.contains("checked_return") &&
+            dependent.contains("conditional_reading") && selected.at(1).contains("checked_return") &&
+            !selected.at(1).contains("conditional_reading"), selected.dump());
+    const auto& conditional_writer = dependent.at("conditional_reading");
+    Require(conditional_writer.at("requires_caller_saved_platform_register") == 18 &&
+            conditional_writer.at("requires_checked_return").at("registers") == Json::array({30}) &&
+            Read(fs::path(writers + "-selected") / conditional_writer.at("path").get<string>()).ends_with(
+                Read(fs::path(writers + "-scratch") /
+                     explicit_rows.at(0).at("checked_return").at("path").get<string>())), dependent.dump());
     std::map<string, string> alternatives;
     Assemble(stem, Function("wide", ".Lwide:\nadd x18,x0,x1\nmov x0,x18\nret") +
                    Function("narrow", "mov w18,w0\nmov x0,x18\nret") +
                    Function("preserved", "mov x19,x0\nret") +
                    Function("both", "mov x18,x0\nmov x19,x1\nret") +
                    Function("after", "mov x18,x0\neor x0,x18,x1\nret") +
+                   Function("early", "mov x18,x1\nstr x30,[sp,#-16]!\nstr x1,[x0]\nldr x30,[sp],#16\nret") +
+                   Function("late", "str x30,[sp,#-16]!\nstr x1,[x0]\nldr x30,[sp],#16\nmov w18,w1\nret") +
+                   Function("lane", "str d9,[sp,#-16]!\nstr x1,[x0]\nldr d9,[sp],#16\nmov x18,x0\nret") +
+                   Function("damaged", "mov x18,x1\nstr x30,[sp,#-16]!\nstr x1,[sp]\nldr x30,[sp],#16\nret") +
                    Function("caller", "str x30,[sp,#-16]!\nmov x18,x0\nbl .Lwide\n"
                                       "mov x0,x18\nldr x30,[sp],#16\nret") + ".hidden wide\n", big);
     for (const string profile : {"", "linux-arm64", "arm64+x18-scratch", "linux-arm64+cssc+x18-scratch"}) {
@@ -1186,12 +1210,14 @@ void PlatformRegister(const string& cli, const string& compiler) {
       const auto rows = Export(cli, stem + ".o", dir, 3, profile);
       const auto manifest = Json::parse(Read(fs::path(dir) / "manifest.json"));
       Require(manifest.at("profile") == (profile.empty() ? "arm64" : profile), dir);
-      Require(rows.size() == 6, dir);
+      Require(rows.size() == 10, dir);
       std::map<string, string> ids;
       string bodies;
       for (const auto& row : rows) {
         const auto symbol = row.at("symbol").get<string>();
-        const bool conditional = profile.empty() && symbol != "both" && symbol != "preserved";
+        const bool guarded = symbol == "early" || symbol == "late" || symbol == "lane";
+        const bool conditional = profile.empty() && symbol != "both" && symbol != "preserved" &&
+                                 symbol != "damaged";
         Require(row.contains("conditional_reading") == conditional, row.dump());
         if (conditional) {
           const auto& view = row.at("conditional_reading");
@@ -1200,7 +1226,30 @@ void PlatformRegister(const string& cli, const string& compiler) {
                   !view.contains("observed_extensions") && !view.at("fragment").get<bool>() &&
                   !view.at("executable").get<bool>() && !row.contains("source") &&
                   text.find("Assumes register 18 is caller-saved") != string::npos, row.dump() + text);
+          Require(view.contains("requires_checked_return") == guarded, row.dump());
+          if (guarded) {
+            const auto& check = view.at("requires_checked_return");
+            Require(check.at("stack_pointer") && check.at("registers") == Json::array({30}) &&
+                    check.value("vector_low64", Json::array()) ==
+                        (symbol == "lane" ? Json::array({9}) : Json::array()) &&
+                    text.find("Do not resume") != string::npos, row.dump());
+          }
           alternatives.emplace(symbol, text);
+        }
+        if (guarded || symbol == "damaged") {
+          const bool early = symbol == "early" || symbol == "damaged";
+          Require(!row.contains("source") && row.contains("checked_return") == (guarded && scratch) &&
+                  row.at("refused") == (early && !scratch ? "platform_register_modified" :
+                      symbol == "lane" ? "preserved_register_modified" : "link_register_modified"), row.dump());
+          if (guarded && scratch) {
+            const auto text = Read(fs::path(dir) / row.at("checked_return").at("path").get<string>());
+            Require(!text.empty() && alternatives.at(symbol).ends_with(text), row.dump());
+            if (symbol != "lane") {
+              bodies += text + "\n";
+              ids.emplace(symbol, row.at("checked_return").at("entry").get<string>());
+            }
+          }
+          continue;
         }
         if (symbol == "preserved" || (scratch && symbol == "both")) {
           Require(row.at("refused") == "preserved_register_modified", row.dump());
@@ -1225,6 +1274,7 @@ struct RegisterState {
   u64 function_address(unsigned) { return 200; }
   template<unsigned Bits> void store_ORDER(u64 addr,u64 v,bool,bool) {
     static_assert(Bits == 64);
+    if (addr == 8) return;
     if (addr != 16) throw 1;
     slot=v;
   }
@@ -1238,6 +1288,10 @@ struct RegisterState {
       while (host.find("_ORDER") != string::npos) host.replace(host.find("_ORDER"), 6, big ? "_be" : "_le");
       host += bodies + "int main(){ RegisterState s; " + ids.at("caller") + "(s);\n"
               "if (s.x0!=16 || s.x18!=16 || s.x30!=100 || s.sp!=32) return 1;\n"
+              "s.x0=8; if (!" + ids.at("early") + "(s) || !" + ids.at("late") +
+              "(s) || s.x18!=7 || s.sp!=32 || s.x30!=100) return 3;\n"
+              "s.x0=16; if (" + ids.at("early") + "(s) || s.x30!=7) return 4;\n"
+              "s.x30=100; if (" + ids.at("late") + "(s) || s.x30!=7) return 5;\n"
               "s.x0=0x100000003ull; " + ids.at("narrow") + "(s);\n"
               "return s.x18!=3 || s.x0!=3; }\n";
       Write(stem + ".cc", host);

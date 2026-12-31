@@ -1393,7 +1393,8 @@ class CallIndex {
                  std::uint32_t inputs = 0, std::span<const artifact::DataWindow> windows = {},
                  artifact::RecoveryEvidence* evidence = nullptr) const;
   std::optional<artifact::CheckedSource> RecoverChecked(
-      std::size_t index, std::span<const std::size_t> available = {}) const;
+      std::size_t index, std::span<const std::size_t> available = {},
+      std::optional<Failure>* refusal = nullptr) const;
   std::optional<artifact::EntryRegion> RecoverEntry(std::size_t index) const;
   std::optional<artifact::OpenTailLeaf> RecoverOpenLeaf(std::size_t index) const;
   std::optional<artifact::GuardedDispatch> RecoverDispatch(
