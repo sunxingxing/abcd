@@ -3,9 +3,40 @@
 
 #pragma once
 
+#include <string_view>
+
 #include "abcd/native/operation.h"
 
 namespace abcd::abi {
+namespace detail {
+// libstdc++ declarations from cxxabi.h, exception and bits/functexcept.h.
+// Match the exported signature, including overloaded parameter types.
+constexpr bool CxxNoNormalReturn(std::string_view name, std::string_view version) {
+  if (version == "CXXABI_1.3")
+    return name == "__cxa_throw" || name == "__cxa_rethrow" ||
+           name == "__cxa_bad_cast" || name == "__cxa_bad_typeid";
+  if (version == "CXXABI_1.3.8") return name == "__cxa_throw_bad_array_new_length";
+  if (version == "GLIBCXX_3.4.11") return name == "_ZSt20__throw_system_errori";
+  if (version == "GLIBCXX_3.4.14")
+    return name == "_ZSt20__throw_future_errori" || name == "_ZSt25__throw_bad_function_callv";
+  if (version == "GLIBCXX_3.4.20") return name == "_ZSt24__throw_out_of_range_fmtPKcz";
+  if (version == "GLIBCXX_3.4.26") return name == "_ZSt19__throw_ios_failurePKci";
+  if (version == "GLIBCXX_3.4.29") return name == "_ZSt28__throw_bad_array_new_lengthv";
+  if (version != "GLIBCXX_3.4") return false;
+  constexpr std::string_view declarations[]{
+      "_ZSt9terminatev", "_ZSt10unexpectedv", "_ZSt21__throw_bad_exceptionv",
+      "_ZSt17__throw_bad_allocv", "_ZSt16__throw_bad_castv", "_ZSt18__throw_bad_typeidv",
+      "_ZSt19__throw_logic_errorPKc", "_ZSt20__throw_domain_errorPKc",
+      "_ZSt24__throw_invalid_argumentPKc", "_ZSt20__throw_length_errorPKc",
+      "_ZSt20__throw_out_of_rangePKc", "_ZSt21__throw_runtime_errorPKc",
+      "_ZSt19__throw_range_errorPKc", "_ZSt22__throw_overflow_errorPKc",
+      "_ZSt23__throw_underflow_errorPKc", "_ZSt19__throw_ios_failurePKc"};
+  for (auto declaration : declarations)
+    if (name == declaration) return true;
+  return false;
+}
+}  // namespace detail
+
 // A declaration permits a conditional reading only. In particular, a
 // nonlocal transfer (longjmp) does not imply process termination, and
 // a symbol version does not identify the runtime provider.
@@ -14,6 +45,10 @@ inline constexpr bool DeclaresNoNormalReturn(const artifact::UndefinedSymbol& sy
       !symbol.version || symbol.version->weak) return false;
   const auto& version = *symbol.version;
   const auto name = symbol.name;
+  if (version.dependency == "libstdc++.so.6") return detail::CxxNoNormalReturn(name, version.name);
+  // Continue an existing unwind. Raising or rethrowing can report failure.
+  if (version.dependency == "libgcc_s.so.1")
+    return version.name == "GCC_3.0" && name == "_Unwind_Resume";
   const bool common = name == "__stack_chk_fail" || name == "abort" ||
                       name == "exit" || name == "_exit" || name == "_Exit";
   if (version.dependency == "libc.so" && version.name == "LIBC") return common;

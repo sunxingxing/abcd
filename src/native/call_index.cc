@@ -2111,9 +2111,9 @@ void CallIndex::ReadControl(std::size_t index, Flow& flow,
     return;
   }
   // Retain a renderer-owned span only for a single unambiguous range
-  // exit. A taken-edge stop or register jump is a different obligation.
+  // exit on normal paths. Omitted handlers remain a separate obligation.
   artifact::EntryRegion::StopStatement resume_stop;
-  const bool sole_exit = eligible && !prefix && !jumps && !evidence.reading_window &&
+  const bool sole_exit = eligible && !jumps && !evidence.reading_window &&
                          evidence.reading_stops.empty();
   auto rendered = target_.render({flow.graph, layout, flow.instructions, target_.data_order,
                                   nullptr, nullptr, nullptr, sole_exit ? &resume_stop : nullptr});

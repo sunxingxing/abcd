@@ -21,7 +21,7 @@ void ProjectTerminalImport(const ModuleInfo& module, std::size_t bytes, Recovery
   const auto& summary = evidence.summary;
   const auto stop = evidence.resume_stop;
   if (module.incomplete_versions || evidence.conditional_body || !summary.incomplete_continuation ||
-      summary.reading_omits_handlers || summary.reading_environment_boundary ||
+      summary.reading_environment_boundary ||
       summary.calls.empty() || bytes < 4 || stop.begin >= stop.end || stop.end > evidence.reading.size())
     return;
   const auto& call = summary.calls.back();
@@ -39,7 +39,8 @@ void ProjectTerminalImport(const ModuleInfo& module, std::size_t bytes, Recovery
   }
   if (!witnessed) return;
   auto& view = evidence.conditional_body.emplace(RecoveryEvidence::ConditionalBody{});
-  view.fragment = false;
+  view.omits_handlers = summary.reading_omits_handlers;
+  view.fragment = view.omits_handlers;
   view.nonreturning_import_offset = call.offset;
   view.text = evidence.reading;
   view.text.replace(stop.begin, stop.end - stop.begin,
@@ -226,6 +227,7 @@ class NativeBackend final : public Backend {
           !local.reading_stops.empty();
       auto& view = evidence.conditional_body.emplace(observed_, std::move(local.reading), fragment,
                                                      unverified, inferred_ranges_);
+      view.omits_handlers = summary.reading_omits_handlers;
       view.calls = std::move(local.summary.calls);
       view.inputs = std::move(local.reading_inputs);
       view.positions = std::move(local.reading_positions);

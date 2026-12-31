@@ -941,6 +941,8 @@ struct RecoveryEvidence {
     bool fragment;
     bool unverified_linkage = false;
     bool inferred_ranges = false;
+    // Belongs to this decode, even when the primary decode failed earlier.
+    bool omits_handlers = false;
     // The projection is total on normal paths only if this external
     // transfer obeys its declared termination contract.
     std::optional<std::size_t> nonreturning_import_offset{};

@@ -2567,6 +2567,10 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                   {"stage", static_cast<unsigned>(other->stage)},
                   {"feature_disabled", other->feature_disabled}};
             }
+            const auto exception_boundary = [] {
+              return Json{{"scope", "normal_paths_only"}, {"on_throw_or_fault", "stop"},
+                          {"handlers", "not_projected"}};
+            };
             if (auto& body = facts.conditional_body) {
               const auto path = id + ".conditional.txt";
               std::string header = "// Reading only. No unconditional ABI or platform guarantee.\n";
@@ -2583,6 +2587,10 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
               if (body->fragment) header += "// Partial control flow. Unshown paths remain unknown.\n";
               auto& view = row["conditional_reading"];
               view = {{"path", path}, {"fragment", body->fragment}, {"executable", false}};
+              if (body->omits_handlers) {
+                view["exception_boundary"] = exception_boundary();
+                header += "// Stop on throw or fault. Exception handlers are not projected.\n";
+              }
               if (body->nonreturning_import_offset) {
                 const auto offset = *body->nonreturning_import_offset;
                 header += "// Assumes the imported call at +" + std::to_string(offset) +
@@ -2639,8 +2647,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
               if (summary.reading_omits_handlers) {
                 auto& view = row["reading"];
                 auto& boundary = view["exception_boundary"];
-                boundary = {{"scope", "normal_paths_only"}, {"on_throw_or_fault", "stop"},
-                            {"handlers", "not_projected"}};
+                boundary = exception_boundary();
                 if (const auto layout = artifact::ReadingRoutes::From(f.exceptions.get())) {
                   if (const auto* candidate = layout->candidate) {
                     boundary["candidate_layout"] = {

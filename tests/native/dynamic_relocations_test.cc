@@ -818,9 +818,10 @@ int main() {
   auto& first = evidence.conditional_body.emplace(RecoveryEvidence::ConditionalBody{});
   CHECK(!first.fragment && !first.nonreturning_import_offset && first.calls.empty());
   first.nonreturning_import_offset = 0;
+  first.omits_handlers = true;
   first.text = "previous";
   const auto& fresh = evidence.conditional_body.emplace(RecoveryEvidence::ConditionalBody{});
-  CHECK(!fresh.nonreturning_import_offset && fresh.text.empty() && fresh.positions.empty());
+  CHECK(!fresh.nonreturning_import_offset && !fresh.omits_handlers && fresh.text.empty() && fresh.positions.empty());
   for (bool big : {false, true})
     for (bool sections : {false, true})
       for (bool jump : {false, true}) {
