@@ -1463,6 +1463,10 @@ Json DescribeModule(const artifact::ModuleInfo& module) {
                  {"incomplete", module.incomplete}};
   if (!module.name.empty()) result["name"] = module.name;
   if (module.incomplete_versions) result["diagnostics"]["incomplete_versions"] = true;
+  if (module.misaligned_notes)
+    result["diagnostics"]["section_alignment"]["misaligned_notes"] = module.misaligned_notes;
+  if (module.late_local_symbols)
+    result["diagnostics"]["symbol_binding"]["late_local_symbols"] = module.late_local_symbols;
   if (module.detached_objects)
     result["diagnostics"]["symbol_section"]["discarded_objects"] = module.detached_objects;
   if (module.verified_data_writes)

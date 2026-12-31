@@ -238,6 +238,9 @@ struct ModuleInfo {
   bool signed_procedure_slots = false;
   // Absent when the loader's relocation view could not be verified.
   std::optional<std::vector<ImportWrite>> import_writes;
+  // Local entries outside the declared prefix of a loader-confirmed DYNSYM.
+  std::size_t late_local_symbols = 0;
+  std::size_t misaligned_notes = 0;
   std::size_t detached_objects = 0;
   std::size_t verified_data_writes = 0;
   bool incomplete_versions = false;

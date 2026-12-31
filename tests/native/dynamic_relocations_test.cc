@@ -611,12 +611,60 @@ void CheckDataMetadata(SharedObject image) {
     check(invalid, "section_zero");
     indexed.Put(424, 4, 2);
     check(indexed, "section_zero");
+    // A stale section prefix does not change the actual symbol binding.
+    // Confirm the same locations independently through the loader.
+    auto local = image;
+    local.bytes[image.symbols + 28] = 2;
+    auto inspect = [&](const SharedObject& object, unsigned late) {
+      return SelectFrontend(object.bytes)->Visit(object.bytes, [&](const Backend& backend) {
+        const auto description = backend.Describe();
+        CHECK(description.module && description.module->late_local_symbols == late);
+        CHECK(backend.Functions().size() == 1);
+        CHECK(std::holds_alternative<Source>(backend.Recover(0)));
+        return 0;
+      });
+    };
+    CHECK(std::get<int>(inspect(local, 1)) == 0);
+    auto ordered = local;
+    ordered.Put(image.sh + 3 * 64 + 44, 4, 2);
+    CHECK(std::get<int>(inspect(ordered, 0)) == 0);
+    auto conflict = local;
+    conflict.Tag(3, 6, image.symbols + 8);
+    check(conflict, "symbol_binding");
+    auto misplaced = image;
+    misplaced.Put(image.sh + 3 * 64 + 44, 4, 2);
+    check(misplaced, "symbol_binding");
+    auto note = image;
+    note.Put(60, 2, 8);
+    constexpr auto note_header = SharedObject::sh + 7 * 64;
+    note.Section(7, 7, 2, 401, 12, 0);
+    for (auto alignment : {2, 8}) {
+      note.Put(note_header + 48, 8, alignment);
+      auto result = SelectFrontend(note.bytes)->Visit(note.bytes, [](const Backend& backend) {
+        CHECK(backend.Describe().module->misaligned_notes == 1);
+        CHECK(std::holds_alternative<Source>(backend.Recover(0)));
+        return 0;
+      });
+      CHECK(std::get<int>(result) == 0);
+    }
+    auto malformed = note;
+    malformed.Put(note_header + 48, 8, 3);
+    check(malformed, "section_alignment");
+    malformed = note;
+    malformed.Put(note_header + 24, 8, 402);
+    check(malformed, "section_alignment");
+    malformed = note;
+    malformed.Put(note_header + 8, 8, 6);
+    check(malformed, "section_alignment");
     auto orphan = image;
     constexpr unsigned moved = 400;
     orphan.Tag(3, 6, moved);
     orphan.Put(image.hash + 4, 4, 3);
     std::copy_n(image.bytes.begin() + image.symbols, 48, orphan.bytes.begin() + moved);
     orphan.Section(3, 11, 2, moved, 72, 24, 2, 1);
+    auto absolute = orphan;
+    absolute.Put(moved + 54, 2, 0xfff1);
+    CHECK(std::get<int>(inspect(absolute, 1)) == 0);
     orphan.bytes[moved + 52] = 0x11;
     orphan.Put(moved + 54, 2, 23);
     orphan.Put(moved + 48, 4, 1);

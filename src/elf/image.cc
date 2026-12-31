@@ -435,6 +435,7 @@ struct Parser {
   // Only publish names after checking that the loader selected these bytes.
   // The symbol records are collected during the existing symbol walk.
   artifact::ModuleInfo module{};
+  std::size_t pending_local_symbols = 0;
   // Map nodes remain stable through version validation, before range pruning.
   struct DynamicFunction {
     Symbol* owner;
@@ -799,6 +800,8 @@ struct Parser {
     }
     if (!terminated) return false;
     const bool symbols_match = DynamicSymbolsMatch(tags);
+    if (symbols_match)
+      module.late_local_symbols = std::exchange(pending_local_symbols, 0);
     if (first_hash) {
       const auto& hash = sections.front();
       Require(symbols_match && tags.contains(kGnuHash) && tags.at(kGnuHash) == hash.addr &&
@@ -1146,8 +1149,17 @@ struct Parser {
            r.Get(p + 24, 8), r.Get(p + 32, 8), r.Word(p + 40),
            r.Word(p + 44),   r.Get(p + 56, 8)};
       auto align = r.Get(p + 48, 8);
-      Require(!align || (std::has_single_bit(align) && s.addr % align == 0),
-              "section_alignment");
+      Require(!align || std::has_single_bit(align), "section_alignment");
+      if (align && s.addr % align) {
+        // Section alignment is not used to locate opaque note bytes.
+        // PT_GNU_PROPERTY is validated independently by Arm64Properties.
+        constexpr U32 kNote = 7, kAllocated = 2, kReadable = 4;
+        Require(!Relative() && dynamic_header && s.type == kNote &&
+                    s.flags == kAllocated && !s.link && !s.info && !s.stride &&
+                    s.size && FileOffset(s.addr, s.size, kReadable) == s.file,
+                "section_alignment");
+        ++module.misaligned_notes;
+      }
       Require(Contains(UINT64_MAX, s.addr, s.size), "section_range");
       if (s.type != 8 && s.type != 0) r.Range(s.file, s.size);
       if (s.type == 2 || s.type == 11) {
@@ -1201,8 +1213,13 @@ struct Parser {
       const bool local = (info >> 4) == 0;
       // sh_info partitions all entries, including undefined and data symbols.
       // A sectionless dynamic table supplies no such boundary.
-      if (local_count)
-        Require(local == (off / 24 < *local_count), "symbol_binding");
+      if (local_count && local != (off / 24 < *local_count)) {
+        // A linked loader indexes DYNSYM by entry, not by the section's
+        // local prefix. Keep st_info authoritative only if the independent
+        // loader view confirms the same table before publishing the image.
+        Require(local && off && dynamic && dynamic_header && !Relative(), "symbol_binding");
+        ++pending_local_symbols;
+      }
       auto index = static_cast<U32>(r.Get(p + 6, 2));
       if (!index && off && dynamic && !local && dynamic_header) {
         const auto pos = r.Word(p);
@@ -2008,6 +2025,7 @@ std::variant<Object, Error> Parse(artifact::Bytes bytes) {
     parser.Relocations();
     const bool require_loader_tables = parser.procedure_relocations || parser.data_relocations;
     const bool code_stable = parser.IndexDynamicImage();
+    Require(!parser.pending_local_symbols, "symbol_binding");
     if (parser.first_hash)
       Require(code_stable && parser.out.module.has_value(), "section_zero");
     if (require_loader_tables)
