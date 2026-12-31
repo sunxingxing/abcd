@@ -164,6 +164,8 @@ struct FieldExtension {
   std::size_t offset;
   unsigned bits, result_bits;
   bool sign;
+  // One instruction can extend several adjacent fields of the same width.
+  unsigned elements = 1;
 };
 // Offsets identify two separate, faulting operations in the same block.
 // Only the value dependency is proven. No atomicity is implied.

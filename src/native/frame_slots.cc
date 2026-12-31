@@ -191,7 +191,6 @@ std::uint32_t PlanAddressFields(std::span<const Point> graph, ControlLayout& lay
     ir::MemoryRange range;
     unsigned base;
     bool scalar, load, address;
-    bool sign_pair = false;
   };
   auto eligible = layout.addresses.Registers();
   std::array<artifact::AddressIndex, 32> terms{};
@@ -229,8 +228,8 @@ std::uint32_t PlanAddressFields(std::span<const Point> graph, ControlLayout& lay
       paired |= bit;
       const auto middle = range->begin + sequence.step_bytes;
       const bool load = op.op == Op::kLoad;
-      accesses.push_back({{range->begin, middle}, base, true, load, false, load && memory.sign});
-      accesses.push_back({{middle, range->end}, base, true, load, false, load && memory.sign});
+      accesses.push_back({{range->begin, middle}, base, true, load, false});
+      accesses.push_back({{middle, range->end}, base, true, load, false});
       return;
     }
     accesses.push_back({*range, base, op.PlainFieldTransfer(), op.op == Op::kLoad,
@@ -278,7 +277,6 @@ std::uint32_t PlanAddressFields(std::span<const Point> graph, ControlLayout& lay
                  use.range.end == range.end;
         loads += use.load;
         uses.address |= use.address;
-        uses.sign_to_64 |= use.sign_pair;
       }
       complete &= valid;
       if (valid)
@@ -401,13 +399,17 @@ void CollectFieldUses(std::span<const Point> graph, ControlLayout& layout, const
   auto observe = [&](std::size_t site, const AddressUse* use) {
     const auto& op = *graph[site].operation;
     if (!layout.NamedBase(op, use) || layout.frame.At(site)) return;
-    if (op.memory.pair && (op.op != Op::kStore || !op.PlainFieldPair())) return;
+    if (op.memory.pair && !op.PlainFieldPair()) return;
     const auto* field = op.memory.pair ? FirstPairField(layout, op, use) : layout.TransferField(op, use);
     if (!field) return;
     auto* first = &layout.address_fields[field - layout.address_fields.data()];
     if (op.op == Op::kLoad) {
       if (field->bits < op.bits) {
-        first->uses.Include(artifact::MemberUses::Read(field->bits, op.bits, op.memory.sign));
+        // The whole interval was checked by TransferField or FirstPairField.
+        // Record every member use but only one site for the instruction.
+        const auto uses = artifact::MemberUses::Read(field->bits, op.bits, op.memory.sign);
+        first->uses.Include(uses);
+        if (op.memory.pair) first[1].uses.Include(uses);
         layout.field_sites.push_back({site, site, field->base});
       }
       return;

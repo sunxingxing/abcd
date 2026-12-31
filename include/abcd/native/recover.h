@@ -1099,7 +1099,8 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
       const auto offset = flow.graph[site].Word(site) * 4;
       if (site == load) {
         const auto& op = *flow.graph[site].operation;
-        source->field_extensions.push_back({offset, op.memory.bits, op.bits, op.memory.sign});
+        source->field_extensions.push_back({offset, op.memory.bits, op.bits, op.memory.sign,
+                                            op.TransferSequence().count});
       } else {
         source->field_updates.push_back({flow.graph[load].Word(load) * 4, offset});
       }

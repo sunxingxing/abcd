@@ -126,6 +126,9 @@ constexpr Example examples[] = {
     {"paired_tail", "add x0,x3,#16\nb paired_load"},
     {"paired_store", "stp w1,w2,[x0,#4]\nret"},
     {"paired_signed", "ldpsw x1,x2,[x0,#4]\nadd x0,x1,x2\nret"},
+    {"signed_elements", "ldrsw x1,[x0,#4]\nldrsw x2,[x0,#8]\nadd x0,x1,x2\nret"},
+    {"signed_overlap", "ldpsw x1,x2,[x0,#4]\nldrh w0,[x0,#10]\nret"},
+    {"signed_mixed", "ldrsw x4,[x0,#8]\nldpsw x1,x2,[x0,#4]\nldrh w0,[x0,#12]\nret"},
     {"paired_overlap", "ldp x1,x2,[x0]\nldr w0,[x0,#4]\nret"},
     {"paired_merge", "ldp x1,x2,[x0]\nstr x1,[x0,#8]\nret"},
     {"pair_update", "ldp x8,x9,[x3]\nadd x8,x8,#1\nsub x9,x9,#1\nstp x8,x9,[x3]\nret"},
@@ -422,6 +425,24 @@ void CheckExport(const string& cli) {
       Member(4, 32, false, true), Member(8, 32, false, true)}))}));
   check("paired_signed", Json::array({Layout(0, 0, false, Json::array({
       Member(4, 32, true, false, {"sign_to_64"}), Member(8, 32, true, false, {"sign_to_64"})}))}));
+  const Json word_site{{"offset", 0}, {"bits", 32}, {"result_bits", 64}, {"sign", true}};
+  auto pair_site = word_site;
+  pair_site["elements"] = 2;
+  const auto& signed_pair = rows.at("paired_signed");
+  Require(signed_pair.contains("field_extensions") &&
+          signed_pair.at("field_extensions") == Json::array({pair_site}), signed_pair.dump());
+  auto second_site = word_site;
+  second_site["offset"] = 4;
+  const auto& separate_sites = rows.at("signed_elements");
+  Require(separate_sites.at("field_extensions") == Json::array({word_site, second_site}) &&
+          separate_sites.at("parameter_layouts") == signed_pair.at("parameter_layouts") &&
+          separate_sites.at("address_fields") == signed_pair.at("address_fields"), separate_sites.dump());
+  pair_site["offset"] = 4;
+  const Json half_site{{"offset", 8}, {"bits", 16}, {"result_bits", 32}, {"sign", false}};
+  const auto& mixed_sites = rows.at("signed_mixed");
+  Require(mixed_sites.at("field_extensions") == Json::array({word_site, pair_site, half_site}), mixed_sites.dump());
+  for (auto name : {"signed_overlap", "paired_load", "paired_store", "paired_post"})
+    Require(!rows.at(name).contains("field_extensions"), rows.at(name).dump());
   check("paired_merge", Json::array({Layout(0, 0, false, Json::array({
       Member(0, 64, true, false), Member(8, 64, true, true)}))}));
   const auto updated_pair = Json::array({Layout(3, 0, false, Json::array({
@@ -446,7 +467,7 @@ void CheckExport(const string& cli) {
   }
   check("paired_post", Json::array({Layout(0, 0, false, Json::array({
       Member(0, 64, true, false), Member(8, 64, true, false)}))}));
-  for (auto name : {"paired_overlap", "paired_stream", "paired_pre_negative", "paired_cross"}) {
+  for (auto name : {"paired_overlap", "signed_overlap", "paired_stream", "paired_pre_negative", "paired_cross"}) {
     const auto& row = rows.at(name);
     Require(!row.contains("address_fields") && !row.contains("parameter_layouts"), row.dump());
   }

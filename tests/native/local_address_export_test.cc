@@ -1318,7 +1318,7 @@ void CheckExport(const string& cli, const string& compiler) {
     Require(!body.contains("reloaded_pointee_layouts"), body.dump());
     if (const auto it = records.find(name); it != records.end()) {
       Require(body.value("call_pointee_layouts", Json::array()) == Json::array({it->second}), body.dump());
-      const string load = name == "two_reloads" ? "s.load_le<64>(" :
+      const string load = name == "two_reloads" ? "stack_16.load_le(s);" :
                           name == "nested_pointer" ? "cell1.load_le(s);" :
                           name == "loaded_container" ? "field7.load_le(s);" :
                           name == "two_slots" || name == "two_sites" ? "field6.load_le(s);" : "";

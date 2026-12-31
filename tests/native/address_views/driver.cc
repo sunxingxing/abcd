@@ -541,6 +541,13 @@ int main(int argc, char** argv) try {
       const auto& [row, text] = results[i];
       const auto& fields = row.at("address_fields");
       const bool live = probe.faults == FaultOrder::LiveAcrossPairLoad;
+      if (probe.result_bits > probe.field_bits) {
+        const Json extension{{"offset", live ? 4 : 0}, {"bits", probe.field_bits},
+                             {"result_bits", probe.result_bits}, {"sign", true}, {"elements", 2}};
+        Require(row.at("field_extensions") == Json::array({extension}), row.dump());
+      } else {
+        Require(!row.contains("field_extensions"), row.dump());
+      }
       string operation = live || probe.faults == FaultOrder::PairLoad ? "s.load_pair_" : "s.store_pair_";
       if (live)
         Require(text.find("s.x2 = value1;") < text.find(operation) &&

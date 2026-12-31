@@ -1233,7 +1233,9 @@ void CheckForest(const string& name, const artifact::Source& source) {
                 text.find(declaration, at + 1) == string::npos,
             name + ": lost a definition, state write or call operand\n" + source.text);
     if (instance.reloaded) {
-      const auto load = text.find(base + "=s.load_le<64>(");
+      // Both arms reload the same slot, but each consumes its own value.
+      const auto load = text.find(base + (definitions.size() > 1 ? "=stack_8.load_le(s);"
+                                          : "=s.load_le<64>(stack_8_address,true,false);"));
       Require(load < at && text.find('}', load) >= at &&
                   text.find('}', at + declaration.size()) > consume,
               name + ": escaped the reload's scope\n" + source.text);

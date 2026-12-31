@@ -268,8 +268,17 @@ void CheckView(const Recovered& output, bool big) {
   if (row.contains("field_extensions")) {
     const auto& extensions = row.at("field_extensions");
     Require(extensions.is_array() && !extensions.empty(), row.dump());
-    for (const auto& extension : extensions)
-      signed_loads += extension.at("sign").get<bool>();
+    for (const auto& extension : extensions) {
+      // A pair performs one ordered request and extends its two results
+      // separately, without using the scalar GuestField helper.
+      if (!extension.contains("elements")) {
+        signed_loads += extension.at("sign").get<bool>();
+        continue;
+      }
+      Require(extension.at("elements") == 2 && extension.at("sign") == true &&
+              extension.at("bits") == 32 && extension.at("result_bits") == 64 &&
+              Count(text, "s.load_pair_" + suffix + "<32>("), row.dump());
+    }
   }
   Require(Count(text, ".load_signed_" + suffix + "<") == signed_loads, text);
   const bool indexed = fields.front().contains("index_register");
