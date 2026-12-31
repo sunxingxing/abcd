@@ -203,6 +203,11 @@ Examples Mixed() {
        unproven, {}, "writer", 8},
       {"vector_save", "str d8,[sp,#-16]!\nstr w1,[x3]\nldr d8,[sp],#16\nret", saved_modified, {30}},
       {"vector_writer", "str d15,[sp,#-16]!\nstr d0,[x3]\nldr d15,[sp],#16\nret", saved_modified, {30}},
+      {"vector_index", save_link + "str d0,[x3,x2,lsl #3]\n" + restore_link, link_modified, {30}},
+      {"vector_signed", save_link + "str s0,[x3,w2,sxtw #2]\n" + restore_link, link_modified, {30}},
+      {"vector_full", save_link + "str q0,[x3,x2]\n" + restore_link, link_modified, {30}},
+      {"vector_known_alias", save_link + "mov x9,sp\nmov x10,#0\nstr d0,[x9,x10]\n" + restore_link,
+       link_modified},
       {"vector_partial", "str d8,[sp,#-16]!\nstr w1,[x3]\nldr s8,[sp],#16\nret", saved_modified},
       {"release_store", save_link + "stlr w1,[x3]\n" + restore_link, link_modified},
       {"pair_store", save_link + "stp w1,w2,[x3]\n" + restore_link, link_modified, {30}},
@@ -339,7 +344,8 @@ void CheckBody(const Example& test, const Json& row, const Rows& rows, const fs:
   const auto instructions = 1 + std::ranges::count(test.body, '\n');
   CheckObservations(test, row);
   auto checked = row.at("checked_return");
-  if (test.name == "pair_update") {
+  if (test.name == "pair_update" || test.name == "vector_index" ||
+      test.name == "vector_signed" || test.name == "vector_full") {
     const auto& alias = checked.at("observations").at("stack_aliases").at(0);
     Require(!alias.at("known_footprint").get<bool>() && !alias.contains("writes") &&
             alias.at("saves").at(0).at("register") == 30, row.dump());
@@ -436,6 +442,7 @@ struct RegisterState {
   bool fault = false;
   unsigned loads = 0;
   template<int Bits> void store_le(u64 p, u64 v, bool, bool) {
+    if (fault && p == 40) throw Fault{};
     for (int i = 0; i < Bits / 8; ++i) bytes[p+i] = v >> (8*i);
   }
   template<int Bits> u64 load_le(u64 p, bool, bool) {
@@ -451,13 +458,33 @@ struct RegisterState {
   }
 };
 )cpp";
-  for (const auto* name : {"pair_store", "wide_pair", "pair_guard", "vector_save", "vector_writer"}) {
+  for (const auto* name : {"pair_store", "wide_pair", "pair_guard", "vector_save", "vector_writer",
+                           "vector_index", "vector_signed"}) {
     const auto& checked = rows.at(name).at("checked_return");
     source << Read(directory / checked.at("path").get<string>()) << '\n'
            << "constexpr auto " << name << " = &" << checked.at("entry").get<string>() << ";\n";
   }
   source << R"cpp(
 int main() {
+  for (auto run : {vector_index, vector_signed}) {
+    RegisterState s;
+    s.vectors[0][0] = 55;
+    s.x2 = run == vector_index ? 3 : 0xffffffffu;
+    s.x3 = run == vector_index ? 16 : 44;
+    if (!run(s) || s.bytes[40] != 55 || s.sp != 96 || s.x30 != s.link || s.loads != 1) return 9;
+    s.fault = true;
+    try {
+      (void)run(s);
+      return 10;
+    } catch (const Fault&) {
+      if (s.loads != 1 || s.sp != 80) return 11;
+    }
+    s.sp = 96;
+    s.fault = false;
+    s.x3 += 40;
+    const u64 changed = run == vector_index ? 55 : ((s.link >> 32) << 32) | 55;
+    if (run(s) || s.sp != 96 || s.x30 != changed || s.loads != 2) return 12;
+  }
   for (auto run : {vector_save, vector_writer}) {
     const unsigned id = run == vector_save ? 8 : 15;
     RegisterState s;

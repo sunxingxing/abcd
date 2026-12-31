@@ -634,11 +634,13 @@ struct Operation {
   }
   // Relative to the SP at this read, not necessarily the entry frame.
   bool StackOffsetRead() const { return memory.stack && ScalarOffsetRead(); }
+  bool PlainVectorDataTransfer() const {
+    return (data_view == RegisterView::kVectorFull || data_view == RegisterView::kVectorLow) &&
+           PlainDataTransfer() && !memory.register_post_index;
+  }
   // Only the address base can be written in the general register bank.
   bool PlainVectorTransfer() const {
-    return (data_view == RegisterView::kVectorFull || data_view == RegisterView::kVectorLow) &&
-           PlainDataTransfer() && !memory.register_post_index &&
-           (memory.mode == AddressMode::kOffset || memory.Writeback());
+    return PlainVectorDataTransfer() && (memory.mode == AddressMode::kOffset || memory.Writeback());
   }
   // Two field observations, still one pair operation in the effect graph.
   bool PlainFieldPair() const {
@@ -657,7 +659,13 @@ struct Operation {
     return op == Op::kStore &&
            (PlainFieldTransfer() || PlainFieldPair() || (!memory.stack && PlainVectorTransfer()));
   }
-  bool CheckableFieldStore() const { return !memory.register_post_index && OrdinaryFieldWrite(); }
+  bool CheckableFieldStore() const {
+    // A checked exit compares actual reloads, even for a dynamic vector
+    // address. Keep that address out of fixed field and footprint proofs.
+    if (op == Op::kStore && !memory.stack && !memory.pair &&
+        memory.mode == AddressMode::kRegisterOffset && PlainVectorDataTransfer()) return true;
+    return !memory.register_post_index && OrdinaryFieldWrite();
+  }
   bool PlainFieldStore() const { return !memory.Writeback() && OrdinaryFieldWrite(); }
   unsigned bits;
   unsigned dst = 0, left = 0, right = 0, extra = 0;
