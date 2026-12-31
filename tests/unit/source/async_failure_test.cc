@@ -39,6 +39,77 @@ AsyncCompletion Run(const abc::MethodBody& body) {
   return ProveAsyncCompletion(body,frame,nullptr,nullptr,abc::ProfileId::kDynamic1206,ResourceFailureScope::kExcluded);
 }
 
+void ExplicitResumeDispatch() {
+  using O = abc::Opcode;
+  const auto op = [](O opcode) { return static_cast<std::uint8_t>(opcode); };
+  const auto high = [](O opcode) { return static_cast<std::uint8_t>(static_cast<std::uint16_t>(opcode) >> 8); };
+  constexpr auto guard = O::kTHROW_UNDEFINEDIFHOLEWITHNAME_PREF_ID16;
+  const auto local = std::get<abc::FrameLayout>(abc::BuildFrameLayout(4, 1, {}));
+  const auto body = [&](std::vector<std::uint8_t> compare) {
+    std::vector<std::uint8_t> bytes{op(O::kASYNCFUNCTIONENTER), op(O::kSTA_V8), 0, op(O::kLDA_V8), 4,
+        op(O::kASYNCFUNCTIONAWAITUNCAUGHT_V8), 0, op(O::kSUSPENDGENERATOR_V8), 0, op(O::kLDA_V8), 0,
+        op(O::kRESUMEGENERATOR), op(O::kSTA_V8), 2, op(O::kLDA_V8), 0, op(O::kGETRESUMEMODE), op(O::kSTA_V8), 3};
+    bytes.insert(bytes.end(), compare.begin(), compare.end());
+    bytes.insert(bytes.end(), {op(O::kEQ_IMM8_V8), 0, 3, op(O::kJEQZ_IMM8), 6, op(O::kLDA_V8), 2,
+        op(O::kTHROW_PREF_NONE), high(O::kTHROW_PREF_NONE), op(O::kLDA_V8), 2,
+        op(O::kASYNCFUNCTIONRESOLVE_V8), 0, op(O::kRETURN)});
+    const auto handler = static_cast<std::uint32_t>(bytes.size());
+    bytes.insert(bytes.end(), {op(O::kSTA_V8), 1, op(O::kLDA_V8), 1, op(O::kASYNCFUNCTIONREJECT_V8), 0, op(O::kRETURN)});
+    auto raw = test::Body(bytes);
+    raw.tries.push_back({{3}, handler - 3, 0, 1});
+    raw.handlers.push_back({{}, {handler}, 7});
+    return raw;
+  };
+  const auto guarded = body({op(O::kLDEXTERNALMODULEVAR_IMM8), 0, op(guard), high(guard), 0, 0,
+      op(O::kCALLARG0_IMM8), 0});
+  constexpr auto profile = abc::ProfileId::kDynamic1206;
+  std::vector<abc::CodeOffset> origins;
+  std::vector<AwaitSite> sites;
+  bool projected = false;
+  const auto run = [&](const abc::MethodBody& input, bool enable = true) {
+    return ProveAsyncCompletion(input, local, &origins, &sites, profile, ResourceFailureScope::kExcluded,
+        AsyncEntry::kFunction, nullptr, enable ? &projected : nullptr);
+  };
+  for (const auto& raw : {guarded, body({op(O::kLDA_V8), 4})}) {
+    test::Check(std::get<AsyncCompletionFailure>(run(raw, false)).async.check == AsyncCompletionCheck::kAwaitRegion);
+    const auto normalized = std::get<abc::MethodBody>(run(raw));
+    test::Check(projected && sites.size() == 1 && normalized.tries.size() == 1 && normalized.handlers.size() == 1);
+    const auto& code = normalized.instructions;
+    const auto& origin = sites.front().origin;
+    test::Check(origin.result.value == 2 && origin.resume_mode.value == 3 && !origin.instructions);
+    test::Check(code[1].offset == sites.front().pc && code[2].branch_target == code[6].offset);
+    test::Check(normalized.handlers.front().offset == code[3].offset && code[5].branch_target == code[8].offset);
+    for (auto i : {3, 6}) test::Check(code[i].decoded.opcode == O::kSTA_V8 && code[i].decoded.operands[0].raw_bits == 2);
+    test::Check(code[4].decoded.opcode == O::kLDAI_IMM32 && code[4].decoded.operands[0].raw_bits ==
+        static_cast<unsigned>(CoroutineResumeMode::kThrow));
+    test::Check(code[7].offset == sites.front().mode_pc && code[7].decoded.opcode == O::kGETRESUMEMODE &&
+        code[8].decoded.opcode == O::kSTA_V8 && code[8].decoded.operands[0].raw_bits == 3);
+    const auto dispatch = std::get<ExceptionDispatch>(BuildExceptionDispatch(normalized, profile));
+    test::Check(dispatch.Find(code[1].offset) && !dispatch.Find(code[0].offset));
+    // Every original dispatch occurrence survives outside the catch, including
+    // the binding read, Hole guard, external call, loose equality and rethrow.
+    for (std::size_t i = 9; i < code.size() - 1; ++i) {
+      const auto& original = raw.instructions[i + 2];
+      test::Check(!dispatch.Find(code[i].offset) && origins[i] == original.offset &&
+          code[i].decoded.opcode == original.decoded.opcode);
+      for (unsigned n = 0; n < original.decoded.operand_count; ++n)
+        test::Check(code[i].decoded.operands[n].raw_bits == original.decoded.operands[n].raw_bits);
+    }
+  }
+  test::Check(std::holds_alternative<abc::MethodBody>(run(body({op(O::kLDAI_IMM32), 1, 0, 0, 0}))) && !projected);
+  const auto refuse = [&](const abc::MethodBody& raw) {
+    test::Check(std::holds_alternative<AsyncCompletionFailure>(run(raw)) && !projected);
+  };
+  refuse(body({op(O::kLDAI_IMM32), 2, 0, 0, 0}));
+  refuse(body({op(O::kLDA_V8), 0}));
+  refuse(body({op(O::kLDEXTERNALMODULEVAR_IMM8), 0, op(O::kCALLARG0_IMM8), 0}));
+  auto invalid = guarded;
+  invalid.instructions[10].decoded.operands[0].raw_bits = 2;
+  refuse(invalid);
+  invalid = guarded;
+  invalid.instructions[15].branch_target = invalid.instructions[7].offset;
+  refuse(invalid);
+}
 void RejectionBoundary() {
   auto body = Body();
   const auto begin = body.tries.back().offset;
@@ -1365,6 +1436,7 @@ void RoundTrip(AsyncCompletionFailure error) {
 }
 }
 int main() {
+  ExplicitResumeDispatch();
   AwaitCatchCleanupCommit();
   RejectionBoundary();
   DirectRejection();

@@ -4,6 +4,7 @@
 #include "abcd/analysis/semantic_ir.h"
 #include "abcd/analysis/environment_flow.h"
 #include "abcd/analysis/isa_catalog.h"
+#include <algorithm>
 #include <array>
 #include <cstdlib>
 #include <variant>
@@ -17,6 +18,53 @@ using Op = abc::Opcode;
 using test::Check;
 constexpr auto Byte(Op opcode) { return static_cast<std::uint8_t>(opcode); }
 constexpr auto kUnsupported = Byte(Op::kJSTRICTEQNULL_IMM8);
+void CheckSplitLoopEntry() {
+  // The call may run on entry, then again after each failed header test.
+  const std::vector<std::uint8_t> program{
+      Byte(Op::kLDTRUE), Byte(Op::kJEQZ_IMM16), 9, 0,
+      Byte(Op::kLDA_V8), 0, Byte(Op::kJEQZ_IMM16), 4, 0, Byte(Op::kRETURN),
+      Byte(Op::kCALLTHIS0_IMM8_V8), 0, 1, Byte(Op::kJMP_IMM8), 247};
+  for (auto entry : {Op::kJEQZ_IMM16, Op::kJNEZ_IMM16}) {
+    auto bytes = program;
+    bytes[1] = Byte(entry);
+    auto body = test::Body(bytes);
+    const auto copy = analysis::CopyWithSkippedBranches(body);
+    Check(copy && body.instructions.size() == 7);
+    analysis::ProjectSkippedBranches(body);
+    for (const auto* result : std::array<const abc::MethodBody*, 2>{&*copy, &body}) {
+      const auto& code = result->instructions;
+      Check(code.size() == 9 && code[1].decoded.opcode == entry);
+      Check(code[1].branch_target == code[7].offset && code[7].offset.value == 15);
+      Check(code[1].decoded.branch_delta == 14 && code[1].decoded.operands[0].raw_bits == 14);
+      Check(code[3].branch_target == code[5].offset && code[5].offset.value == 10);
+      Check(code[7].decoded.opcode == Op::kCALLTHIS0_IMM8_V8 &&
+            code[7].decoded.operands[1].raw_bits == 1);
+      Check(code[8].branch_target == code[2].offset && code[6].branch_target == code[2].offset);
+      Check(code[8].decoded.opcode == Op::kJMP_IMM32 && code[8].decoded.branch_delta == -14);
+      Check(!analysis::CopyWithSkippedBranches(*result));
+      Check(std::holds_alternative<analysis::SemanticMethod>(
+          analysis::BuildSemanticMethod(*result, abc::ProfileId::kDynamic1206, 2)));
+    }
+  }
+  auto caught = test::Body(program);
+  caught.handlers.emplace_back();
+  Check(!analysis::CopyWithSkippedBranches(caught));
+  const auto reject = [&](std::size_t index, std::initializer_list<std::uint8_t> replacement) {
+    auto changed = program;
+    std::copy(replacement.begin(), replacement.end(), changed.begin() + index);
+    auto input = test::Body(changed);
+    Check(!analysis::CopyWithSkippedBranches(input));
+    analysis::ProjectSkippedBranches(input);
+    Check(input.instructions[1].branch_target == abc::CodeOffset{10});
+    Check(input.instructions.back().offset.value == 13);
+  };
+  reject(0, {Byte(Op::kASYNCFUNCTIONENTER)});
+  reject(0, {Byte(Op::kDEBUGGER)});
+  reject(10, {Byte(Op::kNEWLEXENV_IMM8), 1, Byte(Op::kNOP)});
+  reject(13, {Byte(Op::kJNEZ_IMM8), 247});
+  reject(14, {252});  // Exits instead of returning to the header.
+  reject(13, {Byte(Op::kLDA_V8), 1});  // Fallthrough at the boundary.
+}
 void CheckIntegerDispatch() {
   // Two arms share a private local store. Each destination restores a
   // different value. A preceding range read ends just before the state.
@@ -175,6 +223,7 @@ void CheckSkippedBranches() {
 int main() {
   CheckSkippedBranches();
   CheckSkippedLoop();
+  CheckSplitLoopEntry();
   CheckIntegerDispatch();
   using namespace abcd;
   static_assert(static_cast<unsigned>(analysis::SemanticError::kResourceLimit) == 6);

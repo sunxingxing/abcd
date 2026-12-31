@@ -182,7 +182,7 @@ AsyncCompletion ProveCompletionLayout(const abc::MethodBody& body,
                                      std::vector<analysis::AwaitSite>* awaits,
                                      abc::ProfileId profile,
                                      ResourceFailureScope resources, bool has_await, AsyncEntry entry,
-                                     bool* approximate_prelude) {
+                                     bool* approximate_prelude, bool* approximate_resume) {
   using abc::Opcode;
   const auto& sites = body.instructions;
   using Check = AsyncCompletionCheck;
@@ -419,8 +419,10 @@ AsyncCompletion ProveCompletionLayout(const abc::MethodBody& body,
     return fail(Check::kCompletionCatch, handler);
   try {
   std::vector<analysis::AwaitRegion> regions;
+  const bool explicit_resume = approximate_resume != nullptr;
   if (awaits && has_await) {
-    auto found = analysis::FindAwaitRegions(body, profile, frame.registers);
+    auto found = explicit_resume ? analysis::FindExplicitResumes(body, profile, frame.registers)
+                                 : analysis::FindAwaitRegions(body, profile, frame.registers);
     if (const auto* failure = std::get_if<analysis::AwaitRegionFailure>(&found)) {
       AsyncCompletionFailure result{Check::kAwaitRegion, failure->pc}; result.cause = failure->kind;
       if (failure->kind == analysis::AwaitRegionError::kResourceLimit) result.kind = FunctionEmitError::kResourceLimit;
@@ -471,6 +473,10 @@ AsyncCompletion ProveCompletionLayout(const abc::MethodBody& body,
       const auto& region = regions[next_region++];
       if (region.state != promise) return fail(Check::kAwaitState, i);
       if (region.continuation >= sites[body_end].offset) return fail(Check::kAwaitBounds, i);
+      if (explicit_resume) {
+        while (sites[i].offset < region.mode_store) ++i;
+        continue;
+      }
       while (i + 1 < body_end && sites[i + 1].offset < region.continuation) {
         ++i;
         if (sites[i].offset != region.result_store &&
@@ -505,6 +511,7 @@ AsyncCompletion ProveCompletionLayout(const abc::MethodBody& body,
   }
     if (next_region != regions.size()) return fail(Check::kAwaitCoverage);
     std::vector<analysis::AwaitSite> await_sites;
+    std::vector<std::size_t> explicit_sites;
     await_sites.reserve(regions.size());
     abc::MethodBody source;
     source.instructions.reserve(retained);
@@ -520,6 +527,11 @@ AsyncCompletion ProveCompletionLayout(const abc::MethodBody& body,
       if (next_region < regions.size() && sites[i].offset == regions[next_region].await) {
         const auto& region = regions[next_region++];
         await_sites.push_back({sites[i].offset, region, region.mode});
+        if (explicit_resume) {
+          explicit_sites.push_back(source.instructions.size() - 1);
+          while (sites[i].offset < region.mode_store) source.instructions.push_back(sites[++i]);
+          continue;
+        }
         while (i + 1 < body_end && sites[i + 1].offset < region.continuation) {
           ++i;
           if (sites[i].offset == region.result_store ||
@@ -534,6 +546,35 @@ AsyncCompletion ProveCompletionLayout(const abc::MethodBody& body,
       origins.reserve(retained);
       for (const auto& site : source.instructions) origins.push_back(site.offset);
     }
+    // Only the eight certified protocol sites are repurposed. Their raw
+    // offsets index the projection in order; AwaitSite retains the real
+    // result, mode and dispatch coordinates. No original instruction can
+    // enter the interior. All user computation starts after the join.
+    //
+    // await; goto success
+    // catch: result = reason; acc = THROW; goto join
+    // success: result = value; acc = NEXT (GETRESUMEMODE lifted by AwaitSite)
+    // join: mode = acc
+    if (explicit_resume) {
+      const auto op = [](abc::Opcode opcode) { return static_cast<std::uint8_t>(opcode); };
+      const auto jump = abc::DecodeInstruction(std::array<std::uint8_t, 2>{op(Opcode::kJMP_IMM8), 0}, profile);
+      const auto literal = abc::DecodeInstruction(std::array<std::uint8_t, 5>{op(Opcode::kLDAI_IMM32),
+          static_cast<std::uint8_t>(analysis::CoroutineResumeMode::kThrow), 0, 0, 0}, profile);
+      const auto* go = std::get_if<abc::DecodedInstruction>(&jump);
+      const auto* rejected = std::get_if<abc::DecodedInstruction>(&literal);
+      if (!go || !rejected) return fail(Check::kAwaitRegion);
+      for (const auto i : explicit_sites) {
+        auto* prefix = source.instructions.data() + i;
+        const auto save_result = prefix[4].decoded;
+        prefix[1].decoded = *go;
+        prefix[1].branch_target = prefix[5].offset;
+        prefix[2].decoded = save_result;
+        prefix[3].decoded = *rejected;
+        prefix[4].decoded = *go;
+        prefix[4].branch_target = prefix[7].offset;
+        prefix[5].decoded = save_result;
+      }
+    }
     std::uint32_t next_pc = 0;
     next_region = 0;
     std::size_t next_mode = 0;
@@ -545,6 +586,7 @@ AsyncCompletion ProveCompletionLayout(const abc::MethodBody& body,
           site.offset == await_sites[next_region].origin.await)
         await_sites[next_region++].pc = abc::CodeOffset{next_pc};
       site.offset = abc::CodeOffset{next_pc};
+      if (site.decoded.size > UINT32_MAX - next_pc) return fail(Check::kBranchRebase);
       next_pc += site.decoded.size;
     }
     AsyncCompletionEvidence rebasing;
@@ -556,9 +598,24 @@ AsyncCompletion ProveCompletionLayout(const abc::MethodBody& body,
       if (*error == FunctionEmitError::kKind) failure.async = rebasing;
       return failure;
     }
+    if (explicit_resume) {
+      std::vector<abc::TryRegion> nested;
+      std::vector<abc::CatchHandler> handlers;
+      for (const auto i : explicit_sites) {
+        const auto* prefix = source.instructions.data() + i;
+        nested.push_back({prefix[0].offset, prefix[1].offset.value - prefix[0].offset.value,
+            static_cast<std::uint32_t>(handlers.size()), 1});
+        handlers.push_back({{}, prefix[2].offset, prefix[5].offset.value - prefix[2].offset.value});
+      }
+      if (handlers.size() > UINT32_MAX - source.handlers.size()) return fail(Check::kHandlerRange);
+      for (auto& outer : source.tries) outer.first_handler += static_cast<std::uint32_t>(handlers.size());
+      source.handlers.insert(source.handlers.begin(), handlers.begin(), handlers.end());
+      source.tries.insert(source.tries.begin(), nested.begin(), nested.end());
+    }
     if (source_pcs) *source_pcs = std::move(origins);
     if (awaits) *awaits = std::move(await_sites);
     if (approximate_prelude) *approximate_prelude = synchronous_throw;
+    if (approximate_resume) *approximate_resume = explicit_resume;
     return source;
   } catch (const std::bad_alloc&) {
     return FunctionEmitError::kResourceLimit;
@@ -1217,8 +1274,9 @@ AsyncCompletion ProveAsyncCompletion(const abc::MethodBody& body,
                                      std::vector<analysis::AwaitSite>* awaits,
                                      abc::ProfileId profile,
                                      ResourceFailureScope resources, AsyncEntry entry,
-                                     bool* approximate_prelude) {
+                                     bool* approximate_prelude, bool* approximate_resume) {
   if (approximate_prelude) *approximate_prelude = false;
+  if (approximate_resume) *approximate_resume = false;
   // Discover terminal copies in the same scan that checks promise-register
   // transport. A copy after resolution can be dead without moving the promise.
   const auto& sites = body.instructions;
@@ -1242,7 +1300,7 @@ AsyncCompletion ProveAsyncCompletion(const abc::MethodBody& body,
   const bool waits = HasAwait(body, frame.registers);
   const bool empty_try = std::any_of(body.tries.begin(), body.tries.end(), [](const auto& region) { return region.length == 0; });
   if (!moves && !resolve_spills && !waits && !empty_try)
-    return ProveCompletionLayout(body, frame, source_pcs, awaits, profile, resources, waits, entry, approximate_prelude);
+    return ProveCompletionLayout(body, frame, source_pcs, awaits, profile, resources, waits, entry, approximate_prelude, nullptr);
   // Compact only the applicable protocol changes. Each rebase composes with
   // the already retained original offsets.
   std::optional<CoroutineLayout> compacted;
@@ -1259,11 +1317,11 @@ AsyncCompletion ProveAsyncCompletion(const abc::MethodBody& body,
     adopt(NormalizeAwaitBranches(working(), profile, frame.registers));
   };
   std::vector<abc::CodeOffset> pcs;
-  const auto prove = [&] {
+  const auto prove = [&](bool* explicit_resume = nullptr) {
     // Compaction can drop an unreachable await or change its state register.
     const bool has_await = compacted ? awaits && HasAwait(working(), frame.registers) : waits;
     return ProveCompletionLayout(working(), frame,
-        compacted ? &pcs : source_pcs, awaits, profile, resources, has_await, entry, approximate_prelude);
+        compacted ? &pcs : source_pcs, awaits, profile, resources, has_await, entry, approximate_prelude, explicit_resume);
   };
   AsyncCompletion result;
   try {
@@ -1280,6 +1338,19 @@ AsyncCompletion ProveAsyncCompletion(const abc::MethodBody& body,
         adopt(NormalizePromiseRegisters(working(), profile, frame, true))) {
       normalize_awaits();
       result = prove();
+    }
+    // Exhaust exact normalization first, including unreachable state
+    // elimination. An explicit resume cannot repair an invalid wrapper,
+    // interior entry, catch boundary or unsupported profile.
+    const auto* refusal = std::get_if<AsyncCompletionFailure>(&result);
+    if (approximate_resume && awaits && entry == AsyncEntry::kFunction &&
+        resources == ResourceFailureScope::kExcluded && refusal &&
+        refusal->async.check == AsyncCompletionCheck::kAwaitRegion &&
+        std::get_if<analysis::AwaitRegionError>(&refusal->cause) &&
+        std::get<analysis::AwaitRegionError>(refusal->cause) == analysis::AwaitRegionError::kUnsupportedShape) {
+      auto retry = prove(approximate_resume);
+      const auto* failure = std::get_if<AsyncCompletionFailure>(&retry);
+      if (!failure || failure->kind == FunctionEmitError::kResourceLimit) result = std::move(retry);
     }
   } catch (const std::bad_alloc&) { return FunctionEmitError::kResourceLimit; }
   catch (const std::length_error&) { return FunctionEmitError::kResourceLimit; }

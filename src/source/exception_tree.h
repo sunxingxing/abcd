@@ -28,6 +28,7 @@ struct ExceptionTreeInput {
   bool ark_async_generator_return = false;
   bool approximate_async_prelude = false;
   bool approximate_rest_close = false;
+  bool approximate_resume = false;
 
   [[nodiscard]] std::optional<analysis::CatchScope> ExpressionCatchScope(const analysis::ValueProgram& graph,
       analysis::OpId operation) const {

@@ -2612,6 +2612,11 @@ class TreePrinter {
       Append("/* 近似恢复 (APPROXIMATE): a failed array rest write may close the iterator "
              "here. The original propagates that write failure without closing it. */ ");
     }
+    if (Tree().approximate_resume) {
+      Result().approximate = true;
+      Append("/* 近似恢复 (APPROXIMATE): await uses NEXT (2) on fulfillment and THROW (1) on rejection. "
+             "The dynamic comparison is retained. A synchronous failure while suspending may also enter the catch. */ ");
+    }
     if (Tree().approximate_async_prelude) {
       Result().approximate = true;
       Append(ProgramBody() ?

@@ -162,9 +162,9 @@ std::optional<CoroutineTransfer> AwaitTransfer(const abc::DecodedInstruction& in
   return *transfer;
 }
 
-std::optional<Matched> MatchDispatch(std::span<const abc::BodyInstruction> sites,
-                                     std::uint64_t frame_size, const CoroutineTransfer& wait) {
-  if (sites.size() <= kBranch || !std::holds_alternative<Accumulator>(wait.value))
+std::optional<AwaitRegion> ResumePrefix(std::span<const abc::BodyInstruction> sites,
+    std::uint64_t frame_size, const CoroutineTransfer& wait) {
+  if (sites.size() <= kSaveMode || !std::holds_alternative<Accumulator>(wait.value))
     return std::nullopt;
   const auto suspended = LiftCoroutineInstruction(sites[kSuspend].decoded, frame_size);
   const auto* suspend = std::get_if<CoroutineTransfer>(&suspended);
@@ -182,6 +182,16 @@ std::optional<Matched> MatchDispatch(std::span<const abc::BodyInstruction> sites
       !ReadsState(sites[kResume], frame_size, CoroutineReadKind::kResumeValue) ||
       !ReadsState(sites[kReadMode], frame_size, CoroutineReadKind::kResumeMode))
     return std::nullopt;
+  return AwaitRegion{sites[kAwait].offset, sites[kSuspend].offset,
+                     sites[kResume].offset, sites[kSaveResult].offset,
+                     sites[kReadMode].offset, sites[kSaveMode].offset,
+                     {}, {}, {}, *state, *result, *mode};
+}
+
+std::optional<Matched> MatchDispatch(std::span<const abc::BodyInstruction> sites,
+                                     std::uint64_t frame_size, const CoroutineTransfer& wait) {
+  auto prefix = ResumePrefix(sites, frame_size, wait);
+  if (!prefix || sites.size() <= kBranch) return std::nullopt;
   const auto literal = LiftScalarInstruction(sites[kThrowMode].decoded, frame_size);
   const auto compare = LiftScalarInstruction(sites[kCompareMode].decoded, frame_size);
   const auto* load = std::get_if<ScalarAssignment>(&literal);
@@ -199,17 +209,15 @@ std::optional<Matched> MatchDispatch(std::span<const abc::BodyInstruction> sites
       !std::holds_alternative<Accumulator>(binary->right))
     return std::nullopt;
   const auto* compared_mode = std::get_if<abc::RegisterId>(&binary->left);
-  if (!compared_mode || *compared_mode != *mode) return std::nullopt;
+  if (!compared_mode || *compared_mode != prefix->resume_mode) return std::nullopt;
   const auto condition = LiftBranchCondition(sites[kBranch].decoded);
   const auto* predicate = std::get_if<UnaryExpression>(&condition);
   if (!predicate || (predicate->op != UnaryOperator::kFalseOrZero &&
                      predicate->op != UnaryOperator::kTrueOrNonzeroNumber) ||
       !sites[kBranch].branch_target)
     return std::nullopt;
-  AwaitRegion region{sites[kAwait].offset, sites[kSuspend].offset,
-                     sites[kResume].offset, sites[kSaveResult].offset,
-                     sites[kReadMode].offset, sites[kSaveMode].offset,
-                     sites[kBranch].offset, {}, {}, *state, *result, *mode};
+  auto region = *prefix;
+  region.branch = sites[kBranch].offset;
   // These branches are complementary on the comparison's Boolean result.
   const bool negated = binary->op == BinaryOperator::kNotEqual;
   const bool on_true = predicate->op == UnaryOperator::kTrueOrNonzeroNumber;
@@ -224,6 +232,46 @@ bool RejectsWith(std::span<const abc::BodyInstruction> sites,
       sites[1].decoded.operand_count == 0;
 }
 
+// Both paths use the original comparison. A stored value or an ordinary
+// call result does not certify a THROW constant. Keep its computation,
+// the branch, both successors and all module guards intact.
+std::optional<AwaitRegion> ExplicitResume(std::span<const abc::BodyInstruction> sites,
+    std::uint64_t frame_size, const CoroutineTransfer& wait) {
+  auto region = ResumePrefix(sites, frame_size, wait);
+  if (!region || sites.size() < kStepCount ||
+      AccumulatorAccess(sites[kThrowMode], frame_size) != AccumulatorUse::kOverwrite) return {};
+  const auto stored = CopyRegister(sites[kThrowMode], frame_size, false);
+  const auto load = sites[kThrowMode].decoded.opcode;
+  if (!stored && ((load != abc::Opcode::kLDEXTERNALMODULEVAR_IMM8 &&
+                   load != abc::Opcode::kWIDE_LDEXTERNALMODULEVAR_PREF_IMM16) ||
+                  sites[kThrowMode + 1].decoded.opcode != abc::Opcode::kTHROW_UNDEFINEDIFHOLEWITHNAME_PREF_ID16))
+    return {};
+  for (std::size_t i = kThrowMode; i + 4 < sites.size(); ++i) {
+    const auto& site = sites[i];
+    if (abc::GetControlTransfer(site.decoded.opcode) != abc::ControlTransfer::kFallthrough) return {};
+    const auto access = LiftRegisterEffect(site.decoded, frame_size);
+    const auto* effect = std::get_if<RegisterEffect>(&access);
+    if (!effect) return {};
+    const auto* write = effect->write ? std::get_if<abc::RegisterId>(&*effect->write) : nullptr;
+    if (write && (*write == region->result || *write == region->resume_mode)) return {};
+    if (sites[i + 1].decoded.opcode != abc::Opcode::kJEQZ_IMM8) continue;
+    if (stored ? i != kCompareMode :
+        !std::holds_alternative<OrdinaryCall>(LiftOrdinaryCall(sites[i - 1].decoded, frame_size))) return {};
+    const auto compare = LiftScalarInstruction(site.decoded, frame_size);
+    const auto* equal = std::get_if<ScalarAssignment>(&compare);
+    const auto* binary = equal ? std::get_if<BinaryExpression>(&equal->expression) : nullptr;
+    const auto* mode = binary ? std::get_if<abc::RegisterId>(&binary->left) : nullptr;
+    if (!mode || *mode != region->resume_mode || binary->op != BinaryOperator::kEqual ||
+        !std::holds_alternative<Accumulator>(binary->right) ||
+        sites[i + 1].branch_target != sites[i + 4].offset ||
+        !RejectsWith(sites.subspan(i + 2), frame_size, region->result)) return {};
+    region->branch = sites[i + 1].offset;
+    region->reject = sites[i + 3].offset;
+    region->continuation = sites[i + 4].offset;
+    return region;
+  }
+  return {};
+}
 std::optional<Matched> Match(std::span<const abc::BodyInstruction> sites,
                              std::uint64_t frame_size, const CoroutineTransfer& wait) {
   if (sites.size() < kStepCount) return std::nullopt;
@@ -569,10 +617,10 @@ AwaitRegions FindAwaitRegions(const abc::MethodBody& body, abc::ProfileId profil
                              std::uint64_t frame_size) {
   return FindAwaitRegions(body, profile, frame_size, std::nullopt);
 }
-AwaitRegions FindAwaitRegions(const abc::MethodBody& body, abc::ProfileId profile,
+static AwaitRegions FindRegions(const abc::MethodBody& body, abc::ProfileId profile,
                              std::uint64_t frame_size,
                              std::optional<abc::CodeOffset> terminal_settlement,
-                             std::span<const std::uint8_t> delegated) {
+                             std::span<const std::uint8_t> delegated, bool explicit_resume) {
   if (!abc::HasPinnedRuntimeSemantics(profile))
     return AwaitRegionFailure{AwaitRegionError::kUnsupportedProfile, {}};
   try {
@@ -588,6 +636,13 @@ AwaitRegions FindAwaitRegions(const abc::MethodBody& body, abc::ProfileId profil
       if (sites[i].offset == terminal_settlement) continue;
       const auto wait = AwaitTransfer(sites[i].decoded, frame_size);
       if (!wait) continue;
+      if (explicit_resume) {
+        const auto region = ExplicitResume(sites.subspan(i), frame_size, *wait);
+        if (!region) return AwaitRegionFailure{AwaitRegionError::kUnsupportedShape, sites[i].offset};
+        regions.push_back(*region);
+        i += kSaveMode;
+        continue;
+      }
       const auto matched = Match(sites.subspan(i), frame_size, *wait);
       if (!matched || !accumulator.Unobserved(sites[i + kContinue]))
         return AwaitRegionFailure{AwaitRegionError::kUnsupportedShape, sites[i].offset};
@@ -622,5 +677,14 @@ AwaitRegions FindAwaitRegions(const abc::MethodBody& body, abc::ProfileId profil
   } catch (const std::length_error&) {
     return AwaitRegionFailure{AwaitRegionError::kResourceLimit, {}};
   }
+}
+AwaitRegions FindAwaitRegions(const abc::MethodBody& body, abc::ProfileId profile,
+                             std::uint64_t frame_size,
+                             std::optional<abc::CodeOffset> terminal_settlement,
+                             std::span<const std::uint8_t> delegated) {
+  return FindRegions(body, profile, frame_size, terminal_settlement, delegated, false);
+}
+AwaitRegions FindExplicitResumes(const abc::MethodBody& body, abc::ProfileId profile, std::uint64_t frame_size) {
+  return FindRegions(body, profile, frame_size, {}, {}, true);
 }
 }  // namespace abcd::analysis
