@@ -636,7 +636,8 @@ std::variant<ClassTree, ClassTreeFailure> BuildClassTree(
       auto completed = PreparedFamily::Finish(
           file, header, index, lookup,
           std::move(body), target,
-          creator, creator_storage, !preparation->shared_members);
+          creator, creator_storage, !preparation->shared_members,
+          preparation->shared_members && !tree.sendable ? recovery : RecoveryMode::kCompleteOnly);
       return completed;
     };
     std::optional<ParentModuleInput> modules;

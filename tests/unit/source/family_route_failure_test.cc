@@ -10,6 +10,35 @@ namespace {
 using namespace abcd;
 using namespace abcd::source;
 void Check(bool ok) { if (!ok) std::abort(); }
+void DeferredClassFrame() {
+  FunctionTree tree{};
+  tree.method = {71};
+  tree.home_object = HomeObjectBinding::kClass;
+  tree.callable = CallableKind::kAsyncMethod;
+  auto binding = std::make_shared<ConditionalFrameBinding>();
+  binding->method = tree.method;
+  binding->join = {24};
+  binding->ordinary_frame_approximation = binding->join;
+  binding->approximation_at_join = true;
+  tree.conditional_binding_join = binding;
+  const auto allowed = [&] { return PublishDeferredClassFrame(tree, RecoveryMode::kAllowPartial); };
+  Check(allowed());
+  Check(!PublishDeferredClassFrame(tree, RecoveryMode::kCompleteOnly));
+  binding->method = {72};
+  Check(!allowed());
+  binding->method = tree.method;
+  binding->frame_reads.emplace();
+  Check(!allowed());
+  binding->frame_reads.reset();
+  binding->ordinary_frame_approximation = abc::CodeOffset{25};
+  Check(!allowed());
+  binding->ordinary_frame_approximation = binding->join;
+  tree.home_object = HomeObjectBinding::kObject;
+  Check(!allowed());
+  tree.home_object = HomeObjectBinding::kClass;
+  tree.callable = CallableKind::kBaseConstructor;
+  Check(!allowed());
+}
 void Failures() {
   for (const auto cause : {analysis::ExceptionThrowDomainError::kGuard, analysis::ExceptionThrowDomainError::kPhi,
       analysis::ExceptionThrowDomainError::kActivation, analysis::ExceptionThrowDomainError::kCoverage}) {
@@ -135,4 +164,4 @@ void Failures() {
   Check(projected.failure_class == RouteFailureClass::kUnproved && !projected.pc);
 }
 }  // namespace
-int main() { Failures(); }
+int main() { DeferredClassFrame(); Failures(); }
