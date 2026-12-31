@@ -4648,11 +4648,15 @@ int main() {
           latest_response.find("base_x19_after_call3 = s.x19;") <
               latest_response.find("store_le<128>(base_x19_after_call3,") &&
           latest_response.find("store_le<128>(base_x19_after_call3,") != string::npos, latest_response);
-  Require(vector_base.find("const u64 base_x19_after_call1 = s.x19;") != string::npos &&
-          vector_base.find("base_x19_after_call1 + 16ull") != string::npos &&
-          vector_base.find("base_x19_after_call1 + 32ull") != string::npos &&
-          vector_base.find("base_x19_after_call1 + 64ull") != string::npos &&
-          vector_base.find("s.vectors[19], s.vectors[20]") != string::npos, vector_base);
+  Require(vector_base.find("const ResponseRecord1 base_x19_after_call1{s.x19};") != string::npos &&
+          vector_base.find("s.vectors[19] = base_x19_after_call1.field_16.load_le(s)") != string::npos &&
+          vector_base.find("store_pair_le<128>(base_x19_after_call1.field_32.address, "
+                           "s.vectors[19], /* field_48 */ s.vectors[20]") != string::npos &&
+          vector_base.find("base_x19_after_call1.field_64.store_le(s, s.vectors[19])") != string::npos,
+          vector_base);
+  for (auto offset : {"16", "32", "48", "64"})
+    Require(vector_base.find(string("GuestField<128> field_") + offset + "{address + " +
+                             offset + "ull}") != string::npos, vector_base);
   for (auto name : {"vector_writeback", "vector_replaced", "vector_split"}) {
     const auto view = read_view(name);
     Require(view.find("base_x19_after_call") == string::npos, view);
@@ -4757,6 +4761,7 @@ int main() {
   RunChecked({compiler, "reply_cursor.o", "-o", "reply_cursor"});
   RunChecked({"./reply_cursor"});
   Write("vector_base.cc", R"(
+#include "abcd/native/guest_field.h"
 #include <array>
 using u64 = unsigned long long;
 using Vector = std::array<u64,2>;
@@ -4818,7 +4823,7 @@ int main() {
   }
 }
 )");
-  RunChecked({"ccache", compiler, "-std=c++20", "-c", "vector_base.cc", "-o", "vector_base.o"});
+  RunChecked({"ccache", compiler, "-std=c++20", "-I", include, "-c", "vector_base.cc", "-o", "vector_base.o"});
   RunChecked({compiler, "vector_base.o", "-o", "vector_base"});
   RunChecked({"./vector_base"});
   const auto signed_records = read_view("signed_records");

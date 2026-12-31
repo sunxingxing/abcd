@@ -160,6 +160,14 @@ void VectorBases(const Tools& tools, bool big) {
        Function("pair", "ldp d1,d2,[x1,#-16]\nblr x5\nret") +
        Function("copied", "mov x9,x6\nstr s9,[x9,#12]\nblr x5\nret") +
        Function("loaded", "ldr x9,[x1]\nldr q0,[x9,x2,lsl #4]\nstr q0,[x9,x3,lsl #4]\nblr x5\nret") +
+       Function("slot", "ldr x9,[x1]\nldr q9,[x9,#16]\nstr q9,[x9,#16]\nblr x5\nret") +
+       Function("reply", "blr x5\nldr q0,[x0]\nstr q0,[x0,#16]\nret") +
+       Function("reply_pair", "blr x5\nldp q0,q1,[x0,#-32]\nret") +
+       Function("other_reply", "blr x5\nldr q19,[x19]\nstr x2,[x19,#16]\nret") +
+       Function("reply_split", "blr x5\nldr q0,[x0]\nblr x5\nstr q0,[x0,#16]\nret") +
+       Function("slot_lane", "ldr x9,[x1]\nldr x2,[x9,#24]\nstr x2,[x9,#24]\nldp q0,q1,[x9]\nblr x5\nret") +
+       Function("reply_overlap", "blr x5\nldr q0,[x0]\nstr x2,[x0,#8]\nldr x3,[x0,#16]\nret") +
+       Function("slot_overlap", "ldr x9,[x1]\nldr x2,[x9,#8]\nstr x2,[x9,#8]\nldr q9,[x9]\nblr x5\nret") +
        Function("mixed", "ldr q1,[x2]\nstr w3,[x2,#8]\nblr x5\nret") +
        Function("expired", "blr x5\nldr d0,[x1]\nret") +
        Function("updated", "ldr q0,[x2],#16\nstr q0,[x2]\nblr x5\nret") +
@@ -202,9 +210,27 @@ void VectorBases(const Tools& tools, bool big) {
           loaded[0].at("fixed_access").at("uses").at("address"), loaded.dump());
   const auto indirect = cli_fixture::Read(fs::path(output) / reading("loaded").at("path").get<string>());
   Require(indirect.find("GuestArray<128>") != string::npos, indirect);
+  auto body = [&](const string& symbol) {
+    return cli_fixture::Read(fs::path(output) / reading(symbol).at("path").get<string>());
+  };
+  const auto slot = body("slot"), reply = body("reply"), pair_reply = body("reply_pair");
+  Require(slot.find("GuestField<128>") != string::npos &&
+          reply.find("GuestField<128>") != string::npos &&
+          pair_reply.find("GuestField<128>") != string::npos, slot + reply + pair_reply);
+  const auto other = body("other_reply");
+  Require(other.find("GuestField<128>") != string::npos && other.find("GuestField<64>") != string::npos, other);
+  for (auto symbol : {"reply_overlap", "slot_overlap", "slot_lane", "reply_split"}) {
+    const auto text = body(symbol);
+    Require(text.find("GuestField<") == string::npos, text);
+  }
   floating_guest::Write("wide.cc", cli_fixture::Read(tools.include) + R"(
 #include "abcd/native/guest_field.h"
 RegisterState normal_return_of(u64 target, RegisterState s, unsigned offset) {
+  if (target == 42 && offset == 0 && !s.accesses) {
+    s.x0 = 64;
+    s.x19 = 32;
+    return s;
+  }
   if (target != 42 || offset != 12 || s.accesses != 3) throw 2;
   return s;
 }
@@ -217,13 +243,51 @@ void run_loaded(RegisterState& s) {
   unsigned site;
 )" + indirect + R"(
 }
+void run_slot(RegisterState& s) {
+  unsigned site;
+)" + slot + R"(
+}
+void run_reply(RegisterState& s) {
+  unsigned site;
+)" + reply + R"(
+}
+void run_pair(RegisterState& s) {
+  unsigned site;
+)" + pair_reply + R"(
+}
+void run_other(RegisterState& s) {
+  unsigned site;
+)" + other + R"(
+}
 int main() {
   RegisterState address;
   address.x1 = 8; address.x2 = 1; address.x3 = 2; address.x5 = 42;
   address.memory[)" + std::to_string(big ? 15 : 8) + R"(] = 32;
   for (unsigned i = 0; i < 16; ++i) address.memory[48+i] = i + 1;
+  auto cell = address;
+  run_slot(cell);
+  if (cell.x9 != 32 || cell.memory != address.memory || cell.accesses != 3) return 7;
   run_loaded(address);
   for (unsigned i = 0; i < 16; ++i) if (address.memory[64+i] != i + 1) return 6;
+  for (int fault = -1; fault < 2; ++fault) {
+    RegisterState s;
+    s.x5 = 42; s.fault = fault;
+    for (unsigned i = 0; i < 48; ++i) s.memory[32+i] = i / 16 + 1;
+    auto pair = s;
+    try { run_pair(pair); if (fault >= 0) return 8; }
+    catch (int error) { if (error != 1 || fault < 0 || pair.accesses != unsigned(fault + 1)) return 9; }
+    for (unsigned j = 0; j < 2; ++j)
+      for (auto word : pair.vectors[j])
+        if (word != (fault < 0 ? 0x0101010101010101ull * (j + 1) : 0)) return 10;
+    auto other = s;
+    other.x2 = 0x0404040404040404ull;
+    try { run_other(other); if (fault >= 0) return 11; }
+    catch (int error) { if (error != 1 || fault < 0 || other.accesses != unsigned(fault + 1)) return 12; }
+    if (other.x19 != 32 || other.memory[48] != (fault < 0 ? 4 : 2)) return 13;
+    try { run_reply(s); if (fault >= 0) return 14; }
+    catch (int error) { if (error != 1 || fault < 0 || s.accesses != unsigned(fault + 1)) return 15; }
+    if (s.x0 != 64 || s.memory[80] != (fault < 0 ? 3 : 0)) return 16;
+  }
   for (int fault = -1; fault < 3; ++fault) {
     RegisterState s;
     s.x1 = 16; s.x2 = 48; s.x4 = 2; s.x5 = 42; s.fault = fault;

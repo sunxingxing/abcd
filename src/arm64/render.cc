@@ -2143,7 +2143,7 @@ string ReadingField(const native::StructuredFunction& function, const native::Sc
   if (binding.loaded_field) {
     if (!op.memory.stack && !binding.right)
       return "FrameSlots{" + Reg(op.left, 64) + "}." + FieldIdentifier(op.AccessDisplacement());
-    if (!op.memory.stack && !plan.scalars.bindings[binding.right - 1].initialize)
+    if (!op.memory.stack && plan.scalars.bindings[binding.right - 1].UsesLocalRecord())
       return "LocalRecord" + to_string(binding.right) + "{" + LocalRead(function, binding.right, 64) +
              "}." + FieldIdentifier(op.AccessDisplacement());
     return LoadedFieldName(binding.right, op);
@@ -4212,7 +4212,7 @@ native::Result Render(const native::StructuredFunction& function) {
         const auto& op = *graph[fields[i++].site].operation;
         emit("  constexpr abcd::native::GuestStackSlot<" + to_string(op.memory.bits) + "> " +
              LoadedFieldName(0, op) + "{" + to_string(op.AccessDisplacement()) + "ull};\n");
-      } else if (definition && plan.scalars.bindings[definition - 1].initialize) {
+      } else if (definition && !plan.scalars.bindings[definition - 1].UsesLocalRecord()) {
         ++i;
       } else {
         const auto type = definition ? "LocalRecord" + to_string(definition) : "FrameSlots";

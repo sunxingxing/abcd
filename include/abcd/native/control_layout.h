@@ -125,6 +125,9 @@ struct ScalarBinding {
   // Presentation anchor only. No proof that the store hit a frame slot.
   bool frame_write_anchor : 1 = false;
   bool repeated_address : 1 = false;
+  // A mutable base and a primary call result both retain their scalar
+  // name. Construct the record at the access from its current value.
+  bool UsesLocalRecord() const { return !initialize || call_result_bits == 64; }
   bool loaded_field : 1 = false;
   bool relative_frame_field : 1 = false;
   bool reloaded_field : 1 = false;

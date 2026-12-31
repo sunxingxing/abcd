@@ -3863,8 +3863,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
         expose(plan[source].right, plan[source].left);
       }
       if (!load.ScalarOffsetRead() || load.memory.bits != 64 ||
-          !(access.PlainScalarTransfer() ||
-            (origins && !access.memory.pair && access.ReadingFieldAccess())))
+          !(access.PlainScalarTransfer() || (origins && access.ReadingFieldAccess())))
         continue;
       auto& group = web(id);
       if (group.storage == Storage::kState) group.storage = Storage::kMirrored;
@@ -4262,6 +4261,10 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
         const auto& input = info[binding.right];
         response_copy = !input.count && input.first != absent && plan[input.first].call_result_bits &&
                         can_initialize();
+      }
+      if (origins && binding.right > zero && PairedFields(op)) {
+        const auto* base = direct_definition(binding.right);
+        response_pair |= base && base->call_result_bits == 64;
       }
       consume(binding.right, response_copy || response_pair ||
               (compare && !op.immediate && op.dst == op.right),
