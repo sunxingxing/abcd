@@ -1098,6 +1098,8 @@ struct RecoveryEvidence {
     // comparisons to pass. This does not publish a callable adapter.
     struct ReturnGuard {
       std::uint32_t general, vector_low64;
+      // This profile proves only a checked entry. False never resumes.
+      std::optional<std::string> verified_leaf_profile{};
     };
     std::optional<ReturnGuard> return_guard{};
     bool requires_local_definitions = false;

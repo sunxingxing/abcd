@@ -381,8 +381,26 @@ class NativeBackend final : public Backend {
   }
 
   void ReadCheckedPlatform(std::size_t index, RecoveryEvidence& evidence) const {
-    if (auto checked = PlatformCalls().RecoverChecked(index))
-      ProjectCheckedBody(index, *checked, evidence).caller_saved_platform_register = target_.roles.platform;
+    const auto& calls = PlatformCalls();
+    auto checked = calls.RecoverChecked(index);
+    if (!checked) return;
+    auto& view = ProjectCheckedBody(index, *checked, evidence);
+    view.caller_saved_platform_register = target_.roles.platform;
+    if (platform_suffix_.empty() || !unbound_.empty() || inferred_ranges_ ||
+        !checked->dependencies.empty() || !evidence.summary.calls.empty()) return;
+    auto independent = calls.RecoverCheckedLeaf(index);
+    if (!independent || independent->checked_registers != checked->checked_registers ||
+        independent->checked_vector_low64 != checked->checked_vector_low64 ||
+        independent->body.instructions != checked->body.instructions) return;
+    DefineChecked(*independent, index, {}, {});
+    if (!view.text.empty() && independent->body.text == view.text)
+      view.return_guard->verified_leaf_profile = PlatformProfile();
+  }
+
+  std::string PlatformProfile() const {
+    std::string profile(description_.profile);
+    profile += platform_suffix_;
+    return profile;
   }
 
   void VerifyProfileLeaf(std::size_t index, const native::Target& target, std::string profile,
@@ -408,11 +426,8 @@ class NativeBackend final : public Backend {
       view.caller_saved_platform_register = target_.roles.platform;
       view.text = std::move(source->text);
       view.fragment = false;
-      if (!platform_suffix_.empty() && evidence.summary.calls.empty()) {
-        std::string profile(description_.profile);
-        profile += platform_suffix_;
-        VerifyProfileLeaf(index, PlatformTarget(), std::move(profile), source->instructions, view);
-      }
+      if (!platform_suffix_.empty() && evidence.summary.calls.empty())
+        VerifyProfileLeaf(index, PlatformTarget(), PlatformProfile(), source->instructions, view);
     } else {
       const auto& failure = std::get<Failure>(result);
       if (RejectedSave(failure)) {

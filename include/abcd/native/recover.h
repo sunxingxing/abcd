@@ -1422,6 +1422,8 @@ class CallIndex {
   std::optional<artifact::CheckedSource> RecoverChecked(
       std::size_t index, std::span<const std::size_t> available = {},
       std::optional<Failure>* refusal = nullptr) const;
+  // Independent decode and solve. No call resolution or cached contracts.
+  std::optional<artifact::CheckedSource> RecoverCheckedLeaf(std::size_t index) const;
   std::optional<artifact::EntryRegion> RecoverEntry(std::size_t index) const;
   std::optional<artifact::JumpRegion> RecoverJumpRegion(
       std::size_t index, std::span<const std::size_t> offsets) const;

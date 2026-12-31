@@ -2630,6 +2630,17 @@ Result CallIndex::Recover(std::size_t index, std::vector<artifact::FunctionArgum
   return result;
 }
 
+static std::optional<artifact::CheckedSource> FinishChecked(
+    Result&& result, detail::CheckedReturns& checked, unsigned link) {
+  auto* source = std::get_if<Source>(&result);
+  if (!source || !checked.registers || source->scalar.result_bits || source->extra_outputs ||
+      (!checked.dependencies.empty() && source->stateful.result_bits) ||
+      source->store_bits || source->load_result) return {};
+  checked.registers.general |= std::uint32_t{1} << link;
+  return artifact::CheckedSource{std::move(*source), checked.registers.general, std::move(checked.writes),
+                                 std::move(checked.dependencies), checked.registers.vector_low64};
+}
+
 std::optional<artifact::CheckedSource> CallIndex::RecoverChecked(
     std::size_t index, std::span<const std::size_t> available, std::optional<Failure>* refusal) const {
   if (refusal) refusal->reset();
@@ -2641,13 +2652,58 @@ std::optional<artifact::CheckedSource> CallIndex::RecoverChecked(
     if (refusal) *refusal = *failure;
     return {};
   }
-  auto* source = std::get_if<Source>(&result);
-  if (!checked.registers || source->scalar.result_bits || source->extra_outputs ||
-      (!checked.dependencies.empty() && source->stateful.result_bits) ||
-      source->store_bits || source->load_result) return {};
-  checked.registers.general |= std::uint32_t{1} << target_.roles.link;
-  return artifact::CheckedSource{std::move(*source), checked.registers.general, std::move(checked.writes),
-                                 std::move(checked.dependencies), checked.registers.vector_low64};
+  return FinishChecked(std::move(result), checked, target_.roles.link);
+}
+
+static std::optional<Failure> DecodeFragmented(const artifact::Function& fn, const CodeBase& base,
+                                               const Target& target, Flow& flow) {
+  const auto* address = std::get_if<artifact::VirtualAddress>(&fn.start);
+  if (!address || !fn.calls.empty() || !fn.embedded_data.empty())
+    return Failure{0, "invalid_fragmented_range", Stage::kRange};
+  detail::SparseFlow sparse;
+  if (auto failure = detail::DecodeSparse(fn.code, address->value, base,
+                                          target, sparse))
+    return failure;
+  if (sparse.instructions != fn.fragmented_instructions ||
+      sparse.graph.extent() != sparse.graph.size())
+    return Failure{0, "fragmented_range_mismatch", Stage::kControl};
+  sparse.graph.Compact(flow, sparse.calls);
+  flow.instructions = sparse.instructions;
+  flow.leaders = sparse.leaders;
+  flow.stack_indices = sparse.stack_indices;
+  flow.link_modifiers = sparse.link_modifiers;
+  flow.derives_stack = sparse.derives_stack;
+  flow.address_bases = sparse.address_bases;
+  flow.address_definitions = sparse.address_definitions;
+  flow.pointer_loads = sparse.pointer_loads;
+  flow.split_address_bases = sparse.split_address_bases;
+  flow.address_writebacks = sparse.address_writebacks;
+  flow.word_definitions = sparse.word_definitions;
+  flow.boundaries = sparse.boundaries;
+  flow.has_exit = true;
+  return {};
+}
+
+std::optional<artifact::CheckedSource> CallIndex::RecoverCheckedLeaf(std::size_t index) const {
+  if (index >= functions_.size() || target_.roles.link >= 32) return {};
+  const auto& fn = functions_[index];
+  if (!fn.refusal.empty() || fn.exceptions || !fn.calls.empty() || !fn.embedded_data.empty()) return {};
+  Flow flow;
+  const auto base = FunctionCodeBase(fn, index, model_);
+  if (fn.fragmented_instructions) {
+    if (DecodeFragmented(fn, base, target_, flow)) return {};
+  } else if (DecodeFlow(fn.code, target_.decode, flow, base)) return {};
+  if (!flow.has_exit || !flow.calls.empty() || flow.has_register_targets) return {};
+  for (const auto& point : flow.graph)
+    if (point.operation && (point.operation->register_target ||
+                            !SupportsCheckedReturn(*point.operation, false))) return {};
+  detail::CheckedReturns checked;
+  detail::CallEffects effects;
+  effects.checked = &checked;
+  effects.return_checks = &checked.registers;
+  auto result = solve_(flow, target_, effects);
+  if (!effects.has_return_path || !checked.dependencies.empty()) return {};
+  return FinishChecked(std::move(result), checked, target_.roles.link);
 }
 
 static std::optional<std::uint64_t> InitialPointer(
@@ -2755,30 +2811,7 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
                       fn.exceptions->routes.end(),
                       [](const auto& route) { return route.target != 0; });
     if (fn.fragmented_instructions) {
-      const auto* address = std::get_if<artifact::VirtualAddress>(&fn.start);
-      if (!address || !fn.calls.empty() || !fn.embedded_data.empty())
-        return Failure{0, "invalid_fragmented_range", Stage::kRange};
-      detail::SparseFlow sparse;
-      if (auto failure = detail::DecodeSparse(fn.code, address->value, base,
-                                              target_, sparse))
-        return failure;
-      if (sparse.instructions != fn.fragmented_instructions ||
-          sparse.graph.extent() != sparse.graph.size())
-        return Failure{0, "fragmented_range_mismatch", Stage::kControl};
-      sparse.graph.Compact(frame.flow, sparse.calls);
-      frame.flow.instructions = sparse.instructions;
-      frame.flow.leaders = sparse.leaders;
-      frame.flow.stack_indices = sparse.stack_indices;
-      frame.flow.link_modifiers = sparse.link_modifiers;
-      frame.flow.derives_stack = sparse.derives_stack;
-      frame.flow.address_bases = sparse.address_bases;
-      frame.flow.address_definitions = sparse.address_definitions;
-      frame.flow.pointer_loads = sparse.pointer_loads;
-      frame.flow.split_address_bases = sparse.split_address_bases;
-      frame.flow.address_writebacks = sparse.address_writebacks;
-      frame.flow.word_definitions = sparse.word_definitions;
-      frame.flow.boundaries = sparse.boundaries;
-      frame.flow.has_exit = true;
+      if (auto failure = DecodeFragmented(fn, base, target_, frame.flow)) return failure;
     } else {
       const bool observing = evidence && &frame == &root;
       std::optional<ReadingLimits> limits;

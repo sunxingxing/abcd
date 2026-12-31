@@ -446,6 +446,41 @@ void DirectCalls() {
   CHECK(std::holds_alternative<Source>(recover(functions)));
   Record(word, "unresolved_call_target");
 
+  // The unknown store can overwrite the saved link. Only a checked
+  // continuation is available, regardless of earlier indexed solves.
+  const auto guarded = Code({0xf81f0ffe, 0xf9000001, 0xf84107fe, kRet});
+  const auto indirect_writer = Code({0xf81f0ffe, 0xf9000001, 0xd63f0060, 0xf84107fe, kRet});
+  const auto split_writer = Code({0xf81f0ffe, 0x14000003, 0xd63f0060, 0xffffffff,
+                                  0xf9000001, 0xf84107fe, kRet});
+  const auto direct = Code({0xf81f0ffe, 0xf9000001, 0x97fffff6, 0xf84107fe, kRet});
+  for (auto model : {native::AddressModel::kFixed, native::AddressModel::kRebased}) {
+    Function entries[] = {{VirtualAddress{0x1000}, Evidence::kDefinedFunction, {}, callee, {}},
+                          {VirtualAddress{0x1020}, Evidence::kDefinedFunction, {}, direct, {}},
+                          {VirtualAddress{0x1040}, Evidence::kDefinedFunction, {}, guarded, {}},
+                          {VirtualAddress{0x1060}, Evidence::kDefinedFunction, {}, indirect_writer, {}}};
+    const native::CallIndex index(entries, model, target, native::detail::Solve<abi::Aapcs64>);
+    CHECK(!index.RecoverCheckedLeaf(0) && !index.RecoverCheckedLeaf(4));
+    const auto cold = index.RecoverCheckedLeaf(2);
+    CHECK(cold && cold->checked_registers == (1u << arm64::kRegisters.link));
+    CHECK(std::holds_alternative<Failure>(index.Recover(2)));
+    const auto indexed = index.RecoverChecked(2);
+    CHECK(indexed && indexed->body.text == cold->body.text);
+    CHECK(index.RecoverChecked(1).has_value());
+    CHECK(!index.RecoverCheckedLeaf(1) && !index.RecoverCheckedLeaf(3));
+    const auto warm = index.RecoverCheckedLeaf(2);
+    CHECK(warm && warm->body.text == cold->body.text && warm->checked_registers == cold->checked_registers);
+    CHECK(std::holds_alternative<Failure>(index.Recover(2)));
+    for (unsigned count : {4u, 5u, 6u}) {
+      Function split{VirtualAddress{0x1080}, Evidence::kDefinedFunction, {}, split_writer, {}};
+      split.fragmented_instructions = count;
+      const native::CallIndex sparse(std::span(&split, 1), model, target, native::detail::Solve<abi::Aapcs64>);
+      const auto leaf = sparse.RecoverCheckedLeaf(0);
+      const auto complete = sparse.RecoverChecked(0);
+      CHECK(leaf.has_value() == (count == 5) && leaf.has_value() == complete.has_value());
+      if (leaf) CHECK(leaf->body.text == complete->body.text && leaf->body.instructions == count);
+    }
+  }
+
   // A final call still has a normal successor, outside this range.
   // Cold and warm strict requests must report the same first error.
   auto boundary = [&](std::initializer_list<unsigned> words, std::size_t sites,

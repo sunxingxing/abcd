@@ -3101,18 +3101,26 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
               if (body->fragment) header += "// Partial control flow. Unshown paths remain unknown.\n";
               auto& view = row["conditional_reading"];
               view = {{"path", path}, {"fragment", body->fragment}, {"executable", false}};
-              if (const auto& profile = body->verified_leaf_profile) {
-                const auto leaf = id + ".profile-leaf.inc";
+              const auto& guard = body->return_guard;
+              if (const auto& profile = guard ? guard->verified_leaf_profile : body->verified_leaf_profile) {
+                const auto leaf = id + (guard ? ".profile-checked-leaf.inc" : ".profile-leaf.inc");
                 auto condition = "// Requires target profile " + *profile +
                     ". Not verified for the selected profile or enrolled in dispatch.\n";
                 if (const auto reg = body->caller_saved_platform_register)
                   condition += "// Requires caller-saved platform register " + std::to_string(*reg) + ".\n";
+                if (guard) condition += "// Resume only on true. False leaves the actual state in s.\n";
                 if (!Write(*output / leaf, condition + body->text)) return fail("write_profile_leaf");
-                row["semantic_verification"]["profile_leaf"] = {
+                auto& proof = row["semantic_verification"][guard ? "profile_checked_leaf" : "profile_leaf"];
+                proof = {
                     {"path", leaf}, {"target_profile", *profile},
                     {"scope", "independent_leaf"}, {"global_dispatch", false}};
                 if (const auto reg = body->caller_saved_platform_register)
-                  row["semantic_verification"]["profile_leaf"]["requires_caller_saved_platform_register"] = *reg;
+                  proof["requires_caller_saved_platform_register"] = *reg;
+                if (guard) {
+                  proof["entry"] = "checked_" + id;
+                  proof["on_false"] = "stop_with_actual_state";
+                  describe_return_guard(proof["requires_checked_return"], guard->general, guard->vector_low64);
+                }
               }
               if (body->requires_local_definitions) {
                 view["requires_local_definitions"] = true;
@@ -3123,7 +3131,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                 header += "// Assumes register " + std::to_string(*reg) +
                           " is caller-saved throughout the call chain.\n";
               }
-              if (const auto& guard = body->return_guard) {
+              if (guard) {
                 describe_return_guard(view["requires_checked_return"], guard->general, guard->vector_low64);
                 header += "// Continue only if the return check succeeds. Do not resume on false.\n";
               }

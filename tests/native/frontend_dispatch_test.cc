@@ -1852,6 +1852,7 @@ void PlatformRegister(const string& cli, const string& compiler) {
     const auto explicit_rows = Export(cli, writers + ".o", writers + "-scratch", 3, "arm64+x18-scratch");
     const auto& dependent = selected.at(0);
     Require(dependent.at("refused") == "unproven_callee" && !dependent.contains("checked_return") &&
+            !dependent.at("semantic_verification").contains("profile_checked_leaf") &&
             dependent.contains("conditional_reading") && selected.at(1).contains("checked_return") &&
             !selected.at(1).contains("conditional_reading"), selected.dump());
     const auto& conditional_writer = dependent.at("conditional_reading");
@@ -1860,7 +1861,7 @@ void PlatformRegister(const string& cli, const string& compiler) {
             Read(fs::path(writers + "-selected") / conditional_writer.at("path").get<string>()).ends_with(
                 Read(fs::path(writers + "-scratch") /
                      explicit_rows.at(0).at("checked_return").at("path").get<string>())), dependent.dump());
-    std::map<string, string> alternatives, profile_leaves;
+    std::map<string, string> alternatives, profile_leaves, guarded_leaves;
     Assemble(stem, Function("wide", ".Lwide:\nadd x18,x0,x1\nmov x0,x18\nret") +
                    Function("narrow", "mov w18,w0\nmov x0,x18\nret") +
                    Function("preserved", "mov x19,x0\nret") +
@@ -1890,6 +1891,7 @@ void PlatformRegister(const string& cli, const string& compiler) {
         const auto& verification = row.at("semantic_verification");
         const bool independent = conditional && !guarded && symbol != "caller";
         Require(verification.contains("profile_leaf") == independent, row.dump());
+        Require(verification.contains("profile_checked_leaf") == (conditional && guarded), row.dump());
         if (independent) {
           const auto& leaf = verification.at("profile_leaf");
           const auto definition = Read(fs::path(dir) / leaf.at("path").get<string>());
@@ -1909,6 +1911,13 @@ void PlatformRegister(const string& cli, const string& compiler) {
           Require(view.contains("requires_checked_return") == guarded, row.dump());
           if (guarded) {
             const auto& check = view.at("requires_checked_return");
+            const auto& leaf = verification.at("profile_checked_leaf");
+            Require(leaf.at("target_profile") == "arm64+x18-scratch" &&
+                    leaf.at("requires_caller_saved_platform_register") == 18 &&
+                    leaf.at("entry") == "checked_" + row.at("id").get<string>() &&
+                    leaf.at("requires_checked_return") == check && leaf.at("on_false") == "stop_with_actual_state" &&
+                    !leaf.at("global_dispatch").get<bool>() && !verification.at("strict").get<bool>(), row.dump());
+            guarded_leaves.emplace(symbol, Read(fs::path(dir) / leaf.at("path").get<string>()));
             Require(check.at("stack_pointer") && check.at("registers") == Json::array({30}) &&
                     check.value("vector_low64", Json::array()) ==
                         (symbol == "lane" ? Json::array({9}) : Json::array()) &&
@@ -1924,8 +1933,9 @@ void PlatformRegister(const string& cli, const string& compiler) {
           if (guarded && scratch) {
             const auto text = Read(fs::path(dir) / row.at("checked_return").at("path").get<string>());
             Require(!text.empty() && alternatives.at(symbol).ends_with(text), row.dump());
+            Require(guarded_leaves.at(symbol).ends_with(text), row.dump());
             if (symbol != "lane") {
-              bodies += text + "\n";
+              bodies += guarded_leaves.at(symbol) + "\n";
               ids.emplace(symbol, row.at("checked_return").at("entry").get<string>());
             }
           }
