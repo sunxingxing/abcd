@@ -2493,14 +2493,19 @@ void VersionedSymbols(const Tools& tools, bool big) {
   assemble(blocked, floating_guest::Function("shared_value", "b unknown_target"));
   const auto truncated = plain + "-truncated";
   assemble(truncated, floating_guest::Function("shared_value", "str x30,[sp,#-16]!\nbl unknown_target"));
-  for (const auto& path : {chain, blocked, truncated})
+  const auto split = plain + "-split";
+  const auto indexed = plain + "-indexed";
+  assemble(split, floating_guest::Function("shared_value", "cbz x2,1f\nbr x9\n1: br x11"));
+  assemble(indexed, floating_guest::Function("shared_value", "ldr x12,[x0,x1,lsl #3]\nbr x12"));
+  for (const auto& path : {chain, blocked, truncated, split, indexed})
     RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", "-soname", dependency,
                 path + ".o", "-o", path});
   const auto standalone = Export(tools, chain, chain + "-out", 0, "arm64");
   const auto directory = chain + "-export";
   const auto summary = Json::parse(RunChecked({tools.engine, "d", client, "--json", "-o", directory,
       "--target-profile", "arm64", "--elf-provider", chain, "--elf-provider", blocked,
-      "--elf-provider", plain + dependency, "--elf-provider", truncated}, 3));
+      "--elf-provider", plain + dependency, "--elf-provider", truncated, "--elf-provider", split,
+      "--elf-provider", indexed}, 3));
   const auto exported = Json::parse(Read(directory + "/manifest.json"));
   const auto& libraries = exported.at("provider_sources");
   Require(summary.at("written") == 0 && libraries.at(0).at("profile_origin") == "explicit" &&
@@ -2522,6 +2527,27 @@ void VersionedSymbols(const Tools& tools, bool big) {
     if (i == 3)
       Require(view.at("incomplete_before") == 8 && view.at("continuation") == "bounded_paths", view.dump());
   }
+  const auto& fragment = libraries.at(4);
+  Require(fragment.at("definitions").empty() && fragment.at("unavailable") == Json::array({0}) &&
+          fragment.at("readings").size() == 1, fragment.dump());
+  const auto& region = fragment.at("readings").at(0);
+  Require(region.value("scope", "") == "entry_region" && region.at("calls").empty() &&
+          region.at("instructions") == 1 && region.at("continuation") == "bounded_paths" &&
+          region.at("executable") == false && region.at("strict") == false, region.dump());
+  const auto& jumps = region.at("jump_boundaries");
+  Require(jumps.size() == 2 && jumps.at(0).at("byte_offset") == 4 && jumps.at(1).at("byte_offset") == 8 &&
+          jumps.at(0).at("target_register") == 9 && jumps.at(1).at("target_register") == 11 &&
+          !jumps.at(0).contains("target_va") && !jumps.at(1).contains("target_va"), jumps.dump());
+  const auto split_rows = Export(tools, split, split + "-out", 3, "arm64");
+  const auto original_region = Read(split + "-out/" + split_rows.at(0).at("entry_region").at("path").get<string>());
+  const auto body = Read(directory + "/" + region.at("path").get<string>());
+  Require(body.ends_with(original_region.substr(original_region.find('\n') + 1)), body);
+  // When a richer projection exists, preserve its array access and publish only that projection.
+  const auto& projected = libraries.at(5).at("readings");
+  Require(projected.size() == 1 && !projected.at(0).contains("scope") &&
+          projected.at(0).at("jump_boundaries").at(0).at("target_register") == 12 &&
+          Read(directory + "/" + projected.at(0).at("path").get<string>()).find("entry0_elements64[") !=
+              string::npos, projected.dump());
   const auto& bodies = libraries.at(0).at("definitions");
   Require(bodies.size() == 2 && bodies.at(0).at("targets") == Json::array({1}) &&
           bodies.at(1).at("targets").empty(), bodies.dump());

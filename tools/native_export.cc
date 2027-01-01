@@ -2894,6 +2894,78 @@ Json EnvironmentBoundary() {
               {"on_other_completion", "stop"}};
 }
 
+// Describe the physical stop in its own image. Dispatch tables and call
+// binding belong to the enclosing export, never to a borrowed fragment.
+void DescribeRegisterStop(Json& item, std::string& header, const artifact::EntryStop& stop,
+                          const artifact::RegisterDestination& reg, const artifact::Function& f,
+                          const artifact::Description& description, bool window) {
+  const bool call = stop.kind == artifact::EntryStop::Kind::kCall;
+  item["target_register"] = reg.number;
+  if (reg.entry_register) item["target_entry_register"] = *reg.entry_register;
+  item["requires_authentication"] = reg.authenticated;
+  if (!call && !window && reg.frame != artifact::ExitFrame::kUnchecked)
+    item["exit_frame"] = DescribeFrame(reg.frame);
+  if (window) header += " via register " + std::to_string(reg.number);
+  if (reg.relative_target) {
+    const auto& target = *reg.relative_target;
+    const auto& base = target.base;
+    auto load = DescribeTargetLoad(target.load, target.bits);
+    const auto destination = base.pc_offset
+        ? DescribePcBase(*base.pc_offset, base.alignment_shift, base.value)
+        : Json{{"absolute", base.value}};
+    if (!window)
+      header += "// +" + std::to_string(stop.offset) + " jump via register " +
+                std::to_string(reg.number);
+    header += " uses " + (base.pc_offset ? PcBaseText(destination) : std::to_string(base.value)) +
+              " + (" + (target.sign ? "i" : "u") + std::to_string(target.bits) +
+              " loaded at +" + std::to_string(target.load.offset) + " from " +
+              LoadAddressText(load) + " << " + std::to_string(target.shift) + ")";
+    DescribeLoad(load, header, target.load);
+    if (!window) header += "\n";
+    auto& relative = item["relative_target"];
+    relative = {{"load", std::move(load)}, {"base", destination},
+        {"add_offset", target.add_offset}, {"signed", target.sign}, {"shift", target.shift}};
+  } else if (reg.load) {
+    const auto& load = *reg.load;
+    auto& origin = item["target_load"] = DescribeTargetLoad(load);
+    if (!window)
+      header += "// +" + std::to_string(stop.offset) + (call ? " call" : " jump") +
+                " via register " + std::to_string(reg.number);
+    header += " uses the value loaded at +" + std::to_string(load.offset) +
+              " from " + LoadAddressText(origin);
+    DescribeLoad(origin, header, load);
+    if (description.module && load.table_base) {
+      if (auto slot = DescribeSlotImport(*description.module, f.start, load, *load.table_base)) {
+        header += ", " + SlotNote(*slot);
+        origin["slot_import"] = std::move(*slot);
+      }
+    }
+  }
+}
+
+// A call-free reading can be identical to the already solved entry
+// region. Its stops own the jump facts even when no open adapter exists.
+bool WriteEntryReading(std::ostream& out, Json& view, const artifact::EntryRegion& region,
+                       const artifact::Function& f, const artifact::Description& description) {
+  if (region.text.empty() || region.stops.empty()) return false;
+  std::string header;
+  for (const auto& stop : region.stops) {
+    const auto* reg = std::get_if<artifact::RegisterDestination>(&stop.destination);
+    if (!reg || stop.kind != artifact::EntryStop::Kind::kJump) return false;
+    Json boundary{{"byte_offset", stop.offset}};
+    DescribeRegisterStop(boundary, header, stop, *reg, f, description, false);
+    if (reg->load) header += "\n";
+    view["jump_boundaries"].push_back(std::move(boundary));
+  }
+  view["scope"] = "entry_region";
+  view["instructions"] = region.instructions;
+  view["continuation"] = "bounded_paths";
+  DescribeMappings(view, region.mapping_requests);
+  out << "// Incomplete entry region. Stop before each unresolved jump. Offsets are function-relative.\n"
+      << header << region.text;
+  return true;
+}
+
 void ProviderSources::Recover(const artifact::Backend& provider, const std::set<std::size_t>& roots) {
   const auto description = provider.Describe();
   manifest = {{"profile", description.profile}, {"profile_origin", description.profile_origin},
@@ -2902,7 +2974,8 @@ void ProviderSources::Recover(const artifact::Backend& provider, const std::set<
   const auto functions = provider.Functions();
   artifact::ProcedureEntries entries(provider);
   const auto refused = [&](std::size_t id, const artifact::RecoveryEvidence& facts) {
-    if (!roots.contains(id) || facts.reading.empty() || facts.reading_window) return;
+    if (!roots.contains(id) || facts.reading_window) return;
+    if (facts.reading.empty() && !facts.prepared_entry) return;
     const auto& f = functions[id];
     const auto& failure = *facts.verification.refusal;
     const auto& summary = facts.summary;
@@ -2936,10 +3009,16 @@ void ProviderSources::Recover(const artifact::Backend& provider, const std::set<
       out << "// Incomplete before +" << f.code.size() << ".\n";
     }
     if (summary.reading_no_local_exit) view["continuation"] = "no_local_exit";
-    DescribeBoundaries(view, provider, f.start, facts.reading_stops, facts.reading_jumps);
-    WriteBaseLoads(out, view);
-    if (!WriteProjection(out, nullptr, view, {}, calls, facts.reading, facts.reading_inputs,
-                         facts.reading_positions, facts.reading_stack_writes)) {
+    bool written;
+    if (facts.reading.empty()) {
+      written = calls.empty() && WriteEntryReading(out, view, *facts.prepared_entry, f, description);
+    } else {
+      DescribeBoundaries(view, provider, f.start, facts.reading_stops, facts.reading_jumps);
+      WriteBaseLoads(out, view);
+      written = WriteProjection(out, nullptr, view, {}, calls, facts.reading, facts.reading_inputs,
+                                facts.reading_positions, facts.reading_stack_writes);
+    }
+    if (!written) {
       manifest["projection_failed"].push_back(id);
       return;
     }
@@ -3962,31 +4041,10 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                     }
                   } else {
                     const auto& reg = std::get<artifact::RegisterDestination>(stop.destination);
-                    item["target_register"] = reg.number;
-                    if (reg.entry_register) item["target_entry_register"] = *reg.entry_register;
-                    item["requires_authentication"] = reg.authenticated;
-                    if (!call && !window && reg.frame != artifact::ExitFrame::kUnchecked)
-                      item["exit_frame"] = DescribeFrame(reg.frame);
-                    if (window) header += " via register " + std::to_string(reg.number);
+                    DescribeRegisterStop(item, header, stop, reg, f, description, window);
                     if (reg.relative_target) {
                       const auto& target = *reg.relative_target;
-                      const auto& base = target.base;
-                      auto load = DescribeTargetLoad(target.load, target.bits);
-                      const auto destination = base.pc_offset
-                          ? DescribePcBase(*base.pc_offset, base.alignment_shift, base.value)
-                          : Json{{"absolute", base.value}};
-                      if (!window)
-                        header += "// +" + std::to_string(stop.offset) + " jump via register " +
-                                  std::to_string(reg.number);
-                      header += " uses " + (base.pc_offset ? PcBaseText(destination) : std::to_string(base.value)) +
-                                " + (" + (target.sign ? "i" : "u") + std::to_string(target.bits) +
-                                " loaded at +" + std::to_string(target.load.offset) + " from " +
-                                LoadAddressText(load) + " << " + std::to_string(target.shift) + ")";
-                      DescribeLoad(load, header, target.load);
-                      if (!window) header += "\n";
-                      auto& relative = item["relative_target"];
-                      relative = {{"load", std::move(load)}, {"base", destination},
-                          {"add_offset", target.add_offset}, {"signed", target.sign}, {"shift", target.shift}};
+                      auto& relative = item.at("relative_target");
                       if (!window) {
                         if (auto view = artifact::RelativeTableView::From(backend, f.start, target)) {
                           const auto [it, fresh] = relative_ids.try_emplace(view->key, relative_tables.size());
@@ -4000,24 +4058,12 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                       }
                     } else if (reg.load) {
                       const auto& load = *reg.load;
-                      auto origin = DescribeTargetLoad(load);
+                      auto& origin = item.at("target_load");
                       if (call && !window && summary.decoded) {
                         while (call_index < summary.calls.size() && summary.calls[call_index].offset < stop.offset)
                           ++call_index;
                         if (call_index < summary.calls.size() && summary.calls[call_index].MatchesEntryLoad(stop))
                           row.at("call_summary").at("calls").at(call_index)["entry_transfer"] = transfers.size();
-                      }
-                      if (!window)
-                        header += "// +" + std::to_string(stop.offset) + (call ? " call" : " jump") +
-                                  " via register " + std::to_string(reg.number);
-                      header += " uses the value loaded at +" + std::to_string(load.offset) +
-                                " from " + LoadAddressText(origin);
-                      DescribeLoad(origin, header, load);
-                      if (description.module && load.table_base) {
-                        if (auto slot = DescribeSlotImport(*description.module, f.start, load, *load.table_base)) {
-                          header += ", " + SlotNote(*slot);
-                          origin["slot_import"] = std::move(*slot);
-                        }
                       }
                       if (const auto key = artifact::DispatchTableKey::From(f.start, load)) {
                         const auto [it, fresh] = dispatch_ids.try_emplace(
@@ -4058,7 +4104,6 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                         header += ", dispatch table #" + std::to_string(group);
                       }
                       if (!window) header += "\n";
-                      item["target_load"] = std::move(origin);
                     }
                   }
                   if (window) header += "\n";

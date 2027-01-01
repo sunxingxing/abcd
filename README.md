@@ -59,7 +59,7 @@ GNU 间接函数（IFUNC）的版本声明单列在每个候选库的 `resolver_
 
 未声明类型的导入符号（`STT_NOTYPE`）只有在加载器为它声明了可核验的跳转槽时才参与函数匹配。此类候选标有 `via_procedure_slot: true`，导入声明仍显示为 `unknown`。普通数据引用无法单独提供该证据。
 
-反编译命令还会为候选库导出严格恢复的正文。在 `manifest.json` 的 `provider_sources` 中按 `provider_index` 找到对应库，再用 `provider_function` 或 `resolver_function` 查找 `definitions[].function`。例如，首个候选库的第 3 号函数写入 `provider_0/function_3.pseudo.c`。`targets` 列出该库内依赖的函数编号。`unavailable` 列出无法完整恢复的候选入口。对其中有可读正文的入口，按函数编号查找同库的 `readings[].path`，例如 `provider_0/function_3.reading.txt`。阅读文件标明拒绝原因和已知边界，不可执行，调用效果未知。各库的函数编号和机器状态独立，解析器正文只描述选择过程。检查命令不写文件，主映像的恢复计数和退出状态不受候选恢复失败影响。
+反编译命令还会为候选库导出严格恢复的正文。在 `manifest.json` 的 `provider_sources` 中按 `provider_index` 找到对应库，再用 `provider_function` 或 `resolver_function` 查找 `definitions[].function`。例如，首个候选库的第 3 号函数写入 `provider_0/function_3.pseudo.c`。`targets` 列出该库内依赖的函数编号。`unavailable` 列出无法完整恢复的候选入口。对其中有可读正文的入口，按函数编号查找同库的 `readings[].path`，例如 `provider_0/function_3.reading.txt`。阅读文件标明拒绝原因和已知边界，不可执行，调用效果未知。`scope=entry_region` 表示只恢复了入口片段，`jump_boundaries` 列出未执行的跳转。各库的函数编号和机器状态独立，解析器正文只描述选择过程。检查命令不写文件，主映像的恢复计数和退出状态不受候选恢复失败影响。
 
 默认保护平台寄存器 X18。若已确认目标程序及其调用边界允许把 X18 用作易失临时寄存器，可指定 `--target-profile arm64+x18-scratch`。该后缀放在指令扩展之后，例如 `linux-arm64+cssc+x18-scratch`。显式配置需列出所需的指令扩展。单凭 Linux 或 ELF 标记无法确定 X18 的用途。
 
