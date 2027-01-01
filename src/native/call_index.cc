@@ -2120,6 +2120,8 @@ std::optional<artifact::EntryRegion> CallIndex::SolveEntry(
       if (load.index_width) load.index_upper = facts.At(site, Purpose::kTableIndexUpper);
       if (const auto base = facts.At(site, Purpose::kTableBase))
         load.table_base = address(*base, facts.At(site, Purpose::kTableAnchor));
+      else if (const auto id = facts.At(site, Purpose::kTableEntryBase))
+        load.entry_base = facts.entry_addresses[*id];
       return load;
     };
     for (auto& stop : stops) {

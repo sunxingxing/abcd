@@ -122,6 +122,14 @@ struct AddressIndex {
     return Subtract() ? 0 - coefficient : coefficient;
   }
 };
+// Register value relative to function entry, before any access-specific
+// displacement or index. Both register numbers refer to the entry state.
+struct EntryAddress {
+  unsigned base;
+  std::int64_t displacement;
+  AddressIndex index{};
+  bool operator==(const EntryAddress&) const = default;
+};
 // Possible uses of a storage interval. No observation assigns a source
 // language type. In particular, sign and zero extensions may coexist.
 struct MemberUses {
@@ -670,6 +678,8 @@ struct TargetLoad : TargetLoadOperand {
   std::optional<TableBase> table_base{};
   // Inclusive bound on the extended index, not an array length.
   std::optional<std::uint64_t> index_upper{};
+  // Alternative to a known table base. Never a linked coordinate.
+  std::optional<EntryAddress> entry_base{};
   bool operator==(const TargetLoad&) const = default;
 };
 // Entry-prefix evidence before a register jump, independent of destination

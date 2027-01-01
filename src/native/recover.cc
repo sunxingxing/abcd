@@ -257,7 +257,7 @@ std::vector<artifact::AddressArgument> detail::ProjectAddressArguments(
         continue;
       if (read->argument > slot) break;
       if (read->purpose == Purpose::kDerivedArgument)
-        return facts.derived_arguments[read->value];
+        return facts.entry_addresses[read->value];
       return RegisterFacts::ArgumentExpression{static_cast<unsigned>(read->value), 0, {}};
     }
     return {};

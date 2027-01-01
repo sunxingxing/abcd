@@ -1042,6 +1042,12 @@ class RegisterValues {
       result.address_uses.reserve(reads_.size());
     else
       result.reads.reserve(reads_.size());
+    bool derived_arguments = false;
+    const auto record_address = [&](const Read& read, Fact fact, Purpose purpose) {
+      result.reads.push_back({read.instruction, result.entry_addresses.size(), purpose, read.argument});
+      result.entry_addresses.push_back(
+          {fact.origin, std::bit_cast<std::int64_t>(fact.bits), Term(fact.index)});
+    };
     for (const auto& read : reads_) {
       if (read.purpose == Purpose::kAddressUpdate) {
         result.reads.push_back({read.instruction, read.value, read.purpose, read.argument});
@@ -1059,6 +1065,12 @@ class RegisterValues {
         else if (fact.kind == Kind::kInput && !fact.bits && !fact.index && fact.origin < roles_.size)
           result.reads.push_back({read.instruction, fact.origin, Purpose::kEnvironmentInput, read.argument});
         continue;
+      }
+      if (flow_.entry_targets &&
+          (read.purpose == Purpose::kTableEntryBase || read.purpose == Purpose::kPointerSlot)) {
+        if (fact.kind == Kind::kInput && fact.origin < roles_.size)
+          record_address(read, fact, Purpose::kTableEntryBase);
+        if (read.purpose == Purpose::kTableEntryBase) continue;
       }
       if (read.purpose == Purpose::kPointerSlot || read.purpose == Purpose::kPointerIndex) {
         if (flow_.entry_targets) {
@@ -1182,10 +1194,8 @@ class RegisterValues {
         if (!fact.bits && !fact.index) {
           result.reads.push_back({read.instruction, fact.origin, read.purpose, read.argument});
         } else if (read.purpose == Purpose::kForwardedAddress) {
-          result.reads.push_back({read.instruction, result.derived_arguments.size(),
-                                  Purpose::kDerivedArgument, read.argument});
-          result.derived_arguments.push_back(
-              {fact.origin, std::bit_cast<std::int64_t>(fact.bits), Term(fact.index)});
+          record_address(read, fact, Purpose::kDerivedArgument);
+          derived_arguments = true;
         }
         continue;
       }
@@ -1241,7 +1251,7 @@ class RegisterValues {
     }
     // Call operands can be the only consumers of two reloads. Their
     // common physical store is independent of entry-expression recovery.
-    if (!result.derived_arguments.empty() || (flow_.TrackExpressions() && frame_reloads_.size() > 1))
+    if (derived_arguments || (flow_.TrackExpressions() && frame_reloads_.size() > 1))
       PublishFrameSources(result);
     if (!requests.empty())
       ProjectFrameCandidates(result, aliases, register_count, register_uses, masks, requests);
@@ -1391,7 +1401,7 @@ class RegisterValues {
     for (const auto& point : flow_.graph) {
       if (!point.operation) continue;
       const auto& op = *point.operation;
-      VisitTableResults(op, [&](unsigned reg) {
+      VisitLoadResults(op, [&](unsigned reg) {
         dependencies[reg].Add(op.left);
         if (op.memory.Indexed() && op.right != roles_.zero) {
           dependencies[reg].Add(op.right);
@@ -1786,14 +1796,16 @@ class RegisterValues {
   }
 
   template<class Visit>
-  void VisitTableResults(const Operation& op, Visit visit) const {
-    // Only the entry projection carries the selected pair element through
-    // TargetOperand. Both elements read the same pre-load base.
-    if (op.memory.pair) {
-      if (!flow_.entry_targets || op.memory.stack || op.memory.mode != AddressMode::kOffset ||
-          !op.HasPairedResult()) return;
-      for (const unsigned reg : {unsigned(op.dst), unsigned(op.SecondResult())})
-        if (detail::PointerResult(op, reg, roles_)) visit(reg);
+  void VisitLoadResults(const Operation& op, Visit visit) const {
+    // Writeback changes the base after the read. Its entry expression
+    // is useful at the access, but is not a stable table candidate.
+    if (op.memory.pair || op.memory.Writeback()) {
+      if (!flow_.entry_targets || op.memory.stack ||
+          (!op.memory.Writeback() && op.memory.mode != AddressMode::kOffset) ||
+          (op.memory.pair && !op.HasPairedResult())) return;
+      if (detail::PointerResult(op, op.dst, roles_)) visit(op.dst);
+      if (op.HasPairedResult() && detail::PointerResult(op, op.SecondResult(), roles_))
+        visit(op.SecondResult());
       return;
     }
     // Byte offsets can select overlapping pointers. Keep their definition
@@ -2431,10 +2443,11 @@ class RegisterValues {
         // the pre-load operands independently of speculative slot lifting,
         // especially when the destination overwrites the base itself.
         bool pointer = false;
-        VisitTableResults(op, [&](unsigned reg) { pointer |= tracked_.Has(reg); });
+        VisitLoadResults(op, [&](unsigned reg) { pointer |= tracked_.Has(reg); });
         if (pointer) {
-          reads_.push_back({i, ReadValue(block, op.left), Purpose::kPointerSlot});
-          if (op.memory.Indexed())
+          const auto purpose = op.memory.Writeback() ? Purpose::kTableEntryBase : Purpose::kPointerSlot;
+          reads_.push_back({i, ReadValue(block, op.left), purpose});
+          if (!op.memory.Writeback() && op.memory.Indexed())
             reads_.push_back({i, ReadValue(block, op.right), Purpose::kPointerIndex});
         }
         if ((flow_.TrackExpressions() || target_spills_) &&

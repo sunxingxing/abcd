@@ -241,8 +241,17 @@ Json DescribeBaseSource(const artifact::ReadingCall::BaseSource& base) {
 
 void WriteBaseSource(std::ostream& out, const Json& base) {
   out << ", base from ";
-  if (base.at("kind") == "entry") out << "entry reg" << base.at("register");
-  else if (base.at("kind") == "landing") out << "landing reg" << base.at("register");
+  if (base.at("kind") == "entry") {
+    out << "entry reg" << base.at("register");
+    if (base.contains("addend")) {
+      const auto delta = base.at("addend").get<std::int64_t>();
+      out << (delta > 0 ? " + " : " ") << delta;
+    }
+    if (base.contains("index_bits"))
+      out << (base.at("subtract") ? " - " : " + ") << (base.at("sign_extend") ? "i" : "u")
+          << base.at("index_bits") << "(entry reg" << base.at("index_register") << ") * "
+          << base.at("stride_bytes");
+  } else if (base.at("kind") == "landing") out << "landing reg" << base.at("register");
   else if (base.at("kind") == "latest_normal_return")
     out << "reg" << base.at("register") << " after latest normal response";
   else if (base.at("kind") == "landing_or_normal_return")
@@ -314,6 +323,8 @@ void WriteBaseLoads(std::ostream& out, const Json& view) {
   }
 }
 
+void DescribeIndex(Json& item, const artifact::AddressIndex& index);
+
 // Describe the operands at the original load, without rereading memory
 // or implying the observed index domain covers an array of that length.
 void DescribeLoad(Json& origin, std::string& header, const artifact::TargetLoad& load) {
@@ -328,6 +339,16 @@ void DescribeLoad(Json& origin, std::string& header, const artifact::TargetLoad&
       operand = {{"absolute", base.value}};
       header += std::to_string(base.value);
     }
+  }
+  if (load.entry_base) {
+    const auto& base = *load.entry_base;
+    auto& source = origin["base_source"];
+    source = {{"kind", "entry"}, {"register", base.base}};
+    if (base.displacement) source["addend"] = base.displacement;
+    DescribeIndex(source, base.index);
+    std::ostringstream note;
+    WriteBaseSource(note, source);
+    header += note.str();
   }
   if (load.index_upper) {
     origin["index"]["upper_inclusive"] = *load.index_upper;

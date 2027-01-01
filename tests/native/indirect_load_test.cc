@@ -89,7 +89,9 @@ void PhysicalTargets(const string& cli, const string& clang, const string& linke
     else operand["base_register"] = 3;
     if (element >= 0) operand["pair_element"] = element;
     const auto& stop = row.at("entry_region").at("transfers").at(call.at("entry_transfer").get<unsigned>());
-    Require(stop.at("target_load") == operand && !call.contains("target_input") &&
+    auto entry_operand = operand;
+    if (!stack) entry_operand["base_source"] = {{"kind", "entry"}, {"register", 3}};
+    Require(stop.at("target_load") == entry_operand && !call.contains("target_input") &&
             call.at("implementation") == "unknown" && !call.contains("target_va"), row.dump());
     operand["value_known"] = false;
     Require(call.at("target_load") == operand, call.dump());
@@ -606,10 +608,47 @@ void LoadedBase(const string& cli, const string& clang, const string& linker, bo
               load.at("index").at("upper_inclusive") == 2, row.dump());
       if (!unique) continue;
       const auto& base = load.at("base_load");
-      if (source == Source::kSecond) Require(base.at("pair_element") == 1, row.dump());
+      if (source == Source::kSecond)
+        Require(base.at("pair_element") == 1 &&
+                base.at("base_source") == Json{{"kind", "entry"}, {"register", 0}}, row.dump());
       Require(base.at("bits") == 64 && base.at("byte_offset") == (anchored ? 4 : 0) &&
               base.at("displacement") == 16 && base.contains("address_base") == anchored, row.dump());
     }
+  }
+}
+
+void EntryLoadBase(const string& cli, const string& clang, const string& linker, bool big) {
+  struct Case { string setup; std::optional<unsigned> input; int delta = 0; bool indexed = false; };
+  const Case cases[] = {
+      {"mov x6,x0", 0},
+      {"sub x6,x2,#24", 2, -24},
+      {"add x6,x2,w1,sxtw #3; add x6,x6,#8", 2, 8, true},
+      {"cbz x4,1f; mov x6,x2; b 2f; 1: add x6,x2,#0; 2:", 2},
+      {"mov x6,x2; 1: cbnz x4,1b", 2},
+      {"mov w6,w2", {}},
+      {"mov x6,x2; cbz x4,1f; mov x6,x1; 1:", {}},
+      {"mov x6,x2; cbz x4,1f; add x6,x6,#8; 1:", {}},
+      {"mov x6,x2; 1: cbz x4,2f; mov x6,x1; b 1b; 2:", {}},
+  };
+  for (const auto& [setup, input, delta, indexed] : cases) {
+    cli_fixture::Workspace workspace;
+    const auto row = Export(cli, clang, linker, setup +
+        "\nldr x6,[x6,#16]; mov x2,xzr; cmp w3,#2; b.hi 3f; ldr x7,[x6,w3,uxtw #3]; br x7; 3: ret", big);
+    const auto& stop = row.at("entry_region").at("transfers").at(0);
+    const auto& target = stop.at("target_load");
+    const auto& base = target.at("base_load");
+    Require(base.at("base_register") == 6 && base.at("displacement") == 16 &&
+            base.contains("base_source") == input.has_value() && !base.at("value_known") &&
+            !target.contains("base_source") && !target.contains("dispatch_table") &&
+            !stop.contains("target_va") && !row.contains("source"), setup + row.dump());
+    if (!input) continue;
+    Json source{{"kind", "entry"}, {"register", *input}};
+    if (delta) source["addend"] = delta;
+    if (indexed) source.update({{"index_register", 1}, {"index_bits", 32}, {"sign_extend", true},
+                                {"subtract", false}, {"stride_bytes", 8}});
+    const auto text = Read("out/" + row.at("entry_region").at("path").get<string>());
+    Require(base.at("base_source") == source &&
+            text.find("base from entry reg" + std::to_string(*input)) != string::npos, setup + row.dump() + text);
   }
 }
 
@@ -1575,6 +1614,7 @@ int main(int argc, char** argv) try {
     JumpBindings(argv[1], argv[2], argv[3], big);
     JumpInputs(argv[1], argv[2], argv[3], big);
     JumpState(argv[1], argv[2], argv[3], big);
+    EntryLoadBase(argv[1], argv[2], argv[3], big);
     SpilledTable(argv[1], argv[2], argv[3], big);
     LoadedIndexTable(argv[1], argv[2], argv[3], big);
     LoadedBase(argv[1], argv[2], argv[3], big);

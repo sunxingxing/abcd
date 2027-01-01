@@ -101,7 +101,7 @@ struct RegisterFacts {
     kFrameArgument, kPossibleFrameArgument, kFrameMinimum, kFrameMaximum,
     kStoredInput, kDerivedArgument, kForwardedWord, kAddressUpdate, kEntryTarget,
     kCodeArgument, kPointerSlot, kPointerIndex, kPointerTable, kCallbackInput, kTargetLoad,
-    kTableBase, kTableAnchor, kTableIndexUpper, kTableBaseLoad,
+    kTableBase, kTableAnchor, kTableIndexUpper, kTableBaseLoad, kTableEntryBase,
     kRelativeLoad, kRelativeAdd, kRelativeBase, kRelativeAnchor,
     kEnvironmentConstant, kEnvironmentInput, kStopConstant, kForwardedConstant, kFrameCallbackInput,
     kIsolatedFrameCallbackInput
@@ -118,14 +118,10 @@ struct RegisterFacts {
   };
   std::vector<Read> reads;
   std::vector<AddressUse> address_uses;
-  // Only nonidentity arguments need an expression. kDerivedArgument reads
-  // index this table. Identity and frame proofs remain separate contracts.
-  struct ArgumentExpression {
-    unsigned base;
-    std::int64_t displacement;
-    artifact::AddressIndex index;
-  };
-  std::vector<ArgumentExpression> derived_arguments;
+  // kDerivedArgument and kTableEntryBase index the same owned expressions.
+  // A direct argument identity still uses kForwardedAddress.
+  using ArgumentExpression = artifact::EntryAddress;
+  std::vector<ArgumentExpression> entry_addresses;
   // Immutable projection of reaching writes for derived and reloaded pointers.
   // Never borrow the solver arena across recovery or a call-index entry.
   struct FrameSources;
