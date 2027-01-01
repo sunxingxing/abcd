@@ -2220,8 +2220,9 @@ struct ProviderSources {
   std::map<std::size_t, artifact::ProfileDefinition> definitions;
 
   std::map<std::size_t, std::string> readings;
+  std::map<std::string, std::string> machine_files;
 
-  void Recover(const artifact::Backend& provider, const std::set<std::size_t>& roots);
+  bool Recover(const artifact::Backend& provider, const std::set<std::size_t>& roots, std::size_t index);
   bool Publish(const std::filesystem::path& output, std::size_t index);
 };
 
@@ -2270,10 +2271,11 @@ std::string_view DescribeProvider(const artifact::FunctionImports& requests,
     describe(Requirement::kVersioned, "matches", "resolver_declarations");
     describe(Requirement::kUnversioned, "unversioned_matches", "unversioned_resolver_declarations");
     describe(Requirement::kOutsideDependencies, "other_named_functions", "other_named_resolvers");
-    if (sources) sources->Recover(provider, roots);
+    if (sources && !sources->Recover(provider, roots, provider_index)) return 1;
     return 0;
   }, profile);
   if (std::holds_alternative<artifact::Failure>(result)) return "invalid_provider";
+  if (std::get<int>(result)) return "invalid_provider_adapter";
   const auto fingerprint = (*file)->Fingerprint();
   const auto* identity = std::get_if<corpus::FileFingerprint>(&fingerprint);
   if (!identity || (*file)->CheckUnchanged()) return "provider_identity_failed";
@@ -2422,7 +2424,7 @@ bool Write(const std::filesystem::path& path, const std::string& value,
 
 bool ProviderSources::Publish(const std::filesystem::path& output, std::size_t index) {
   manifest["provider_index"] = index;
-  if (definitions.empty() && readings.empty()) return true;
+  if (definitions.empty() && readings.empty() && machine_files.empty()) return true;
   const auto directory = "provider_" + std::to_string(index);
   std::error_code ec;
   if (!std::filesystem::create_directory(output / directory, ec) || ec) return false;
@@ -2440,8 +2442,38 @@ bool ProviderSources::Publish(const std::filesystem::path& output, std::size_t i
     view["path"] = path;
   }
   readings.clear();
+  for (const auto& [file, text] : machine_files)
+    if (!Write(output / directory / file, text)) return false;
+  machine_files.clear();
   return true;
 }
+
+// The main image already owns a fresh directory. Provider visits must finish
+// and validate all snapshots before any file is created. Includes stay local
+// to one image, while manifest paths are relative to the export root.
+class MachineOutput {
+ public:
+  MachineOutput(const std::filesystem::path& directory) : target_(&directory) {}
+  MachineOutput(std::size_t index, std::map<std::string, std::string>& files)
+      : target_(Pending{"provider_" + std::to_string(index) + "/", files}) {}
+
+  std::string Path(const std::string& file) const {
+    if (const auto* pending = std::get_if<Pending>(&target_)) return pending->prefix + file;
+    return file;
+  }
+  bool Store(const std::string& file, std::string text) const {
+    if (const auto* pending = std::get_if<Pending>(&target_))
+      return pending->files.try_emplace(file, std::move(text)).second;
+    return Write(*std::get<const std::filesystem::path*>(target_) / file, text);
+  }
+
+ private:
+  struct Pending {
+    std::string prefix;
+    std::map<std::string, std::string>& files;
+  };
+  std::variant<const std::filesystem::path*, Pending> target_;
+};
 
 // Both tables are ordered by linked entry. The owner provides the bound
 // environment and checks for underflow before consulting the table.
@@ -2578,7 +2610,7 @@ class LoadedDispatch {
                                 binding.stride, path).second;
   }
 
-  bool Publish(const std::filesystem::path& directory, Json& manifest,
+  bool Publish(const MachineOutput& output, Json& manifest,
                const std::string& profile = {}, std::size_t ordinal = 0) const {
     if (entries_.empty()) return true;
     const bool prefix = scope_ == Scope::kPrefix;
@@ -2669,14 +2701,14 @@ template<class Enter>
                              call ? "loaded-call-handoffs.inc" : handoff ? "loaded-extent-handoffs.inc" :
                              state_leaf ? "loaded-state-leaves.inc" :
                              leaf ? "loaded-leaves.inc" : prefix ? "loaded-prefixes.inc" : "loaded-dispatch.inc";
-    if (!Write(directory / file, std::move(source).str())) return false;
+    if (!output.Store(file, std::move(source).str())) return false;
     const auto profile_table = handoff ? "loaded_profile_handoffs" : prefix ? "loaded_profile_prefixes" :
                                leaf ? "loaded_profile_leaves" : "loaded_profile_bodies";
     auto& table = !profile.empty() ? manifest[profile_table][profile] :
                   manifest[call ? "loaded_call_handoffs" : handoff ? "loaded_extent_handoffs" :
                            state_leaf ? "loaded_state_leaves" :
                            leaf ? "loaded_leaves" : prefix ? "loaded_prefixes" : "loaded_dispatch"];
-    table = {{"path", file}, {"entries", entries_.size()},
+    table = {{"path", output.Path(file)}, {"entries", entries_.size()},
         {"type", type}, {"method", method}, {"scope", "one_loaded_image"},
         {"global_dispatch", false}, {"binding_verified", false},
         {"miss", "unchanged_state"}, {"requires_explicit_resume", ordinary_}};
@@ -2864,7 +2896,21 @@ using ProcedureLeafRelay = ProcedureRelay<ProcedureLeafHost<Host>>;
   return true;
 }
 
-const char* WriteMachineState(const std::filesystem::path& directory, const std::string& path,
+struct MachineStateFile {
+  const char* suffix;
+  const char* key;
+};
+
+MachineStateFile StateFile(const artifact::RecoveryEvidence::OpenRelation& open) {
+  if (open.instruction_prefix) return {".instruction-prefix.inc", "instruction_prefix"};
+  if (open.state_prefix) return {".state-prefix.inc", "state_prefix"};
+  if (open.state_leaf) return {".state-leaf.inc", "state_leaf"};
+  if (open.range_prefix) return {".range-prefix.inc", "range_prefix"};
+  if (open.jump_prefix) return {".jump-prefix.inc", "jump_prefix"};
+  return {".unwind-prefix.inc", "unwind_prefix"};
+}
+
+const char* WriteMachineState(const MachineOutput& output, const std::string& path,
                               const artifact::Backend& backend, const artifact::Address& start,
                               const artifact::RecoveryEvidence& facts,
                               const artifact::RecoveryEvidence::OpenRelation& open,
@@ -2875,10 +2921,10 @@ const char* WriteMachineState(const std::filesystem::path& directory, const std:
       : "// Normal prefix only. Stop on throw or fault before local unwinding.\n"
         "// void prefix(RegisterState& s, Environment& env), shared state.\n"
         "// Explicit destinations required. Redirect hands off and exits.\n";
-  if (!Write(directory / path, header + facts.open_body))
+  if (!output.Store(path, header + facts.open_body))
     return open.state_leaf ? "write_state_leaf" : "write_unwind_prefix";
   const auto& paths = facts.verification.open_paths;
-  prefix = {{"path", path}, {"scope", open.state_leaf ? "leaf_machine_state" :
+  prefix = {{"path", output.Path(path)}, {"scope", open.state_leaf ? "leaf_machine_state" :
                                                          "until_first_abrupt_completion_or_handoff"},
             {"requires", {"equal_entry_state", "faithful_local_primitives",
                           "same_dynamic_replies_and_effects",
@@ -2939,14 +2985,14 @@ const char* WriteMachineState(const std::filesystem::path& directory, const std:
   return nullptr;
 }
 
-const char* WriteOpenAdapter(const std::filesystem::path& directory, const std::string& path,
+const char* WriteOpenAdapter(const MachineOutput& output, const std::string& path,
                              const artifact::RecoveryEvidence& facts,
                              const artifact::RecoveryEvidence::OpenRelation& open,
                              LoadedDispatch& loaded_dispatch, Json& row) {
   const auto& summary = facts.summary;
   const bool rebased = facts.verification.open_image_relative;
   const auto image_contract = rebased ? "same_image_and_valid_load_bias" : "fixed_image";
-  if (!Write(directory / path,
+  if (!output.Store(path,
              "// Body for void adapter(RegisterState& s, Environment& env).\n"
              "// call resumes only at PC+4 on true. All state is shared by reference.\n"
              "// Optional call_with_resume(s, pc, target) returns {bool resumed, u64 destination}.\n"
@@ -2957,7 +3003,7 @@ const char* WriteOpenAdapter(const std::filesystem::path& directory, const std::
              "// BTI requires s.branch_target_identification_at(pc, option) on every visit or propagates a fault.\n"
              "// Optional env.observe_memory_site(pc, count) observes memory requests without changing state.\n" +
              facts.open_body)) return "write_open_body";
-  row["open_adapter"] = {{"path", path}, {"state", "shared_machine_state"},
+  row["open_adapter"] = {{"path", output.Path(path)}, {"state", "shared_machine_state"},
                          {"resume", "normal_pc_plus_4"}, {"address_model", rebased ? "rebased" : "fixed"}};
   if (rebased) {
     row["open_adapter"]["binding"] = "env.image_load_bias_once_at_entry";
@@ -4230,29 +4276,51 @@ bool WriteEntryReading(const artifact::Backend& backend, std::ostream& out, Json
   return true;
 }
 
-void ProviderSources::Recover(const artifact::Backend& provider, const std::set<std::size_t>& roots) {
+bool ProviderSources::Recover(const artifact::Backend& provider, const std::set<std::size_t>& roots,
+                              std::size_t index) {
   const auto description = provider.Describe();
   manifest = {{"profile", description.profile}, {"profile_origin", description.profile_origin},
               {"roots", roots}, {"unavailable", Json::array()}, {"definitions", Json::array()},
               {"readings", Json::array()}};
   const auto functions = provider.Functions();
   artifact::ProcedureEntries entries(provider);
+  MachineOutput output(index, machine_files);
+  LoadedDispatch bodies(LoadedDispatch::Scope::kBody);
+  LoadedDispatch prefixes(LoadedDispatch::Scope::kPrefix);
+  bool valid = true;
   const auto refused = [&](std::size_t id, const artifact::RecoveryEvidence& facts) {
-    if (!roots.contains(id) || facts.reading_window) return;
-    if (facts.reading.empty() && !facts.prepared_entry) return;
+    if (!valid || !roots.contains(id)) return;
     const auto& f = functions[id];
     const auto& failure = *facts.verification.refusal;
     const auto& summary = facts.summary;
+    const bool reading = !facts.reading_window && (!facts.reading.empty() || facts.prepared_entry);
     Json view{{"function", id}, {"executable", false}, {"strict", false}, {"effects", "unknown"},
               {"refused", failure.reason}, {"byte_offset", failure.offset},
               {"stage", static_cast<unsigned>(failure.stage)},
               {"continuation", summary.calls.empty() ? "machine_return" : "normal_return_only"}};
+    auto& calls = view["calls"] = Json::array();
+    const auto open = facts.VisitCalls([&](const artifact::ReadingCall& call) {
+      if (reading) calls.push_back(DescribeTransfer(f.start, call, description, entries));
+    });
+    // Only a directly refused root can contribute its own open proof. Never
+    // bind a consumer call to it or expose a dependency as a provider entry.
+    if (open.maximum_bias && (open.modular || open.state_leaf || open.HasPrefix())) {
+      const auto stem = "function_" + std::to_string(id);
+      const auto& binding = *facts.verification.open_binding;
+      Json row{{"function", id}, {"va", binding.entry}, {"strict", false}, {"binding_verified", false}};
+      if (open.modular) {
+        valid = !WriteOpenAdapter(output, stem + ".open.inc", facts, open, bodies, row);
+      } else {
+        const auto file = StateFile(open);
+        valid = !WriteMachineState(output, stem + file.suffix, provider, f.start, facts, open,
+                                   open.state_leaf ? bodies : prefixes, row["semantic_verification"][file.key]);
+      }
+      if (!valid) return;
+      manifest["machine_entries"].push_back(std::move(row));
+    }
+    if (!reading) return;
     if (const auto* address = std::get_if<artifact::VirtualAddress>(&f.start))
       view["va"] = address->value;
-    auto& calls = view["calls"] = Json::array();
-    facts.VisitCalls([&](const artifact::ReadingCall& call) {
-      calls.push_back(DescribeTransfer(f.start, call, description, entries));
-    });
     DescribeAddressInputs(view, "entry_bases", facts.reading_addresses.bases, &facts.reading_addresses);
     DescribeBaseLoads(view, summary.target_base_loads, f.start, provider, description.module);
     std::ostringstream out;
@@ -4300,6 +4368,7 @@ void ProviderSources::Recover(const artifact::Backend& provider, const std::set<
       row["va"] = address->value;
     manifest["definitions"].push_back(std::move(row));
   }
+  return valid && bodies.Publish(output, manifest) && prefixes.Publish(output, manifest);
 }
 }  // namespace
 
@@ -4572,15 +4641,9 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
             row["semantic_verification"]["refusal"] = facts.verification.refusal->reason;
           if (open.state_leaf || open.HasPrefix()) {
             // Only a complete returning leaf can enter the body table.
-            const auto path = id + (open.instruction_prefix ? ".instruction-prefix.inc" :
-                                    open.state_prefix ? ".state-prefix.inc" :
-                                    open.state_leaf ? ".state-leaf.inc" : open.range_prefix ? ".range-prefix.inc" :
-                                    open.jump_prefix ? ".jump-prefix.inc" : ".unwind-prefix.inc");
-            auto& prefix = row["semantic_verification"][open.instruction_prefix ? "instruction_prefix" :
-                                                       open.state_prefix ? "state_prefix" :
-                                                       open.state_leaf ? "state_leaf" :
-                                                       open.range_prefix ? "range_prefix" :
-                                                       open.jump_prefix ? "jump_prefix" : "unwind_prefix"];
+            const auto file = StateFile(open);
+            const auto path = id + file.suffix;
+            auto& prefix = row["semantic_verification"][file.key];
             auto& table = open.state_leaf ? loaded_dispatch : loaded_prefixes;
             if (auto error = WriteMachineState(*output, path, backend, f.start, facts, open, table, prefix))
               return fail(error);

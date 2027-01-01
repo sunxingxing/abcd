@@ -3931,9 +3931,11 @@ void VersionedSymbols(const Tools& tools, bool big) {
   assemble(truncated, floating_guest::Function("shared_value", "str x30,[sp,#-16]!\nbl unknown_target"));
   const auto split = plain + "-split";
   const auto indexed = plain + "-indexed";
+  const auto saved = plain + "-saved";
+  assemble(saved, floating_guest::Function("shared_value", "mov x19,x0\nret"));
   assemble(split, floating_guest::Function("shared_value", "cbz x2,1f\nbr x9\n1: br x11"));
   assemble(indexed, floating_guest::Function("shared_value", "ldr x12,[x0,x1,lsl #3]\nbr x12"));
-  for (const auto& path : {chain, blocked, truncated, split, indexed})
+  for (const auto& path : {chain, blocked, truncated, split, indexed, saved})
     RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", "-soname", dependency,
                 path + ".o", "-o", path});
   const auto standalone = Export(tools, chain, chain + "-out", 0, "arm64");
@@ -3941,7 +3943,7 @@ void VersionedSymbols(const Tools& tools, bool big) {
   const auto summary = Json::parse(RunChecked({tools.engine, "d", client, "--json", "-o", directory,
       "--target-profile", "arm64", "--elf-provider", chain, "--elf-provider", blocked,
       "--elf-provider", plain + dependency, "--elf-provider", truncated, "--elf-provider", split,
-      "--elf-provider", indexed}, 3));
+      "--elf-provider", indexed, "--elf-provider", saved}, 3));
   const auto exported = Json::parse(Read(directory + "/manifest.json"));
   const auto& libraries = exported.at("provider_sources");
   Require(summary.at("written") == 0 && libraries.at(0).at("profile_origin") == "explicit" &&
@@ -3950,6 +3952,62 @@ void VersionedSymbols(const Tools& tools, bool big) {
           libraries.at(1).at("definitions").empty() && !std::filesystem::exists(directory + "/provider_1/function_0.pseudo.c") &&
           libraries.at(2).at("definitions").size() == 1, libraries.dump());
   Require(libraries.at(0).at("readings").empty(), libraries.dump());
+  Require(!libraries.at(0).contains("loaded_dispatch") && !libraries.at(2).contains("loaded_prefixes") &&
+          !libraries.at(0).contains("machine_entries"), libraries.dump());
+  string machine = "using u64=unsigned long long;\nstruct RegisterState {u64 x0=17,x2=0,x9=9,x11=11,x19=0,x30=31;};\n";
+  for (unsigned i : {1u, 3u, 4u, 5u, 6u}) {
+    const auto& library = libraries.at(i);
+    const auto& entry = library.at("machine_entries").at(0);
+    const bool prefix = i >= 3 && i <= 5;
+    const auto& table = library.at(prefix ? "loaded_prefixes" : "loaded_dispatch");
+    const auto folder = "provider_" + std::to_string(i) + "/";
+    Require(entry.at("function") == 0 && !entry.at("strict") && !entry.at("binding_verified") &&
+            library.at("unavailable") == Json::array({0}) && table.at("entries") == 1 &&
+            !table.at("binding_verified") && !table.at("global_dispatch") &&
+            table.at("path").get<string>().starts_with(folder), library.dump());
+    const auto& proof = i == 1 ? entry.at("open_adapter") : entry.at("semantic_verification").at(
+        i == 3 ? "range_prefix" : i == 6 ? "state_leaf" : "jump_prefix");
+    Require(proof.at("path").get<string>().starts_with(folder) &&
+            !Read(directory + "/" + proof.at("path").get<string>()).empty(), entry.dump());
+    if (i == 3 || i == 5) continue;
+    machine += "namespace lib" + std::to_string(i) + " {\nconstexpr u64 entry=" + entry.at("va").dump() +
+               "ull;\n#include \"" + directory + "/" + table.at("path").get<string>() + "\"\n}\n";
+  }
+  machine += "constexpr u64 target=" + libraries.at(1).at("readings").at(0).at("calls").at(0).at("target_va").dump() +
+      R"cpp(ull;
+struct Host {
+  u64 bias;
+  unsigned queries=0,events=0;
+  explicit Host(u64 b):bias(b){}
+  u64 image_load_bias(){if(++queries!=1)throw 1;return bias;}
+  void tail(RegisterState& s,u64 pc,u64 dest){
+    if(pc!=bias+lib1::entry||dest!=bias+target||s.x30!=31||++events!=1)throw 2;
+  }
+  void before_jump(RegisterState& s,u64 pc,u64 dest){
+    if(pc!=bias+lib4::entry+(s.x2?4:8)||dest!=(s.x2?9:11)||++events!=1)throw 3;
+  }
+  void return_to(RegisterState& s,u64 dest){
+    if(dest!=31||s.x19!=17||++events!=1)throw 4;
+  }
+};
+int main(){
+  for(unsigned i=0;i<2;++i){
+    RegisterState s;
+    s.x2=i;
+    lib1::LoadedInstance<Host> first{0x200000};
+    lib4::LoadedPrefixes<Host> second{0x300000};
+    lib6::LoadedInstance<Host> third{0x400000};
+    if(first.try_entry(s,second.bias+lib4::entry)||second.try_prefix(s,first.bias+lib1::entry)||
+       third.try_entry(s,third.bias+lib6::entry+4)||s.x19||first.events||second.events||third.events)return 1;
+    if(!first.try_entry(s,first.bias+lib1::entry)||!second.try_prefix(s,second.bias+lib4::entry)||
+       !third.try_entry(s,third.bias+lib6::entry)||first.events!=1||second.events!=1||third.events!=1)return 2;
+  }
+}
+)cpp";
+  Write(chain + "-machine.cc", machine);
+  RunChecked({"ccache", tools.compiler, "-std=c++20", "-c", chain + "-machine.cc", "-o", chain + "-machine.o"});
+  RunChecked({tools.compiler, chain + "-machine.o", "-o", chain + "-machine"});
+  RunChecked({"./" + chain + "-machine"});
   for (unsigned i : {1u, 3u}) {
     const auto& library = libraries.at(i);
     const auto& view = library.at("readings").at(0);
