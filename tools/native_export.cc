@@ -276,6 +276,11 @@ Json DescribeBaseOrigin(const artifact::ReadingCall::BaseSource& base) {
         return {{"kind", "constant_term"}, {"byte_offset", base.offset}, {"value", base.value}};
       return {{"kind", "constant"}, {"byte_offset", base.offset}, {"absolute", base.value}};
     case kEntry: return DescribeEntryAddress({base.reg, std::bit_cast<std::int64_t>(base.value)});
+    case kRegisterAtCalculation: {
+      Json node{{"register", base.reg}, {"byte_offset", base.offset}};
+      if (base.value) node["addend"] = std::bit_cast<std::int64_t>(base.value);
+      return node;
+    }
     case kStackPointer: {
       Json node{{"kind", "stack_pointer"}, {"byte_offset", base.offset}};
       if (base.value) node["addend"] = std::bit_cast<std::int64_t>(base.value);
@@ -1814,11 +1819,19 @@ std::string SlotNote(const Json& slot) {
          " (runtime value unknown)";
 }
 
+void WriteBaseCalculation(std::ostream& out, const Json& base) {
+  out << ", base calculated at +" << base.at("byte_offset") << " using reg" << base.at("register");
+  WriteAddressAddend(out, base);
+  if (auto index = base.find("computed_index"); index != base.end()) WritePhysicalIndex(out, *index);
+}
+
 void WriteTargetLoad(std::ostream& out, const Json& edge, const Json& load) {
   out << "target loaded at +" << load.at("byte_offset")
       << " from " << LoadAddressText(load) << " (registers at load)";
   if (load.contains("pair_element")) out << ", element " << load.at("pair_element");
   if (const auto base = edge.find("target_base_source"); base != edge.end()) WriteBaseSource(out, *base);
+  if (const auto step = edge.find("target_base_calculation"); step != edge.end())
+    WriteBaseCalculation(out, *step);
   if (const auto root = edge.find("target_root"); root != edge.end()) {
     out << ", address chain from entry reg" << root->at("entry_register") << " still in";
     for (const auto& reg : root->at("pre_transfer_registers")) out << " reg" << reg;
@@ -2001,7 +2014,8 @@ bool WriteProjection(ReadingImage image, std::ostream& out, const Json& entries,
                                       views, site.indentation, declarations);
       const auto load = edge.find("target_load");
       const auto historical = edge.find("conditional_target_load");
-      const bool show_history = historical != edge.end() && historical->contains("base_source");
+      const bool show_history = historical != edge.end() &&
+          (historical->contains("base_source") || historical->contains("base_calculation"));
       if (state.empty() && !uses.Registers() && !observed && !named &&
           load == edge.end() && !show_history) continue;
       if (!cursor && !bind) header(true);
@@ -2032,7 +2046,9 @@ bool WriteProjection(ReadingImage image, std::ostream& out, const Json& entries,
       } else if (show_history) {
         out << (named ? "; " : " // ") << "historical load at +" << historical->at("byte_offset")
             << " from " << LoadAddressText(*historical) << " (registers at load)";
-        WriteBaseSource(out, historical->at("base_source"));
+        if (historical->contains("base_calculation"))
+          WriteBaseCalculation(out, historical->at("base_calculation"));
+        else WriteBaseSource(out, historical->at("base_source"));
       }
       if (site.call_index < images.size() && images[site.call_index] != SIZE_MAX) {
         const auto function = images[site.call_index];
@@ -4457,7 +4473,8 @@ Json DescribeTransfer(const artifact::Address& start, const artifact::ReadingCal
     load["value_known"] = false;
     if (const auto& base = call.target_base_source) {
       using Kind = artifact::ReadingCall::BaseSource::Kind;
-      edge["target_base_source"] = DescribeBaseSource(*base);
+      edge[base->kind == Kind::kRegisterAtCalculation ? "target_base_calculation" : "target_base_source"] =
+          DescribeBaseSource(*base);
       if (const auto& root = call.target_root) {
         auto& record = edge["target_root"];
         record["entry_register"] = root->entry;
@@ -4482,7 +4499,10 @@ Json DescribeTransfer(const artifact::Address& start, const artifact::ReadingCal
   }
   if (call.conditional_target_load) {
     auto& load = edge["conditional_target_load"] = DescribeTargetLoad(*call.conditional_target_load);
-    if (call.target_base_source) load["base_source"] = DescribeBaseSource(*call.target_base_source);
+    if (const auto& base = call.target_base_source) {
+      const bool calculation = base->kind == artifact::ReadingCall::BaseSource::Kind::kRegisterAtCalculation;
+      load[calculation ? "base_calculation" : "base_source"] = DescribeBaseSource(*base);
+    }
     load["requires"] = "preceding_normal_returns_preserve_abi_state";
     load["value_known"] = false;
   }

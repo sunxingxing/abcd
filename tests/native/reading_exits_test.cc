@@ -43,6 +43,8 @@ void Check(const string& cli, const string& clang, const string& linker, bool bi
   function("carried_chain", "ldp x8,x9,[x2]; ldr x20,[x9,#16]; blr x1; blr x20; ret");
   function("carried_response", "blr x1; ldr x20,[x0]; blr x2; blr x20; ret");
   function("carried_ambiguous", "cbz x0,1f; mov x8,x2; b 2f; 1: mov x8,x3; 2: ldr x20,[x8]; blr x1; blr x20; ret");
+  function("carried_adjustment", "mov x4,x3; cbz x0,1f; mov x4,x2; 1: add x8,x4,#16; "
+                                 "ldr x20,[x8]; blr x1; blr x20; ret");
   function("volatile_copy", "ldr x9,[x4]; blr x1; mov x20,x9; blr x20; ret");
   function("lost_width", "ldr x20,[x4]; blr x1; mov w9,w20; blr x9; ret");
   function("mixed_load", "ldr x20,[x4]; blr x1; cbz w1,1f; ldr x20,[x4]; 1: blr x20; ret");
@@ -94,7 +96,8 @@ void Check(const string& cli, const string& clang, const string& linker, bool bi
             resume < stop && stop != string::npos, row.dump() + text);
   }
   const auto service = body("service");
-  for (const string name : {"carried_chain", "carried_response", "carried_ambiguous", "carried_pair"}) {
+  for (const string name : {"carried_chain", "carried_response", "carried_ambiguous", "carried_pair",
+                            "carried_adjustment"}) {
     const auto& row = rows.at(name);
     const auto text = Read("out/" + row.at("reading").at("path").get<string>());
     for (const auto* view : {"reading", "call_summary"}) {
@@ -105,7 +108,12 @@ void Check(const string& cli, const string& clang, const string& linker, bool bi
               !call.contains("target_slot_import") && !call.contains("target_load") &&
               !call.contains("function") && !load.at("value_known"), call.dump());
       if (name == "carried_ambiguous") {
-        Require(!load.contains("base_source"), load.dump());
+        Require(!load.contains("base_source") && !load.contains("base_calculation"), load.dump());
+      } else if (name == "carried_adjustment") {
+        Require(!load.contains("base_source") && !call.contains("target_base_calculation") &&
+                load.at("requires") == "preceding_normal_returns_preserve_abi_state" &&
+                load.at("base_calculation") == Json{{"register",4},{"byte_offset",12},{"addend",16}} &&
+                text.find("base calculated at +12 using reg4 + 16") != string::npos, call.dump() + text);
       } else if (name == "carried_chain") {
         Require(load.at("base_source") == Json{{"kind","load"},{"byte_offset",0},{"pair_element",1}} &&
                 text.find("base from load at +0 element 1") != string::npos, load.dump() + text);

@@ -1268,6 +1268,32 @@ void JoinedLoadChain(const string& cli, const string& clang, const string& linke
   }
 }
 
+void BaseCalculation(const string& cli, const string& clang, const string& linker, bool big) {
+  const string choice = "mov x4,x3; cbz x1,1f; mov x4,x2; 1: ";
+  const auto check = [&](const string& setup, Json expected, const string& note = {}) {
+    cli_fixture::Workspace workspace;
+    const auto row = Export(cli, clang, linker, setup + "ldr x9,[x8,#16]; blr x9; ret", big);
+    const auto& call = row.at("call_summary").at("calls").back();
+    const auto text = Read("out/" + row.at("reading").at("path").get<string>());
+    Require(call.at("implementation") == "unknown" && !row.contains("source") &&
+            !call.contains("target_base_source") && !call.contains("target_root") &&
+            !call.contains("target_slot_import") && !call.contains("target_va") &&
+            call.contains("target_base_calculation") == !expected.is_null(), call.dump());
+    if (!expected.is_null())
+      Require(call.at("target_base_calculation") == expected &&
+              text.find("base calculated at " + note) != string::npos, call.dump() + text);
+  };
+  check(choice + "sub x8,x4,#24; mov x4,x0; ",
+        {{"byte_offset",12},{"register",4},{"addend",-24}}, "+12 using reg4 -24");
+  check(choice + "add x8,x4,w5,sxtw #3; mov x5,x0; ",
+        {{"byte_offset",12},{"register",4},{"computed_index",ComputedIndex(5,12,32,true,8)}},
+        "+12 using reg4 + i32(reg5) * 8");
+  check(choice + "mov x8,x4; ", {{"byte_offset",12},{"register",4}}, "+12 using reg4");
+  check(choice + "add x8,x4,#8; cbz x1,2f; add x8,x4,#8; 2: ", nullptr);
+  check(choice + "add w8,w4,#8; ", nullptr);
+  check(choice + "add x8,x4,#8; blr x1; ", nullptr);
+}
+
 void EntryLoadBase(const string& cli, const string& clang, const string& linker, bool big) {
   struct Case { string setup; std::optional<unsigned> input; int delta = 0; bool indexed = false; };
   const Case cases[] = {
@@ -2289,6 +2315,7 @@ int main(int argc, char** argv) try {
     JumpInputs(argv[1], argv[2], argv[3], big);
     JumpState(argv[1], argv[2], argv[3], big);
     JoinedLoadChain(argv[1], argv[2], argv[3], big);
+    BaseCalculation(argv[1], argv[2], argv[3], big);
     EntryLoadBase(argv[1], argv[2], argv[3], big);
     SpilledTable(argv[1], argv[2], argv[3], big);
     LoadedIndexTable(argv[1], argv[2], argv[3], big);

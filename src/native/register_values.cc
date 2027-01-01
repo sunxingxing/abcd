@@ -4476,12 +4476,39 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
         if (!flow_.graph[site].operation || flow_.graph[site].operation->memory.stack) return {};
         return input_source(site, plan[site].right, true);
       };
+      // A merge before an adjustment can hide the root while all paths
+      // still agree on the physical calculation. Unlike the base query,
+      // the component query stops even at a full-width register copy.
+      const auto calculation = [&](std::size_t site) -> std::optional<Source> {
+        const auto input = plan[site].right;
+        if (input == absent || input <= zero) return {};
+        const auto writer = unique(components.Origin(input));
+        if (writer == absent) return {};
+        const auto at = info[writer].first;
+        if (at >= plan.size() || at == site || plan[at].destination != writer) return {};
+        const auto& point = flow_.graph[at];
+        const auto& op = *point.operation;
+        const bool copy = ScalarTransfer::Copy(op, roles_);
+        const auto reg = copy ? op.right : op.left;
+        if (reg >= roles_.size || reg == roles_.zero) return {};
+        Source result{point.Word(at) * 4, Source::Kind::kRegisterAtCalculation,
+                      static_cast<std::uint8_t>(reg)};
+        if (copy) return result;
+        if (ImmediateAddressStep(op))
+          result.value = ScalarTransfer::Evaluate(op, 0, 0);
+        else if (auto index = detail::LocalIndex(op, roles_))
+          result.computed_index = artifact::EvaluatedIndex{*index, result.offset};
+        else return {};
+        return result;
+      };
       for (std::size_t i = 0; i < layout->reading_calls.size(); ++i) {
         const auto& load = layout->reading_calls[i].HistoricalTargetLoad();
         if (!load || load->offset % 4) continue;
         const auto site = load->offset / 4;
         if (site >= plan.size() || flow_.graph[site].Word(site) != site) continue;
-        if (auto source = base_source(site)) origins->target_bases.emplace_back(i, *source);
+        auto source = base_source(site);
+        if (!source && !load->stack) source = calculation(site);
+        if (source) origins->target_bases.emplace_back(i, *source);
       }
       // Both queues can grow during either query. A selection operand
       // describes a pre-write value, not an unconditional pointer use.
