@@ -745,6 +745,41 @@ ret
           untyped_refs.at("matches").empty(), untyped_refs.dump());
   expected.erase("resolver_function");
   Require(refs.at(4).at("resolver_declarations") == Json::array({expected}), refs.dump());
+  // Without section bounds a loader reference can name an independently
+  // declared entry, but cannot supply a new function extent.
+  auto bare = image;
+  bare.RemoveSections();
+  const auto detached = run(bare, "-bare");
+  Require(detached.size() == 1 && detached[0].at("symbol") == "known" &&
+          !detached[0].contains("resolver_symbols") && !detached[0].contains("resolver_slots"),
+          detached.dump());
+  auto alias = bare;
+  const auto entry = detached[0].at("va").get<uint64_t>();
+  alias.Set(symbol + 8, entry);
+  alias.Set(symbol + 16, 0);
+  alias.Set(table + 16, entry);
+  alias.Set(table + 40, entry);
+  const auto linked = run(alias, "-bare-alias");
+  Require(linked.size() == 1 && linked[0].at("resolver_symbols") == rows[1].at("resolver_symbols") &&
+          linked[0].at("resolver_slots") == rows[2].at("resolver_slots") &&
+          linked[0].at("symbol") == "known", linked.dump());
+  alias.Set(table + 24, image.Get(table) + 4);
+  const auto overlap = run(alias, "-bare-overlap");
+  Require(!overlap.at(0).contains("resolver_slots") && overlap.at(0).contains("resolver_symbols"),
+          overlap.dump());
+  alias.Set(symbol + 16, UINT64_MAX);
+  const auto oversized = run(alias, "-bare-oversized");
+  Require(!oversized.at(0).contains("resolver_symbols"), oversized.dump());
+  const auto declarations = Json::parse(RunChecked({tools.engine, "i", client, "--json",
+      "--elf-provider", name + "-bare", "--elf-provider", name + "-bare-alias",
+      "--elf-provider", name + "-bare-oversized"})).at("provider_references");
+  Require(declarations.at(0).at("resolver_declarations") == Json::array({expected}) &&
+          declarations.at(0).at("matches").empty(), declarations.dump());
+  expected["resolver_va"] = entry;
+  expected["resolver_function"] = 0;
+  Require(declarations.at(1).at("resolver_declarations") == Json::array({expected}) &&
+          declarations.at(1).at("matches").empty() &&
+          declarations.at(2).at("resolver_declarations").empty(), declarations.dump());
 }
 
 void LifecycleArrays(const Tools& tools, bool big) {
@@ -2393,7 +2428,11 @@ void DefinedProcedures(const Tools& tools, bool big) {
     invalid.Set(relocation + 16, resolver + 1);
     verify(invalid, "unaligned", false);
     indirect.RemoveSections();
-    verify(indirect, "bare", false);
+    verify(indirect, "bare", true);
+    conflict.RemoveSections();
+    verify(conflict, "bare-overlap", false);
+    invalid.RemoveSections();
+    verify(invalid, "bare-unaligned", false);
   }
   image.RemoveSections();
   check("-bare", true);

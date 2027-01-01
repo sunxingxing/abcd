@@ -1023,7 +1023,7 @@ struct Parser {
       const auto fixup = static_cast<DynamicFixup>(type);
       const auto index = info >> 32;
       if (!SupportedFixup(fixup, index) || !writable(at, FixupBytes(type))) return false;
-      if (fixup == DynamicFixup::kIndirectRelative && !sections.empty() && !(at % 8)) {
+      if (fixup == DynamicFixup::kIndirectRelative && !(at % 8)) {
         const auto entry = std::bit_cast<U64>(addend);
         if (entry && !(entry % 4) && !Code(entry, 4).empty())
           resolvers.push_back({{entry}, artifact::VirtualAddress{at}});
@@ -1551,13 +1551,13 @@ struct Parser {
       constexpr unsigned gnu_ifunc = 10;
       const auto binding = info >> 4;
       const bool visible = visibility == default_visibility || visibility == protected_visibility;
-      if (type == gnu_ifunc && dynamic && dynamic_header && !sections.empty() &&
+      if (type == gnu_ifunc && dynamic && dynamic_header &&
           (binding == 1 || binding == 2) && !name.empty() &&
           value && !(value % 4) && value >= base &&
-          Contains(sections[index].size, value - base, std::max<U64>(length, 4)) &&
-          !Code(value, 4).empty()) {
+          (sections.empty() || Contains(sections[index].size, value - base, std::max<U64>(length, 4))) &&
+          !Code(value, sections.empty() ? std::max<U64>(length, 4) : 4).empty()) {
         resolvers.push_back({{value}, artifact::VersionedSymbol{off / 24, name, {}, false, binding == 2, visible}});
-        if (length) {
+        if (length && !sections.empty()) {
           auto [it, added] = resolver_limits.emplace(value, length);
           if (!added) it->second = std::min(it->second, length);
         }
@@ -2161,7 +2161,7 @@ struct Parser {
   }
 
   void SymbolWindows() {
-    if (Relative() || sections.empty() || !out.module || !out.module->import_writes) return;
+    if (Relative() || !out.module || !out.module->import_writes) return;
     std::ranges::sort(lifecycle_slots, {}, [](const Slot& slot) {
       return std::tuple{slot.target.value, slot.array, slot.index};
     });
@@ -2175,7 +2175,9 @@ struct Parser {
     auto& module = *out.module;
     module.lifecycle_slots = std::move(lifecycle_slots);
     module.resolvers = std::move(resolvers);
-    if (HasFrameMetadata() && !complete_frame_ranges) return;
+    // Loader declarations can refer to existing entries without giving
+    // us a section-backed window for discovery.
+    if (sections.empty() || (HasFrameMetadata() && !complete_frame_ranges)) return;
     auto slot = module.lifecycle_slots.begin();
     auto resolver = module.resolvers.begin();
     // Bound disjoint decoder inputs before removing size-less aliases.
