@@ -685,6 +685,16 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
   // Each half needs its own proof, even for a destructive select with
   // one input from the old destination. Capture both before any writes.
   std::optional<Origin> upper;
+  if (op.Permutation()) {
+    // Both halves read the pre-write state, including in-place swaps.
+    const auto word_origin = [&](unsigned half) -> std::optional<Origin> {
+      const auto word = native::PermutedWord(op, half);
+      if (!word) return {};
+      return entry_origin(word->half ? VectorHighId(word->reg) : VectorLowId(word->reg));
+    };
+    copied = word_origin(0);
+    upper = word_origin(1);
+  }
   if (op.data_view == native::RegisterView::kVectorFull &&
       op.left_view == native::RegisterView::kVectorFull &&
       (op.bits == 64 || op.bits == 128) && op.left < 32 && op.right < 32 &&

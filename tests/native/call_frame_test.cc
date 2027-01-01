@@ -42,6 +42,11 @@ struct FrameCase {
 };
 
 constexpr FrameCase accepted[]{
+    {"shuffle_low", "fmov d31,x19\nzip1 v31.2d,v31.2d,v1.2d\nmov x19,x0\nfmov x19,d31"},
+    {"shuffle_high", "ins v1.d[1],x20\nuzp2 v1.2d,v2.2d,v1.2d\nmov x20,x0\numov x20,v1.d[1]"},
+    {"shuffle_spill", "ins v3.d[1],x21\ntrn2 v3.2d,v3.2d,v0.2d\nstr d3,[sp,#16]\n"
+                      "fmov d3,x0\nmov x21,x1\nldr x21,[sp,#16]"},
+    {"shuffle_short", "fmov d2,x22\next v2.8b,v2.8b,v1.8b,#0\nmov x22,x0\nfmov x22,d2"},
     {"high_contiguous", "ins v0.d[1],x23\nsub sp,sp,#32\nst1 {v31.8h,v0.8h},[sp]\nfmov d0,x0\n"
                         "str x0,[sp,#16]\nmov x23,x1\nld1 {v1.8h,v2.8h},[sp],#32\numov x23,v2.d[1]"},
     {"high_lane_spill", "ins v1.d[1],x20\nadd x8,sp,#16\nst1 {v1.d}[1],[x8]\nfmov d1,x0\n"
@@ -114,6 +119,11 @@ constexpr FrameCase accepted[]{
 
 constexpr auto modified = "preserved_register_modified";
 constexpr FrameCase unsafe_saves[]{
+    {"shuffle_split", "fmov d1,x19\next v1.16b,v1.16b,v1.16b,#7\nmov x19,x0\nfmov x19,d1", modified},
+    {"shuffle_repeat", "fmov d1,x19\nzip1 v1.4s,v1.4s,v1.4s\nmov x19,x0\nfmov x19,d1", modified},
+    {"shuffle_clear", "ins v1.d[1],x20\next v1.8b,v1.8b,v1.8b,#0\nmov x20,x1\numov x20,v1.d[1]", modified},
+    {"shuffle_wrong", "fmov d1,x19\nfmov d2,x20\ntrn1 v1.2d,v1.2d,v2.2d\nmov x19,x0\n"
+                      "umov x19,v1.d[1]", "unrestored_register"},
     {"high_loop_lost", "ins v3.d[1],x23\nstr q3,[sp,#16]\nfmov d3,x0\n1: mov x23,x1\n"
                        "ldr q2,[sp,#16]\numov x23,v2.d[1]\nfmov d2,x1\nstrb w1,[sp,#31]\ncbnz x0,1b", modified},
     {"high_byte_lost", "ins v0.d[1],x22\nsub sp,sp,#32\nst2 {v31.16b,v0.16b},[sp]\nfmov d0,x0\n"
@@ -393,6 +403,14 @@ int main() {
   const auto upper_rows = floating_guest::Export(tools, upper, upper + "-out", 0);
   Require(upper_rows.size() == 1 && upper_rows.front().contains("source"), upper_rows.dump());
   compare(upper, floating_guest::Source(upper + "-out", upper_rows.front()));
+  const auto shuffle = name + "-shuffle";
+  Link(shuffle, start + Function("probe",
+      "fmov d0,x19\nfmov d31,x30\nzip1 v0.2d,v0.2d,v31.2d\nfmov d31,xzr\n"
+      "mov x19,#7\nmov x30,#11\nadd x0,x19,x30\nmov x1,x19\nmov x2,x30\n"
+      "ext v0.16b,v0.16b,v0.16b,#8\numov x19,v0.d[1]\nfmov x30,d0\nmov x3,x19\nret"), big);
+  const auto shuffled = floating_guest::Export(tools, shuffle, shuffle + "-out", 0);
+  Require(shuffled.size() == 1 && shuffled.front().contains("source"), shuffled.dump());
+  compare(shuffle, floating_guest::Source(shuffle + "-out", shuffled.front()));
   const auto masked = name + "-masked";
   Link(masked, start + Function("probe",
       "fmov d0,x19\nmov v1.16b,v0.16b\nmov v31.8b,v1.8b\nfmov d0,x30\n"

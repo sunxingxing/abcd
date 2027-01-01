@@ -16,6 +16,35 @@ struct ScalarReads {
 std::optional<ScalarReads> DescribeScalarReads(const Operation& op,
                                                const RegisterRoles& roles);
 
+// Synthetic graphs can bypass decoding. Check the lane count before
+// projecting either register dependencies or preserved word origins.
+inline bool ValidFixedPermutation(const Operation& op) {
+  return op.Permutation() && op.op != Op::kScalablePredicateReverse &&
+         op.dst < 32 && op.left < 32 && op.right < 32 &&
+         op.data_view == RegisterView::kVectorFull && op.left_view == RegisterView::kVectorFull &&
+         (op.bits == 64 || op.bits == 128) && std::has_single_bit(op.element_bits) &&
+         op.element_bits >= 8 && op.element_bits <= 64 && op.element_bits < op.bits &&
+         (op.op != Op::kExtractBytes || (op.element_bits == 8 && op.distance < op.bits / 8));
+}
+
+struct VectorWord {
+  unsigned reg, half;
+};
+// Require one complete, aligned source word in original lane order.
+// Merely reading one half is insufficient when lanes repeat or move.
+inline std::optional<VectorWord> PermutedWord(const Operation& op, unsigned half) {
+  if (!ValidFixedPermutation(op) || half >= op.bits / 64) return {};
+  const auto permutation = op.Permutation();
+  const auto lanes = op.bits / op.element_bits;
+  const auto count = 64u / op.element_bits;
+  const auto begin = half * count;
+  const auto first = permutation(begin, lanes);
+  if (first % count || first >= 2 * lanes) return {};
+  for (unsigned i = 1; i < count; ++i)
+    if (permutation(begin + i, lanes) != first + i) return {};
+  return VectorWord{first < lanes ? op.left : op.right, (first % lanes) / count};
+}
+
 // Register byte offsets increase from the least significant byte, regardless
 // of memory endianness. A scalar write includes the architecturally cleared
 // bytes. An insert instead preserves every byte outside its lane.

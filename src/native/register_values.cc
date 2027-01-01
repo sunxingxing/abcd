@@ -1676,17 +1676,7 @@ class RegisterValues {
         continue;
       }
       if (const auto permutation = op.Permutation(); permutation && !op.PermutesScalablePredicates()) {
-        // Check the borrowed operation before forming a register index or
-        // dividing by a lane width. Synthetic flows can bypass decoding.
-        if (op.dst >= 32 || op.left >= 32 || op.right >= 32 ||
-            op.data_view != RegisterView::kVectorFull ||
-            op.left_view != RegisterView::kVectorFull ||
-            (op.bits != 64 && op.bits != 128) ||
-            !std::has_single_bit(op.element_bits) || op.element_bits < 8 ||
-            op.element_bits > 64 || op.element_bits >= op.bits ||
-            (op.op == Op::kExtractBytes &&
-             (op.element_bits != 8 || op.distance >= op.bits / 8)))
-          return false;
+        if (!ValidFixedPermutation(op)) return false;
         for (unsigned half = 0; half < op.bits / 64; ++half) {
           const detail::PermutedHalf view{op, permutation, half};
           for (auto location : view.Sources())

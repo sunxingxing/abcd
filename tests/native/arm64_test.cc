@@ -9333,6 +9333,39 @@ void TestPermutationShape() {
   flow.graph[0].operation = native::Operation{Op::kConstant, 64, 1};
   auto& shuffle = flow.graph[1].operation.emplace(Op::kExtractBytes, 128);
   shuffle.data_view = shuffle.left_view = native::RegisterView::kVectorFull;
+  CHECK(!native::PermutedWord(shuffle, 0));
+  auto operation = shuffle;
+  operation.left = 31;
+  operation.right = 7;
+  operation.element_bits = 8;
+  for (unsigned offset = 0; offset <= 16; ++offset) {
+    operation.distance = offset;
+    for (unsigned half = 0; half <= 2; ++half) {
+      const auto word = native::PermutedWord(operation, half);
+      CHECK(bool(word) == (half < 2 && (offset == 0 || offset == 8)));
+      if (word) {
+        const auto index = half + offset / 8;
+        CHECK(word->reg == (index < 2 ? 31u : 7u) && word->half == index % 2);
+      }
+    }
+  }
+  operation.distance = 0;
+  for (auto kind : {Op::kZip, Op::kUnzip, Op::kTranspose}) {
+    operation.op = kind;
+    for (auto width : {8u, 16u, 32u, 64u}) {
+      operation.element_bits = width;
+      for (bool upper : {false, true}) {
+        operation.upper_half = upper;
+        for (unsigned half : {0u, 1u}) {
+          const auto word = native::PermutedWord(operation, half);
+          CHECK(bool(word) == (width == 64));
+          if (word) CHECK(word->reg == (half ? 7u : 31u) && word->half == unsigned(upper));
+        }
+      }
+    }
+  }
+  operation.op = Op::kScalablePredicateReverse;
+  CHECK(!native::PermutedWord(operation, 0));
   auto& call = flow.graph[2].operation.emplace(Op::kCall, 64, 0, 1);
   call.register_target = true;
   flow.graph[3].operation = native::Operation{Op::kReturn, 64};
