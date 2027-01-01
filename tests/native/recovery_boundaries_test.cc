@@ -410,11 +410,13 @@ void LoadAcrossResponses() {
     if (action == load) return std::optional{offset};
     return std::optional<unsigned>{};
   };
-  for (bool missing_reply : {false, true})
+  constexpr unsigned jump = 0xd61f00e0;  // BR X7
+  constexpr unsigned disabled = 0x0420e3e0;  // CNTB X0, ALL
+  for (const std::optional<unsigned> end : std::array<std::optional<unsigned>, 4>{kRet, {}, jump, disabled})
     for (auto a : actions) for (auto b : actions)
     for (auto c : actions) for (auto d : actions) {
-      auto bytes = Code({call, load, choose, a, skip, b, choose | 4u, c, skip, d, word, kRet});
-      if (missing_reply) bytes.resize(bytes.size() - 4);
+      auto bytes = Code({call, load, choose, a, skip, b, choose | 4u, c, skip, d, word, end.value_or(kRet)});
+      if (!end) bytes.resize(bytes.size() - 4);
       std::optional<unsigned> expected;
       bool first = true;
       for (bool left : {false, true}) for (bool right : {false, true}) {
@@ -434,8 +436,11 @@ void LoadAcrossResponses() {
       CHECK(std::holds_alternative<Failure>(view));
       CHECK(std::get<Failure>(strict).reason == std::get<Failure>(view).reason);
       CHECK(!facts.summary.calls.empty() && facts.summary.calls.back().offset == 40);
-      CHECK(facts.summary.incomplete_continuation == missing_reply);
-      if (missing_reply) {
+      CHECK(facts.summary.incomplete_continuation == !end);
+      CHECK(!facts.reading_jumps.empty() == (end == jump));
+      CHECK(!facts.reading_stops.empty() == (end == disabled));
+      CHECK(std::get<Failure>(strict).offset == std::get<Failure>(view).offset);
+      if (!end) {
         CHECK(std::get<Failure>(view).reason == "fallthrough_outside");
         CHECK(std::get<Failure>(view).offset == 40);
         CHECK(facts.summary.open_control && !facts.verification.closed);
@@ -1187,6 +1192,20 @@ void DirectCalls() {
   const auto invalid = prefix({0xb4000040, count, 0xffffffff});
   CHECK(invalid.reading.empty() && invalid.reading_stops.empty());
   constexpr unsigned jump7 = 0xd61f00e0, jump8 = 0xd61f0100;
+  constexpr unsigned load9 = 0xf9400069, invoke9 = 0xd63f0120;
+  for (const auto& result : {prefix({load9, invoke9, jump7}, false, Scope::kJumpPrefix),
+                             prefix({load9, invoke9, count, invoke9}, false, cut),
+                             prefix({0xb4ffffe0, load9, invoke9}, false, cut)}) {
+    CHECK(result.summary.calls.size() == 1);
+    const auto& call = result.summary.calls.front();
+    CHECK(call.target_load && call.target_load->offset + 4 == call.offset && call.target_load->base == 3);
+    CHECK(!call.address && !call.function && !call.target_input);
+  }
+  // A stop cannot supply a predecessor. An in-prefix bypass or reply can.
+  for (const auto& result : {prefix({0xb4000040, load9, invoke9, jump7}, false, Scope::kJumpPrefix),
+                             prefix({load9, invoke9, invoke9, count}, false, cut),
+                             prefix({load9, invoke9, 0xb5ffffe0, jump7}, false, Scope::kJumpPrefix)})
+    CHECK(!result.summary.calls.back().target_load);
   const auto service_jump = prefix({service, 0xd63f0060, jump7}, false, Scope::kJumpPrefix);
   CHECK(service_jump.verification.open_paths.supervisor_sites == 1);
   const auto combined = prefix({service, 0xb4000040, jump7, word}, false, Scope::kJumpPrefix);

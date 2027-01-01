@@ -2735,6 +2735,35 @@ static Result SolveClosedCalls(CallFrame& frame, const Target& target, CallIndex
   return result;
 }
 
+namespace {
+// Borrow one graph for both the reaching definitions and the normal
+// resumption closure. No target address or binding is published here.
+struct CallOrigins {
+  const Flow& flow;
+  const RegisterRoles& roles;
+  std::vector<bool> resumed{};
+
+  bool AfterReply(std::size_t site) {
+    if (resumed.empty()) resumed = AfterResumption(flow);
+    return resumed[site];
+  }
+
+  void Observe(artifact::ReadingCall& call, const RegisterFacts::Read& read) {
+    using Purpose = RegisterFacts::Purpose;
+    // The fresh definition identifies a memory event, never its contents.
+    if (read.purpose == Purpose::kTargetLoad && read.value < flow.graph.size() &&
+        flow.graph[read.value].operation)
+      call.target_load = TargetOperand(flow.graph[read.value], read.value, roles, read.part);
+    if (read.purpose == Purpose::kEntryTarget && read.value < 32 && call.target_register &&
+        *call.target_register < 32 && CanForwardTarget(roles, *call.target_register, read.value)) {
+      call.target_input = static_cast<std::uint8_t>(read.value);
+      // A loop can revisit even the first transfer after resumption.
+      call.input_requires_preservation = AfterReply(read.instruction);
+    }
+  }
+};
+}  // namespace
+
 artifact::CallSummary CallIndex::DescribeCalls(std::size_t index, const Flow& flow,
                                                CallResolution resolution,
                                                artifact::RecoveryEvidence* prefix,
@@ -2746,11 +2775,7 @@ artifact::CallSummary CallIndex::DescribeCalls(std::size_t index, const Flow& fl
   const auto* section = std::get_if<artifact::SectionOffset>(&fn.start);
   auto fixup = fn.calls.begin();
   std::span<const RegisterFacts::Read> partial;
-  std::vector<bool> resumed;
-  const auto after_resumption = [&](std::size_t site) -> bool {
-    if (resumed.empty()) resumed = AfterResumption(flow);
-    return resumed[site];
-  };
+  CallOrigins origins{flow, target_.roles};
   if (resolution == CallResolution::kPartial || resolution == CallResolution::kRangeOrigins)
     partial = flow.sealed_reads ? std::span<const RegisterFacts::Read>(flow.sealed_reads->reads)
                                 : report_only;
@@ -2844,19 +2869,7 @@ artifact::CallSummary CallIndex::DescribeCalls(std::size_t index, const Flow& fl
         if (resolution == CallResolution::kPartial && read.instruction == i &&
             read.purpose == RegisterFacts::Purpose::kCallTarget &&
             read.value % 4 == 0) settled = &read;
-        // This reaching definition identifies the memory event, not the
-        // value stored there. The sealed load projection already excluded
-        // any reply between the load and this request on every path.
-        if (read.instruction == i && read.purpose == RegisterFacts::Purpose::kTargetLoad &&
-            read.value < flow.graph.size() && flow.graph[read.value].operation)
-          call.target_load = TargetOperand(flow.graph[read.value], read.value, target_.roles, read.part);
-        if (read.instruction == i && read.purpose == RegisterFacts::Purpose::kEntryTarget &&
-            read.value < 32 && *call.target_register < 32 &&
-            CanForwardTarget(target_.roles, *call.target_register, read.value)) {
-          call.target_input = static_cast<std::uint8_t>(read.value);
-          // A loop can revisit even the first transfer after resumption.
-          call.input_requires_preservation = after_resumption(i);
-        }
+        if (read.instruction == i) origins.Observe(call, read);
         // A refusal at one transfer does not erase the SSA input identity
         // of another. These facts nominate guards only, never a binding.
         if (resolution == CallResolution::kPartial && prefix && located && !call.tail &&
@@ -2901,7 +2914,7 @@ artifact::CallSummary CallIndex::DescribeCalls(std::size_t index, const Flow& fl
         }
       }
       if (!call.address && !call.section_target) result.open_control = true;
-      else if (settled && !settled->independent_target && after_resumption(i)) {
+      else if (settled && !settled->independent_target && origins.AfterReply(i)) {
         // The sealed solve assumes ABI preservation across returning calls.
         // Keep the value for inspection only, never as a resolved entry.
         call.requires_preservation = true;
@@ -3237,6 +3250,26 @@ void CallIndex::ReadControl(std::size_t index, Flow& flow,
     }
     flow.has_register_targets = false;
     evidence.prepared_entry = SolveEntry(flow, std::move(stops), targets);
+  }
+  // Only now are all cut edges terminal, including synthetic taken edges
+  // and opaque jumps. Physical SSA facts may have different predecessors.
+  // Solve once for the consumed prefix, without feeding the result back
+  // into address discovery, the ABI cache or the original failure.
+  if ((!evidence.reading_stops.empty() || !evidence.reading_jumps.empty()) &&
+      !summary.reading_environment_boundary && !flow.has_register_jumps &&
+      std::ranges::any_of(summary.calls, [](const auto& call) { return call.target_register.has_value(); })) {
+    const auto start = std::get<artifact::VirtualAddress>(functions_[index].start).value;
+    const auto facts = ProveRegisterReads(flow, target_.roles, CallDomain{start, model_ == AddressModel::kFixed});
+    CallOrigins origins{flow, target_.roles};
+    auto next = facts.reads.begin();
+    for (auto& call : evidence.summary.calls) {
+      if (!call.target_register) continue;
+      const auto site = call.offset / 4;
+      while (next != facts.reads.end() && next->instruction <= site) {
+        if (next->instruction == site) origins.Observe(call, *next);
+        ++next;
+      }
+    }
   }
   auto layout = PlanControl(flow.graph, target_.roles.link);
   layout.reading_calls = summary.calls;

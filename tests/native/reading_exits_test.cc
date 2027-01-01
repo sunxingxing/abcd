@@ -42,6 +42,9 @@ void Check(const string& cli, const string& clang, const string& linker, bool bi
   function("address_end", "adr x9,.+4; blr x9");
   function("dependent_end", "adr x19,.+4; blr x1; blr x19");
   function("service_end", "ldr x9,[x3]; svc #0; blr x9");
+  function("cut_load", "ldr x10,[x4]; blr x10; .inst 0x0420e3e0; blr x7");
+  function("jump_load", "ldr x10,[x4]; blr x10; br x9");
+  function("cut_input", "cbz x0,.+16; mov x10,x3; blr x10; ret");
   function("both", "blr x3; cbnz w1,1f; ret x5; 1: ret x9");
   function("indirect", ".cfi_startproc\n.cfi_personality 0x1b,cycle\n.cfi_lsda 0x1b,.Ltable\n"
                        "1: blr x3; str w0,[x2]; b 1b\n.cfi_endproc");
@@ -74,6 +77,24 @@ void Check(const string& cli, const string& clang, const string& linker, bool bi
             resume < stop && stop != string::npos, row.dump() + text);
   }
   const auto service = body("service");
+  for (const string name : {"cut_load", "jump_load", "cut_input"}) {
+    const auto& row = rows.at(name);
+    Require(!row.contains("source") && !row.contains("frame_callback_candidate") &&
+            !row.contains("indirect_call_origin"), row.dump());
+    for (const auto* view : {"reading", "call_summary"}) {
+      const auto& calls = row.at(view).at("calls");
+      Require(calls.size() == 1, row.dump());
+      const auto& call = calls.front();
+      Require(call.at("target_register") == 10 && !call.contains("target_va") &&
+              !call.contains("function"), call.dump());
+      if (name == "cut_input")
+        Require(call.at("target_input") == Json{{"entry_register", 3}}, call.dump());
+      else
+        Require(call.at("target_load").at("base_register") == 4 &&
+                call.at("target_load").at("byte_offset") == 0 &&
+                !call.at("target_load").at("value_known"), call.dump());
+    }
+  }
   for (const string name : {"loaded_end", "loaded_again", "changed_end", "input_end", "split_end", "service_end"}) {
     const auto& row = rows.at(name);
     const auto& reading = row.at("reading");
