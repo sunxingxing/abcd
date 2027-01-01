@@ -3392,18 +3392,26 @@ void DescribeInertSpan(Json& edge, const artifact::OpenImageBinding& span) {
 // configuration. Discovery may reorder ranges, so join on physical entries.
 class ProfileEntries {
  public:
-  void Observe(const artifact::RecoveryEvidence::OpenRelation& open,
+  void Observe(const artifact::Backend& primary, const artifact::Failure& failure,
+               const artifact::RecoveryEvidence::OpenRelation& open,
                const artifact::RecoveryEvidence::ConditionalBody& view,
                const artifact::Function& function, std::size_t index) {
-    if (!open.instruction_prefix || !open.maximum_bias || !view.suggested_profile ||
-        view.profile_machine_leaf) return;
-    if (const auto* address = std::get_if<artifact::VirtualAddress>(&function.start))
-      candidates_[*view.suggested_profile].emplace(address->value, index);
+    if (!view.suggested_profile || view.profile_machine_leaf) return;
+    const auto* address = std::get_if<artifact::VirtualAddress>(&function.start);
+    if (!address) return;
+    if (!open.instruction_prefix || !open.maximum_bias) {
+      // A disabled first instruction leaves no executable prefix. Establish
+      // ownership here and require a fresh binding from the exact decoder.
+      if (!failure.feature_disabled || failure.offset != 0) return;
+      const auto root = primary.LocateCode(*address);
+      if (!root || root->offset || root->function != index) return;
+    }
+    candidates_[*view.suggested_profile].emplace(address->value, index);
   }
 
   const char* Publish(const artifact::FrontendFactory& factory, artifact::Bytes bytes,
                       const artifact::Backend& primary, const std::filesystem::path& directory,
-                      Json& entries, Json& manifest) const {
+                      Json& entries, Json& manifest, std::span<LoadedEntry> loaded) const {
     const auto original = primary.Functions();
     std::size_t ordinal = 0;
     for (const auto& [profile, candidates] : candidates_) {
@@ -3449,7 +3457,8 @@ class ProfileEntries {
             result["target_profile"] = profile;
             result["global_dispatch"] = false;
             result["open_adapter"]["requires"].push_back("supports_target_profile");
-          }
+          } else continue;
+          if (loaded[index] == LoadedEntry::kNone) loaded[index] = LoadedEntry::kProfileOnly;
         }
         std::vector<artifact::VirtualAddress> gaps;
         for (const auto& [index, binding] : ends) {
@@ -5342,7 +5351,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
               if (!body->extensions.empty()) {
                 view["observed_extensions"] = body->extensions;
                 if (body->suggested_profile) view["suggested_target_profile"] = *body->suggested_profile;
-                profile_entries.Observe(open, *body, f, entries.size());
+                profile_entries.Observe(backend, failure, open, *body, f, entries.size());
                 view["profile_origin"] = "reachable_instructions";
               }
               DescribeAddressInputs(view, "entry_bases", body->addresses.bases, &body->addresses);
@@ -5592,8 +5601,6 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
               }
             }
           }
-          auto& counts = std::holds_alternative<artifact::Source>(recovered) ? strict_entries : refused_entries;
-          counts.Observe(loaded_entry);
           loaded_entries[entries.size()] = loaded_entry;
           const auto index = entries.size();
           entries.push_back(std::move(row));
@@ -6078,13 +6085,20 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
               !Write(*output / entry.at("source").get<std::string>(), view, std::ios::app))
             return fail("write_return_view");
         }
+        Json profile_tables = Json::object();
+        if (auto error = profile_entries.Publish(*factory, bytes, backend, *output, entries,
+                                                 profile_tables, loaded_entries))
+          return fail(error);
         // Evidence levels describe the strongest available representation.
         // Human readability and differential execution are separate metrics.
         Json levels = {{"strict", 0}, {"interface", 0}, {"conservative", 0},
                        {"partial", 0}, {"none", 0}};
         std::vector<RecoveryLabels> labels;
         labels.reserve(entries.size());
-        for (const auto& entry : entries) {
+        for (std::size_t index = 0; index < entries.size(); ++index) {
+          const auto& entry = entries.at(index);
+          auto& counts = entry.contains("source") ? strict_entries : refused_entries;
+          counts.Observe(loaded_entries[index]);
           const bool incomplete = entry.contains("reading") &&
               (entry.at("reading").contains("entry_window") ||
                entry.at("reading").contains("environment_boundary") ||
@@ -6180,8 +6194,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
         if (!loaded_leaves.Publish(*output, manifest)) return fail("write_loaded_leaves");
         if (!state_leaves.Publish(*output, manifest)) return fail("write_loaded_state_leaves");
         if (!PublishLeafRelays(*output, manifest)) return fail("write_leaf_relay");
-        if (auto error = profile_entries.Publish(*factory, bytes, backend, *output, entries, manifest))
-          return fail(error);
+        for (auto& [key, tables] : profile_tables.items()) manifest[key] = std::move(tables);
         std::size_t profile_ordinal = 0;
         for (const auto& [profile, table] : profile_leaves)
           if (!table.Publish(*output, manifest, profile, profile_ordinal++)) return fail("write_profile_leaves");

@@ -76,7 +76,8 @@ Json Export(const string& cli, const string& image, const string& output, int ex
   }
   Require(report.at("written") == written, output + ": inconsistent source count");
   if (manifest.contains("loaded_dispatch") || manifest.contains("loaded_prefixes") ||
-      manifest.contains("loaded_leaves") || manifest.contains("loaded_profile_leaves")) {
+      manifest.contains("loaded_leaves") || manifest.contains("loaded_profile_leaves") ||
+      manifest.contains("loaded_profile_bodies") || manifest.contains("loaded_profile_prefixes")) {
     const Json empty{{"loaded_dispatch", 0}, {"loaded_prefixes", 0}, {"loaded_leaves", 0},
                      {"profile_only", 0}, {"none", 0}};
     Json counts{{"strict", empty}, {"refused", empty}};
@@ -90,7 +91,8 @@ Json Export(const string& cli, const string& image, const string& output, int ex
           proofs.at("call_boundary").at("modular_relation").contains("binding");
       const bool prefix = bound("range_prefix") || bound("jump_prefix") || bound("unwind_prefix") ||
                           bound("instruction_prefix") || bound("state_prefix");
-      const bool alternate = proofs.contains("profile_leaf") && proofs.at("profile_leaf").contains("machine_state");
+      const bool alternate = proofs.contains("profile_body") || proofs.contains("profile_prefix") ||
+          (proofs.contains("profile_leaf") && proofs.at("profile_leaf").contains("machine_state"));
       const auto key = bound("loaded_leaf") ? "loaded_leaves" :
                        adapter || bound("state_leaf") ? "loaded_dispatch" :
                        prefix ? "loaded_prefixes" : alternate ? "profile_only" : "none";
@@ -2002,7 +2004,8 @@ int main(){
 void ProfileMachineBodies(const string& cli, const string& compiler, bool big) {
   const string name = big ? "body_be" : "body_le";
   Assemble(name, Function("invoke", "add x0,x0,#1\nbti c\nblr x3\nret") +
-                 Function("partial", "add x0,x0,#2\nbti c\nblr x4\n.word 0xffffffff\nret"),
+                 Function("partial", "add x0,x0,#2\nbti c\nblr x4\n.word 0xffffffff\nret") +
+                 Function("landing", "bti c\nadd x0,x0,#1\nblr x3\nret"),
            big, "armv8.5-a");
   RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", name + ".o", "-o", name + ".so"});
   const auto dir = name + "-out";
@@ -2015,9 +2018,16 @@ void ProfileMachineBodies(const string& cli, const string& compiler, bool big) {
   Require(proof.contains("instruction_prefix") && rows.at(0).at("refused") == "requires_bti" &&
           !rows.at(0).contains("source") && !manifest.contains("loaded_dispatch") &&
           !rows.at(1).at("semantic_verification").contains("profile_body") &&
-          table.at("entries") == 1 && table.at("requires_explicit_resume") &&
+          table.at("entries") == 2 && table.at("requires_explicit_resume") &&
           !table.at("global_dispatch").get<bool>() && body.at("target_profile") == profile, manifest.dump());
   const auto exact = Export(cli, name + ".so", name + "-exact", 3, profile);
+  const auto& landing = rows.at(2).at("semantic_verification");
+  Require(rows.at(2).at("refused") == "requires_bti" && !rows.at(2).contains("source") &&
+          !landing.contains("instruction_prefix") && landing.at("feature_disabled") &&
+          landing.at("profile_body").at("target_profile") == profile &&
+          manifest.at("loaded_entry_coverage").at("refused").at("profile_only") == 1 &&
+          Read(fs::path(dir) / landing.at("profile_body").at("open_adapter").at("path").get<string>()) ==
+          Read(fs::path(name + "-exact") / exact.at(2).at("open_adapter").at("path").get<string>()), landing.dump());
   Require(Read(fs::path(dir) / body.at("open_adapter").at("path").get<string>()) ==
               Read(fs::path(name + "-exact") / exact.at(0).at("open_adapter").at("path").get<string>()) &&
           body.at("semantic_verification").at("call_boundary") ==
@@ -2025,7 +2035,7 @@ void ProfileMachineBodies(const string& cli, const string& compiler, bool big) {
   Export(cli, name + ".so", name + "-limited", 3, "arm64");
   Require(!Json::parse(Read(name + "-limited/manifest.json")).contains("loaded_profile_bodies"), name);
   Write(name + ".cc", "#include <string_view>\nusing u64=unsigned long long;\nconstexpr u64 entry=" +
-      rows.at(0).at("va").dump() + R"cpp(ull;
+      rows.at(0).at("va").dump() + "ull, landing_entry=" + rows.at(2).at("va").dump() + R"cpp(ull;
 struct RegisterState {
   u64 x0=4,x3=91,x30=72,landing=0;
   void branch_target_identification_at(u64 pc,unsigned option) {
@@ -2041,7 +2051,8 @@ struct Host {
   bool supports_target_profile(std::string_view profile) const {return enabled && profile=="arm64+bti";}
   struct Reply {bool resumed; u64 destination;};
   Reply call_with_resume(RegisterState& s,u64 pc,u64 target){
-    if(pc!=base+entry+8 || target!=91 || s.x0!=5 || s.x30!=pc+4)throw 2;
+    if(pc!=base+(s.landing==base+landing_entry?landing_entry:entry)+8 ||
+       target!=91 || s.x0!=5 || s.x30!=pc+4)throw 2;
     s.x0=6;
     return {true,redirect_reply?37:pc+4};
   }
@@ -2060,6 +2071,21 @@ int main(){
     image.redirect_reply=redirect;
     if(!image.try_entry(s,base+entry) || s.x0!=6 || s.landing!=base+entry+4)return 3;
     if(image.returned!=(redirect?0:base+entry+12) || image.redirected!=(redirect?37:0))return 4;
+    Image other(base);
+    RegisterState first;
+    if(other.try_entry(first,base+landing_entry) || first.landing || first.x0!=4 || first.x30!=72)return 5;
+    other.enabled=true;
+    other.redirect_reply=redirect;
+    if(!other.try_entry(first,base+landing_entry) || first.landing!=base+landing_entry || first.x0!=6)return 6;
+    if(other.returned!=(redirect?0:base+landing_entry+12) || other.redirected!=(redirect?37:0))return 7;
+    RegisterState fault;
+    fault.landing=1;
+    try {
+      other.try_entry(fault,base+landing_entry);
+      return 8;
+    } catch(int code) {
+      if(code!=1 || fault.x0!=4 || fault.x30!=72)return 9;
+    }
   }
 }
 )cpp");
@@ -2073,7 +2099,8 @@ void ProfileMachinePrefixes(const string& cli, const string& compiler, bool big,
   Assemble(name, Function("invoke", "add x0,x0,#1\nbti c\ncbz x1,1f\nbr x3\n1: blr x4") +
                  ".rept " + std::to_string(count) + "\nnop\n.endr\n" +
                  Function("next", "add x0,x0,#7\nret") +
-                 Function("missing", "add x0,x0,#2\nbti c\nblr x4") + ".inst 0xffffffff\n",
+                 Function("missing", "add x0,x0,#2\nbti c\nblr x4") + ".inst 0xffffffff\n" +
+                 Function("gated", "bti c\nadd x0,x0,#3\nblr x4") + ".inst 0xffffffff\n",
            big, "armv8.5-a");
   RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", name + ".o", "-o", name + ".so"});
   const string dir = name + "-out", profile = "arm64+bti";
@@ -2090,9 +2117,18 @@ void ProfileMachinePrefixes(const string& cli, const string& compiler, bool big,
           edge.at("linked_destination").get<uint64_t>() + count * 4 == rows.at(1).at("va") &&
           edge.contains("inert_span") == bool(count) && !edge.at("automatic") &&
           !rows.at(2).at("semantic_verification").at("profile_prefix").contains("extent_handoff") &&
-          table.at("entries") == 2 && handoffs.at("entries") == 1 &&
+          table.at("entries") == 3 && handoffs.at("entries") == 1 &&
           !manifest.contains("loaded_profile_bodies"), manifest.dump());
   const auto exact = Export(cli, name + ".so", name + "-exact", 3, profile);
+  const auto& gated = rows.at(3).at("semantic_verification");
+  const auto& retry = gated.at("profile_prefix");
+  Require(!gated.contains("instruction_prefix") && !gated.contains("profile_body") &&
+          !retry.contains("extent_handoff") && retry.at("resume_offset") == 12 &&
+          manifest.at("loaded_entry_coverage").at("refused").at("profile_only") == 1 &&
+          Read(fs::path(dir) / retry.at("path").get<string>()) ==
+              Read(fs::path(name + "-exact") /
+                   exact.at(3).at("semantic_verification").at("range_prefix").at("path").get<string>()),
+          gated.dump());
   const auto& selected = exact.at(0).at("extent_handoff");
   Require(selected.at("linked_destination") == edge.at("linked_destination") &&
           selected.contains("inert_span") == bool(count), selected.dump());
