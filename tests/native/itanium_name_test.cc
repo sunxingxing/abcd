@@ -122,6 +122,22 @@ int main() try {
   Check("_Z1fIRiEvOT_", "void f<int&>(int&)");
   Check("_Z1fIOiEvRT_", "void f<int&&>(int&)");
   Check("_Z1fIJEEvDpT_", "void f<>()");
+  Check("_Z1fIJidEEvPFvDpT_ES3_S1_", "void f<int, double>(void (*)(int, double), void (*)(int, double), int, double)");
+  Check("_Z1fIJidEEvPFvDpRKT_ES5_", "void f<int, double>(void (*)(int const&, double const&), void (*)(int const&, double const&))");
+  Check("_Z1fIJiEEvPFvDpT_EPKcS5_", "void f<int>(void (*)(int), char const*, char const*)");
+  Check("_Z1fIJidEEvPFvDpT_EDpS0_", "void f<int, double>(void (*)(int, double), int, double)");
+  Check("_Z1fIJiEEvPFvDpRKT_EDpRS1_DpS2_", "void f<int>(void (*)(int const&), int const&, int const&)");
+  Check("_Z1fIJEEvPFvDpT_EPFvvES3_S5_", "void f<>(void (*)(), void (*)(), void (*)(), void (*)())");
+  Check("_Z1fIJidEEvDpT_c", "void f<int, double>(int, double, char)");
+  Check("_Z1fIJEEvPFvDpT_ES3_", "void f<>(void (*)(), void (*)())");
+  Check("_Z1fIJEEvPFvDpT_cEDpT_d", "void f<>(void (*)(char), double)");
+  Check("_Z1fIJEEvPFvicDpT_Ed", "void f<>(void (*)(int, char), double)");
+  Check("_Z1fIJiEEvPFvDpRKT_ERKiS7_", "void f<int>(void (*)(int const&), int const&, int const&)");
+  for (auto name : {"_Z1fIJidEEvPFvDpT_ES0_", "_Z1fIJidEEvPFvDpT_EPS1_",
+                    "_Z1fIJidEEvPFvDpT_ES4_", "_Z1fIJiEEvPFvDpRKT_ES2_",
+                    "_Z1fIJiEEvPFvDpRKT_EDpRS2_", "_Z1fIJiEEvPFvDpRKT_EDpRKS1_",
+                    "_Z1fIJidEEvPFvDpT_", "_Z1fIJLi1EEEvPFvDpT_E", "_Z1fIJidEEvPFDpT_vE"})
+    Check(name);
   Check("_Z1fIiJEEvT_DpT0_", "void f<int>(int)");
   Check("_Z1fIJidEcEvT0_DpT_", "void f<int, double, char>(char, int, double)");
   Check("_Z1fIJRiOiEEvDpRT_", "void f<int&, int&&>(int&, int&)");
@@ -277,6 +293,8 @@ int main() try {
     }
     Check(packed + "EvDpOT_");
     Check(packed + "EEvDpOT_", "void f<" + arguments + ">(" + references + ")");
+    Check(packed + "EEvPFvDpOT_ES4_", "void f<" + arguments + ">(void (*)(" + references +
+          "), void (*)(" + references + "))");
     std::string callback = "_Z1f", declaration = "f(";
     for (int i = 0; i < n; ++i) {
       callback += "PFv";

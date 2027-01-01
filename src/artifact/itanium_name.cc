@@ -73,8 +73,12 @@ struct Encoding {
     kName, kBuiltin, kFunction, kDestructor, kLiteral, kStandard, kQualified, kPointer, kReference,
     kTemplate, kStandardTemplate, kArgument, kInstance, kValue, kCast, kPack, kArray, kMemberPointer,
     kConstructorTemplate, kOperatorTemplate, kFunctionInstance, kParameter, kSignature, kCSignature,
-    kLambda, kMemberLambda, kUnnamed
+    kLambda, kMemberLambda, kUnnamed, kPackParameter, kPackQualified, kPackReference,
+    kExpansion, kEmptyArguments
   };
+  static bool PackPattern(Kind kind) {
+    return kind == Kind::kPackParameter || kind == Kind::kPackQualified || kind == Kind::kPackReference;
+  }
   static bool Closure(Kind kind) {
     return kind == Kind::kLambda || kind == Kind::kMemberLambda;
   }
@@ -107,11 +111,20 @@ struct Encoding {
   std::map<Part, Id> identities;
   std::vector<Id> substitutions;
   std::vector<Id> function_arguments;
+  std::map<Id, Id> expansions;
   Id conversion = none;
   bool clone_const_destructor = false;
 
+  bool EmptyExpansion(Id type) const {
+    return parts[type].kind == Kind::kExpansion && parts[parts[type].child].child == none;
+  }
+
   Id Add(Id parent, Kind kind, std::string_view text, std::string_view tags = {}, Id child = none,
          MethodQualifiers method = {}) {
+    // An empty expansion contributes no comma but remains part of the
+    // encoded signature, distinct from an ordinary empty parameter list.
+    if (kind == Kind::kArgument && EmptyExpansion(child) &&
+        (parent == none || parts[parent].kind == Kind::kEmptyArguments)) kind = Kind::kEmptyArguments;
     const bool declarator = Postfix(kind) ||
         (kind == Kind::kParameter && parts[child].postfix_declarator) ||
         ((kind == Kind::kPointer || kind == Kind::kReference || kind == Kind::kQualified ||
@@ -123,6 +136,7 @@ struct Encoding {
       parts.push_back(part);
       if (((Postfix(kind) || kind == Kind::kMemberPointer) && parent != none) || kind == Kind::kName ||
           kind == Kind::kUnnamed || (Closure(kind) && !text.empty()) ||
+          PackPattern(kind) || kind == Kind::kExpansion ||
           kind == Kind::kQualified || kind == Kind::kPointer ||
           kind == Kind::kReference || kind == Kind::kTemplate || kind == Kind::kInstance ||
           kind == Kind::kConstructorTemplate || kind == Kind::kOperatorTemplate || kind == Kind::kParameter)
@@ -260,6 +274,11 @@ struct Encoding {
         continue;
       }
       const auto& part = parts[current];
+      if (part.kind == Kind::kEmptyArguments) continue;
+      if (part.kind == Kind::kExpansion) {
+        if (const auto list = expansions.at(current); list != none) path.push_back({list, false});
+        continue;
+      }
       if (part.kind == Kind::kCast) {
         out += '(';
         path.push_back({none, false, ")"});
@@ -303,7 +322,8 @@ struct Encoding {
           if (out.back() == '<') out += ' ';
           out += '<';
           path.push_back({none, false});
-        } else if (part.parent != none &&
+        } else if (EmptyExpansion(part.child)) continue;
+        else if (part.parent != none && parts[part.parent].kind != Kind::kEmptyArguments &&
                    (parts[part.child].kind != Kind::kPack || parts[part.child].child != none)) out += ", ";
         path.push_back({part.child, false});
         continue;
@@ -562,6 +582,7 @@ struct Encoding {
     bool named_literal = false;
     bool declares_auto = false;
     bool member_type = false;
+    bool parameter = false;
     std::string_view reference{};
     std::string_view prefix{};
     Id primary = none;
@@ -601,6 +622,7 @@ struct Encoding {
   }
 
   Id StartType(Frame& frame, bool allow_top_qualifiers_and_void) {
+    if (frame.parameter && Take("Dp")) return PackExpansion();
     frame.reference = Take("R") ? "&" : Take("O") ? "&&" : "";
     const auto start = rest;
     // Qualifiers belong to the type immediately to their right. Traverse
@@ -642,6 +664,9 @@ struct Encoding {
     if (rest.starts_with('T') || (rest.starts_with('S') && !rest.starts_with("St"))) {
       const auto type = rest.starts_with('T') ? ParameterType() : SubstitutedType();
       if (type == none || (qualified_base && Signature(parts[Resolved(type)].kind))) return none;
+      if (PackPattern(parts[type].kind)) return none;
+      if (parts[type].kind == Kind::kExpansion)
+        return frame.parameter && frame.prefix.empty() && frame.reference.empty() ? type : none;
       const auto& target = parts[Resolved(type)];
       if (target.method != MethodQualifiers{} && (!frame.member_type || pointer || !frame.reference.empty()))
         return none;
@@ -689,23 +714,48 @@ struct Encoding {
     return Add(type, Kind::kReference, frame.reference);
   }
 
-  // Only a terminal expansion can instantiate the element types directly:
-  // no later encoded substitution may observe the synthetic wrappers.
-  bool ExpandParameters(std::vector<Id>& parameters) {
-    Frame pattern;
-    pattern.reference = Take("R") ? "&" : Take("O") ? "&&" : "";
-    if (!pattern.reference.empty()) {
+  // Number the encoded parameter, its wrappers and the expansion itself.
+  // Instantiated element types have no place in this substitution order.
+  Id PackExpansion() {
+    const std::string_view reference = Take("R") ? "&" : Take("O") ? "&&" : "";
+    std::string_view prefix;
+    if (!reference.empty()) {
       const auto start = rest;
       Take("V");
       Take("K");
-      pattern.prefix = start.substr(0, start.size() - rest.size());
+      prefix = start.substr(0, start.size() - rest.size());
     }
-    if (!Take("T")) return false;
-    const auto index = Index(function_arguments.size(), 10);
-    if (index == none || !rest.empty()) return false;
-    const auto pack = function_arguments[index];
-    if (parts[pack].kind != Kind::kPack) return false;
-    const auto first = parameters.size();
+    Id pattern = none;
+    const auto start = rest;
+    if (Take("T")) {
+      const auto index = Index(function_arguments.size(), 10);
+      if (index == none || parts[function_arguments[index]].kind != Kind::kPack) return none;
+      pattern = Add(none, Kind::kPackParameter, start.substr(0, start.size() - rest.size()), {},
+                    function_arguments[index]);
+    } else {
+      pattern = Substitution();
+      if (pattern == none || !PackPattern(parts[pattern].kind)) return none;
+      if (parts[pattern].kind == Kind::kPackQualified && (reference.empty() || !prefix.empty())) return none;
+      if (parts[pattern].kind == Kind::kPackReference && !reference.empty()) return none;
+    }
+    const auto pack = parts[pattern].child;
+    if (!prefix.empty()) pattern = Add(pattern, Kind::kPackQualified, prefix, {}, pack);
+    if (!reference.empty()) pattern = Add(pattern, Kind::kPackReference, reference, {}, pack);
+    const auto expansion = Add(pattern, Kind::kExpansion, {}, {}, pack);
+    expansions.try_emplace(expansion, none);
+    return expansion;
+  }
+
+  bool ExpandParameters(Id expansion, Id& arguments, std::vector<Id>& parameters) {
+    Frame pattern;
+    const auto pack = parts[expansion].child;
+    auto wrapper = parts[expansion].parent;
+    if (parts[wrapper].kind == Kind::kPackReference) {
+      pattern.reference = parts[wrapper].text;
+      wrapper = parts[wrapper].parent;
+      if (parts[wrapper].kind == Kind::kPackQualified) pattern.prefix = parts[wrapper].text;
+    }
+    parameters.clear();
     for (auto list = parts[pack].child; list != none; list = parts[list].parent) {
       auto type = parts[list].child;
       auto frame = pattern;
@@ -731,7 +781,15 @@ struct Encoding {
           (!frame.prefix.empty() && Signature(parts[Resolved(type)].kind))) return false;
       parameters.push_back(FinishType(frame, type));
     }
-    std::reverse(parameters.begin() + first, parameters.end());
+    for (auto it = parameters.rbegin(); it != parameters.rend(); ++it)
+      arguments = Add(arguments, Kind::kArgument, {}, {}, *it);
+    return true;
+  }
+
+  bool FinishExpansions() {
+    std::vector<Id> elements;
+    for (auto& [expansion, arguments] : expansions)
+      if (!ExpandParameters(expansion, arguments, elements)) return false;
     return true;
   }
 
@@ -763,7 +821,7 @@ struct Encoding {
           continue;
         }
         pending.push_back(frame);
-        frame = {};
+        frame = {.parameter = true};
         type = StartType(frame, false);
         continue;
       }
@@ -847,7 +905,7 @@ struct Encoding {
             done = true;
           }
           if (!done) {
-            frame = {};
+            frame = {.parameter = true};
             type = StartType(frame, false);
             continue;
           }
@@ -951,21 +1009,18 @@ std::optional<std::string> ItaniumFunctionSpelling(std::string_view symbol) {
   std::vector<Encoding::Id> parameters;
   if (input.rest != "v") {
     for (;;) {
-      if (input.Take("Dp")) {
-        if (!input.ExpandParameters(parameters)) return {};
-        break;
-      }
       if (input.Take("z")) {
         if (!input.rest.empty()) return {};
         parameters.push_back(input.Add(Encoding::none, Encoding::Kind::kBuiltin, "..."));
         break;
       }
-      const auto type = input.Parse({});
+      const auto type = input.Parse({.parameter = true});
       if (type == Encoding::none) return {};
-      parameters.push_back(type);
+      if (!input.EmptyExpansion(type)) parameters.push_back(type);
       if (input.rest.empty()) break;
     }
   }
+  if (!input.FinishExpansions()) return {};
   const bool wrap_name = result != Encoding::none && input.parts[result].postfix_declarator;
   std::string prefix(clone);
   prefix += thunk;
