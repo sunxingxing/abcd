@@ -2440,6 +2440,8 @@ int main(int argc, char** argv) try {
   TransferRoot(argv[1], argv[2], argv[3], "ldr x9,[x2]; cbz x1,1f; mov x2,x2; 1: nop", {2});
   TransferRoot(argv[1], argv[2], argv[3], "blr x11; ldr x9,[x2]", {});
   SingleSlot(argv[1], argv[2], argv[3], "mov w3,#37; ldr x9,[x0]; blr x9", 32);
+  SingleSlot(argv[1], argv[2], argv[3], "eor w3,w4,w5; ldr x9,[x0]; blr x9", 32);
+  SingleSlot(argv[1], argv[2], argv[3], "eor w3,w4,w5; blr x9", 0);
   SingleSlot(argv[1], argv[2], argv[3], "ldr x11,[x2,x8,lsl #3]; mov x3,#47; blr x11", 64, 4);
   SingleSlot(argv[1], argv[2], argv[3], "mov w3,#37; blr x9", 0);
   SingleSlot(argv[1], argv[2], argv[3], "ldr x3,[x0]; blr x3", 0);

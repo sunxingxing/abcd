@@ -2944,19 +2944,27 @@ int main(){
 void DeclaredRequestValues(const Tools& tools, bool big) {
   using floating_guest::Function;
   const string name = big ? "prepared-be" : "prepared-le";
+  const auto computed = [](const string& target) {
+    return Function("combine", "eor w3,w8,w9\nmov x8,#1\nbl " + target + "\nbl " + target + "\nret") +
+           Function("scale", "add x4,x9,x10,lsl #3\nmov x9,#7\nb " + target) +
+           Function("product", "mul x2,x9,x10\nb " + target) +
+           Function("carry", "adc x2,x8,x9\nb " + target) +
+           Function("bypass", "cbz x8,1f\nmul x2,x9,x10\n1: b " + target);
+  };
   floating_guest::Assemble(name,
       Function("request", "mov w3,#43\nbl service\nbl service\nret") +
       Function("replace", "mov x1,#2\nmov x1,x20\nb service") +
       Function("stack", "add x2,sp,#32\nsub sp,sp,#16\nbl service\nret") +
       Function("partial", "cbz x6,1f\nmov x0,#3\n1: bl service\nret") +
       Function("outside", "mov x9,#5\nb service") +
+      computed("service") +
       Function("service", "add x0,x0,#5\nret"), big);
   floating_guest::Assemble(name + "-imports",
       Function("single", "mov w0,#37\nbl first_import\nbl second_import\nret") +
       Function("replace", "mov x1,#2\nmov x1,x20\nb second_import") +
       Function("frame", "add x2,sp,#32\nsub sp,sp,#16\nbl first_import\nret") +
       Function("partial", "cbz x6,1f\nmov x0,#3\n1: bl first_import\nret") +
-      Function("outside", "mov x9,#5\nb first_import"), big);
+      Function("outside", "mov x9,#5\nb first_import") + computed("first_import"), big);
   enum class Link { kImport, kStub, kEntry };
   for (auto link : {Link::kImport, Link::kStub, Link::kEntry}) {
     const bool imported = link == Link::kImport;
@@ -2967,7 +2975,7 @@ void DeclaredRequestValues(const Tools& tools, bool big) {
     if (link == Link::kEntry) args.push_back("-Bsymbolic-functions");
     RunChecked(args);
     const auto rows = Export(tools, path, path + "-out", 3);
-    Require(rows.size() == (imported ? 5 : 6) && (imported || rows.back().contains("scalar_projection")), rows.dump());
+    Require(rows.size() == (imported ? 10 : 11) && (imported || rows.back().contains("scalar_projection")), rows.dump());
     for (const auto& row : rows) {
       const auto symbol = row.at("symbol").get<string>();
       if (symbol == "service") continue;
@@ -2989,14 +2997,31 @@ void DeclaredRequestValues(const Tools& tools, bool big) {
               !edge.contains("pre_transfer_values") && !first.contains("entry_interface") &&
               !first.contains("input_origins"), row.dump());
       const auto body = Read(std::filesystem::path(path + "-out") / reading.at("path").get<string>());
-      if (symbol == "partial" || symbol == "outside") {
+      if (symbol == "partial" || symbol == "outside" || symbol == "bypass") {
         Require(!first.contains("pre_transfer_values") && body.find("pre-transfer state only") == string::npos, body);
         continue;
       }
       Require(first.contains("pre_transfer_values") && first.at("pre_transfer_values").size() == 1, body);
       const auto& value = first.at("pre_transfer_values").front();
       Require(!value.contains("callee_base") && !value.contains("stack_record"), value.dump());
-      if (symbol == "single") {
+      if (symbol == "combine" || symbol == "scale" || symbol == "product") {
+        const unsigned reg = symbol == "combine" ? 3 : symbol == "scale" ? 4 : 2;
+        const unsigned bits = symbol == "combine" ? 32 : 64;
+        const string expression = symbol == "combine" ? "at(+0, u32(u32(s.x8) ^ u32(s.x9)))" :
+                                  symbol == "scale" ? "at(+0, s.x9 + (s.x10 << 3))" :
+                                                      "at(+0, s.x9 * s.x10)";
+        Require(value.at("register") == reg && value.at("definition_bits") == bits &&
+                value.at("definition_offset") == 0 && value.at("evaluation") == "definition" &&
+                value.at("expression") == expression && body.find(expression) != string::npos, body);
+        if (symbol == "combine")
+          Require(sites.size() == 2 && !sites.back().contains("pre_transfer_values"), body);
+      } else if (symbol == "carry") {
+        // Only the captured value is available. Never reconstruct the
+        // carry input from the flag state at the transfer.
+        Require(value.at("register") == 2 && value.at("expression") == "value1" &&
+                !value.contains("evaluation") && body.find("const u64 value1 = s.x8 + s.x9 + s.c;") != string::npos,
+                body);
+      } else if (symbol == "single") {
         Require(value.at("register") == 0 && value.at("definition_bits") == 32 &&
                 value.at("expression") == "37u" && sites.size() == 2 &&
                 !sites.back().contains("pre_transfer_values") &&

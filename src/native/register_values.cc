@@ -7267,6 +7267,12 @@ RegisterFacts ProveCleanupReads(const CleanupPath& path,
   return RegisterValues(projection, roles, {}).Run();
 }
 
+bool PureScalarWriter(const Operation& op, const RegisterRoles& roles) {
+  return op.dst < roles.size && op.dst != roles.zero && !op.flags &&
+         !op.destination_stack && !op.element_bits &&
+         detail::ScalarTransfer::Describe(op, roles).has_value();
+}
+
 std::optional<ScalarReads> DescribeScalarReads(const Operation& op,
                                                const RegisterRoles& roles) {
   // P-only operations (including PTEST) and counts consume no GPRs.

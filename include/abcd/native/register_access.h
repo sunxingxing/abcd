@@ -16,6 +16,10 @@ struct ScalarReads {
 std::optional<ScalarReads> DescribeScalarReads(const Operation& op,
                                                const RegisterRoles& roles);
 
+// One general register result computed solely from integer operands.
+// This classifies a writer, not the lifetime of any of its inputs.
+bool PureScalarWriter(const Operation& op, const RegisterRoles& roles);
+
 // Synthetic graphs can bypass decoding. Check the lane count before
 // projecting either register dependencies or preserved word origins.
 inline bool ValidFixedPermutation(const Operation& op) {

@@ -11,6 +11,7 @@
 
 #include "abcd/arm64/decode.h"
 #include "abcd/native/recover.h"
+#include "abcd/native/register_access.h"
 
 namespace {
 using namespace abcd;
@@ -41,6 +42,8 @@ void Verify(unsigned word, Effect expected, std::string_view gate = {}, unsigned
   CHECK(native::LocalPath(op.op) == path);
   CHECK(op.flags == (expected == Effect::kFlags));
   CHECK(op.AdjustsStack() == (expected == Effect::kStack));
+  if (expected != Effect::kValue)
+    CHECK(!native::PureScalarWriter(op, arm64::kRegisters));
   CHECK(effects.abrupt == (call ? ir::Completion::kUnknown : ir::Completion::kImpossible));
   CHECK(!effects.FaultAt(0) && !op.AccessesMemory());
   CHECK(effects.Normal().other == (!call && expected != Effect::kValue));
@@ -342,6 +345,16 @@ void CheckFieldConditions(unsigned word) {
 }  // namespace
 
 int main() {
+  // Shifted add, signed extraction and insertion read only integer
+  // operands. ADC, CSEL and MRS NZCV also need a specific flag version.
+  const auto check_writer = [](unsigned word, bool pure) {
+    const auto decoded = arm64::Baseline(word, 0);
+    CHECK(std::holds_alternative<native::Operation>(decoded));
+    const auto& op = std::get<native::Operation>(decoded);
+    CHECK(native::PureScalarWriter(op, arm64::kRegisters) == pure);
+  };
+  for (auto word : {0x8b0a0d24u, 0x93455505u, 0xf2a00022u}) check_writer(word, true);
+  for (auto word : {0x9a090102u, 0x9a890102u, 0xd53b4202u}) check_writer(word, false);
   CheckFrameSelect(0x91007fe2u);  // ADD X2, SP, #31
   CheckFieldConditions(0x3a00082du);
   CheckFieldConditions(0x3a00482du);

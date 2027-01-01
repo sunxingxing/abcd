@@ -15,6 +15,7 @@
 #include "abcd/arm64/open_state.h"
 #include "abcd/native/call_view.h"
 #include "abcd/native/control_layout.h"
+#include "abcd/native/register_access.h"
 #include "abcd/native/return_view.h"
 #include "system_register.h"
 #include "vector_transform.h"
@@ -3408,8 +3409,11 @@ void DescribeReadingInputs(const native::StructuredFunction& function, std::size
       // register nor the addressed bytes need remain unchanged.
       evaluation = Evaluation::kMemoryRead;
       expression = ReadingLoad(function, index, binding, op, it->reg);
-    } else if ((native::ScalarBinding::PlainBinary(op, kRegisters) || op.op == Op::kUnsignedField) &&
-               (!index || bindings.empty() || !bindings[index - 1].inline_next)) {
+    } else if ((!index || bindings.empty() || !bindings[index - 1].inline_next) &&
+               (state_only ? native::PureScalarWriter(op, kRegisters)
+                           : native::ScalarBinding::PlainBinary(op, kRegisters) || op.op == Op::kUnsignedField)) {
+      // These bindings emit declarations even in the expression renderer.
+      if (state_only && binding && (binding->member_address || binding->element_field_bits)) continue;
       // Reuse the scalar renderer without disturbing the main traversal's
       // flag cursor. No implicit flag inputs or folded temporaries here.
       // A pure operation on captured values can describe a prepared
@@ -3421,11 +3425,10 @@ void DescribeReadingInputs(const native::StructuredFunction& function, std::size
           scalars.ImmutableReadingOperand(binding->left) &&
           (op.immediate || scalars.ImmutableReadingOperand(binding->right)))
         evaluation = Evaluation::kImmutable;
-      else if (op.immediate && !op.symbolic_pc && op.GeneralData() &&
-               (op.op == Op::kAdd || op.op == Op::kSub) &&
-               native::ScalarBinding::PlainBinary(op, kRegisters))
+      else if (state_only || (op.immediate && !op.symbolic_pc && op.GeneralData() &&
+                              (op.op == Op::kAdd || op.op == Op::kSub) &&
+                              native::ScalarBinding::PlainBinary(op, kRegisters)))
         evaluation = Evaluation::kRegisterRead;
-      else if (state_only) continue;
       // A mutable web may change by the transfer. Keep its local name
       // under the original evaluation point, just like a physical read.
       native::PredicateCursor local(function, kRegisters);
