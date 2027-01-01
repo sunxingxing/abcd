@@ -4340,7 +4340,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
         return {};
       };
       for (std::size_t i = 0; i < layout->reading_calls.size(); ++i) {
-        const auto& load = layout->reading_calls[i].target_load;
+        const auto& load = layout->reading_calls[i].HistoricalTargetLoad();
         if (!load || load->offset % 4) continue;
         const auto site = load->offset / 4;
         if (site >= plan.size() || flow_.graph[site].Word(site) != site) continue;
@@ -4390,6 +4390,9 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
           auto position = [&](const auto& target) { return layout->reading_calls[target.call].offset; };
           auto target = std::ranges::lower_bound(targets, offset, {}, position);
           if (target == targets.end() || position(*target) != offset) continue;
+          // A conditional load only supplies history. It cannot establish
+          // a connection to the current pre-transfer register snapshot.
+          if (!layout->reading_calls[target->call].target_load) continue;
           const auto reg = root_of(&target->source);
           if (reg >= entry.size() || !entry[reg]) continue;
           std::uint32_t slots = 0;
@@ -6488,9 +6491,11 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
       // A single indexed load or store may be the only use of an input
       // or its full-width copy. The index is not the address base.
       std::uint32_t target_bases = 0;
-      for (const auto& call : layout->reading_calls)
-        if (call.target_load && !call.target_load->stack && call.target_load->base < 32)
-          target_bases |= std::uint32_t{1} << call.target_load->base;
+      for (const auto& call : layout->reading_calls) {
+        const auto& load = call.HistoricalTargetLoad();
+        if (load && !load->stack && load->base < 32)
+          target_bases |= std::uint32_t{1} << load->base;
+      }
       const auto address_bases = observed_bases | fixed_bases | indexed_bases | target_bases;
       written |= address_bases & convention.inputs;
       if (observed_bases || std::popcount(seen_bases) > 1 || (full_copies & address_bases))

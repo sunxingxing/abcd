@@ -182,6 +182,32 @@ void RepeatedResponses(const string& cli, const string& clang, const string& lin
   }
 }
 
+void SharedConditionalBase(const string& cli, const string& clang, const string& linker, unsigned count) {
+  cli_fixture::Workspace workspace;
+  string body = "ldr x8,[x0]; ldr x19,[x8,#16]\n";
+  for (unsigned i = 0; i < count; ++i) body += "blr x19\n";
+  const auto row = Export(cli, clang, linker, body + "ret");
+  const auto& history = row.at("call_summary").at("target_base_loads");
+  Require(!row.at("reading").contains("target_base_loads"), "duplicated pointer history");
+  for (const auto* key : {"reading", "call_summary"}) {
+    const auto& view = row.at(key);
+    const auto& calls = view.at("calls");
+    Require(history.size() == 1 && history.front().at("byte_offset") == 0 &&
+            history.front().at("base_source") == Json{{"kind", "entry"}, {"register", 0}} &&
+            calls.size() == count, history.dump());
+    const auto& source = calls.front().at("target_base_source");
+    Require(source == Json{{"kind", "load"}, {"byte_offset", 0}} &&
+            !calls.front().contains("conditional_target_load"), source.dump());
+    for (unsigned i = 1; i < count; ++i) {
+      const auto& call = calls.at(i);
+      const auto& load = call.at("conditional_target_load");
+      Require(load.at("base_source") == source && load.at("byte_offset") == 4 &&
+              !call.contains("target_root") && !call.contains("target_base_source") &&
+              !call.contains("entry_transfer") && !call.contains("target_load"), call.dump());
+    }
+  }
+}
+
 void RepeatedBases(const string& cli, const string& clang, const string& linker, unsigned count) {
   cli_fixture::Workspace workspace;
   string body = "blr x1\n";
@@ -2327,6 +2353,7 @@ int main(int argc, char** argv) try {
     LoadChain(argv[1], argv[2], argv[3], count);
     ManyPaths(argv[1], argv[2], argv[3], count);
     RepeatedResponses(argv[1], argv[2], argv[3], count);
+    SharedConditionalBase(argv[1], argv[2], argv[3], count);
     RepeatedBases(argv[1], argv[2], argv[3], count);
   }
   for (auto setup : {"ldr x9,[x0,#16]", "ldr x8,[x0,#16]; mov x9,x8"})

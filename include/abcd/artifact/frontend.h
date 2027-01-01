@@ -845,7 +845,12 @@ struct ReadingCall {
   // Historical load under normal-return ABI preservation only. Never
   // participate in entry matching, slot binding or operand substitution.
   std::optional<TargetLoadOperand> conditional_target_load{};
-  // Historical value used as the base at target_load, before indexing.
+  // Both projections can describe the address at the original read.
+  // Only target_load can describe an unconditional transfer operand.
+  const std::optional<TargetLoadOperand>& HistoricalTargetLoad() const {
+    return target_load ? target_load : conditional_target_load;
+  }
+  // Historical value used as the base at the load, before indexing.
   struct BaseSource {
     enum class Kind : std::uint8_t {
       kEntry, kLoad, kNormalResponse, kPcRelative, kConstant, kLanding, kLatestResponse, kLandingOrResponse

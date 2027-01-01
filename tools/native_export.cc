@@ -1869,8 +1869,10 @@ bool WriteProjection(std::ostream& out, const Json& entries, Json& view,
                                       declaration != DeclarationKind::kNone,
                                       views, site.indentation, declarations);
       const auto load = edge.find("target_load");
+      const auto historical = edge.find("conditional_target_load");
+      const bool show_history = historical != edge.end() && historical->contains("base_source");
       if (state.empty() && !uses.Registers() && !observed && !named &&
-          load == edge.end()) continue;
+          load == edge.end() && !show_history) continue;
       if (!cursor && !bind) header(true);
       if (observed || !declarations.empty()) {
         if (site.statement < cursor || site.statement > site.position ||
@@ -1896,6 +1898,10 @@ bool WriteProjection(std::ostream& out, const Json& entries, Json& view,
       if (load != edge.end()) {
         out << (named ? "; " : " // ");
         WriteTargetLoad(out, edge, *load);
+      } else if (show_history) {
+        out << (named ? "; " : " // ") << "historical load at +" << historical->at("byte_offset")
+            << " from " << LoadAddressText(*historical) << " (registers at load)";
+        WriteBaseSource(out, historical->at("base_source"));
       }
       if (site.call_index < images.size() && images[site.call_index] != SIZE_MAX) {
         const auto function = images[site.call_index];
@@ -1916,7 +1922,7 @@ bool WriteProjection(std::ostream& out, const Json& entries, Json& view,
         }
         WriteImageInterface(out, notes, implementation);
       }
-      if (!state.empty()) out << (named || load != edge.end() ? "; " : " // ")
+      if (!state.empty()) out << (named || load != edge.end() || show_history ? "; " : " // ")
                               << "pre-transfer state only: " << state;
       bool first = true;
       for (const auto* group : {&uses.local, &uses.forwarded, &uses.derived}) {
@@ -4332,6 +4338,7 @@ Json DescribeTransfer(const artifact::Address& start, const artifact::ReadingCal
   }
   if (call.conditional_target_load) {
     auto& load = edge["conditional_target_load"] = DescribeTargetLoad(*call.conditional_target_load);
+    if (call.target_base_source) load["base_source"] = DescribeBaseSource(*call.target_base_source);
     load["requires"] = "preceding_normal_returns_preserve_abi_state";
     load["value_known"] = false;
   }

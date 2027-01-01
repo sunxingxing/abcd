@@ -40,6 +40,9 @@ void Check(const string& cli, const string& clang, const string& linker, bool bi
   function("carried_pair", "ldp x9,x20,[x4]; blr x1; mov x8,x20; blr x8; ret");
   function("carried_join", "ldr x20,[x4]; cbz x2,1f; blr x1; 1: blr x20; ret");
   function("carried_loop", "ldr x20,[x4]; 1: blr x20; cbnz w1,1b; ret");
+  function("carried_chain", "ldp x8,x9,[x2]; ldr x20,[x9,#16]; blr x1; blr x20; ret");
+  function("carried_response", "blr x1; ldr x20,[x0]; blr x2; blr x20; ret");
+  function("carried_ambiguous", "cbz x0,1f; mov x8,x2; b 2f; 1: mov x8,x3; 2: ldr x20,[x8]; blr x1; blr x20; ret");
   function("volatile_copy", "ldr x9,[x4]; blr x1; mov x20,x9; blr x20; ret");
   function("lost_width", "ldr x20,[x4]; blr x1; mov w9,w20; blr x9; ret");
   function("mixed_load", "ldr x20,[x4]; blr x1; cbz w1,1f; ldr x20,[x4]; 1: blr x20; ret");
@@ -91,6 +94,34 @@ void Check(const string& cli, const string& clang, const string& linker, bool bi
             resume < stop && stop != string::npos, row.dump() + text);
   }
   const auto service = body("service");
+  for (const string name : {"carried_chain", "carried_response", "carried_ambiguous", "carried_pair"}) {
+    const auto& row = rows.at(name);
+    const auto text = Read("out/" + row.at("reading").at("path").get<string>());
+    for (const auto* view : {"reading", "call_summary"}) {
+      const auto& info = row.at(view);
+      const auto& call = info.at("calls").back();
+      const auto& load = call.at("conditional_target_load");
+      Require(!call.contains("target_base_source") && !call.contains("target_root") &&
+              !call.contains("target_slot_import") && !call.contains("target_load") &&
+              !call.contains("function") && !load.at("value_known"), call.dump());
+      if (name == "carried_ambiguous") {
+        Require(!load.contains("base_source"), load.dump());
+      } else if (name == "carried_chain") {
+        Require(load.at("base_source") == Json{{"kind","load"},{"byte_offset",0},{"pair_element",1}} &&
+                text.find("base from load at +0 element 1") != string::npos, load.dump() + text);
+        const auto& history = row.at("call_summary").at("target_base_loads");
+        Require(!row.at("reading").contains("target_base_loads"), row.dump());
+        Require(history.size() == 1 && history[0].at("displacement") == 8 &&
+                history[0].at("base_source") == Json{{"kind","entry"},{"register",2}}, history.dump());
+      } else if (name == "carried_response") {
+        Require(load.at("base_source") == Json{{"kind","normal_response"},{"byte_offset",0},{"register",0}} &&
+                text.find("base from reg0 after normal response at +0") != string::npos, load.dump() + text);
+      } else {
+        Require(load.at("base_source") == Json{{"kind","entry"},{"register",4}} &&
+                text.find("base from entry reg4") != string::npos, load.dump() + text);
+      }
+    }
+  }
   for (const string name : {"changed_end", "carried_pair", "carried_join", "carried_loop",
                             "volatile_copy", "lost_width", "mixed_load", "system_reply", "loaded_again"}) {
     const auto& row = rows.at(name);
