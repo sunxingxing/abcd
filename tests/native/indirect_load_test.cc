@@ -528,6 +528,38 @@ void GuardedIndex(const string& cli, const string& clang, const string& linker,
           (!expected || index.at("upper_inclusive") == *expected), row.dump());
 }
 
+void LoadedBase(const string& cli, const string& clang, const string& linker, bool big) {
+  enum class Source { kAnchored, kSecond, kUnknown };
+  struct Case { string setup; Source source; };
+  const Case cases[] = {
+      {"adr x6,.; ldr x5,[x6,#16]; mov x9,x5", Source::kAnchored},
+      {"ldp x8,x9,[x0,#8]", Source::kSecond},
+      {"ldr x9,[x0]; cbz x1,1f; ldr x9,[x0]; 1:", Source::kUnknown},
+      {"ldp x8,x9,[x0]; cbz x1,1f; mov x9,x8; 1:", Source::kUnknown},
+      {"ldr w9,[x0]", Source::kUnknown},
+  };
+  for (bool relative : {false, true}) {
+    for (const auto& [setup, source] : cases) {
+      cli_fixture::Workspace workspace;
+      const auto row = Export(cli, clang, linker, setup + "\ncmp w3,#2; b.hi 2f\n" +
+          (relative ? "ldrh w4,[x9,w3,uxtw #1]; adr x7,.; add x7,x7,w4,sxth #2; br x7"
+                    : "ldr x7,[x9,w3,uxtw #3]; br x7") + string("\n2: ret"), big);
+      const auto& stop = row.at("entry_region").at("transfers").at(0);
+      const auto& load = relative ? stop.at("relative_target").at("load") : stop.at("target_load");
+      const bool anchored = source == Source::kAnchored;
+      const bool unique = source != Source::kUnknown;
+      Require(load.contains("base_load") == unique && !load.contains("table_base") &&
+              !stop.contains("target_va") && !row.contains("relative_continuation") &&
+              load.at("index").at("upper_inclusive") == 2, row.dump());
+      if (!unique) continue;
+      const auto& base = load.at("base_load");
+      if (source == Source::kSecond) Require(base.at("pair_element") == 1, row.dump());
+      Require(base.at("bits") == 64 && base.at("byte_offset") == (anchored ? 4 : 0) &&
+              base.at("displacement") == 16 && base.contains("address_base") == anchored, row.dump());
+    }
+  }
+}
+
 void LoadedIndexTable(const string& cli, const string& clang, const string& linker, bool big) {
   enum class Transfer { kFull, kWord, kReload };
   for (auto transfer : {Transfer::kFull, Transfer::kWord, Transfer::kReload}) {
@@ -1436,6 +1468,7 @@ int main(int argc, char** argv) try {
     JumpInputs(argv[1], argv[2], argv[3], big);
     JumpState(argv[1], argv[2], argv[3], big);
     LoadedIndexTable(argv[1], argv[2], argv[3], big);
+    LoadedBase(argv[1], argv[2], argv[3], big);
     RelativeTable(argv[1], argv[2], argv[3], big, ".rodata", true);
     RelativeTable(argv[1], argv[2], argv[3], big, ".data", false);
   }

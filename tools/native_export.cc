@@ -3715,6 +3715,15 @@ void DescribeRegisterStop(Json& item, std::string& header, const artifact::Entry
   if (!call && !window && reg.frame != artifact::ExitFrame::kUnchecked)
     item["exit_frame"] = DescribeFrame(reg.frame);
   if (window) header += " via register " + std::to_string(reg.number);
+  const auto describe = [&](Json& origin, const artifact::TargetLoad& load) {
+    DescribeLoad(origin, header, load);
+    if (!reg.base_load) return;
+    const auto& base = *reg.base_load;
+    auto& read = origin["base_load"] = DescribeTargetLoad(base);
+    header += ", reg" + std::to_string(load.base) + " loaded at +" +
+              std::to_string(base.offset) + " from " + LoadAddressText(read);
+    DescribeLoad(read, header, base);
+  };
   if (reg.relative_target) {
     const auto& target = *reg.relative_target;
     const auto& base = target.base;
@@ -3729,7 +3738,7 @@ void DescribeRegisterStop(Json& item, std::string& header, const artifact::Entry
               " + (" + (target.sign ? "i" : "u") + std::to_string(target.bits) +
               " loaded at +" + std::to_string(target.load.offset) + " from " +
               LoadAddressText(load) + " << " + std::to_string(target.shift) + ")";
-    DescribeLoad(load, header, target.load);
+    describe(load, target.load);
     if (!window) header += "\n";
     auto& relative = item["relative_target"];
     relative = {{"load", std::move(load)}, {"base", destination},
@@ -3742,7 +3751,7 @@ void DescribeRegisterStop(Json& item, std::string& header, const artifact::Entry
                 " via register " + std::to_string(reg.number);
     header += " uses the value loaded at +" + std::to_string(load.offset) +
               " from " + LoadAddressText(origin);
-    DescribeLoad(origin, header, load);
+    describe(origin, load);
     if (description.module && load.table_base) {
       if (auto slot = DescribeTargetSlot(*description.module, start, load, *load.table_base, entries, site)) {
         header += ", " + SlotNote(slot->declaration);

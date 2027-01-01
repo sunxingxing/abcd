@@ -1066,6 +1066,12 @@ class RegisterValues {
               result.reads.push_back({read.instruction, fact.bits, Purpose::kTableBase});
             if (fact.kind == Kind::kAnchored)
               result.reads.push_back({read.instruction, fact.index, Purpose::kTableAnchor});
+            if (fact.kind == Kind::kUnknown) {
+              const auto id = unique(origins.Origin(read.value));
+              if (id != absent && values_[id].pointer_result)
+                result.reads.push_back({read.instruction, values_[id].site, Purpose::kTableBaseLoad,
+                                        0, false, *values_[id].pointer_result});
+            }
           } else {
             const auto& op = *flow_.graph[read.instruction].operation;
             const auto mask = masks.empty() ? 0 : masks[read.value];

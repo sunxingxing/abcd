@@ -2116,10 +2116,15 @@ std::optional<artifact::EntryRegion> CallIndex::SolveEntry(
       }
       auto* reg = std::get_if<artifact::RegisterDestination>(&stop.destination);
       if (!reg || reg->authenticated) continue;
+      const auto target_load = [&](std::size_t site, artifact::LoadPart part = artifact::LoadPart::kSingle) {
+        if (const auto* base = facts.Find(site, Purpose::kTableBaseLoad))
+          reg->base_load = operand(base->value, base->part);
+        return operand(site, part);
+      };
       if (const auto origin = facts.At(stop.offset / 4, RegisterFacts::Purpose::kEntryTarget)) {
         reg->entry_register = static_cast<unsigned>(*origin);
       } else if (const auto* read = facts.Find(stop.offset / 4, RegisterFacts::Purpose::kTargetLoad)) {
-        reg->load = operand(read->value, read->part);
+        reg->load = target_load(read->value, read->part);
       } else if (stop.kind == artifact::EntryStop::Kind::kJump) {
         const auto exit = stop.offset / 4;
         const auto site = facts.At(exit, Purpose::kRelativeLoad);
@@ -2130,7 +2135,7 @@ std::optional<artifact::EntryRegion> CallIndex::SolveEntry(
         const auto& memory = flow.graph[*site].operation->memory;
         const bool sign = add.right_extension.width == memory.bits ? add.right_extension.sign : memory.sign;
         reg->relative_target.emplace(artifact::RelativeTableTarget{
-            operand(*site), address(*facts.At(exit, Purpose::kRelativeBase), facts.At(exit, Purpose::kRelativeAnchor)),
+            target_load(*site), address(*facts.At(exit, Purpose::kRelativeBase), facts.At(exit, Purpose::kRelativeAnchor)),
             point.Word(add_site) * 4, memory.bits, add.distance, sign});
       }
     }
