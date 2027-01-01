@@ -698,40 +698,7 @@ void BindInputs(ScalarBinding& binding, const auto& inputs, Read read) {
   if (inputs.count > 2) binding.accumulator = read(inputs.inputs[2]);
 }
 
-// An unknown operand may be immaterial even when backward bit demand
-// alone cannot prove it. The other operands, including any accumulator,
-// must be exact. Apply the encoded width and extension before testing them.
-bool IndependentOfOperand(const Operation& op, unsigned index,
-                          const std::array<std::uint64_t, ScalarTransfer::max_inputs>& values) {
-  if (index > 1) return false;
-  const auto mask = op.bits == 32 ? std::uint64_t{UINT32_MAX} : UINT64_MAX;
-  const auto other = (index ? values[0] : ScalarTransfer::RightOperand(op, values[1])) & mask;
-  switch (op.op) {
-    case Op::kMinUnsigned: return !other;
-    case Op::kMaxUnsigned: return other == mask;
-    case Op::kMinSigned: return other == (mask ^ (mask >> 1));
-    case Op::kMaxSigned: return other == (mask >> 1);
-    case Op::kAnd: return !other;
-    case Op::kOr: return other == mask;
-    case Op::kAndNot: return other == (index ? 0 : mask);
-    case Op::kOrNot: return other == (index ? mask : 0);
-    case Op::kSDiv:
-    case Op::kUDiv:
-    case Op::kSignedMultiplyHigh:
-    case Op::kUnsignedMultiplyHigh:
-      return !other;
-    case Op::kMultiplyAdd:
-    case Op::kMultiplySub:
-      return !(ScalarTransfer::RightOperand(op, values[1 - index]) & mask);
-    case Op::kLsl:
-    case Op::kLsr:
-      return index && !other;
-    case Op::kAsr:
-    case Op::kRor:
-      return index && (!other || other == mask);
-    default: return false;
-  }
-}
+using detail::IndependentOfOperand;
 
 // For the supported operations only the first two logical inputs can
 // carry an interpretation. Replays replace the provisional demand on this
@@ -4923,22 +4890,19 @@ struct ResultWidths : InputDemands {
 Fact ExactScalarResultAfter(const Operation& op, const ScalarTransfer& inputs,
                        const RegisterRoles& roles, unsigned result, Fact prior) {
   std::array<std::uint64_t, ScalarTransfer::max_inputs> values{};
-  unsigned missing = ScalarTransfer::max_inputs;
-  if (inputs.count == 2 && ScalarTransfer::CancelsInputs(op))
-    return {ScalarTransfer::Evaluate(op, 0, 0), Kind::kExact};
+  unsigned missing = 0;
   for (unsigned j = 0; j < inputs.count; ++j) {
     const auto reg = inputs.inputs[j];
     if (reg == roles.zero) continue;
     if (reg == result && prior.kind == Kind::kExact) {
       values[j] = prior.bits;
     } else {
-      if (missing != ScalarTransfer::max_inputs) return {0, Kind::kUnknown};
-      missing = j;
+      missing |= 1u << j;
     }
   }
-  if (missing != ScalarTransfer::max_inputs && !IndependentOfOperand(op, missing, values))
-    return {0, Kind::kUnknown};
-  return {ScalarTransfer::Evaluate(op, values[0], values[1], values[2]), Kind::kExact};
+  if (const auto exact = detail::ExactScalarValue(op, inputs, values, missing))
+    return {*exact, Kind::kExact};
+  return {0, Kind::kUnknown};
 }
 
 // Refine an otherwise unknown write using the same operand selection and

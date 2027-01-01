@@ -734,6 +734,54 @@ struct ScalarTransfer {
   }
 };
 
+// An unknown operand may be immaterial even when backward bit demand
+// alone cannot prove it. The other operands, including any accumulator,
+// must be exact. Apply the encoded width and extension before testing them.
+inline bool IndependentOfOperand(const Operation& op, unsigned index,
+                                const std::array<std::uint64_t, ScalarTransfer::max_inputs>& values) {
+  if (index > 1) return false;
+  const auto mask = op.bits == 32 ? std::uint64_t{UINT32_MAX} : UINT64_MAX;
+  const auto other = (index ? values[0] : ScalarTransfer::RightOperand(op, values[1])) & mask;
+  switch (op.op) {
+    case Op::kMinUnsigned: return !other;
+    case Op::kMaxUnsigned: return other == mask;
+    case Op::kMinSigned: return other == (mask ^ (mask >> 1));
+    case Op::kMaxSigned: return other == (mask >> 1);
+    case Op::kAnd: return !other;
+    case Op::kOr: return other == mask;
+    case Op::kAndNot: return other == (index ? 0 : mask);
+    case Op::kOrNot: return other == (index ? mask : 0);
+    case Op::kSDiv:
+    case Op::kUDiv:
+    case Op::kSignedMultiplyHigh:
+    case Op::kUnsignedMultiplyHigh:
+      return !other;
+    case Op::kMultiplyAdd:
+    case Op::kMultiplySub:
+      return !(ScalarTransfer::RightOperand(op, values[1 - index]) & mask);
+    case Op::kLsl:
+    case Op::kLsr:
+      return index && !other;
+    case Op::kAsr:
+    case Op::kRor:
+      return index && (!other || other == mask);
+    default: return false;
+  }
+}
+
+// Missing bits identify logical operand positions, not registers. An
+// unknown accumulator is never cancelled by a zero multiplicand.
+inline std::optional<std::uint64_t> ExactScalarValue(
+    const Operation& op, const ScalarTransfer& inputs,
+    const std::array<std::uint64_t, ScalarTransfer::max_inputs>& values, unsigned missing) {
+  if (inputs.count == 2 && ScalarTransfer::CancelsInputs(op))
+    return ScalarTransfer::Evaluate(op, 0, 0);
+  if (missing && (!std::has_single_bit(missing) ||
+                  !IndependentOfOperand(op, std::countr_zero(missing), values)))
+    return {};
+  return ScalarTransfer::Evaluate(op, values[0], values[1], values[2]);
+}
+
 // A transformed unknown may occupy only a subset of the word. Widen
 // that operand to the full word, keeping the other operand exact.
 inline std::optional<FlagSet> ArithmeticFlagSet(const Operation& op,

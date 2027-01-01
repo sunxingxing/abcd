@@ -1091,29 +1091,37 @@ std::optional<Failure> detail::ProveRegisterTargets(FlowStorage<Graph>& flow,
         return {};
       }
       std::array<std::uint64_t, ScalarTransfer::max_inputs> operands{};
-      unsigned bases = 0;
+      unsigned bases = 0, missing = 0;
       for (unsigned n = 0; n < rule->count; ++n) {
         const auto reg = rule->inputs[n];
         if (reg == roles.zero) continue;
         if (!known(reg)) {
-          state.known &= ~bit(op.dst);
-          return {};
+          missing |= 1u << n;
+          continue;
         }
         operands[n] = state.address[reg];
         if (!fixed && address_known(reg)) bases |= 1u << n;
       }
-      if (!fixed) {
-        integer = !bases;
-        if (bases && !ScalarTransfer::PreservesBase(op, roles)) {
-          const auto result = ScalarTransfer::RegisterSum(op, bases & 1u, bases & 2u);
-          if (result == ScalarTransfer::Translation::kUnknown) {
-            state.known &= ~bit(op.dst);
-            return {};
-          }
-          integer = result == ScalarTransfer::Translation::kInteger;
-        }
+      // A relative input can participate in a proven translation, or
+      // disappear from the result. Its link-time bits are never a constant.
+      auto translation = ScalarTransfer::Translation::kUnknown;
+      if (bases && !missing) {
+        translation = ScalarTransfer::PreservesBase(op, roles)
+            ? ScalarTransfer::Translation::kRelative
+            : ScalarTransfer::RegisterSum(op, bases & 1u, bases & 2u);
       }
-      dst = ScalarTransfer::Evaluate(op, operands[0], operands[1], operands[2]);
+      if (translation != ScalarTransfer::Translation::kUnknown) {
+        integer = translation == ScalarTransfer::Translation::kInteger;
+        dst = ScalarTransfer::Evaluate(op, operands[0], operands[1], operands[2]);
+      } else {
+        const auto exact = ExactScalarValue(op, *rule, operands, missing | bases);
+        if (!exact) {
+          state.known &= ~bit(op.dst);
+          return {};
+        }
+        integer = !fixed;
+        dst = *exact;
+      }
     }
     if (integer) state.integers |= bit(op.dst);
     else state.integers &= ~bit(op.dst);

@@ -1633,6 +1633,21 @@ int main(){
   computed("joined", "mov x10,#8\ncbz x0,1f\nmov x10,#4\nlsl x10,x10,#1\n"
                      "1: adr x9,.Ltarget+8\nsub x9,x9,x10", true);
   computed("difference", "adr x9,.Ltarget+8\nadr x10,.Ltarget\nsub x11,x9,x10\nsub x9,x9,x11", true);
+  computed("cancel", "sub x10,x0,x0\nadr x9,.Ltarget\nadd x9,x9,x10", true);
+  computed("cancel-flags", "subs x10,x0,x0\nadr x9,.Ltarget\nadd x9,x9,x10", true);
+  computed("complement", "eon w10,w1,w1\nadr x9,.Ltarget+1\nadd x9,x9,w10,sxtw", true);
+  computed("cancel-base", "adr x10,.Ltarget\neor x11,x10,x10\nadd x9,x10,x11", true);
+  computed("masked", "mov x10,#1\nand x10,x0,x10,lsr #1\nadr x9,.Ltarget\nadd x9,x9,x10", true);
+  computed("zero-product", "mov x10,#4\nmov x9,#0\nmadd x10,x0,x9,x10\nadr x9,.Ltarget-4\nadd x9,x9,x10", true);
+  computed("narrow-product", "mov x10,#0x100000000\numull x11,w10,w1\nadr x9,.Ltarget\nadd x9,x9,x11", true);
+  computed("divide-zero", "mov x10,#0\nudiv x10,x0,x10\nadr x9,.Ltarget\nadd x9,x9,x10", true);
+  computed("cancel-shift", "sub x10,x0,x0,lsl #1\nadr x9,.Ltarget\nadd x9,x9,x10", false);
+  computed("cancel-extend", "sub x10,x0,w0,sxtw\nadr x9,.Ltarget\nadd x9,x9,x10", false);
+  computed("live-mask", "mov x10,#2\nand x10,x0,x10,lsr #1\nadr x9,.Ltarget\nadd x9,x9,x10", false);
+  computed("live-sum", "mov x10,#0\nmadd x10,x0,x10,x1\nadr x9,.Ltarget\nadd x9,x9,x10", false);
+  computed("wide-product", "mov x10,#0x100000000\nmul x11,x10,x1\nadr x9,.Ltarget\nadd x9,x9,x11", false);
+  computed("lost-zero", "mov x10,#0\n1: mul x11,x10,x1\nadr x9,.Ltarget\nadd x9,x9,x11\n"
+                        "mov x10,#1\ncbnz x2,1b", false);
   computed("jump", "adr x9,1f-4\nmov x10,#4\nadd x9,x9,x10\nbr x9\n1: adr x9,.Ltarget", true);
   computed("raw", "mov x9,#4", false);
   computed("two-bases", "adr x9,.Ltarget\nadr x10,.Ltarget\nadd x9,x9,x10", false);
@@ -1701,6 +1716,8 @@ int main(){
     RunChecked({"./" + nested});
   };
   replay("-derived", indirect);
+  replay("-absorbed", "str x30,[sp,#-16]!\nmov x10,#4\nmov x9,#0\nmadd x10,x0,x9,x10\n"
+                      "adr x9,.Ltarget-4\nadd x9,x9,x10\nmov x10,x9\nblr x9\nldr x30,[sp],#16\nret");
   replay("-edge", "str x30,[sp,#-16]!\nadr x10,.Ltarget\ncmp x0,#512,lsl #12\n"
                   "b.eq 1f\ncsel x9,x10,x0,ne\nb 2f\n1: csel x9,x0,x10,ne\n"
                   "2: blr x9\nldr x30,[sp],#16\nret");

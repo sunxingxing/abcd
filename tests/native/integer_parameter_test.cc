@@ -324,9 +324,14 @@ void CheckSpill(const Example& example, const artifact::Source& source, bool big
   const auto& name = example.symbol;
   Require(source.stateful.result_bits && source.stateful.inputs == spill.inputs,
           name + ": wrong spill inputs\n" + source.text);
-  const string order = big ? "_be<" : "_le<";
-  const auto store = source.text.find("s.store" + order);
-  const auto load = source.text.find("s.load" + order, store);
+  const string order = big ? "_be" : "_le";
+  const auto slot_declaration = source.text.find("GuestFrameSlot<" + std::to_string(spill.bits) +
+                                                 "> stack_8{s.sp - 8ull}");
+  const bool named = slot_declaration != string::npos;
+  const auto store = named ? source.text.find("stack_8.store" + order + "(s, ", slot_declaration)
+                           : source.text.find("s.store" + order + "<");
+  const auto load = named ? source.text.find("stack_8.load" + order + "(s)", store)
+                          : source.text.find("s.load" + order + "<", store);
   const auto divide = source.text.find("sdiv_wrap_zero", load);
   Require(store < load && load < divide && divide != string::npos,
           name + ": missing ordered stack accesses or division\n" + source.text);
