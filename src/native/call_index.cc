@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <limits>
 #include <unordered_map>
 #include <utility>
 
@@ -1896,47 +1897,83 @@ static artifact::TargetLoadOperand TargetOperand(const Point& point, std::size_t
 // when a new predecessor reaches the same block without the guard.
 static void ProveNonzeroTargets(const Flow& flow, const RegisterRoles& roles,
                                 std::span<artifact::EntryStop> stops) {
-  using Mask = std::uint32_t;
-  const auto bit = [&](unsigned reg) -> Mask {
-    return reg < roles.size && reg < 32 && reg != roles.zero ? Mask{1} << reg : 0;
+  // For each register, overapproximate the NZCV tuples possible when
+  // that register is zero. An empty set excludes zero independently of
+  // subsequent flag writes. Never combine operands from different paths.
+  using State = std::array<detail::FlagSet, 32>;
+  constexpr auto any = std::numeric_limits<detail::FlagSet>::max();
+  State initial;
+  initial.fill(any);
+  const auto valid = [&](unsigned reg) {
+    return reg < roles.size && reg < initial.size() && reg != roles.zero;
   };
-  const auto join = [](Mask& old, Mask incoming) {
+  const auto join = [](State& old, const State& incoming) {
     const auto before = old;
-    old &= incoming;
+    for (std::size_t i = 0; i < old.size(); ++i) old[i] |= incoming[i];
     return JoinResult{old != before};
   };
-  const auto transfer = [&](std::size_t i, const Operation& op, Mask& known) -> std::string_view {
+  const auto transfer = [&](std::size_t i, const Operation& op, State& zero) -> std::string_view {
     if (op.op == Op::kRegionExit && op.register_target) {
       const auto offset = flow.graph[i].Word(i) * 4;
       const auto it = std::ranges::lower_bound(stops, offset, {}, &artifact::EntryStop::offset);
       if (it != stops.end() && it->offset == offset) {
         auto* reg = std::get_if<artifact::RegisterDestination>(&it->destination);
         if (reg && !reg->authenticated && reg->number == op.left)
-          reg->proven_nonzero = (known & bit(op.left)) != 0;
+          reg->proven_nonzero = valid(op.left) && !zero[op.left];
       }
-    } else if (known && !Branch(op.op) && !op.PreservesRegisterFile()) {
+    } else if (!Branch(op.op) && !op.PreservesRegisterFile()) {
       if (op.PlainIntegerTransfer() || op.PlainVectorDataTransfer()) {
-        detail::VisitTransferWrites(op, [&](unsigned reg, detail::TransferWrite) { known &= ~bit(reg); });
+        detail::VisitTransferWrites(op, [&](unsigned reg, detail::TransferWrite) {
+          if (valid(reg)) zero[reg] = any;
+        });
       } else if (op.op == Op::kRelativeAddress || detail::ScalarTransfer::Describe(op, roles)) {
-        const bool copy = op.bits == 64 && op.RegisterMove(roles.zero) && (known & bit(op.right));
-        known &= ~bit(op.dst);
-        if (copy) known |= bit(op.dst);
+        if (op.flags) {
+          for (auto& flags : zero)
+            if (flags) flags = any;
+          // Evaluate under the hypothesis that one input is zero.
+          // Constrain old operands before replacing an aliased destination.
+          if (op.op == Op::kAnd || op.op == Op::kAndNot) {
+            const auto cleared = detail::LogicalFlags(op.bits, 0, 0);
+            if (valid(op.left)) zero[op.left] &= cleared;
+            if (!op.immediate && op.op == Op::kAnd && valid(op.right))
+              zero[op.right] &= cleared;
+          } else if (op.op == Op::kSub || op.op == Op::kAdd) {
+            const bool sub = op.op == Op::kSub;
+            if (valid(op.left) && (op.immediate || op.right == roles.zero || op.right == op.left)) {
+              const auto rhs = detail::ScalarTransfer::RightOperand(op, 0);
+              zero[op.left] &= detail::AddWithFlags(op.bits, 0, sub ? ~rhs : rhs, sub).flags;
+            }
+            if (!op.immediate && op.left == roles.zero && valid(op.right))
+              zero[op.right] &= detail::AddWithFlags(op.bits, 0, sub ? UINT64_MAX : 0, sub).flags;
+          }
+        }
+        if (valid(op.dst)) {
+          const bool copy = op.bits == 64 && op.RegisterMove(roles.zero) && valid(op.right);
+          zero[op.dst] = copy ? zero[op.right] : any;
+          if (op.flags) zero[op.dst] &= detail::conditions[0];  // A zero result sets Z.
+        }
       } else {
-        known = 0;
+        zero = initial;
       }
     }
     return {};
   };
-  const auto edge = [&](const Operation& op, ir::FlowEdgeKind kind, Mask& known) {
+  const auto edge = [&](const Operation& op, ir::FlowEdgeKind kind, State& zero) {
     // A nonzero low word or a single set bit implies a nonzero full word.
     // The converse does not hold, so a clear bit supplies no new fact.
     const bool taken = kind == ir::FlowEdgeKind::kTaken;
-    if ((op.op == Op::kZero && !taken) || (op.op == Op::kNonzero && taken) ||
-        (op.op == Op::kBitClear && !taken) || (op.op == Op::kBitSet && taken))
-      known |= bit(op.left);
+    if (op.op == Op::kConditional && op.condition < detail::conditions.size()) {
+      auto selected = detail::conditions[op.condition];
+      if (!taken) selected = static_cast<detail::FlagSet>(~selected);
+      for (auto& flags : zero) flags &= selected;
+    } else if (valid(op.left) &&
+               ((op.op == Op::kZero && !taken) || (op.op == Op::kNonzero && taken) ||
+                (op.op == Op::kBitClear && !taken) || (op.op == Op::kBitSet && taken))) {
+      zero[op.left] = 0;
+    }
   };
   // Neither transfer nor intersection can fail.
-  (void)detail::Propagate(flow, Mask{}, join, transfer, artifact::Stage::kControl, nullptr, edge);
+  (void)detail::Propagate(flow, initial, join, transfer, artifact::Stage::kControl, nullptr, edge);
 }
 
 std::optional<artifact::EntryRegion> CallIndex::SolveEntry(
