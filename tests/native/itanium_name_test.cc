@@ -16,6 +16,33 @@ void Check(std::string_view input, std::string_view expected = {}) {
 
 int main() try {
   Check("_Z4walkv", "walk()");
+  Check("_Z1fDuDsDiDn", "f(char8_t, char16_t, char32_t, decltype(nullptr))");
+  Check("_Z1fPKDsS0_", "f(char16_t const*, char16_t const*)");
+  Check("_Z1fSsSiSoSd", "f(std::string, std::istream, std::ostream, std::iostream)");
+  Check("_Z1fRKSsS0_", "f(std::string const&, std::string const&)");
+  Check("_Zli4_leny", "operator\"\" _len(unsigned long long)");
+  Check("_ZN2ioli3_idEPKcm", "io::operator\"\" _id(char const*, unsigned long)");
+  for (auto name : {"_Z1fDsS_", "_Z1fSsS_", "_Z1fD", "_Z1fSc", "_Zli0v", "_Zli4_uv",
+                    "_ZN2ioli3_id4nextEv", "_ZNK2ioli3_idEv"})
+    Check(name);
+  Check("_Znwm", "operator new(unsigned long)");
+  Check("_ZdaPv", "operator delete[](void*)");
+  Check("_ZNK3BoxixEm", "Box::operator[](unsigned long) const");
+  Check("_ZN3BoxaSERKS_", "Box::operator=(Box const&)");
+  Check("_ZlsR3LogRK3Box", "operator<<(Log&, Box const&)");
+  Check("_ZNK3BoxcvbEv", "Box::operator bool() const");
+  Check("_ZN3BoxcvRKS_Ev", "Box::operator Box const&()");
+  Check("_Z4readB3devB2v2v", "read[abi:dev][abi:v2]()");
+  Check("_ZN3BoxB3devC1ERKS_", "Box[abi:dev]::Box(Box[abi:dev] const&)");
+  Check("_ZNK3BoxclB2v2Ei", "Box::operator()[abi:v2](int) const");
+  Check("_ZThn16_N3BoxD1Ev", "non-virtual thunk to Box::~Box()");
+  Check("_ZTv0_n24_NK3Box4readEv", "virtual thunk to Box::read() const");
+  Check("_ZTchn8_v0_n32_N3Box4copyEv", "covariant return thunk to Box::copy()");
+  for (auto name : {"_Zcviv", "_ZN3BoxcviEi", "_ZN3BoxcvEv", "_ZN3Boxcl3badEv",
+                    "_Zdl", "_Z1fBv", "_Z1fB0v", "_Z1fB2\nav", "_Z1fB3ab",
+                    "_ZThn_N3BoxD1Ev", "_ZTh01_N3BoxD1Ev", "_ZTv0_N3BoxD1Ev",
+                    "_ZTch0_N3BoxD1Ev", "_ZTh0_3foov", "_ZTh0_Th0_N3BoxD1Ev"})
+    Check(name);
   Check("_ZNK4work4Node4readEPKcm", "work::Node::read(char const*, unsigned long) const");
   Check("_ZNVR3Box4tickERKi", "Box::tick(int const&) volatile &");
   Check("_Z4takeON2io6BufferEPKPi", "take(io::Buffer&&, int* const*)");
