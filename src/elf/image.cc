@@ -1047,8 +1047,9 @@ struct Parser {
       }
       if (slot &&
           (symbol->kind == artifact::SymbolKind::kFunction ||
+           symbol->kind == artifact::SymbolKind::kUntyped ||
            symbol->kind == artifact::SymbolKind::kUnknown))
-        out.procedure_slots.push_back(writes.size());
+        out.module->procedure_slots.push_back(writes.size());
       writes.push_back({index, {at}, type, FixupBytes(type), addend});
       return true;
     };
@@ -1224,8 +1225,9 @@ struct Parser {
     // Section fixups or the loader tables supplied every ordinary write.
     // Reject partial overlaps and duplicates even for symbol-free writes.
     const auto ambiguous = [&](U64 address) { return SlotCoverage(address) != Coverage::kFull; };
-    std::erase_if(out.procedure_slots, [&](auto id) { return ambiguous(slot(id)); });
-    std::ranges::sort(out.procedure_slots, {}, slot);
+    auto& procedures = out.module->procedure_slots;
+    std::erase_if(procedures, [&](auto id) { return ambiguous(slot(id)); });
+    std::ranges::sort(procedures, {}, slot);
     std::erase_if(out.procedure_definitions, [&](const auto& d) { return ambiguous(d.destination.value); });
     std::ranges::sort(out.procedure_definitions, {}, [](const auto& d) { return d.destination.value; });
     auto& functions = out.module->function_slots;
@@ -1463,7 +1465,8 @@ struct Parser {
         }
         using enum artifact::SymbolKind;
         const auto type = info & 15;
-        const auto kind = type == 1   ? kData
+        const auto kind = type == 0   ? kUntyped
+                          : type == 1 ? kData
                           : type == 2 ? kFunction
                           : type == 6 ? kThreadLocal
                                       : kUnknown;
@@ -2419,11 +2422,7 @@ artifact::Bytes Object::CodeAt(std::uint64_t address) const {
 }
 
 const artifact::ImportWrite* Object::ProcedureSlot(std::uint64_t address) const {
-  if (procedure_slots.empty()) return nullptr;
-  const auto& writes = *module->import_writes;
-  const auto slot = [&](std::size_t id) { return writes[id].destination.value; };
-  const auto it = std::ranges::lower_bound(procedure_slots, address, {}, slot);
-  return it != procedure_slots.end() && slot(*it) == address ? &writes[*it] : nullptr;
+  return module ? module->FindProcedureSlot({address}) : nullptr;
 }
 
 bool Matches(artifact::Bytes bytes) {

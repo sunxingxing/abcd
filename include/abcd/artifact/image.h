@@ -225,7 +225,7 @@ struct Function {
   std::vector<VersionedSymbol> versioned_symbols{};
   DynamicEntry dynamic_entry = DynamicEntry::kNone;
 };
-enum class SymbolKind { kUnknown, kFunction, kData, kThreadLocal };
+enum class SymbolKind { kUnknown, kFunction, kData, kThreadLocal, kUntyped };
 struct RequiredVersion {
   std::string_view name;
   std::string_view dependency;
@@ -297,6 +297,9 @@ struct ModuleInfo {
   // Indices of unambiguous full function pointer writes, ordered by slot.
   // An address match identifies a declaration, never the loaded value.
   std::vector<std::size_t> function_slots{};
+  // Unique loader jump slots in address order. A procedure use does not
+  // change the imported symbol's declared type or prove its runtime value.
+  std::vector<std::size_t> procedure_slots{};
   // Ordered by target, array and physical index. Repeated slots are significant.
   std::vector<LifecycleSlot> lifecycle_slots{};
   // Sorted by resolver address, then symbol index or result slot.
@@ -315,6 +318,10 @@ struct ModuleInfo {
 
   const ImportWrite* FindFunctionSlot(VirtualAddress address) const {
     return FindSlot(function_slots, address);
+  }
+
+  const ImportWrite* FindProcedureSlot(VirtualAddress address) const {
+    return FindSlot(procedure_slots, address);
   }
 
   const ImportWrite* FindPointerSlot(VirtualAddress address) const {

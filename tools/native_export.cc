@@ -1960,21 +1960,27 @@ std::string_view DescribeProvider(const artifact::FunctionImports& requests,
     const auto description = provider.Describe();
     if (description.module) item["soname"] = description.module->name;
     using Requirement = artifact::FunctionImports::Requirement;
-    for (auto requirement : {Requirement::kVersioned, Requirement::kUnversioned}) {
-      const bool plain = requirement == Requirement::kUnversioned;
-      auto& matches = item[plain ? "unversioned_matches" : "matches"] = Json::array();
-      for (const auto& ref : requests.Match(provider, requirement))
-        matches.push_back({{"import_index", ref.import_index}, {"definition_index", ref.definition_index},
-                           {"provider_function", ref.function}, {"provider_va", ref.address.value},
-                           {"weak", ref.weak}, {"non_default", ref.non_default}});
-      auto& resolvers = item[plain ? "unversioned_resolver_declarations" : "resolver_declarations"] = Json::array();
+    const auto describe = [&](Requirement requirement, const char* functions, const char* indirect) {
+      auto& matches = item[functions] = Json::array();
+      for (const auto& ref : requests.Match(provider, requirement)) {
+        Json row{{"import_index", ref.import_index}, {"definition_index", ref.definition_index},
+                 {"provider_function", ref.function}, {"provider_va", ref.address.value},
+                 {"weak", ref.weak}, {"non_default", ref.non_default}};
+        if (ref.via_procedure_slot) row["via_procedure_slot"] = true;
+        matches.push_back(std::move(row));
+      }
+      auto& resolvers = item[indirect] = Json::array();
       for (const auto& ref : requests.MatchResolvers(provider, requirement)) {
         Json row{{"import_index", ref.import_index}, {"definition_index", ref.definition_index},
                  {"resolver_va", ref.resolver.value}, {"weak", ref.weak}, {"non_default", ref.non_default}};
         if (ref.resolver_function) row["resolver_function"] = *ref.resolver_function;
+        if (ref.via_procedure_slot) row["via_procedure_slot"] = true;
         resolvers.push_back(std::move(row));
       }
-    }
+    };
+    describe(Requirement::kVersioned, "matches", "resolver_declarations");
+    describe(Requirement::kUnversioned, "unversioned_matches", "unversioned_resolver_declarations");
+    describe(Requirement::kOutsideDependencies, "other_named_functions", "other_named_resolvers");
     return 0;
   });
   if (std::holds_alternative<artifact::Failure>(result)) return "invalid_provider";
@@ -2813,7 +2819,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
             {"functions", functions.size()}};
         if (description.module && (json || output))
           report["module"] = DescribeModule(*description.module);
-        std::size_t references = 0, resolver_declarations = 0;
+        std::size_t references = 0, resolver_declarations = 0, outside = 0;
         if (!providers.empty()) {
           const artifact::FunctionImports requests(backend);
           auto& items = report["provider_references"] = Json::array();
@@ -2823,6 +2829,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
             references += item.at("matches").size() + item.at("unversioned_matches").size();
             resolver_declarations += item.at("resolver_declarations").size() +
                                      item.at("unversioned_resolver_declarations").size();
+            outside += item.at("other_named_functions").size() + item.at("other_named_resolvers").size();
             items.push_back(std::move(item));
           }
         }
@@ -2835,7 +2842,8 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                       << ", " << functions.size() << " function ranges";
             if (!providers.empty())
               std::cout << ", " << references << " function declaration matches, "
-                        << resolver_declarations << " resolver declarations";
+                        << resolver_declarations << " resolver declarations, "
+                        << outside << " same-name declarations outside direct dependencies";
             std::cout << '\n';
           }
           return 0;

@@ -17,34 +17,37 @@ namespace abcd::artifact {
 // only while scanning it. Results carry coordinates, never a binding.
 class FunctionImports {
  public:
-  enum class Requirement { kVersioned, kUnversioned };
+  // Outside the direct dependencies, only report same-name observations
+  // for unversioned requests. They cannot satisfy a named version need.
+  enum class Requirement { kVersioned, kUnversioned, kOutsideDependencies };
   struct Reference {
     std::uint64_t import_index, definition_index;
     std::size_t function;
     VirtualAddress address;
-    bool weak, non_default;
+    bool weak, non_default, via_procedure_slot;
   };
   // The loader invokes the resolver. Its result has no static coordinate.
   struct ResolverDeclaration {
     std::uint64_t import_index, definition_index;
     VirtualAddress resolver;
     std::optional<std::size_t> resolver_function;
-    bool weak, non_default;
+    bool weak, non_default, via_procedure_slot;
   };
   explicit FunctionImports(const Backend& consumer);
   std::vector<Reference> Match(const Backend& provider, Requirement requirement) const;
   std::vector<ResolverDeclaration> MatchResolvers(const Backend& provider, Requirement requirement) const;
 
  private:
+  using Requests = std::span<const UndefinedSymbol* const>;
   const ModuleInfo* CompatibleModule(const Backend& provider, Requirement requirement) const;
-  std::span<const std::uint64_t> Find(const ModuleInfo& module, const VersionedSymbol& symbol,
-                                      Requirement requirement) const;
-  std::span<const std::uint64_t> Unversioned(std::string_view name) const;
+  Requests Find(const ModuleInfo& module, const VersionedSymbol& symbol,
+                Requirement requirement) const;
+  Requests Unversioned(std::string_view name) const;
   using Key = std::tuple<std::string_view, std::string_view, std::string_view>;
   Description consumer_;
   std::set<std::string_view> needed_;
-  std::map<std::string_view, std::vector<std::uint64_t>> unversioned_;
-  std::map<Key, std::vector<std::uint64_t>> requests_;
+  std::map<std::string_view, std::vector<const UndefinedSymbol*>> unversioned_;
+  std::map<Key, std::vector<const UndefinedSymbol*>> requests_;
 };
 
 // One export, immutable image and explicit profile. A complete definition

@@ -608,6 +608,16 @@ ret
                   (raw == 1 && !i ? Json::array({expected}) : Json::array()), item.dump());
     }
   }
+  Image untyped{Read(client), big};
+  const auto table_offset = untyped.Offset(untyped.Get(untyped.TagValues(true).at(DT_SYMTAB)));
+  untyped.Set(table_offset + 24 * ordinal + 4, ELF64_ST_INFO(STB_GLOBAL, STT_NOTYPE), 1);
+  Write(client + "-untyped", untyped.bytes);
+  const auto untyped_refs = Json::parse(RunChecked({tools.engine, "i", client + "-untyped", "--json",
+      "--elf-provider", name + "-valid"})).at("provider_references").at(0);
+  auto procedure = expected;
+  procedure["via_procedure_slot"] = true;
+  Require(untyped_refs.at("resolver_declarations") == Json::array({procedure}) &&
+          untyped_refs.at("matches").empty(), untyped_refs.dump());
   expected.erase("resolver_function");
   Require(refs.at(4).at("resolver_declarations") == Json::array({expected}), refs.dump());
 }
@@ -2382,6 +2392,7 @@ void VersionedSymbols(const Tools& tools, bool big) {
   for (unsigned i = 0; i < refs.size(); ++i) {
     const auto& item = refs.at(i);
     Require(item.at("provider_index") == i && item.at("binding_verified") == false &&
+            item.at("other_named_functions").empty() && item.at("other_named_resolvers").empty() &&
             item.at("sha256").get<string>().size() == 64, item.dump());
   }
   const auto& matches = refs.at(0).at("matches");
@@ -2417,7 +2428,8 @@ void VersionedSymbols(const Tools& tools, bool big) {
     RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", "-soname", library,
                 plain + ".o", "-o", plain + library});
   const auto client = plain + "-client";
-  assemble(client, floating_guest::Function("invoke", "b shared_value"));
+  assemble(client, floating_guest::Function("invoke", "b shared_value") +
+                   ".data\n.balign 8\n.quad shared_value\n");
   RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", "--no-as-needed",
               client + ".o", plain + dependency, plain + "another.abi", "-o", client});
   const auto baseline = Export(tools, client, client + "-out", 3);
@@ -2442,6 +2454,7 @@ void VersionedSymbols(const Tools& tools, bool big) {
     const auto& item = candidates.at(i);
     const auto& list = item.at("unversioned_matches");
     Require(item.at("matches").empty() && !item.at("binding_verified").get<bool>() &&
+            item.at("other_named_functions").size() == (i == 4 ? 1u : 0u) &&
             list.size() == (i < 4 ? 1u : 0u), item.dump());
     if (list.empty()) continue;
     const auto& entry = list.at(0);
@@ -2452,6 +2465,55 @@ void VersionedSymbols(const Tools& tools, bool big) {
   }
   Require(candidates.at(0).at("unversioned_matches") == candidates.at(1).at("unversioned_matches"),
           candidates.dump());
+
+  // A verified procedure slot can support a candidate for an untyped
+  // declaration. The independent data reference cannot stand in for it.
+  Image untyped{Read(client), big};
+  const auto slot_tags = untyped.TagValues(true);
+  const auto ordinal = link.at("index").get<uint64_t>();
+  const auto info = untyped.Offset(untyped.Get(slot_tags.at(DT_SYMTAB))) + 24 * ordinal + 4;
+  const auto jump = untyped.Offset(untyped.Get(slot_tags.at(DT_JMPREL)));
+  const auto data = untyped.Offset(untyped.Get(slot_tags.at(DT_RELA)));
+  Require(untyped.Get(jump + 8) == ((ordinal << 32) | R_AARCH64_JUMP_SLOT) &&
+          untyped.Get(data + 8) == ((ordinal << 32) | R_AARCH64_ABS64), client);
+  untyped.Set(info, ELF64_ST_INFO(STB_GLOBAL, STT_NOTYPE), 1);
+  auto expected = candidates.at(0).at("unversioned_matches").at(0);
+  Require(!expected.contains("via_procedure_slot"), expected.dump());
+  expected["via_procedure_slot"] = true;
+  auto check_slot = [&](const Image& input, bool accepted) {
+    Write(client + "-slot", input.bytes);
+    const auto result = Json::parse(RunChecked({tools.engine, "i", client + "-slot", "--json",
+        "--elf-provider", plain + dependency, "--elf-provider", stem + "-other"}));
+    const auto& item = result.at("provider_references").at(0);
+    Require(item.at("unversioned_matches") == (accepted ? Json::array({expected}) : Json::array()) &&
+            item.at("other_named_functions").empty() && item.at("binding_verified") == false, result.dump());
+    const auto& other = result.at("provider_references").at(1);
+    auto outside = candidates.at(4).at("other_named_functions").at(0);
+    outside["via_procedure_slot"] = true;
+    Require(outside.at("non_default") == false && outside.at("import_index") == ordinal &&
+            other.at("unversioned_matches").empty() && other.at("binding_verified") == false &&
+            other.at("other_named_functions") == (accepted ? Json::array({outside}) : Json::array()),
+            result.dump());
+    if (accepted)
+      Require(result.at("module").at("undefined_symbols").at(0).at("kind") == "unknown", result.dump());
+  };
+  for (bool bare : {false, true}) {
+    auto base = untyped;
+    if (bare) base.RemoveSections();
+    check_slot(base, true);
+    auto changed = base;
+    changed.Set(jump + 16, 4);
+    check_slot(changed, false);
+    changed = base;
+    changed.Set(data, base.Get(jump));
+    check_slot(changed, false);
+    for (unsigned type : {STT_OBJECT, STT_LOOS}) {
+      changed = base;
+      changed.Set(info, ELF64_ST_INFO(STB_GLOBAL, type), 1);
+      check_slot(changed, false);
+    }
+    check_slot(base, true);
+  }
 }
 
 void PackedImages(const Tools& tools, bool big) {

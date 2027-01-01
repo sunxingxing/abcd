@@ -23,14 +23,21 @@ FunctionImports::FunctionImports(const Backend& consumer) : consumer_(consumer.D
   const auto* module = consumer_.module;
   if (!module || module->incomplete || module->incomplete_versions || !module->import_writes) return;
   needed_.insert(module->needed.begin(), module->needed.end());
+  // One declaration can supply several independently validated slots.
+  // A data relocation or an unsupported type cannot establish this use.
+  std::set<std::uint64_t> procedures;
+  for (auto id : module->procedure_slots)
+    procedures.insert((*module->import_writes)[id].symbol_index);
   for (const auto& symbol : module->undefined_symbols) {
-    if (symbol.kind != SymbolKind::kFunction || !symbol.external_lookup) continue;
+    if (!symbol.external_lookup) continue;
+    if (symbol.kind != SymbolKind::kFunction &&
+        !(symbol.kind == SymbolKind::kUntyped && procedures.contains(symbol.index))) continue;
     if (!symbol.version) {
-      unversioned_[symbol.name].push_back(symbol.index);
+      unversioned_[symbol.name].push_back(&symbol);
       continue;
     }
     if (!needed_.contains(symbol.version->dependency)) continue;
-    requests_[{symbol.version->dependency, symbol.name, symbol.version->name}].push_back(symbol.index);
+    requests_[{symbol.version->dependency, symbol.name, symbol.version->name}].push_back(&symbol);
   }
 }
 
@@ -40,23 +47,25 @@ const ModuleInfo* FunctionImports::CompatibleModule(const Backend& provider, Req
   if (!module || !module->function_provider || description.format != consumer_.format ||
       description.bits != consumer_.bits || description.order != consumer_.order ||
       description.machine != consumer_.machine) return {};
-  if (requirement == Requirement::kUnversioned)
-    return !unversioned_.empty() && needed_.contains(module->name) ? module : nullptr;
+  if (requirement != Requirement::kVersioned) {
+    const bool direct = requirement == Requirement::kUnversioned;
+    return !unversioned_.empty() && needed_.contains(module->name) == direct ? module : nullptr;
+  }
   const auto first = requests_.lower_bound({module->name, {}, {}});
   return first == requests_.end() || std::get<0>(first->first) != module->name ? nullptr : module;
 }
 
-std::span<const std::uint64_t> FunctionImports::Unversioned(std::string_view name) const {
+FunctionImports::Requests FunctionImports::Unversioned(std::string_view name) const {
   const auto found = unversioned_.find(name);
   if (found == unversioned_.end()) return {};
   return found->second;
 }
 
-std::span<const std::uint64_t> FunctionImports::Find(
+FunctionImports::Requests FunctionImports::Find(
     const ModuleInfo& module, const VersionedSymbol& symbol, Requirement requirement) const {
   if (!symbol.externally_visible) return {};
-  if (requirement == Requirement::kUnversioned)
-    return symbol.non_default ? std::span<const std::uint64_t>{} : Unversioned(symbol.name);
+  if (requirement != Requirement::kVersioned)
+    return symbol.non_default ? Requests{} : Unversioned(symbol.name);
   if (!symbol.version) return {};
   const auto found = requests_.find({module.name, symbol.name, *symbol.version});
   if (found == requests_.end()) return {};
@@ -83,8 +92,9 @@ std::vector<FunctionImports::ResolverDeclaration> FunctionImports::MatchResolver
     const auto imports = Find(*module, *symbol, requirement);
     if (imports.empty()) continue;
     const auto entry = ProviderEntry(provider, resolver.entry);
-    for (auto index : imports)
-      result.push_back({index, symbol->index, resolver.entry, entry, symbol->weak, symbol->non_default});
+    for (const auto* request : imports)
+      result.push_back({request->index, symbol->index, resolver.entry, entry, symbol->weak, symbol->non_default,
+                        request->kind == SymbolKind::kUntyped});
   }
   return result;
 }
@@ -94,14 +104,15 @@ std::vector<FunctionImports::Reference> FunctionImports::Match(
   const auto* module = CompatibleModule(provider, requirement);
   if (!module) return {};
   std::vector<Reference> result;
-  if (requirement == Requirement::kUnversioned) {
+  if (requirement != Requirement::kVersioned) {
     for (const auto& symbol : module->unversioned_functions) {
       const auto imports = Unversioned(symbol.name);
       if (imports.empty()) continue;
       const auto entry = ProviderEntry(provider, symbol.entry);
       if (!entry) continue;
-      for (auto index : imports)
-        result.push_back({index, symbol.index, *entry, symbol.entry, symbol.weak, false});
+      for (const auto* request : imports)
+        result.push_back({request->index, symbol.index, *entry, symbol.entry, symbol.weak, false,
+                          request->kind == SymbolKind::kUntyped});
     }
   }
   const auto functions = provider.Functions();
@@ -117,8 +128,9 @@ std::vector<FunctionImports::Reference> FunctionImports::Match(
         if (ProviderEntry(provider, *address) != i) break;
         located = true;
       }
-      for (auto index : imports)
-        result.push_back({index, symbol.index, i, *address, symbol.weak, symbol.non_default});
+      for (const auto* request : imports)
+        result.push_back({request->index, symbol.index, i, *address, symbol.weak, symbol.non_default,
+                          request->kind == SymbolKind::kUntyped});
     }
   }
   return result;

@@ -24,15 +24,12 @@ struct Object {
   // entry evidence and exclude all symbol, mapping and fixup conflicts.
   std::vector<artifact::CodeWindow> call_windows{};
   std::optional<artifact::ModuleInfo> module{};
-  // Indices into module.import_writes for unique loader jump slots.
-  // Keep entry discovery windows separate from linkage inspection.
-  std::vector<std::size_t> procedure_slots{};
   std::vector<artifact::ProcedureDefinition> procedure_definitions{};
   bool HasProcedureSlots() const {
-    return !procedure_slots.empty() || !procedure_definitions.empty();
+    return (module && !module->procedure_slots.empty()) || !procedure_definitions.empty();
   }
   void ClearProcedureSlots() {
-    procedure_slots.clear();
+    if (module) module->procedure_slots.clear();
     procedure_definitions.clear();
   }
   std::vector<artifact::CodeWindow> linkage_code{};
