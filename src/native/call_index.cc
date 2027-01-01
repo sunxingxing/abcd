@@ -11,6 +11,7 @@
 #include "abcd/artifact/call_binding.h"
 #include "abcd/artifact/dispatch_table.h"
 #include "abcd/graph/dense_components.h"
+#include "abcd/graph/dominance_index.h"
 #include "abcd/graph/strong_components.h"
 #include "abcd/graph/value_flow.h"
 #include "abcd/ir/call_contract.h"
@@ -2930,7 +2931,7 @@ artifact::CallSummary CallIndex::DescribeCalls(std::size_t index, const Flow& fl
   return result;
 }
 
-std::optional<artifact::ReadingCall> CallIndex::SoleResumeCall(std::size_t index) const {
+std::vector<artifact::ReadingCall> CallIndex::RequiredResumeCalls(std::size_t index) const {
   if (index >= functions_.size() || model_ == AddressModel::kSections) return {};
   const auto& fn = functions_[index];
   const auto* start = std::get_if<artifact::VirtualAddress>(&fn.start);
@@ -2948,46 +2949,55 @@ std::optional<artifact::ReadingCall> CallIndex::SoleResumeCall(std::size_t index
   // indirect jump has no such edge. Neither can witness the declaration.
   if ((failure && !(limits.verified && limits.resume_outside)) || flow.has_register_jumps ||
       exits.environment_transfer || exits.other_exit || flow.calls.empty()) return {};
-  const auto summary = DescribeCalls(index, flow, CallResolution::kProvisional);
+  auto summary = DescribeCalls(index, flow, CallResolution::kProvisional);
   if (summary.open_control) return {};
-  if (exits.return_site) {
-    // Every normal return must first resume from the same direct call.
-    // Follow an opaque callback's normal edge only inside this function.
-    // Mark would silently discard an out-of-range successor.
-    PhaseArena scratch;
-    NormalWalk<std::pmr::vector<std::size_t>> walk{
-        std::vector<bool>(flow.graph.size()), std::pmr::vector<std::size_t>(&scratch)};
-    walk.Mark(flow, 0);
-    std::optional<std::size_t> first;
-    while (!walk.work.empty()) {
-      const auto site = walk.work.back();
-      const auto& op = *flow.graph[site].operation;
-      if (op.op == Op::kReturn || op.op == Op::kTailCall) return {};
-      if (op.op == Op::kCall && !op.register_target) {
-        if (first) return {};
-        first = site * 4;
-        walk.work.pop_back();
-      } else {
-        if (op.op == Op::kCall && site + 1 == flow.graph.size()) return {};
-        walk.Expand(flow);
-      }
+  // The only permitted missing successor is a final ordinary call's
+  // normal reply. Join it with returns and tails at one virtual exit.
+  // Faults and traps have no edge to that exit.
+  struct NormalReplies {
+    std::span<const Point> points;
+    bool resume_outside;
+
+    std::size_t Size() const { return points.size() + 1; }
+    bool Valid(std::uint32_t site) const {
+      if (site == points.size()) return true;
+      bool valid = true;
+      points[site].VisitNormalSuccessors(site, [&](unsigned, ir::FlowEdgeKind kind, std::size_t next) {
+        if (next < points.size()) valid &= points[next].operation.has_value();
+        else valid &= resume_outside && site + 1 == points.size() && next == points.size() &&
+                      kind != ir::FlowEdgeKind::kTaken && points[site].operation->op == Op::kCall;
+      });
+      return valid;
     }
-    if (first) {
-      for (const auto& call : summary.calls)
-        if (!call.tail && !call.target_register && call.offset == *first) return call;
+    bool Returns(std::uint32_t site) const {
+      const auto op = points[site].operation->op;
+      return op == Op::kReturn || op == Op::kTailCall;
     }
+    std::size_t Count(std::uint32_t site) const {
+      if (site == points.size() || !points[site].operation) return 0;
+      if (Returns(site)) return 1;
+      const auto path = points[site].NormalControl();
+      return ir::HasTaken(path) + ir::HasNext(path);
+    }
+    ir::BlockId Target(std::uint32_t site, std::size_t ordinal) const {
+      if (Returns(site)) return {static_cast<std::uint32_t>(points.size())};
+      const auto& point = points[site];
+      if (!ordinal && ir::HasTaken(point.NormalControl())) return {static_cast<std::uint32_t>(point.target)};
+      return {site + 1};
+    }
+  };
+  try {
+    const auto dominance = graph::BuildDominanceIndex(NormalReplies{flow.graph, limits.resume_outside},
+                                                      ir::BlockId{}, graph::DominanceMode::kForward);
+    const ir::BlockId exit{static_cast<std::uint32_t>(flow.graph.size())};
+    std::erase_if(summary.calls, [&](const auto& call) {
+      return call.target_register || !dominance.forward.Dominates(
+          ir::BlockId{static_cast<std::uint32_t>(call.offset / 4)}, exit);
+    });
+    return std::move(summary.calls);
+  } catch (graph::DominatorError) {
     return {};
   }
-  // Earlier ordinary calls resume inside the projection. A tail transfer
-  // can be anywhere in physical order. Abrupt paths have no normal reply.
-  const artifact::ReadingCall* exit = nullptr;
-  for (const auto& call : summary.calls) {
-    if (!call.tail && !(limits.resume_outside && call.offset == fn.code.size() - 4)) continue;
-    if (exit || call.target_register) return {};
-    exit = &call;
-  }
-  if (!exit) return {};
-  return *exit;
 }
 
 static std::optional<Failure> DecodeFragmented(const artifact::Function& fn, const CodeBase& base,
@@ -3364,7 +3374,10 @@ void CallIndex::ReadControl(std::size_t index, Flow& flow,
   }
   // A taken edge may target the same PC without being a call response.
   artifact::EntryRegion::StopStatement resume_stop;
-  if (!ends_call || services || evidence.reading_window) resume_point.reset();
+  // Earlier environment replies retain unconstrained state. Only the
+  // final ordinary call owns this sequential continuation marker.
+  if (!ends_call || evidence.reading_window || (services && summary.calls.back().target_register))
+    resume_point.reset();
   auto rendered = target_.render({flow.graph, layout, flow.instructions, target_.data_order,
                                   nullptr, nullptr, nullptr, resume_point ? &resume_stop : nullptr,
                                   nullptr, resume_point});

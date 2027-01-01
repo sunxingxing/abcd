@@ -1548,9 +1548,9 @@ class CallIndex {
                         std::span<const std::size_t> checked,
                         std::span<const artifact::DispatchProposal> additional = {}) const;
   std::optional<artifact::CodeLocation> LocateCode(artifact::VirtualAddress address) const;
-  // A unique direct call exit, or a common first direct call before every normal return.
+  // Direct transfers required by every normal exit, in physical order.
   // No assumption about whether the reply occurs is made here.
-  std::optional<artifact::ReadingCall> SoleResumeCall(std::size_t index) const;
+  std::vector<artifact::ReadingCall> RequiredResumeCalls(std::size_t index) const;
   std::vector<std::size_t> InitialFunctionTable(const artifact::DataWindow& object) const;
 
  private:

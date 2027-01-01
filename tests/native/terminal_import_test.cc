@@ -31,6 +31,7 @@ struct Case {
   bool addresses = false;
   bool adjacent = false;
   bool interior = false;
+  bool service = false;
 };
 
 void Check(const Case& test, const string& cli, const string& clang, const string& linker) {
@@ -53,7 +54,7 @@ void Check(const Case& test, const string& cli, const string& clang, const strin
              ".Ltable: .byte 255,255,1,4,0,4,") + (test.landing ? "8,0\n" : "0,0\n") : "";
   string side;
   int side_bytes = 0;
-  const int base = (test.bti ? 4 : 0) + (test.addresses ? 16 : 0);
+  const int base = (test.bti ? 4 : 0) + (test.addresses ? 16 : 0) + (test.service ? 8 : 0);
   Json jumps = Json::array();
   switch (test.side) {
     case SideExit::kNone: break;
@@ -76,6 +77,7 @@ void Check(const Case& test, const string& cli, const string& clang, const strin
   assemble("caller", ".global action\n.type action,%function\n" +
                      (test.weak ? ".weak " + symbol + "\n" : "") + "action:\n" +
                      frame + (test.bti ? ".inst 0xd503245f\n" : "") +
+                     (test.service ? "svc #17\nmov x3,x1\n" : "") +
                      (test.addresses ? "ldr w8,[x0]\nstr w8,[x0,#4]\nldrh w9,[x1,#2]\nldr x10,[x2,x3,lsl #3]\n" : "") + side +
                      (test.landing ? "blr x3\nb 2f\nret\n2:\n" : "") +
                      (test.sibling ? "b 2f\n1: bl observer\nret\n2: cbz w0,1b\n" : "") +
@@ -91,7 +93,7 @@ void Check(const Case& test, const string& cli, const string& clang, const strin
   Require(entries.size() == (test.adjacent ? 2 : 1), entries.dump());
   const auto& row = entries.at(0);
   const auto conditional = row.value("conditional_reading", Json::object());
-  const bool partial = test.handlers || side_bytes;
+  const bool partial = test.handlers || side_bytes || test.service;
   Require(!row.contains("source") && conditional.contains("requires_no_normal_return") == test.expected,
           row.dump());
   if (test.addresses) {
@@ -153,6 +155,13 @@ void Check(const Case& test, const string& cli, const string& clang, const strin
   const auto text = Read("out/" + conditional.at("path").get<string>());
   Require((text.find("Exception handlers are not projected") != string::npos) == test.handlers, text);
   const auto stop = text.find("unexpected_normal_return");
+  if (test.service) {
+    Require(row.at("recovery_level") == "partial" &&
+            conditional.at("environment_boundary").at("state") == "unconstrained" &&
+            text.find("supervisor_call") < stop && text.find("unconstrained state") != string::npos, text);
+    if (!test.bti)
+      Require(row.at("reading").at("environment_boundary") == conditional.at("environment_boundary"), row.dump());
+  }
   if (test.sibling) {
     // The earlier physical block is emitted after the edited reply.
     const auto note = text.find("site=+4); // declared import \"observer\"");
@@ -240,6 +249,27 @@ void CheckChains(const string& cli, const string& clang, const string& linker, b
   emit("callback_after", "mov x1,x2\nmov x3,x4\nbl abort\nblr x3\nret");
   emit("callback_join_root", "bl callback_join");
   emit("callback_join", "cbz x7,1f\nblr x7\n1: bl abort\nret");
+  emit("after_root", "bl after_observer");
+  emit("after_observer", "bl observer\nnop\nbl abort\nret");
+  emit("rejoin_root", "bl rejoin");
+  emit("rejoin", "cbz w2,1f\nbl observer\n1: bl abort\ncbz w3,2f\nret\n2: b observer");
+  emit("late_root", "bl late");
+  emit("late", "bl ordinary\nbl joined\nret");
+  emit("ordinary", "ret");
+  // Reverse the first demand on a cycle with an independent witness.
+  if (imported) emit("pair_root", "bl feedback_pair");
+  emit("feedback_root", "bl feedback");
+  emit("feedback", "bl feedback_pair\nbl joined\nret");
+  if (!imported) emit("pair_root", "bl feedback_pair");
+  emit("feedback_pair", "bl feedback\nret");
+  emit("short_root", "bl shortest");
+  emit("shortest", "bl step0\nbl joined\nret");
+  emit("direct_root", "bl direct");
+  emit("direct", "bl joined\nnop\nbl abort\nret");
+  emit("earlier_root", "bl earlier");
+  emit("earlier", "bl observer\nnop\nbl abort\ncbz x0,1f\nb observer\n1: blr x1");
+  emit("early_reply", "bl observer\ncbz w2,1f\nbl abort\n1: ret");
+  emit("separate", "cbz x2,1f\nbl abort\nret\n1: bl abort\nret");
   emit("callback_bypass", "cbz x0,1f\nbl abort\nret\n1: blr x3");
   emit("callback_exit", "bl observer\nblr x2");
   emit("callback_escape", "blr x2\ncbz x1,1f\nret\n1: bl abort");
@@ -264,7 +294,8 @@ void CheckChains(const string& cli, const string& clang, const string& linker, b
                   ".Ltable: .byte 255,255,1,4,0,4,0,0\n.popsection");
   for (string target : {"bypass", "alternate", "escape", "returning", "jumping", "tail", "unknown", "cycle_a", "handler",
                         "two_tails", "tail_return", "tail_cycle", "tail_missing", "tail_indirect",
-                        "callback_exit", "callback_escape", "callback_split", "callback_bypass"})
+                        "callback_exit", "callback_escape", "callback_split", "callback_bypass",
+                        "early_reply", "separate"})
     emit("via_" + target, "bl " + target);
   std::vector<string> link{linker, "-shared", "chain.o", "-o", "chain.so"};
   if (imported) {
@@ -289,12 +320,16 @@ void CheckChains(const string& cli, const string& clang, const string& linker, b
     if (name == "forward" || name == "again" || name == "abrupt_root" ||
         name == "joined_root" || name == "loop_root" || name == "nested_root" ||
         name == "callback_root" || name == "callback_again" ||
-        name == "callback_tail_root" || name == "callback_after_root" || name == "callback_join_root") {
+        name == "callback_tail_root" || name == "callback_after_root" || name == "callback_join_root" ||
+        name == "after_root" || name == "rejoin_root" || name == "late_root" || name == "feedback_root" ||
+        name == "pair_root" || name == "earlier_root" || name == "short_root" || name == "direct_root") {
       const bool tail = name == "forward" || name == "again";
+      const bool nested = tail || name == "nested_root" || name == "late_root" ||
+                          name == "feedback_root" || name == "short_root";
       const auto& condition = view.at("requires_no_normal_return");
       const auto& chain = condition.at("local_chain");
       Require(!row.contains("source") && condition.at("binding_verified") == false &&
-              chain.at("hops") == (tail || name == "nested_root" ? 2 : 1) &&
+              chain.at("hops") == (name == "pair_root" ? 3 : nested ? 2 : 1) &&
               chain.value("local_tail_hops", 0) == int(tail) &&
               chain.value("endpoint_tail", false) == (tail || name == "callback_tail_root") &&
               chain.at("endpoint_offset") == 8 &&
@@ -328,7 +363,7 @@ void CheckChains(const string& cli, const string& clang, const string& linker, b
     else Require(chain.at("soname") == "libc.so", row.dump());
     ++accepted;
   }
-  Require(accepted == depth + 1 && rejected == 20 && additional == 11, "missing chain cases");
+  Require(accepted == depth + 1 && rejected == 22 && additional == 19, "missing chain cases");
 }
 
 void CheckDefinition(const string& cli, const string& clang, const string& linker) {
@@ -405,6 +440,11 @@ int main(int argc, char** argv) try {
            .version = "GFORTRAN_8", .expected = true}, argv[1], argv[2], argv[3]);
   }
   const Case cases[]{
+      {.symbol = "abort", .expected = true, .service = true},
+      {.symbol = "abort", .branch = true, .expected = true, .service = true},
+      {.symbol = "abort", .bti = true, .expected = true, .service = true},
+      {.symbol = "abort", .weak = true, .service = true},
+      {.symbol = "abort", .resume = true, .service = true},
       {.symbol = "abort", .expected = true, .addresses = true},
       {.symbol = "abort", .bti = true, .expected = true, .addresses = true},
       {.symbol = "observer", .bti = true, .addresses = true},

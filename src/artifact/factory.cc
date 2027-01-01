@@ -5,8 +5,10 @@
 #include <functional>
 #include <map>
 #include <mutex>
+#include <queue>
 #include <ranges>
 #include <set>
+#include <tuple>
 
 #include "abcd/abi/aapcs64.h"
 #include "abcd/abi/linux_arm64.h"
@@ -186,36 +188,65 @@ class TerminalChains {
   std::optional<Terminal::LocalChain> Find(const Backend& backend, const ModuleInfo& module,
                                            const native::CallIndex& calls, std::size_t index) {
     std::lock_guard lock(mutex_);
-    struct Step {
-      std::size_t index;
-      bool local_tail;
+    if (auto it = suffixes_.find(index); it != suffixes_.end()) return it->second;
+    using Chain = Terminal::LocalChain;
+    struct Caller { std::size_t function; bool tail; };
+    struct Witness {
+      std::size_t function;
+      Chain chain;
+      auto Key() const {
+        return std::tuple{chain.hops, chain.endpoint_function, chain.endpoint_offset,
+                          chain.local_tail_hops, function};
+      }
+      bool operator>(const Witness& other) const { return Key() > other.Key(); }
     };
-    std::vector<Step> path;
-    std::set<std::size_t> visiting;
-    std::optional<Terminal::LocalChain> result;
-    while (visiting.insert(index).second) {
-      if (auto it = suffixes_.find(index); it != suffixes_.end()) {
-        result = it->second;
-        break;
+    std::priority_queue<Witness, std::vector<Witness>, std::greater<>> ready;
+    std::map<std::size_t, std::vector<Caller>> callers;
+    std::vector<std::size_t> work{index};
+    callers.try_emplace(index);
+    const auto propagate = [&](Caller caller, Chain chain) {
+      ++chain.hops;
+      chain.local_tail_hops += caller.tail;
+      ready.push({caller.function, chain});
+    };
+    // A declaration in the function itself is always a shortest witness.
+    // Otherwise any required local transfer can carry a complete suffix.
+    for (std::size_t i = 0; i < work.size(); ++i) {
+      const auto owner = work[i];
+      const auto required = calls.RequiredResumeCalls(owner);
+      bool direct = false;
+      for (const auto& call : required) {
+        if (call.function) continue;
+        if (auto symbol = TerminalDeclaration(backend, module, call)) {
+          ready.push({owner, Chain{1, owner, call.offset, *symbol, 0, call.tail}});
+          direct = true;
+          break;
+        }
       }
-      const auto call = calls.SoleResumeCall(index);
-      path.push_back({index, call && call->function && call->tail});
-      if (!call) break;
-      if (!call->function) {
-        if (auto symbol = TerminalDeclaration(backend, module, *call))
-          result.emplace(0, index, call->offset, *symbol, 0, call->tail);
-        break;
+      if (direct) continue;
+      for (const auto& call : required) {
+        if (!call.function) continue;
+        const Caller caller{owner, call.tail};
+        if (auto it = suffixes_.find(*call.function); it != suffixes_.end()) {
+          if (it->second) propagate(caller, *it->second);
+          continue;
+        }
+        auto [target, fresh] = callers.try_emplace(*call.function);
+        if (fresh) work.push_back(*call.function);
+        target->second.push_back(caller);
       }
-      index = *call->function;
     }
-    for (auto step : std::views::reverse(path)) {
-      if (result) {
-        ++result->hops;
-        result->local_tail_hops += step.local_tail;
-      }
-      suffixes_.emplace(step.index, result);
+    // Hops increase strictly on every local edge. A cached suffix may
+    // have any length, so settle the shortest before notifying callers.
+    while (!ready.empty()) {
+      const auto best = ready.top();
+      ready.pop();
+      if (!suffixes_.emplace(best.function, best.chain).second) continue;
+      for (auto caller : callers.at(best.function)) propagate(caller, best.chain);
     }
-    return result;
+    // Only now can a cycle without a declaration be cached as a refusal.
+    for (auto id : work) suffixes_.try_emplace(id, std::nullopt);
+    return suffixes_.at(index);
   }
  private:
   std::mutex mutex_;
@@ -229,7 +260,7 @@ void ProjectTerminalCall(const Backend& backend, const ModuleInfo& module, std::
   const auto& summary = evidence.summary;
   const auto stop = evidence.resume_stop;
   if (module.incomplete || module.incomplete_versions || evidence.conditional_body || !summary.incomplete_continuation ||
-      summary.reading_environment_boundary ||
+      evidence.reading_window ||
       summary.calls.empty() || bytes < 4 || stop.begin >= stop.end || stop.end > evidence.reading.size())
     return;
   const auto& call = summary.calls.back();
@@ -257,6 +288,8 @@ void ProjectTerminalCall(const Backend& backend, const ModuleInfo& module, std::
   if (!witnessed) return;
   auto& view = evidence.conditional_body.emplace(RecoveryEvidence::ConditionalBody{});
   PreserveReadingBoundaries(view, evidence);
+  view.environment_boundary = summary.reading_environment_boundary;
+  view.fragment |= view.environment_boundary;
   view.nonreturning_call = terminal;
   // Only the reply marker changes. Keep the original reading independent.
   view.addresses = evidence.reading_addresses;
