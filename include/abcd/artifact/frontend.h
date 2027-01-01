@@ -113,6 +113,9 @@ struct MemoryParameters {
   // Entry slots read by the scalar computation, including reused address
   // operands. Each physical slot is passed once, at its widest use.
   std::uint8_t scalar_inputs = 0, wide_inputs = 0;
+  // Only a single indexed store with a proven zero displacement.
+  // Zero is an unscaled byte index. Absence cannot prove a footprint.
+  std::optional<std::uint8_t> store_index_shift{};
 };
 // Observed address = base + displacement + extend(index) * coefficient.
 // Width zero denotes no dynamic term. All arithmetic is machine-width.

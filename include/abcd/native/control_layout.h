@@ -401,15 +401,19 @@ struct StateCall {
   // Complete may-write set grouped by callee input. Different inputs may
   // alias. Borrowed from the same published record as the signature.
   std::span<const ParameterWriteRanges> parameter_writes{};
+  std::optional<std::uint8_t> store_index_shift{};
 
   // A single transfer is definite at its own call site. Across a
   // conditional tail it contributes only a possible write.
-  std::optional<ir::MemoryRange> FixedStoreRange() const {
-    if (!store_displacement || index_width || !std::has_single_bit(inputs.writes) ||
+  std::optional<ir::MemoryRange> FixedStoreRange(std::optional<std::int64_t> indexed_offset = {}) const {
+    if (index_width ? (!store_index_shift || !indexed_offset) : !store_displacement) return {};
+    if (!std::has_single_bit(inputs.writes) ||
         !std::has_single_bit(store_bits) || store_bits < 8 || store_bits > 64)
       return {};
-    const std::int64_t start = *store_displacement;
-    return ir::MemoryRange{start, start + store_bits / 8};
+    const std::int64_t start = index_width ? *indexed_offset : *store_displacement;
+    const auto end = ir::MemoryRange::Shift(start, store_bits / 8);
+    if (!end) return {};
+    return ir::MemoryRange{start, *end};
   }
 
   // The callee uses the architectural state even when it has an explicit
@@ -427,7 +431,7 @@ struct StateCall {
 
   artifact::MemoryParameters Parameters() const {
     return {static_cast<std::uint8_t>(std::countr_zero(inputs.Registers())),
-            index_input, index_width, signed_index, scalar_inputs, wide_inputs};
+            index_input, index_width, signed_index, scalar_inputs, wide_inputs, store_index_shift};
   }
 
   bool ValidSignature(const RegisterRoles& roles, ScalarConvention convention) const {

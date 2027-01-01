@@ -920,8 +920,12 @@ std::optional<Failure> ResolveSealedCalls(Flow& flow,
   // possible copies now, before resolving the other callees and their uses.
   // A single BLR may pass an address inside this frame. Its target proof
   // and pre-clobber argument origins must come from the same SSA walk.
-  const auto copies = flow.calls.size() > 1 ? flow.ArgumentDefinitions(UINT8_MAX) & UINT8_MAX
-                      : (flow.derives_stack || checked_root) ? flow.ArgumentDefinitions(0) & UINT8_MAX : 0u;
+  // Before binding a register target any argument may be its index.
+  // The address-copy filter excludes literal integers, so request all
+  // ABI slots when a frame address could accompany a constant index.
+  const auto copies = flow.derives_stack ? UINT8_MAX
+                      : flow.calls.size() > 1 ? flow.ArgumentDefinitions(UINT8_MAX) & UINT8_MAX
+                      : checked_root ? flow.ArgumentDefinitions(0) & UINT8_MAX : 0u;
   const auto environment = flow.boundaries.needs_selector ? target.environment.registers : 0u;
   domain.project_frame_candidate = observation && guard_inputs && domain.fixed &&
                                    (flow.calls.size() > 1 || flow.leaders > 1);
@@ -4101,7 +4105,7 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
       // possible frame arguments, including through a forwarding wrapper.
       if (stateful && ranges.empty()) caller.effects.external_write_sites.push_back({site});
       // Retain the closed callee's ranges for checked alias observations.
-    } else if (!caller.flow.derives_stack || (ranges.empty() && !proof.abi.HasStoreOffset())) {
+    } else if (!caller.flow.derives_stack || (ranges.empty() && !proof.abi.HasStoreProjection())) {
       rejected_external_writer = &caller == &root && stateful;
       return false;
     }

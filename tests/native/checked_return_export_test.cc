@@ -135,6 +135,28 @@ Examples Mixed() {
       {"single_alias", save_link + "mov x3,sp\nbl single\n" + restore_link,
        unproven, {}, "single", 8},
       {"single_index", "str w1,[x3,x2,lsl #2]\nret"},
+      {"single_signed", "str w1,[x3,w2,sxtw #2]\nret"},
+      {"single_unsigned", "str w1,[x3,w2,uxtw #2]\nret"},
+      {"single_bytes", "str w1,[x3,x2]\nret"},
+      {"forward_signed", "b single_signed"},
+      {"computed_index_value", "add w4,w1,#1\nstr w4,[x3,w2,sxtw #2]\nret"},
+      {"constant_computed", save_link + "add x3,sp,#12\nmov w2,#-1\nbl computed_index_value\n" + restore_link},
+      {"constant_register", save_link + "add x3,sp,#4\nmov x2,#1\nadr x30,single_index\nblr x30\n" + restore_link},
+      {"constant_join", save_link + "add x3,sp,#4\nmov x2,#1\ncbz x0,1f\nmov w2,#1\n1: bl single_index\n" +
+                        restore_link},
+      {"constant_overflow", save_link + "add x3,sp,#8\nmov x2,#0x7fffffffffffffff\nbl single_bytes\n" +
+                            restore_link, unproven, {}, "single_bytes", 12},
+      {"constant_loop", save_link + "1: add x3,sp,#4\nmov x2,#1\n2: bl single_index\nadd x3,sp,#4\n"
+                        "mov x2,#0\ncbnz x0,2b\n" + restore_link, unproven, {}, "single_index", 12},
+      {"constant_scale", save_link + "add x3,sp,#4\nmov x2,#1\nbl single_index\n" + restore_link},
+      {"constant_signed", save_link + "add x3,sp,#12\nmov w2,#-1\nbl forward_signed\n" + restore_link},
+      {"constant_bytes", save_link + "add x3,sp,#7\nmov x2,#1\nbl single_bytes\n" + restore_link},
+      {"constant_overlap", save_link + "add x3,sp,#4\nmov x2,#1\nbl single_bytes\n" + restore_link,
+       unproven, {}, "single_bytes", 12},
+      {"constant_unsigned", save_link + "add x3,sp,#12\nmov w2,#-1\nbl single_unsigned\n" + restore_link,
+       unproven, {}, "single_unsigned", 12},
+      {"constant_conflict", save_link + "add x3,sp,#4\nmov x2,#1\ncbz x0,1f\nmov x2,#0\n1: bl single_index\n" +
+                            restore_link, unproven, {}, "single_index", 20},
       {"single_dynamic", save_link + "bl single_index\n" + restore_link,
        unproven, {30}, "single_index", 4},
       {"single_index_frame", save_link + "mov x2,sp\nbl single_index\n" + restore_link,
@@ -642,9 +664,12 @@ struct RegisterState {
   }
 };
 )cpp";
-  for (const auto* name : {"single", "single_index", "writer", "reader", "raw_split", "two_origins"})
+  for (const auto* name : {"single", "single_index", "single_signed", "single_bytes", "forward_signed",
+                           "computed_index_value",
+                           "writer", "reader", "raw_split", "two_origins"})
     source << Read(directory / rows.at(name).at("source").get<string>()) << '\n';
-  for (const auto* name : {"choice", "choice_register"}) {
+  for (const auto* name : {"choice", "choice_register", "constant_scale", "constant_signed", "constant_bytes",
+                           "constant_computed", "constant_register", "constant_join"}) {
     const auto& row = rows.at(name);
     Require(row.contains("source"), row.dump());
     source << Read(directory / row.at("source").get<string>()) << '\n'
@@ -686,6 +711,18 @@ int main() {
     try { (void)missing_slot(s); return 63; }
     catch (const Fault&) {
       if (s.loads || s.sp != 64 || s.bytes[40] != (address == 71 ? 17 : 0) || s.bytes[71]) return 64;
+    }
+  }
+  for (auto run : {constant_scale, constant_signed, constant_bytes, constant_register, constant_join, constant_computed}) {
+    RegisterState s;
+    run(s);
+    if (s.sp != 96 || s.x30 != s.link || s.loads != 1 || s.bytes[88] != (run == constant_computed ? 18 : 17))
+      return 87;
+    s.fault_address = 88;
+    s.bytes[88] = 5;
+    try { run(s); return 88; }
+    catch (const Fault&) {
+      if (s.sp != 80 || s.x30 == s.link || s.loads != 1 || s.bytes[88] != 5) return 89;
     }
   }
   for (auto run : {choice, choice_register}) {

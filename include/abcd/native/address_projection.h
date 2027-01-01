@@ -83,6 +83,15 @@ struct AddressProjection {
     return address->bytes;
   }
 
+  // Both local accesses and closed single-store calls first extend
+  // the index, then scale it in the guest's modular address domain.
+  static std::uint64_t ScaledIndex(std::uint64_t index, unsigned width, bool sign, unsigned shift) {
+    const auto high = std::uint64_t{1} << (width - 1);
+    auto value = index & (high | (high - 1));
+    if (sign) value = (value ^ high) - high;
+    return value << shift;
+  }
+
   static bool IndexOffset(const Operation& op, const RegisterRoles& roles,
                           std::optional<std::uint64_t> index, Offset& delta) {
     const bool arithmetic = op.StackRegisterOffset();
@@ -94,10 +103,7 @@ struct AddressProjection {
       return false;
     if (op.right == roles.zero) index = 0;
     if (!index) return false;
-    const auto high = std::uint64_t{1} << (width - 1);
-    auto value = *index & (high | (high - 1));
-    if (op.right_extension.sign) value = (value ^ high) - high;
-    value <<= op.distance;
+    auto value = ScaledIndex(*index, width, op.right_extension.sign, op.distance);
     if (arithmetic && op.subtract_offset) value = 0 - value;
     delta = std::bit_cast<Offset>(value);
     return true;

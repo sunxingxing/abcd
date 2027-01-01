@@ -511,7 +511,7 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
   std::size_t covered_calls = effects.private_calls;
   if (effects.scalar_calls.size() > 1)
     std::ranges::sort(effects.scalar_calls, {}, &ScalarCall::site);
-  std::uint32_t forwarded = 0, index_arguments = 0;
+  std::uint32_t forwarded = 0, index_arguments = 0, store_indices = 0;
   if (!effects.cleanup) {
     for (const auto& call : calls) {
       if (!call.preserves_caller_frame && (!call.parameter_writes.empty() || call.FixedStoreRange()) &&
@@ -520,6 +520,10 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
       forwarded |= call.inputs.Registers() & Policy::scalar.inputs;
       if (effects.checked && call.store_bits && call.index_width && call.index_input < 32)
         index_arguments |= (1u << call.index_input) & Policy::scalar.inputs;
+      // Constants need not appear in the address-copy demand filter.
+      if (flow.derives_stack && call.store_index_shift && call.index_input < 32 &&
+          flow.graph[call.site].operation->op == Op::kCall)
+        store_indices |= (1u << call.index_input) & Policy::scalar.inputs;
       for (const auto& shape : call.parameter_layouts)
         if (shape.index.width) index_arguments |= (1u << shape.index.input) & Policy::scalar.inputs;
       for (const auto& shape : call.element_layouts)
@@ -530,7 +534,7 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
       (!effects.cleanup && covered_calls == flow.calls.size());
   // Unmodified arguments need only the ABI transfer. Ask the existing
   // register solver for origins if an address argument can be redefined.
-  auto copies = (forwarded | index_arguments) & flow.ArgumentDefinitions(index_arguments);
+  auto copies = store_indices | ((forwarded | index_arguments) & flow.ArgumentDefinitions(index_arguments));
   // A leaf with no write footprint can consume any input address. Include
   // derived arguments in the same SSA request as the typed calls.
   const auto possible_frame_inputs = effects.checked && flow.derives_stack &&
@@ -826,7 +830,7 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
     if (writer) {
       // Only exact pre-clobber addresses can establish a definite store.
       // A may-write must be safe over every possible incoming address.
-      if (writer->index_width || effects.cleanup || !writer->inputs.writes)
+      if (effects.cleanup || !writer->inputs.writes)
         return std::string_view{"unproven_callee"};
       const auto failure = apply();
       if (!failure.empty()) return failure;
@@ -856,7 +860,16 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
         return true;
       };
       if (single_store) {
-        const auto single = writer->FixedStoreRange();
+        std::optional<std::int64_t> offset;
+        if (writer->index_width) {
+          const auto value = reads.At(i, Purpose::kForwardedConstant, writer->index_input);
+          if (!value || !writer->store_index_shift || *writer->store_index_shift > 3 ||
+              (writer->index_width != 32 && writer->index_width != 64))
+            return std::string_view{"unproven_callee"};
+          offset = std::bit_cast<std::int64_t>(AddressProjection::ScaledIndex(
+              *value, writer->index_width, writer->signed_index, *writer->store_index_shift));
+        }
+        const auto single = writer->FixedStoreRange(offset);
         if (!single || !check(std::countr_zero(writer->inputs.writes), {&*single, 1}))
           return std::string_view{"unproven_callee"};
       } else {
@@ -1108,6 +1121,8 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
                                                             : layout.indexed_accesses.front().index;
           layout.memory_parameters = {static_cast<std::uint8_t>(op.left), term.input, term.width,
                                       term.sign, layout.scalars.memory_inputs, layout.scalars.wide_memory_inputs};
+          if (store && term.width && std::has_single_bit(term.coefficient) && term.coefficient <= 8)
+            layout.memory_parameters.store_index_shift = std::countr_zero(term.coefficient);
         }
       }
     }
@@ -1648,6 +1663,10 @@ class CallIndex {
     // register and those of state to the base slot and transfer width.
     static constexpr unsigned store_shape_mask = 7, computed_offset = 4, computed_index = 5;
     static constexpr std::uint32_t word_load = 1u << 24, signed_index = 1u << 25;
+    // Store width uses bits 24-25. Both indexed store forms reserve
+    // bits 26-28 for shift + 1 and bit 29 for signed word extension.
+    static constexpr unsigned store_scale_bit = 26;
+    static constexpr std::uint32_t signed_store_index = 1u << 29;
     static constexpr unsigned precise = 0x80;
     static constexpr unsigned present = 0x80, wide_result = 0x40, multiple = 0x20;
     std::uint8_t shape = 0;
@@ -1835,9 +1854,16 @@ class CallIndex {
     std::uint32_t StatefulWrites() const {
       return shape == stateful_shape ? (payload >> 16) & UINT8_MAX : 0u;
     }
-    bool HasStoreOffset() const {
+    bool HasStoreProjection() const {
       return Status() == Summary::kSingleStore &&
-             (shape == offset_store_shape || (shape & store_shape_mask) == computed_offset);
+             (shape == offset_store_shape || (shape & store_shape_mask) == computed_offset ||
+              ((payload >> store_scale_bit) & 7u));
+    }
+
+    void AttachStoreIndex(StateCall& call) const {
+      const auto scale = (payload >> store_scale_bit) & 7u;
+      if (scale && scale <= 4) call.store_index_shift = static_cast<std::uint8_t>(scale - 1);
+      call.signed_index = payload & signed_store_index;
     }
 
     static Published From(Summary status, const Source& source, std::uint32_t write_origins = 0) {
@@ -1871,6 +1897,12 @@ class CallIndex {
             !std::has_single_bit(source.store_bits) || source.store_bits < 8 ||
             source.store_bits > 64) return {Summary::kUnproven};
         Published result(status);
+        std::uint32_t store_index = 0;
+        if (addresses.indexed) {
+          if (params.signed_index && params.index_width == 32) store_index |= signed_store_index;
+          if (params.store_index_shift && *params.store_index_shift <= 3)
+            store_index |= (*params.store_index_shift + 1u) << store_scale_bit;
+        }
         if (source.store_output) {
           const auto output = *source.store_output;
           if (source.store_input || output >= 32 || output == params.base) return {Summary::kUnproven};
@@ -1881,8 +1913,7 @@ class CallIndex {
             if (params.index >= 32 || params.index == output || params.index == params.base ||
                 (params.index_width != 32 && params.index_width != 64)) return {Summary::kUnproven};
             result.shape = static_cast<std::uint8_t>((output << 3) | computed_index);
-            result.payload = params.index | (params.index_width == 64 ? 32u : 0u) |
-                             (params.signed_index && params.index_width == 32 ? signed_index : 0u);
+            result.payload = params.index | (params.index_width == 64 ? 32u : 0u) | store_index;
           } else {
             if (!std::in_range<std::int32_t>(source.store_displacement)) return {Summary::kUnproven};
             result.shape = static_cast<std::uint8_t>((output << 3) | computed_offset);
@@ -1909,7 +1940,7 @@ class CallIndex {
             return {Summary::kUnproven};
           result.inputs |= static_cast<std::uint16_t>(((params.index + 1) << 8) |
                                                      (params.index_width == 64 ? 0x8000 : 0));
-          result.payload |= addresses.indexed << 16;
+          result.payload |= (addresses.indexed << 16) | store_index;
         }
         return result;
       }
@@ -2026,7 +2057,7 @@ class CallIndex {
           call.inputs.indexed = base;
           call.index_input = payload & 31u;
           call.index_width = payload & 32u ? 64 : 32;
-          call.signed_index = (payload & signed_index) != 0;
+          AttachStoreIndex(call);
         }
         return;
       }
@@ -2054,6 +2085,7 @@ class CallIndex {
           call.inputs.indexed = (payload >> 16) & UINT8_MAX;
           if (Status() == Summary::kSingleStore) {
             call.store_bits = 8u << ((payload >> 24) & 3u);
+            if (call.inputs.indexed) AttachStoreIndex(call);
             if (inputs & UINT8_MAX) call.store_input = (inputs & UINT8_MAX) - 1;
           }
         }
