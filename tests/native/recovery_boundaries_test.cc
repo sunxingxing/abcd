@@ -121,6 +121,50 @@ void DuplicateSaveJoin() {
   }
 }
 
+void InterleavedSaveJoin() {
+  using abi::Aapcs64;
+  for (auto order : {artifact::ByteOrder::kLittle, artifact::ByteOrder::kBig}) {
+    auto step = [&](Aapcs64::State& state, unsigned word) {
+      const auto decoded = arm64::Baseline(word, 0);
+      const auto* op = std::get_if<native::Operation>(&decoded);
+      CHECK(op);
+      CHECK(Aapcs64::Transfer(*op, arm64::kRegisters, state, nullptr, order).empty());
+    };
+    auto saved = Aapcs64::Entry();
+    step(saved, 0xd10083ff);  // SUB SP,SP,#32
+    step(saved, 0x0c0003e7);  // ST4 {V7.8B-V10.8B},[SP]
+    for (int byte = 0; byte < 32; ++byte) {
+      const unsigned word = 0x390003e0u | (unsigned(byte) << 10);  // STRB W0,[SP,#byte]
+      const int field = byte % 4;
+      auto branch = saved;
+      const ir::MemoryRange range{byte - 32, byte - 31};
+      CHECK(Aapcs64::ApplyFrameStore(branch, range) == (field == 0));
+      step(branch, word);
+      auto joined = saved;
+      const auto result = Aapcs64::Join(joined, branch);
+      CHECK(result.failure.empty() && result.changed == (field != 0));
+      CHECK(!Aapcs64::Join(joined, saved).changed);
+      artifact::CheckedWrite site{};
+      Aapcs64::DescribeSaves(joined, site);
+      CHECK(site.saves.size() == (field ? 16u : 24u));
+      for (const auto& piece : site.saves) {
+        CHECK(piece.vector_low64 && piece.end == piece.begin + 1);
+        CHECK(piece.reg == 7 + (piece.begin + 32) % 4 && piece.reg != unsigned(7 + field));
+      }
+      for (int i = 0; i < 32; ++i) {
+        const ir::MemoryRange part{i - 32, i - 31};
+        CHECK(Aapcs64::AllowsFrameWrites(saved, part) == (i % 4 == 0));
+        CHECK(Aapcs64::AllowsFrameWrites(joined, part) == (i % 4 == 0 || i % 4 == field));
+      }
+      step(joined, 0x0c0003e7);  // A fresh store can establish the lost identity again.
+      CHECK(Aapcs64::AllowsFrameWrites(joined, range) == (field == 0));
+      step(joined, 0x910083ff);  // ADD SP,SP,#32
+      step(joined, 0xd10083ff);
+      CHECK(Aapcs64::AllowsFrameWrites(joined, {-32, 0}));
+    }
+  }
+}
+
 void ExclusiveSaveJoin() {
   using abi::Aapcs64;
   // STXR W0,X19,[SP], STXP W0,X19,X1,[SP] and STXR W0,X1,[SP].
@@ -1118,6 +1162,7 @@ void DirectCalls() {
 int main() {
   RegisterPreservation();
   DuplicateSaveJoin();
+  InterleavedSaveJoin();
   ExclusiveSaveJoin();
   VectorSaveJoin();
   RelativeOperands();

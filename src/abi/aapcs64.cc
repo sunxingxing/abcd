@@ -23,13 +23,32 @@ Aapcs64::State Aapcs64::Entry(bool track_stack_reads) {
 }
 
 struct Aapcs64::State::Saves {
-  // Distinct entry values cannot both occupy the same aligned doubleword.
+  // Key by the first byte of the saved value. A structure can interleave
+  // up to four low doublewords without sharing any of their bytes.
+  static constexpr unsigned max_fields = 4;
+  static constexpr Offset max_span = 8 * max_fields;
   struct Origin {
     unsigned id;
-    // Canonical scalar layout unless a big-endian structure reverses
-    // bytes within each smaller element of the saved low doubleword.
-    unsigned element_bits = 64;
+    // Element width matters for interleaving and big-endian byte order.
+    std::uint8_t element_bits = 64;
+    std::uint8_t fields = 1;
     std::uint64_t link = 0;
+    unsigned PieceBytes() const { return fields == 1 ? 8 : element_bits / 8; }
+    Offset Span() const { return (8 - PieceBytes()) * fields + PieceBytes(); }
+    void VisitPieces(Offset start, auto visit) const {
+      const auto bytes = PieceBytes();
+      for (unsigned i = 0; i < 8; i += bytes) {
+        const auto at = start + i * fields;
+        visit(ir::MemoryRange{at, at + bytes});
+      }
+    }
+    bool Overlaps(Offset start, ir::MemoryRange range) const {
+      bool found = false;
+      VisitPieces(start, [&](ir::MemoryRange part) {
+        found |= part.begin < range.end && range.begin < part.end;
+      });
+      return found;
+    }
     bool operator==(const Origin&) const = default;
     bool VectorLow() const { return id >= 32; }
     unsigned Register() const { return VectorLow() ? 8 + (id - 32) : id; }
@@ -45,7 +64,9 @@ struct Aapcs64::State::Saves {
 void Aapcs64::DescribeSaves(const State& state, artifact::CheckedWrite& write) {
   if (!state.slots) return;
   for (const auto& [slot, origin] : state.slots->origins)
-    write.saves.push_back({origin.Register(), slot, slot + 8, origin.VectorLow()});
+    origin.VisitPieces(slot, [&](ir::MemoryRange part) {
+      write.saves.push_back({origin.Register(), part.begin, part.end, origin.VectorLow()});
+    });
 }
 
 Aapcs64::State::Saves& Aapcs64::State::Edit() {
@@ -63,10 +84,11 @@ bool Aapcs64::State::Matches(Offset start, unsigned id, std::uint64_t link) cons
 
 std::optional<Offset> Aapcs64::State::FirstOverlappingSave(ir::MemoryRange range) const {
   if (!slots || range.begin >= range.end || range.begin >= 0) return {};
-  // A partial write can start inside an aligned eight-byte save.
-  const auto it = slots->origins.lower_bound(range.begin & ~Offset{7});
-  if (it == slots->origins.end() || it->first >= range.end) return {};
-  return it->first;
+  // Start far enough back to include a write into the last lane.
+  const auto first = std::max(range.begin, INT64_MIN + Saves::max_span) - Saves::max_span;
+  for (auto it = slots->origins.lower_bound(first); it != slots->origins.end() && it->first < range.end; ++it)
+    if (it->second.Overlaps(it->first, range)) return it->first;
+  return {};
 }
 
 bool Aapcs64::AllowsFrameWrites(const State& state, ir::MemoryRange range) {
@@ -87,6 +109,10 @@ void Aapcs64::State::Invalidate(Offset start, Offset end) {
   auto& saves = Edit();
   auto pos = saves.origins.lower_bound(*first);
   while (pos != saves.origins.end() && pos->first < end) {
+    if (!pos->second.Overlaps(pos->first, {start, end})) {
+      ++pos;
+      continue;
+    }
     --saves.counts[pos->second.id];
     pos = saves.origins.erase(pos);
   }
@@ -554,7 +580,6 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
            (id >= roles.first_preserved && id <= roles.last_preserved);
   };
   const bool structure = access.layout != native::StructureLayout::kNone;
-  // Only contiguous doublewords prove the origin of a saved D register.
   // For interleaved .2d transfers the low words precede the high words.
   // A Q transfer is one 128-bit value. Unlike LD1/ST1 .2d, the low
   // doubleword is at the higher address on big-endian targets.
@@ -567,12 +592,15 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
   // targets the first eight bytes match a scalar D slot even for narrow
   // elements. Big-endian reverses bytes within each element separately.
   const bool contiguous = access.layout == native::StructureLayout::kContiguous;
+  const bool interleaved = access.layout == native::StructureLayout::kInterleaved &&
+                           op.register_count >= 2 && op.register_count <= State::Saves::max_fields;
   const bool narrow_elements =
-      contiguous && op.data_view == native::RegisterView::kVectorFull &&
+      (contiguous || interleaved) && op.data_view == native::RegisterView::kVectorFull &&
       (op.bits == 64 || op.bits == 128) &&
       (access.bits == 8 || access.bits == 16 || access.bits == 32);
   const unsigned element_bits =
-      narrow_elements && data_order == artifact::ByteOrder::kBig ? access.bits : 64;
+      narrow_elements && (interleaved || data_order == artifact::ByteOrder::kBig) ? access.bits : 64;
+  const unsigned fields = narrow_elements && interleaved ? op.register_count : 1;
   const bool doubleword =
       access.bits == 64 && (structure ? (op.GeneralData() || vector_access.Touches(0))
                                       : op.bits == 64);
@@ -618,7 +646,8 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
     const Origin* saved = nullptr;
     if (reload && full && state.slots) {
       const auto it = state.slots->origins.find(from);
-      if (it != state.slots->origins.end() && it->second.element_bits == element_bits)
+      if (it != state.slots->origins.end() && it->second.element_bits == element_bits &&
+          it->second.fields == fields)
         saved = &it->second;
     }
     // Keep the original bank and register even across bitwise transfers.
@@ -715,7 +744,9 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
         if (!full || at >= 0) return;
         auto source = entry_origin(id);
         if (!source) return;
-        source->element_bits = element_bits;
+        source->element_bits = static_cast<std::uint8_t>(element_bits);
+        source->fields = static_cast<std::uint8_t>(fields);
+        if (at > -source->Span()) return;
         auto& slots = state.Edit();
         slots.origins.emplace(at, *source);
         ++slots.counts[source->id];
