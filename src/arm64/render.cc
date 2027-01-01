@@ -4404,12 +4404,16 @@ native::Result Render(const native::StructuredFunction& function) {
       auto nested = Render(
           {path.graph, path.layout, path.instructions, order, nullptr, &path});
       if (auto* failure = std::get_if<Failure>(&nested)) return *failure;
+      const bool rebased = path.rebase.has_value();
+      const auto destination = path.entry_count > 1
+          ? (rebased ? "(image_bias + landing)" : "landing") : OpenAddress(landing, rebased);
       emit("  const auto cleanup_" + to_string(landing) +
            " = [&s](const RegisterState::Unwind& unwind" +
-           (path.entry_count > 1 ? ", unsigned long long landing" : "") +
-           ") {\n    s.enter_cleanup(unwind, " +
-           (path.entry_count > 1 ? "landing" : Constant(landing, 64)) + ", " +
-           Constant(path.resume, 64) +
+           (path.entry_count > 1 ? ", unsigned long long landing" : "") + ") {\n");
+      if (path.rebase)
+        emit("    const auto image_bias = s.function_address(" + to_string(path.rebase->function) +
+             ") - " + Constant(path.rebase->linked_entry, 64) + ";\n");
+      emit("    s.enter_cleanup(unwind, " + destination + ", " + OpenAddress(path.resume, rebased) +
            ");\n"
            "    s.x0 = unwind.object;\n    s.x1 = unwind.selector;\n");
       indent += 2;
@@ -5273,10 +5277,11 @@ native::Result Render(const native::StructuredFunction& function) {
       if (!cleanup_body)
         return Failure{point.Word(i) * 4, "unexpected_resume",
                        artifact::Stage::kRender};
-      emit("  s.x30 = " + Constant(o.value, 64) +
+      const bool rebased = cleanup_body->rebase.has_value();
+      emit("  s.x30 = " + OpenAddress(o.value, rebased) +
            ";\n"
            "  s.prepare_resume(unwind, " +
-           Constant(cleanup_body->resume, 64) +
+           OpenAddress(cleanup_body->resume, rebased) +
            ");\n"
            "  throw;\n");
       continue;

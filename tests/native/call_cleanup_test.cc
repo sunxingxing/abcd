@@ -91,6 +91,8 @@ struct Fault {};
 struct WrongBinding {};
 struct RegisterState {
     struct Unwind { u64 object,selector; };
+    u64 bias=0;
+    u64 function_address(unsigned id) const { assert(id==0); return START; }
     u64 x0=64,x1=0,x2=0,x3=0,x4=0,x19=99,x29=88,x30=55,sp=128,slot=0,fp_slot=0;
     unsigned mode=0,step=0,saves=0;
     u64 saved=0;
@@ -155,6 +157,10 @@ struct RegisterState {
         return 77;
     }
     unsigned hints=0;
+    void prefetch(u64 address, unsigned code) {
+        assert(step==2 && address==START+16 && code==0 && hints==0);
+        ++hints;
+    }
     void consumption_of_speculative_data_barrier() {
         assert(step==2 && hints==0 && z);
         ++hints;
@@ -184,8 +190,10 @@ void sub_flags(RegisterState& s,u64 left,u64 right) { s.z=left==right; }
 )cpp";
 const string driver = R"cpp(
 int main() {
+  for (u64 bias : BIASES) {
     for (unsigned mode=0;mode<MODES;++mode) {
         RegisterState state;
+        state.bias=bias;
         state.mode=mode;
         try {
             function_0(state);
@@ -198,6 +206,7 @@ int main() {
             assert(mode==3 && state.step==1);
         }
     }
+  }
 }
 )cpp";
 
@@ -226,6 +235,7 @@ struct Execution {
   bool read_indexed = false;
   unsigned hints = 0;
   bool saved_object = false;
+  bool rebased = false;
 };
 
 struct Input {
@@ -242,12 +252,15 @@ struct Suite {
   unsigned outcomes = 0, refusals = 0, exports = 0;
 
   Result Export(const string& name, const string& source, const char* failure = nullptr,
-                unsigned offset = 4, const string& profile = {}) {
+                unsigned offset = 4, const string& profile = {}, bool shared = false) {
     const string path = (big ? "resume-be-" : "resume-le-") + name;
     floating_guest::Write("pad.S", source);
     RunChecked({"ccache", "aarch64-linux-gnu-gcc", big ? "-mbig-endian" : "-mlittle-endian",
                 "-c", "pad.S", "-o", "pad.o"});
-    RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "--eh-frame-hdr", "-o", path, "pad.o"});
+    std::vector<string> link{"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "--eh-frame-hdr"};
+    if (shared) link.push_back("-shared");
+    link.insert(link.end(), {"-o", path, "pad.o"});
+    RunChecked(link);
     Result result{floating_guest::Export(tools, path, path + "-out", failure ? 3 : 0, profile), {}};
     ++exports;
     const auto& root = result.Root();
@@ -268,8 +281,9 @@ struct Suite {
 
   void Execute(const Result& result, const Execution& run) {
     auto source = big ? Replace(host, "_le(", "_be(") : host;
-    source = Replace(source, "START", result.Root().at("va").dump());
-    source = Replace(source, "RESUME", result.rows.at(3).at("va").dump());
+    auto address = [&](const Json& row) { return "(bias+" + row.at("va").dump() + "ull)"; };
+    source = Replace(source, "START", address(result.Root()));
+    source = Replace(source, "RESUME", address(result.rows.at(3)));
     source = Replace(source, "EXPECTED", run.expected);
     source = Replace(source, "LINK", run.link);
     source = Replace(source, "SECOND", to_string(run.second));
@@ -279,11 +293,13 @@ struct Suite {
     source = Replace(source, "HINT_COUNT", to_string(run.hints));
     source = Replace(source, "READ_INDEXED", to_string(run.read_indexed));
     source = Replace(source, "INDEXED", to_string(run.indexed));
-    floating_guest::Write("pad.cc", source + result.code + Replace(driver, "MODES", to_string(run.modes)));
+    auto main = Replace(driver, "MODES", to_string(run.modes));
+    main = Replace(main, "BIASES", run.rebased ? "{0x10000ull,0x123400000000ull}" : "{0ull}");
+    floating_guest::Write("pad.cc", "#include <initializer_list>\n" + source + result.code + main);
     RunChecked({"ccache", tools.compiler, "-std=c++20", "-O2", "-UNDEBUG", "-c", "pad.cc", "-o", "pad-host.o"});
     RunChecked({tools.compiler, "pad-host.o", "-o", "pad-host"});
     RunChecked({"./pad-host"});
-    outcomes += run.modes;
+    outcomes += run.modes * (run.rebased ? 2 : 1);
   }
 
   void Run();
@@ -296,6 +312,18 @@ struct Suite {
 };
 
 void Suite::Run() {
+  const auto loaded = Export("loaded", program, nullptr, 4, {}, true);
+  Require(loaded.Root().at("cleanup_calls") == 1 && loaded.Root().at("unwind_contract") == "phase2_resume_v1",
+          loaded.rows.dump());
+  Execute(loaded, {.link = "28", .modes = 5, .rebased = true});
+  const auto literal = Export("loaded_literal", Replace(program, "str x2,[sp,#8]",
+      "prfm pldl1keep,.Lcleanup\nstr x2,[sp,#8]"), nullptr, 4, {}, true);
+  Execute(literal, {.link = "32", .modes = 5, .hints = 1, .rebased = true});
+  Export("loaded_bad_frame", Replace(program, ".cfi_offset 30,-16", ".cfi_offset 30,-8"),
+         "unverified_unwind_frame", 4, {}, true);
+  Export("loaded_wrong_resume", Replace(program, "bl _Unwind_Resume", "bl worker"), cleanup, 4, {}, true);
+  Export("loaded_interposable", Replace(program, ".type _Unwind_Resume",
+      ".global _Unwind_Resume\n.type _Unwind_Resume"), cleanup, 4, {}, true);
   VectorFrames();
   const auto simple = Export("simple", program);
   Require(simple.Root().at("instructions") == 7 && simple.Root().at("cleanup_calls") == 1 &&
@@ -722,6 +750,9 @@ void Suite::Shared(const string& shared) {
                 Count(code, "s.store_") == 2 && code.find("goto ") == string::npos &&
                 selectors == (name == "suffix" ? 0u : 1u), code);
     Execute(result, {.link = to_string(link), .expected = name == "suffix" ? normal : alternate, .second = second});
+    const auto loaded = Export("loaded_" + name, overlap(ops, second), nullptr, 4, {}, true);
+    Execute(loaded, {.link = to_string(link), .expected = name == "suffix" ? normal : alternate,
+                     .second = second, .rebased = true});
   }
   Export("undefined_prefix", overlap("add x2,x0,x1\nb 1f\nnop\n" + common, 28), cleanup);
   Export("clobber_prefix", overlap("add x2,x0,x1\nb 1f\nstr x0,[sp]\n" + common, 28), cleanup);

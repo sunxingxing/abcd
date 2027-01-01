@@ -859,6 +859,13 @@ std::uint32_t PlanAddressFields(std::span<const Point> graph, ControlLayout& lay
 // Calls sharing a landing address borrow one decoded cleanup body.
 struct CleanupPath {
   std::uint64_t landing, resume;
+  // Keep selectors in linked coordinates. Only transfers into the host
+  // need the address of the loaded instance of this caller.
+  struct Rebase {
+    std::size_t function;
+    std::uint64_t linked_entry;
+  };
+  std::optional<Rebase> rebase;
   // Borrow the method's unwind index. Synthetic dispatch has no machine PC.
   std::span<const artifact::FrameRow> frames;
   std::size_t first_machine = 0;

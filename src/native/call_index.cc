@@ -1512,7 +1512,7 @@ void CallIndex::PlanCleanups(std::size_t index, const Flow& flow,
                              detail::CallEffects& effects) const {
   const auto& fn = functions_[index];
   const auto* start = std::get_if<artifact::VirtualAddress>(&fn.start);
-  if (!start || model_ != AddressModel::kFixed || !effects.table->verified ||
+  if (!start || model_ == AddressModel::kSections || !effects.table->verified ||
       fn.fragmented_instructions || !fn.embedded_data.empty() ||
       !fn.calls.empty())
     return;
@@ -1543,7 +1543,9 @@ void CallIndex::PlanCleanups(std::size_t index, const Flow& flow,
   std::sort(sites.begin(), sites.end(),
             [](auto a, auto b) { return a.offset < b.offset; });
   auto plan = std::make_unique<CleanupPlan>();
-  if (!detail::BuildCleanupRegions(fn.code, start->value, target_.decode, flow,
+  std::optional<FunctionBase> rebased;
+  if (model_ == AddressModel::kRebased) rebased = FunctionBase{index};
+  if (!detail::BuildCleanupRegions(fn.code, start->value, rebased, target_.decode, flow,
                                    table.frames, sites, *plan, resume))
     return;
   effects.cleanup = std::move(plan);

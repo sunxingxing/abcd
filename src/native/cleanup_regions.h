@@ -17,6 +17,7 @@ struct LandingSite {
 
 template <class Resume>
 bool BuildCleanupRegions(artifact::Bytes code, std::uint64_t base,
+                         std::optional<FunctionBase> rebased,
                          const Decoder& decoder, const Flow& normal,
                          std::span<const artifact::FrameRow> frames,
                          std::span<const LandingSite> sites, CleanupPlan& plan,
@@ -24,6 +25,9 @@ bool BuildCleanupRegions(artifact::Bytes code, std::uint64_t base,
   const auto first = sites.front().offset;
   if (first % 4 || first >= code.size() || code.size() % 4) return false;
   const auto bytes = code.subspan(first);
+  // Compact nodes are restored to function-relative word positions below.
+  // A symbolic PC must therefore refer to the caller, not the first landing.
+  const CodeBase origin = rebased ? CodeBase{*rebased} : CodeBase{artifact::VirtualAddress{base + first}};
   SparseFlow sparse;
   sparse.graph.SetLimit(bytes.size() / 4);
   std::vector<std::size_t> entries;
@@ -33,9 +37,7 @@ bool BuildCleanupRegions(artifact::Bytes code, std::uint64_t base,
     const auto word = (site.offset - first) / 4;
     if (!entries.empty() && entries.back() == word) continue;
     entries.push_back(word);
-    if (ExtendFlow<true>(bytes, decoder, sparse,
-                         artifact::VirtualAddress{base + first}, word,
-                         nullptr) ||
+    if (ExtendFlow<true>(bytes, decoder, sparse, origin, word, nullptr) ||
         sparse.has_register_targets || sparse.has_exit)
       return false;
   }
@@ -77,6 +79,7 @@ bool BuildCleanupRegions(artifact::Bytes code, std::uint64_t base,
     const auto slot = plan.paths.size();
     auto& path = plan.paths.try_emplace(offset).first->second;
     path.landing = base + offset;
+    if (rebased) path.rebase = CleanupPath::Rebase{rebased->index, base};
     path.frames = frames;
     path.entry_slot = slot;
     path.entry_count = count;
