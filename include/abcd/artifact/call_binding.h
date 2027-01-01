@@ -9,6 +9,7 @@
 #include <set>
 #include <span>
 #include <tuple>
+#include <utility>
 
 #include "abcd/artifact/frontend.h"
 
@@ -54,8 +55,12 @@ class FunctionImports {
 // becomes visible only when a successful root needs its entire closure.
 class ProfileDependencies {
  public:
-  explicit ProfileDependencies(const Backend& backend, DefinitionBinding binding = DefinitionBinding::kSelected)
-      : backend_(backend), binding_(binding) {}
+  // Called synchronously once per directly refused definition. Evidence
+  // is borrowed only for this call, including when a child is a later root.
+  using OnRefusal = std::function<void(std::size_t, const RecoveryEvidence&)>;
+  explicit ProfileDependencies(const Backend& backend, DefinitionBinding binding = DefinitionBinding::kSelected,
+                               OnRefusal refused = {})
+      : backend_(backend), binding_(binding), refused_(std::move(refused)) {}
   bool Add(std::string_view profile, std::span<const std::size_t> targets);
   bool AddCall(std::size_t id, const RecoveryEvidence::ConditionalBody::Calls& candidate,
                std::string_view text);
@@ -75,6 +80,7 @@ class ProfileDependencies {
   bool Close(std::size_t id);
   const Backend& backend_;
   const DefinitionBinding binding_;
+  OnRefusal refused_;
   std::string profile_;
   std::map<std::size_t, Node> nodes_;
   std::vector<std::size_t> used_;

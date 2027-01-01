@@ -333,7 +333,8 @@ class NativeBackend final : public Backend {
     return result;
   }
   std::optional<ProfileDefinition> RecoverProfileDefinition(
-      std::string_view profile, std::size_t index, DefinitionBinding binding) const override {
+      std::string_view profile, std::size_t index, DefinitionBinding binding,
+      RecoveryEvidence* evidence) const override {
     if (!unbound_.empty() || inferred_ranges_) return {};
     const bool local = binding == DefinitionBinding::kAssumeLocal;
     if (local) {
@@ -345,7 +346,7 @@ class NativeBackend final : public Backend {
     auto result = local ? LocalReplay().Recover(index, image_.data_windows, &definition.targets)
                         : (profile == description_.profile ? Calls() : PlatformReplay())
                               .Recover(index, nullptr, Policy::scalar.inputs, image_.data_windows,
-                                       nullptr, &definition.targets);
+                                       profile == description_.profile ? evidence : nullptr, &definition.targets);
     auto* source = std::get_if<Source>(&result);
     if (!source) return {};
     DefineFunction(*source, index);

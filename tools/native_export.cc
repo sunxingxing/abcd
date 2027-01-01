@@ -1951,23 +1951,9 @@ struct ProviderSources {
   Json manifest;
   std::map<std::size_t, artifact::ProfileDefinition> definitions;
 
-  void Recover(const artifact::Backend& provider, const std::set<std::size_t>& roots) {
-    const auto description = provider.Describe();
-    manifest = {{"profile", description.profile}, {"profile_origin", description.profile_origin},
-                {"roots", roots}, {"unavailable", Json::array()}, {"definitions", Json::array()}};
-    artifact::ProfileDependencies closure(provider);
-    for (auto root : roots)
-      if (!closure.Add(description.profile, {&root, 1}))
-        manifest["unavailable"].push_back(root);
-    definitions = std::move(closure).ReleaseUsed();
-    const auto functions = provider.Functions();
-    for (auto& [id, definition] : definitions) {
-      Json row{{"function", id}, {"targets", std::move(definition.targets)}};
-      if (const auto* address = std::get_if<artifact::VirtualAddress>(&functions[id].start))
-        row["va"] = address->value;
-      manifest["definitions"].push_back(std::move(row));
-    }
-  }
+  std::map<std::size_t, std::string> readings;
+
+  void Recover(const artifact::Backend& provider, const std::set<std::size_t>& roots);
   bool Publish(const std::filesystem::path& output, std::size_t index);
 };
 
@@ -2154,7 +2140,7 @@ bool Write(const std::filesystem::path& path, const std::string& value,
 
 bool ProviderSources::Publish(const std::filesystem::path& output, std::size_t index) {
   manifest["provider_index"] = index;
-  if (definitions.empty()) return true;
+  if (definitions.empty() && readings.empty()) return true;
   const auto directory = "provider_" + std::to_string(index);
   std::error_code ec;
   if (!std::filesystem::create_directory(output / directory, ec) || ec) return false;
@@ -2165,6 +2151,13 @@ bool ProviderSources::Publish(const std::filesystem::path& output, std::size_t i
     manifest["definitions"].at(row++)["source"] = path;
   }
   definitions.clear();
+  for (auto& view : manifest.at("readings")) {
+    const auto id = view.at("function").get<std::size_t>();
+    const auto path = directory + "/function_" + std::to_string(id) + ".reading.txt";
+    if (!Write(output / path, readings.at(id))) return false;
+    view["path"] = path;
+  }
+  readings.clear();
   return true;
 }
 
@@ -2797,6 +2790,174 @@ struct ProcedureRelay : Host {
   std::ostringstream source_{"// Execute only at the actual stub entry. Stop at env.before_jump.\n",
                              std::ios::out | std::ios::ate};
 };
+
+Json DescribeTransfer(const artifact::Function& f, const artifact::ReadingCall& call,
+                      const artifact::Description& description, artifact::ProcedureEntries& procedure_entries,
+                      ProcedurePrefixes* prefixes = nullptr) {
+  const auto describe_definition = [&](const artifact::ProcedureDefinition& definition) {
+    Json declaration{{"table", "dynamic"}, {"index", definition.symbol_index},
+                     {"slot_va", definition.destination.value}, {"name", definition.name},
+                     {"definition_va", definition.definition.value}, {"weak", definition.weak},
+                     {"evidence", "procedure_linkage_table"}};
+    if (description.module && description.module->signed_procedure_slots)
+      declaration["signed_slot"] = true;
+    const auto entry = procedure_entries.Find(definition);
+    if (!entry) return declaration;
+    declaration["image_entry"] = "function_" + std::to_string(entry->function);
+    if (const auto* version = entry->version) {
+      declaration["non_default"] = version->non_default;
+      if (version->version) declaration["version"] = *version->version;
+    }
+    return declaration;
+  };
+  Json edge{{"byte_offset", call.offset}, {"tail", call.tail}};
+  // Only describe the first transfer here. A local veneer
+  // does not establish the identity of its final implementation.
+  const auto binding = artifact::DescribeBinding(call);
+  edge["target_source"] = binding.source;
+  edge["transfer_owner"] = binding.owner;
+  edge["transfer_resolution"] = binding.resolution;
+  edge["target_evidence"] = binding.evidence;
+  edge["implementation"] = binding.implementation;
+  if (binding.conflicting) {
+    return edge;
+  }
+  if (!call.symbol.empty()) edge["entry_symbol"] = call.symbol;
+  if (prefixes) prefixes->Describe(call, edge);
+  if (call.procedure_definition)
+    edge["procedure_definition"] = describe_definition(*call.procedure_definition);
+  if (call.imported) {
+    edge["link_symbol"] = {{"table", "dynamic"}, {"index", call.imported->symbol_index},
+                           {"slot_va", call.imported->destination.value},
+                           {"linkage", binding.linkage}, {"evidence", "procedure_linkage_table"}};
+    if (description.module) {
+      const auto* declaration = description.module->FindUndefined(call.imported->symbol_index);
+      if (declaration && !declaration->name.empty()) {
+        edge["link_symbol"]["name"] = declaration->name;
+        DescribeVersion(edge["link_symbol"], *declaration);
+      }
+      if (description.module->signed_procedure_slots)
+        edge["link_symbol"]["signed_slot"] = true;
+    }
+  }
+  if (call.relocation && call.relocation->symbol_table)
+    edge["link_symbol"] = {{"table", call.relocation->symbol_table},
+                           {"index", call.relocation->symbol_index}};
+  if (call.target_register) edge["target_register"] = *call.target_register;
+  if (call.target_load) {
+    auto& load = edge["target_load"] = DescribeTargetLoad(*call.target_load);
+    load["value_known"] = false;
+    if (const auto& base = call.target_base_source) {
+      using Kind = artifact::ReadingCall::BaseSource::Kind;
+      edge["target_base_source"] = DescribeBaseSource(*base);
+      if (const auto& root = call.target_root) {
+        auto& record = edge["target_root"];
+        record["entry_register"] = root->entry;
+        for (auto mask = root->slots; mask; mask &= mask - 1)
+          record["pre_transfer_registers"].push_back(std::countr_zero(mask));
+      }
+      // Keep loader metadata separate from transfer binding.
+      if (base->kind == Kind::kPcRelative && description.module) {
+        const artifact::TargetLoad::TableBase address{base->value, base->offset, base->alignment_shift};
+        if (auto slot = DescribeSlotImport(*description.module, f.start, *call.target_load, address))
+          edge["target_slot_import"] = std::move(*slot);
+      }
+    }
+  }
+  if (call.target_input) {
+    auto& origin = edge["target_input"];
+    origin["entry_register"] = *call.target_input;
+    if (call.input_requires_preservation)
+      origin["requires"] = "preceding_normal_returns_preserve_abi_state";
+  }
+  auto& transfer = call.requires_preservation ? edge["conditional_transfer"] : edge;
+  if (call.requires_preservation)
+    transfer["requires"] = "preceding_normal_returns_preserve_abi_state";
+  if (call.address) {
+    transfer["target_va"] = call.address->value;
+    transfer["address_domain"] = call.image_relative ? "image" : "fixed";
+  } else if (call.section_target) {
+    transfer["address_domain"] = "section";
+    transfer["target_section"] = call.section_target->section;
+    transfer["target_offset"] = call.section_target->offset;
+  }
+  if (call.function) edge["function"] = *call.function;
+  return edge;
+}
+
+Json ExceptionBoundary() {
+  return Json{{"scope", "normal_paths_only"}, {"on_throw_or_fault", "stop"},
+              {"handlers", "not_projected"}};
+}
+Json EnvironmentBoundary() {
+  return Json{{"resume", "next_instruction_only"}, {"state", "unconstrained"},
+              {"on_other_completion", "stop"}};
+}
+
+void ProviderSources::Recover(const artifact::Backend& provider, const std::set<std::size_t>& roots) {
+  const auto description = provider.Describe();
+  manifest = {{"profile", description.profile}, {"profile_origin", description.profile_origin},
+              {"roots", roots}, {"unavailable", Json::array()}, {"definitions", Json::array()},
+              {"readings", Json::array()}};
+  const auto functions = provider.Functions();
+  artifact::ProcedureEntries entries(provider);
+  const auto refused = [&](std::size_t id, const artifact::RecoveryEvidence& facts) {
+    if (!roots.contains(id) || facts.reading.empty() || facts.reading_window) return;
+    const auto& f = functions[id];
+    const auto& failure = *facts.verification.refusal;
+    const auto& summary = facts.summary;
+    Json view{{"function", id}, {"executable", false}, {"strict", false}, {"effects", "unknown"},
+              {"refused", failure.reason}, {"byte_offset", failure.offset},
+              {"stage", static_cast<unsigned>(failure.stage)},
+              {"continuation", summary.calls.empty() ? "machine_return" : "normal_return_only"}};
+    if (const auto* address = std::get_if<artifact::VirtualAddress>(&f.start))
+      view["va"] = address->value;
+    auto& calls = view["calls"] = Json::array();
+    facts.VisitCalls([&](const artifact::ReadingCall& call) {
+      calls.push_back(DescribeTransfer(f, call, description, entries));
+    });
+    DescribeAddressInputs(view, "entry_bases", facts.reading_addresses.bases, &facts.reading_addresses);
+    DescribeBaseLoads(view, summary.target_base_loads, f.start, description.module);
+    std::ostringstream out;
+    out << "// Reading only. Effects unknown. Strict recovery refused at +" << failure.offset
+        << " (" << failure.reason << ").\n";
+    if (summary.reading_omits_handlers) {
+      view["exception_boundary"] = ExceptionBoundary();
+      out << "// Stop on throw or fault. Handlers are omitted.\n";
+    }
+    if (summary.reading_environment_boundary) {
+      view["environment_boundary"] = EnvironmentBoundary();
+      out << "// Environment transfers may resume only at the next instruction with unknown state.\n";
+    }
+    if (summary.incomplete_continuation) {
+      view["incomplete_before"] = f.code.size();
+      view["continuation"] = "bounded_paths";
+      DescribeLanding(view, "resume_location", provider, f.start, f.code.size(), 0);
+      out << "// Incomplete before +" << f.code.size() << ".\n";
+    }
+    if (summary.reading_no_local_exit) view["continuation"] = "no_local_exit";
+    DescribeBoundaries(view, provider, f.start, facts.reading_stops, facts.reading_jumps);
+    WriteBaseLoads(out, view);
+    if (!WriteProjection(out, nullptr, view, {}, calls, facts.reading, facts.reading_inputs,
+                         facts.reading_positions, facts.reading_stack_writes)) {
+      manifest["projection_failed"].push_back(id);
+      return;
+    }
+    readings.emplace(id, std::move(out).str());
+    manifest["readings"].push_back(std::move(view));
+  };
+  artifact::ProfileDependencies closure(provider, artifact::DefinitionBinding::kSelected, refused);
+  for (auto root : roots)
+    if (!closure.Add(description.profile, {&root, 1}))
+      manifest["unavailable"].push_back(root);
+  definitions = std::move(closure).ReleaseUsed();
+  for (auto& [id, definition] : definitions) {
+    Json row{{"function", id}, {"targets", std::move(definition.targets)}};
+    if (const auto* address = std::get_if<artifact::VirtualAddress>(&functions[id].start))
+      row["va"] = address->value;
+    manifest["definitions"].push_back(std::move(row));
+  }
+}
 }  // namespace
 
 DispatchResult DispatchInput(const corpus::AbcFile& file,
@@ -2984,96 +3145,8 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
         std::set<std::size_t> tail_destinations;
         artifact::ProcedureEntries procedure_entries(backend);
         ProcedurePrefixes procedure_prefixes(backend);
-        const auto describe_definition = [&](const artifact::ProcedureDefinition& definition) {
-          Json declaration{{"table", "dynamic"}, {"index", definition.symbol_index},
-                           {"slot_va", definition.destination.value}, {"name", definition.name},
-                           {"definition_va", definition.definition.value}, {"weak", definition.weak},
-                           {"evidence", "procedure_linkage_table"}};
-          if (description.module && description.module->signed_procedure_slots)
-            declaration["signed_slot"] = true;
-          const auto entry = procedure_entries.Find(definition);
-          if (!entry) return declaration;
-          declaration["image_entry"] = "function_" + std::to_string(entry->function);
-          if (const auto* version = entry->version) {
-            declaration["non_default"] = version->non_default;
-            if (version->version) declaration["version"] = *version->version;
-          }
-          return declaration;
-        };
         const auto describe_call = [&](const artifact::Function& f, const artifact::ReadingCall& call) {
-          Json edge{{"byte_offset", call.offset}, {"tail", call.tail}};
-          // Only describe the first transfer here. A local veneer
-          // does not establish the identity of its final implementation.
-          const auto binding = artifact::DescribeBinding(call);
-          edge["target_source"] = binding.source;
-          edge["transfer_owner"] = binding.owner;
-          edge["transfer_resolution"] = binding.resolution;
-          edge["target_evidence"] = binding.evidence;
-          edge["implementation"] = binding.implementation;
-          if (binding.conflicting) {
-            return edge;
-          }
-          if (!call.symbol.empty()) edge["entry_symbol"] = call.symbol;
-          procedure_prefixes.Describe(call, edge);
-          if (call.procedure_definition)
-            edge["procedure_definition"] = describe_definition(*call.procedure_definition);
-          if (call.imported) {
-            edge["link_symbol"] = {{"table", "dynamic"}, {"index", call.imported->symbol_index},
-                                   {"slot_va", call.imported->destination.value},
-                                   {"linkage", binding.linkage}, {"evidence", "procedure_linkage_table"}};
-            if (description.module) {
-              const auto* declaration = description.module->FindUndefined(call.imported->symbol_index);
-              if (declaration && !declaration->name.empty()) {
-                edge["link_symbol"]["name"] = declaration->name;
-                DescribeVersion(edge["link_symbol"], *declaration);
-              }
-              if (description.module->signed_procedure_slots)
-                edge["link_symbol"]["signed_slot"] = true;
-            }
-          }
-          if (call.relocation && call.relocation->symbol_table)
-            edge["link_symbol"] = {{"table", call.relocation->symbol_table},
-                                   {"index", call.relocation->symbol_index}};
-          if (call.target_register) edge["target_register"] = *call.target_register;
-          if (call.target_load) {
-            auto& load = edge["target_load"] = DescribeTargetLoad(*call.target_load);
-            load["value_known"] = false;
-            if (const auto& base = call.target_base_source) {
-              using Kind = artifact::ReadingCall::BaseSource::Kind;
-              edge["target_base_source"] = DescribeBaseSource(*base);
-              if (const auto& root = call.target_root) {
-                auto& record = edge["target_root"];
-                record["entry_register"] = root->entry;
-                for (auto mask = root->slots; mask; mask &= mask - 1)
-                  record["pre_transfer_registers"].push_back(std::countr_zero(mask));
-              }
-              // Keep loader metadata separate from transfer binding.
-              if (base->kind == Kind::kPcRelative && description.module) {
-                const artifact::TargetLoad::TableBase address{base->value, base->offset, base->alignment_shift};
-                if (auto slot = DescribeSlotImport(*description.module, f.start, *call.target_load, address))
-                  edge["target_slot_import"] = std::move(*slot);
-              }
-            }
-          }
-          if (call.target_input) {
-            auto& origin = edge["target_input"];
-            origin["entry_register"] = *call.target_input;
-            if (call.input_requires_preservation)
-              origin["requires"] = "preceding_normal_returns_preserve_abi_state";
-          }
-          auto& transfer = call.requires_preservation ? edge["conditional_transfer"] : edge;
-          if (call.requires_preservation)
-            transfer["requires"] = "preceding_normal_returns_preserve_abi_state";
-          if (call.address) {
-            transfer["target_va"] = call.address->value;
-            transfer["address_domain"] = call.image_relative ? "image" : "fixed";
-          } else if (call.section_target) {
-            transfer["address_domain"] = "section";
-            transfer["target_section"] = call.section_target->section;
-            transfer["target_offset"] = call.section_target->offset;
-          }
-          if (call.function) edge["function"] = *call.function;
-          return edge;
+          return DescribeTransfer(f, call, description, procedure_entries, &procedure_prefixes);
         };
         for (const auto& f : functions) {
           const auto id = "function_" + std::to_string(entries.size());
@@ -3526,14 +3599,6 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                   {"stage", static_cast<unsigned>(other->stage)},
                   {"feature_disabled", other->feature_disabled}};
             }
-            const auto exception_boundary = [] {
-              return Json{{"scope", "normal_paths_only"}, {"on_throw_or_fault", "stop"},
-                          {"handlers", "not_projected"}};
-            };
-            const auto environment_boundary = [] {
-              return Json{{"resume", "next_instruction_only"}, {"state", "unconstrained"},
-                          {"on_other_completion", "stop"}};
-            };
             // The independent checked walk can expose a second refusal
             // that was hidden by the first failed register restoration.
             if (failure.reason == "preserved_register_modified" ||
@@ -3631,7 +3696,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
               }
               DescribeBoundaries(view, backend, f.start, body->stops, body->jumps);
               if (body->environment_boundary) {
-                view["environment_boundary"] = environment_boundary();
+                view["environment_boundary"] = EnvironmentBoundary();
                 header += "// Only sequential environment resumption continues, with unconstrained state.\n";
               }
               if (body->incomplete_continuation) {
@@ -3643,7 +3708,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                 header += "// Normal edges stay inside this range. Faults and abnormal transfers remain possible.\n";
               }
               if (body->omits_handlers) {
-                view["exception_boundary"] = exception_boundary();
+                view["exception_boundary"] = ExceptionBoundary();
                 header += "// Stop on throw or fault. Exception handlers are not projected.\n";
               }
               if (const auto& terminal = body->nonreturning_call) {
@@ -3728,7 +3793,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
               }
               if (summary.reading_environment_boundary ||
                   (facts.reading_window && facts.reading_window->environment_boundary))
-                row["reading"]["environment_boundary"] = environment_boundary();
+                row["reading"]["environment_boundary"] = EnvironmentBoundary();
               if (summary.reading_no_local_exit)
                 row["reading"]["continuation"] = "no_local_exit";
               else if (summary.reading_environment_boundary && summary.incomplete_continuation)
@@ -3736,7 +3801,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
               if (summary.reading_omits_handlers) {
                 auto& view = row["reading"];
                 auto& boundary = view["exception_boundary"];
-                boundary = exception_boundary();
+                boundary = ExceptionBoundary();
                 if (const auto layout = artifact::ReadingRoutes::From(f.exceptions.get())) {
                   if (const auto* candidate = layout->candidate) {
                     boundary["candidate_layout"] = {

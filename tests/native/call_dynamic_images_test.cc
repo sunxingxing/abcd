@@ -2491,21 +2491,37 @@ void VersionedSymbols(const Tools& tools, bool big) {
                   floating_guest::Function("helper", "add x0,x0,#13\nret") +
                   floating_guest::Function("unrelated", "ret"));
   assemble(blocked, floating_guest::Function("shared_value", "b unknown_target"));
-  for (const auto& path : {chain, blocked})
+  const auto truncated = plain + "-truncated";
+  assemble(truncated, floating_guest::Function("shared_value", "str x30,[sp,#-16]!\nbl unknown_target"));
+  for (const auto& path : {chain, blocked, truncated})
     RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", "-soname", dependency,
                 path + ".o", "-o", path});
   const auto standalone = Export(tools, chain, chain + "-out", 0, "arm64");
   const auto directory = chain + "-export";
   const auto summary = Json::parse(RunChecked({tools.engine, "d", client, "--json", "-o", directory,
       "--target-profile", "arm64", "--elf-provider", chain, "--elf-provider", blocked,
-      "--elf-provider", plain + dependency}, 3));
+      "--elf-provider", plain + dependency, "--elf-provider", truncated}, 3));
   const auto exported = Json::parse(Read(directory + "/manifest.json"));
   const auto& libraries = exported.at("provider_sources");
   Require(summary.at("written") == 0 && libraries.at(0).at("profile_origin") == "explicit" &&
           libraries.at(0).at("roots") == Json::array({0}) &&
           libraries.at(1).at("unavailable") == Json::array({0}) &&
-          libraries.at(1).at("definitions").empty() && !std::filesystem::exists(directory + "/provider_1") &&
+          libraries.at(1).at("definitions").empty() && !std::filesystem::exists(directory + "/provider_1/function_0.pseudo.c") &&
           libraries.at(2).at("definitions").size() == 1, libraries.dump());
+  Require(libraries.at(0).at("readings").empty(), libraries.dump());
+  for (unsigned i : {1u, 3u}) {
+    const auto& library = libraries.at(i);
+    const auto& view = library.at("readings").at(0);
+    const auto path = "provider_" + std::to_string(i) + "/function_0.reading.txt";
+    Require(library.at("unavailable") == Json::array({0}) && library.at("definitions").empty() &&
+            view.at("function") == 0 && view.at("path") == path && view.at("strict") == false &&
+            view.at("executable") == false && view.at("effects") == "unknown" && view.contains("refused") &&
+            view.at("calls").at(0).at("link_symbol").at("name") == "unknown_target" &&
+            view.at("calls").at(0).at("tail") == (i == 1) &&
+            Read(directory + "/" + path).find("Reading only") != std::string::npos, library.dump());
+    if (i == 3)
+      Require(view.at("incomplete_before") == 8 && view.at("continuation") == "bounded_paths", view.dump());
+  }
   const auto& bodies = libraries.at(0).at("definitions");
   Require(bodies.size() == 2 && bodies.at(0).at("targets") == Json::array({1}) &&
           bodies.at(1).at("targets").empty(), bodies.dump());

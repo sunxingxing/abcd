@@ -318,10 +318,14 @@ struct ContinuationBackend final : Backend {
   mutable std::vector<unsigned> visits;
   std::span<const Function> Functions() const override { return functions; }
   std::optional<ProfileDefinition> RecoverProfileDefinition(
-      std::string_view profile, std::size_t id, DefinitionBinding binding) const override {
+      std::string_view profile, std::size_t id, DefinitionBinding binding,
+      RecoveryEvidence* evidence) const override {
     if (binding == DefinitionBinding::kAssumeLocal) return {};
     CHECK(profile == "test" && ++visits.at(id) == 1);
-    if (definitions.at(id).text.empty()) return {};
+    if (definitions.at(id).text.empty()) {
+      if (evidence) evidence->verification.refusal = Failure{4, "missing"};
+      return {};
+    }
     return definitions.at(id);
   }
   Result Recover(std::size_t, std::vector<FunctionArgument>*, RecoveryEvidence*) const override {
@@ -356,7 +360,12 @@ void CheckProfileDependencies() {
     backend.definitions[n] = {"bad", {0, n + 1}};
     backend.definitions[n + 1] = {"cycle", {n, n + 2}};
     backend.definitions[n + 3] = {"wrapper", {0, 1}};
-    ProfileDependencies module(backend);
+    std::vector<std::size_t> refused;
+    ProfileDependencies module(backend, DefinitionBinding::kSelected,
+        [&](std::size_t id, const RecoveryEvidence& evidence) {
+          CHECK(evidence.verification.refusal->offset == 4);
+          refused.push_back(id);
+        });
     CHECK(!module.Add("test", std::array<std::size_t, 1>{n}));
     CHECK(!module.Add("test", std::array<std::size_t, 1>{n + 1}));
     CHECK(!module.Add("test", std::array<std::size_t, 2>{0, n + 4}));
@@ -376,6 +385,8 @@ void CheckProfileDependencies() {
     CHECK(module.Add("test", std::array<std::size_t, 2>{n + 3, 1}));
     CHECK(module.Add("test", std::array<std::size_t, 2>{0, 0}));
     CHECK(module.Used().size() == n + 1 && module.Used().front() == n + 3);
+    CHECK(!module.Add("test", std::array<std::size_t, 1>{n + 2}));
+    CHECK(refused == std::vector<std::size_t>{n + 2});
     for (auto count : backend.visits) CHECK(count == 1);
     for (auto id : module.Used()) CHECK(id < n || id == n + 3);
     const auto owned = std::move(module).ReleaseUsed();

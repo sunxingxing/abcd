@@ -39,9 +39,12 @@ bool ProfileDependencies::Close(std::size_t id) {
       if (node.state == Node::kRejected) return {Step::kReject};
       return {Step::kActive, node.slot};
     }
-    auto definition = backend_.RecoverProfileDefinition(profile_, target, binding_);
+    std::optional<RecoveryEvidence> facts;
+    if (refused_) facts.emplace();
+    auto definition = backend_.RecoverProfileDefinition(profile_, target, binding_, facts ? &*facts : nullptr);
     if (!definition || definition->text.empty()) {
       node.state = Node::kRejected;
+      if (facts && facts->verification.refusal) refused_(target, *facts);
       return {Step::kReject};
     }
     node.definition = std::move(*definition);
