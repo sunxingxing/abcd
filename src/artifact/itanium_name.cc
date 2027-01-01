@@ -57,13 +57,21 @@ static_assert([] {
   return true;
 }());
 
+struct MethodQualifiers {
+  enum class Reference { kNone, kLvalue, kRvalue };
+  bool is_const = false;
+  bool is_volatile = false;
+  Reference reference = Reference::kNone;
+  auto operator<=>(const MethodQualifiers&) const = default;
+};
+
 // Itanium C++ ABI §5.1. A component refers only to earlier components.
 // Keep the substitution order separate from the unnumbered components.
 struct Encoding {
   std::string_view rest;
   enum class Kind {
     kName, kBuiltin, kFunction, kDestructor, kLiteral, kStandard, kQualified, kPointer, kReference,
-    kTemplate, kStandardTemplate, kArgument, kInstance, kValue, kCast, kPack, kArray,
+    kTemplate, kStandardTemplate, kArgument, kInstance, kValue, kCast, kPack, kArray, kMemberPointer,
     kConstructorTemplate, kOperatorTemplate, kFunctionInstance, kParameter, kSignature, kCSignature
   };
   static bool Signature(Kind kind) {
@@ -81,6 +89,7 @@ struct Encoding {
     std::string_view tags;
     Id child;
     bool postfix_declarator;
+    MethodQualifiers method;
     auto operator<=>(const Part&) const = default;
   };
   std::vector<Part> parts;
@@ -90,16 +99,18 @@ struct Encoding {
   Id conversion = none;
   bool clone_const_destructor = false;
 
-  Id Add(Id parent, Kind kind, std::string_view text, std::string_view tags = {}, Id child = none) {
+  Id Add(Id parent, Kind kind, std::string_view text, std::string_view tags = {}, Id child = none,
+         MethodQualifiers method = {}) {
     const bool declarator = Postfix(kind) ||
         (kind == Kind::kParameter && parts[child].postfix_declarator) ||
-        ((kind == Kind::kPointer || kind == Kind::kReference || kind == Kind::kQualified) &&
+        ((kind == Kind::kPointer || kind == Kind::kReference || kind == Kind::kQualified ||
+          (kind == Kind::kMemberPointer && parent != none)) &&
          parts[parent].postfix_declarator);
-    const Part part{parent, kind, text, tags, child, declarator};
+    const Part part{parent, kind, text, tags, child, declarator, method};
     const auto [it, added] = identities.try_emplace(part, parts.size());
     if (added) {
       parts.push_back(part);
-      if ((Postfix(kind) && parent != none) || kind == Kind::kName ||
+      if (((Postfix(kind) || kind == Kind::kMemberPointer) && parent != none) || kind == Kind::kName ||
           kind == Kind::kQualified || kind == Kind::kPointer ||
           kind == Kind::kReference || kind == Kind::kTemplate || kind == Kind::kInstance ||
           kind == Kind::kConstructorTemplate || kind == Kind::kOperatorTemplate || kind == Kind::kParameter)
@@ -151,7 +162,7 @@ struct Encoding {
     std::deque<Visit> plan;
     if (!name.empty()) plan.push_back({none, false, name});
     bool group = false;
-    bool array_suffix = false;
+    bool separate_prefix = false;
     // Qualifying an array qualifies its element, through every dimension.
     // Keep the original type graph intact for numbered substitutions.
     std::string_view element_cv;
@@ -185,18 +196,26 @@ struct Encoding {
           if (part.child != none) plan.push_back({part.child, false});
           plan.push_back({none, false, ")"});
           if (!part.text.empty()) plan.push_back({none, false, part.text});
+          if (part.method.is_const) plan.push_back({none, false, " const"});
+          if (part.method.is_volatile) plan.push_back({none, false, " volatile"});
+          switch (part.method.reference) {
+            case MethodQualifiers::Reference::kNone: break;
+            case MethodQualifiers::Reference::kLvalue: plan.push_back({none, false, " &"}); break;
+            case MethodQualifiers::Reference::kRvalue: plan.push_back({none, false, " &&"}); break;
+          }
         }
-        array_suffix = part.kind == Kind::kArray;
+        separate_prefix = part.kind == Kind::kArray;
         group = false;
       } else {
-        if (array_suffix || (part.kind == Kind::kQualified && !name.empty() && plan.size() == 1))
+        if (separate_prefix || (part.kind == Kind::kQualified && !name.empty() && plan.size() == 1))
           plan.push_front({none, false, " "});
-        array_suffix = false;
+        separate_prefix = part.kind == Kind::kMemberPointer;
         if (!element_cv.empty()) {
           plan.push_front({none, false, element_cv});
           element_cv = {};
         }
         plan.push_front({none, false, part.text});
+        if (part.kind == Kind::kMemberPointer) plan.push_front({part.child, false});
         group = true;
       }
       id = part.kind == Kind::kReference && part.child != none ? part.child : part.parent;
@@ -252,6 +271,12 @@ struct Encoding {
         path.push_back({current, true});
         const bool collapsed = part.kind == Kind::kReference && part.child != none;
         path.push_back({collapsed ? part.child : part.parent, false});
+        continue;
+      }
+      if (part.kind == Kind::kMemberPointer) {
+        out += ' ';
+        path.push_back({none, false, part.text});
+        path.push_back({part.child, false});
         continue;
       }
       if (part.kind == Kind::kInstance || part.kind == Kind::kFunctionInstance || part.kind == Kind::kArgument) {
@@ -489,11 +514,13 @@ struct Encoding {
     bool result = false;
     bool named_literal = false;
     bool declares_auto = false;
+    bool member_type = false;
     std::string_view reference{};
     std::string_view prefix{};
     Id primary = none;
     Id arguments = none;
     Id return_type = none;
+    Id owner = none;
   };
 
   Id Resolved(Id type) const {
@@ -543,12 +570,21 @@ struct Encoding {
     if (rest.empty() || (rest.front() == 'v' && !allow_void)) return none;
     frame.prefix = start.substr(0, start.size() - rest.size());
     const bool qualified_base = !frame.prefix.empty() && frame.prefix.back() != 'P';
+    if (Take("M")) return Add(none, Kind::kMemberPointer, "::*");
     if (Take("A")) return ArrayBound();
     const bool no_throw = Take("Do");
     if (Take("F")) {
-      if (qualified_base) return none;
+      frame.member_type = frame.member_type && !pointer && frame.reference.empty();
+      if (qualified_base && !frame.member_type) return none;
+      MethodQualifiers method;
+      if (qualified_base) {
+        method.is_const = frame.prefix.ends_with('K');
+        method.is_volatile = frame.prefix.starts_with('V');
+        frame.prefix = {};
+      }
       // The incomplete signature has no result and takes no substitution slot.
-      return Add(none, Take("Y") ? Kind::kCSignature : Kind::kSignature, no_throw ? " noexcept" : "");
+      return Add(none, Take("Y") ? Kind::kCSignature : Kind::kSignature,
+                 no_throw ? " noexcept" : "", {}, none, method);
     }
     if (no_throw) return none;
     if (const auto builtin = Builtin(rest.front()); !builtin.empty()) {
@@ -559,6 +595,9 @@ struct Encoding {
     if (rest.starts_with('T') || (rest.starts_with('S') && !rest.starts_with("St"))) {
       const auto type = rest.starts_with('T') ? ParameterType() : SubstitutedType();
       if (type == none || (qualified_base && Signature(parts[Resolved(type)].kind))) return none;
+      const auto& target = parts[Resolved(type)];
+      if (target.method != MethodQualifiers{} && (!frame.member_type || pointer || !frame.reference.empty()))
+        return none;
       if (parts[type].kind == Kind::kParameter) {
         const auto& bound = parts[parts[type].child];
         const auto& base = bound.kind == Kind::kQualified ? parts[bound.parent] : bound;
@@ -656,7 +695,7 @@ struct Encoding {
     std::vector<Frame> pending;
     auto type = frame.function ? Name(frame.nested, true, frame.qualified) : StartType(frame, frame.result);
     while (type != none) {
-      if (Postfix(parts[type].kind) && parts[type].parent == none) {
+      if ((Postfix(parts[type].kind) || parts[type].kind == Kind::kMemberPointer) && parts[type].parent == none) {
         frame.primary = type;
         pending.push_back(frame);
         frame = {};
@@ -678,6 +717,25 @@ struct Encoding {
         }
         if (pending.empty()) return type;
         auto& outer = pending.back();
+        if (parts[outer.primary].kind == Kind::kMemberPointer) {
+          // M <class> <type>. Each operand uses the existing substitution
+          // rules before the completed member pointer gets its own slot.
+          const auto& target = parts[Resolved(type)];
+          if (outer.owner == none) {
+            if (target.kind != Kind::kName && target.kind != Kind::kInstance &&
+                target.kind != Kind::kStandard) return none;
+            outer.owner = type;
+            frame = {.member_type = true};
+            type = StartType(frame, true);
+            continue;
+          }
+          const auto& base = target.kind == Kind::kQualified ? parts[Resolved(target.parent)] : target;
+          if (base.kind == Kind::kReference || (base.kind == Kind::kBuiltin && base.text == "void")) return none;
+          frame = outer;
+          pending.pop_back();
+          type = Add(type, Kind::kMemberPointer, "::*", {}, frame.owner);
+          continue;
+        }
         if (parts[outer.primary].kind == Kind::kArray) {
           auto base = Resolved(type);
           if (parts[base].kind == Kind::kQualified) base = Resolved(parts[base].parent);
@@ -693,19 +751,26 @@ struct Encoding {
         }
         if (Signature(parts[outer.primary].kind)) {
           bool done = false;
+          auto method = parts[outer.primary].method;
+          auto finish = [&] {
+            if (outer.member_type && Take("RE")) method.reference = MethodQualifiers::Reference::kLvalue;
+            else if (outer.member_type && Take("OE")) method.reference = MethodQualifiers::Reference::kRvalue;
+            else return Take("E");
+            return true;
+          };
           if (outer.return_type == none) {
             if (InvalidResult(type)) return none;
             outer.return_type = type;
             if (Take("v")) {
-              if (!Take("E")) return none;
+              if (!finish()) return none;
               done = true;
             }
           } else {
             outer.arguments = Add(outer.arguments, Kind::kArgument, {}, {}, type);
-            done = Take("E");
+            done = finish();
           }
           if (!done && Take("z")) {
-            if (!Take("E")) return none;
+            if (!finish()) return none;
             outer.arguments = Add(outer.arguments, Kind::kArgument, {}, {}, Add(none, Kind::kBuiltin, "..."));
             done = true;
           }
@@ -717,7 +782,7 @@ struct Encoding {
           frame = outer;
           pending.pop_back();
           const auto signature = parts[frame.primary];
-          type = Add(frame.return_type, signature.kind, signature.text, {}, frame.arguments);
+          type = Add(frame.return_type, signature.kind, signature.text, {}, frame.arguments, method);
           continue;
         }
         outer.arguments = Add(outer.arguments, Kind::kArgument, {}, {}, type);

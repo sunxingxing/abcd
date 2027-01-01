@@ -16,6 +16,28 @@ void Check(std::string_view input, std::string_view expected = {}) {
 
 int main() try {
   Check("_Z4walkv", "walk()");
+  Check("_Z1fM1AiS0_", "f(int A::*, int A::*)");
+  Check("_Z1fM1AM1Bi", "f(int B::* A::*)");
+  Check("_Z1fM1AKi", "f(int const A::*)");
+  Check("_Z1fM1AIiEFivE", "f(int (A<int>::*)())");
+  Check("_Z1fM1AFiRiE", "f(int (A::*)(int&))");
+  Check("_Z1fM1AVKDoFiiOE", "f(int (A::*)(int) noexcept const volatile &&)");
+  Check("_Z1fRKM1AKFivE", "f(int (A::* const&)() const)");
+  Check("_Z1fM1AKFivEMS_FivES3_", "f(int (A::*)() const, int (A::*)(), int (A::*)())");
+  Check("_Z1fM1AKFivEMS_S0_", "f(int (A::*)() const, int (A::*)() const)");
+  Check("_Z1fM1AKFivEM1BS0_S1_S3_", "f(int (A::*)() const, int (B::*)() const, int (A::*)() const, int (B::*)() const)");
+  Check("_Z1fM1AFivREMS_FivOES1_S3_", "f(int (A::*)() &, int (A::*)() &&, int (A::*)() &, int (A::*)() &&)");
+  Check("_Z1fI1AEvMT_i", "void f<A>(int A::*)");
+  Check("_Z1fM1AFiizOE", "f(int (A::*)(int, ...) &&)");
+  Check("_Z1fM1AFM1BivE", "f(int B::* (A::*)())");
+  Check("_Z1fM1AFiiRERKS1_", "f(int (A::*)(int) &, int (A::* const&)(int) &)");
+  Check("_Z1fM1APFiiE", "f(int (* A::*)(int))");
+  Check("_Z1fRM1AA3_i", "f(int (A::*&) [3])");
+  Check("_Z1fIM1AFivEET_v", "int (A::*f<int (A::*)()>())()");
+  Check("_ZNK3BoxcvMS_FvvEEv", "Box::operator void (Box::*)()() const");
+  for (auto name : {"_Z1fM", "_Z1fM1A", "_Z1fMii", "_Z1fMP1Ai", "_Z1fM1Av", "_Z1fM1AKv",
+                    "_Z1fM1ARi", "_Z1fM1AKFiv", "_Z1fM1AFivROE", "_Z1fM1AFiRE",
+                    "_Z1fM1APKFiRE", "_Z1fPFivRE", "_Z1fM1AKFivEPS0_"}) Check(name);
   Check("_Z1fRA3_A4_i", "f(int (&) [3][4])");
   Check("_Z1fPA3_Ki", "f(int const (*) [3])");
   Check("_Z1fRA_i", "f(int (&) [])");
@@ -199,6 +221,13 @@ int main() try {
                     "_Z3a\nbv", "_Z3a/bv", "_Z3a\"bv", "_ZN2io3Boxv"})
     Check(name);
   for (auto n : {200, 201, 402, 804, 65536}) {
+    std::string members = "_Z1fM1A", fields = "f(int A::*";
+    for (int i = 1; i < n; ++i) {
+      members += "MS_";
+      fields += " A::*";
+    }
+    Check(members);
+    Check(members + "i", fields + ")");
     std::string array = "_Z1fR", dimensions = "f(int (&) ";
     for (int i = 0; i < n; ++i) {
       array += "A2_";
