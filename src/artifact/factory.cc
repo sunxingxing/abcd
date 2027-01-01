@@ -460,6 +460,11 @@ class NativeBackend final : public Backend {
     } else if (model_ != native::AddressModel::kFixed) return {};
     return Calls().RecoverOpenLeaf(index);
   }
+  void RecoverCalledPrefixes(std::span<const VirtualAddress> targets,
+                             const VisitCalledPrefix& visit) const override {
+    if (targets.empty() || !unbound_.empty() || inferred_ranges_) return;
+    Calls().RecoverCalledPrefixes(linkage_.object.call_windows, targets, visit);
+  }
   std::optional<ProcedurePrefix> RecoverProcedurePrefix(VirtualAddress address) const override {
     if (model_ == native::AddressModel::kSections || !unbound_.empty() || inferred_ranges_) return {};
     const auto entry = linkage_.Entry(address);
@@ -843,7 +848,7 @@ class ElfFactory final : public FrontendFactory {
     object.symbol_windows.clear();
     auto callees = native::DiscoverCalledFunctions(object.call_windows, object.image.functions, target, model);
     for (auto& callee : callees) object.image.functions.push_back(std::move(callee));
-    object.call_windows.clear();
+    // Keep the immutable disjoint windows for isolated, non-binding reads.
     // PLT declarations describe linker code only. An explicit profile
     // remains authoritative for both the body and the stub.
     const bool signed_slots = object.module && object.module->signed_procedure_slots;

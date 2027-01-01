@@ -1008,6 +1008,117 @@ int main() {
   const auto data = link("-data", Function("request", invoke(".Ldata")) +
       ".Ldata:\n.word 0xd65f03c0\n", 3, false);
   Require(data.size() == 1 && !data[0].contains("source"), data.dump());
+  const auto prefixes = link("-prefix", Function("first", invoke(".Lpick")) +
+      Function("second", invoke(".Lpick")) + Function("cross", invoke(".Lcross")) +
+      Function("cut", invoke(".Lcut")) + Function("outside", invoke(".Loutside")) +
+      ".Lpick:\nldr x12,[x1,#8]\ncbnz x12,1f\nret\n1: br x12\n.inst 0xffffffff\n"
+      ".Lcross:\nmov x5,x1\n.Lcut:\nbr x5\n.Loutside:\ncbnz x3,2f\nbr x3\n2: .inst 0xffffffff\n", 3);
+  const auto folder = name + "-prefix-out";
+  const auto catalog = Json::parse(Read(folder + "/manifest.json"));
+  Require(prefixes.size() == 5 && catalog.contains("called_prefixes") &&
+          catalog.at("called_prefixes").size() == 1, catalog.dump());
+  const auto& record = *catalog.at("called_prefixes").begin();
+  for (const auto& row : prefixes) {
+    const auto& call = row.at("call_summary").at("calls").at(0);
+    Require(!row.contains("source") && !call.contains("function") &&
+            call.at("implementation") == "unknown", row.dump());
+    if (row.at("symbol") == "first" || row.at("symbol") == "second") {
+      Require(call.at("called_prefix") == catalog.at("called_prefixes").begin().key() &&
+              call.at("target_va") == record.at("linked_entry"), call.dump());
+    } else Require(!call.contains("called_prefix"), call.dump());
+  }
+  const auto& jump = record.at("jump_boundaries").at(0);
+  Require(record.at("extent_bytes") == 16 && record.at("ordered_memory_steps") == 1 &&
+          record.at("global_dispatch") == false && record.at("binding_verified") == false &&
+          record.at("address_model") == "rebased" && jump.at("byte_offset") == 12 &&
+          jump.at("target_register") == 12 && jump.at("target_nonzero") == true, record.dump());
+  const auto fragment = Read(std::filesystem::path(folder) / record.at("path").get<string>());
+  const string host_prefix = name + "-prefix-host";
+  Write(host_prefix + ".cc", "using u64=unsigned long long;using u32=unsigned;\n"
+      "constexpr u64 start=" + record.at("linked_entry").dump() + "ull;\n" + R"cpp(
+struct RegisterState {
+  u64 x1=40,x12=17,x30=39,value=0;
+  unsigned loads=0;
+  template<unsigned Bits> u64 load_)cpp" + (big ? "be" : "le") + R"cpp((u64 addr,bool stack,bool tag) {
+    static_assert(Bits==64);
+    if (++loads!=1 || addr!=48 || stack || !tag) throw 8;
+    if (value==2) throw 1;
+    return value;
+  }
+};
+struct Env {
+  u64 bias;
+  unsigned sites=0,jumps=0,returns=0;
+  u64 image_load_bias(){return bias;}
+  void observe_memory_site(u64 pc,unsigned count){if(++sites!=1 || pc!=start+bias || count!=1) throw 7;}
+  void before_jump(RegisterState& s,u64 pc,u64 target){
+    if(++jumps!=1 || pc!=start+bias+12 || target!=s.value)throw 6;
+  }
+  void return_to(RegisterState&,u64 target){if(++returns!=1 || target!=39)throw 5;}
+};
+void run(RegisterState& s, Env& env){
+)cpp" + fragment + R"cpp(
+}
+int main(){
+  for(unsigned i=0;i<6;++i){
+    RegisterState s;
+    s.value=i%3;
+    Env env{i<3?0ull:0x100000000ull};
+    bool fault=false;
+    try{run(s,env);}catch(int code){if(code!=1)return 1;fault=true;}
+    if(fault!=(s.value==2)||s.loads!=1||env.sites!=1||s.x12!=(fault?17:s.value)||
+       env.returns!=(s.value==0)||env.jumps!=(s.value==1))return 2;
+  }
+}
+)cpp");
+  RunChecked({"ccache", tools.compiler, "-std=c++20", "-c", host_prefix + ".cc", "-o", host_prefix + ".o"});
+  RunChecked({tools.compiler, host_prefix + ".o", "-o", host_prefix});
+  RunChecked({"./" + host_prefix});
+  const auto tail = link("-handoff", Function("delegate", invoke(".Lhandoff")) +
+      ".Lhandoff:\ntbz w2,#5,1f\nb external_service\n1: ret\n", 3);
+  const auto tail_folder = name + "-handoff-out";
+  const auto handoffs = Json::parse(Read(tail_folder + "/manifest.json"));
+  Require(tail.size() == 1 && !tail[0].contains("source") && handoffs.contains("called_prefixes"),
+          handoffs.dump());
+  const auto& direct = tail[0].at("call_summary").at("calls").at(0);
+  const auto& handoff = handoffs.at("called_prefixes").at(direct.at("called_prefix").get<string>());
+  const auto& request = handoff.at("tail_requests").at(0);
+  Require(!direct.contains("function") && handoff.at("extent_bytes") == 12 &&
+          handoff.at("global_dispatch") == false && handoff.at("return_sites") == 1 &&
+          request.at("byte_offset") == 4 && request.at("tail") && !request.contains("function") &&
+          request.at("link_symbol").at("name") == "external_service" &&
+          handoffs.at("procedure_prefixes").at("entries").contains(request.at("procedure_prefix").get<string>()),
+          handoff.dump());
+  const auto tail_host = name + "-tail-host";
+  Write(tail_host + ".cc", "using u64=unsigned long long;using u32=unsigned;\n"
+      "constexpr u64 entry=" + direct.at("target_va").dump() + "ull, target=" +
+      request.at("target_va").dump() + R"cpp(ull;
+struct RegisterState {u64 x2=0,x30=17;};
+struct Env {
+  u64 bias;
+  unsigned tails=0,returns=0;
+  u64 image_load_bias(){return bias;}
+  void tail(RegisterState&,u64 pc,u64 address){
+    if(++tails!=1 || pc!=entry+bias+4 || address!=target+bias)throw 2;
+  }
+  void return_to(RegisterState&,u64 address){if(++returns!=1 || address!=17)throw 3;}
+};
+void run(RegisterState& s,Env& env){
+)cpp" + Read(std::filesystem::path(tail_folder) / handoff.at("path").get<string>()) + R"cpp(
+}
+int main(){
+  for(unsigned i=0;i<4;++i){
+    Env env{i<2?0ull:0x100000000ull};
+    RegisterState s;
+    s.x2=(i&1)*32;
+    run(s,env);
+    if(env.tails!=(i&1)||env.returns!=(1-(i&1))||s.x30!=17)return 1;
+  }
+}
+)cpp");
+  RunChecked({"ccache", tools.compiler, "-std=c++20", "-c", tail_host + ".cc", "-o", tail_host + ".o"});
+  RunChecked({tools.compiler, tail_host + ".o", "-o", tail_host});
+  RunChecked({"./" + tail_host});
   const auto split = link("-split", Function("invoke", invoke(".Lsplit")) +
       ".Lsplit:\nb 1f\n.inst 0xffffffff\n1: add x0,x0,#3\nret\n", 0);
   Require(split.size() == 2 && split[1].at("size") == 16 &&

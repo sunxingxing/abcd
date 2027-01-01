@@ -1497,6 +1497,18 @@ struct JumpRegion {
   std::vector<TargetState> target_states{};
 };
 
+// A physical direct destination with no verified function extent. Offsets
+// belong to this prefix alone, never to the enclosing caller's index.
+struct CalledPrefix {
+  std::string body;
+  OpenImageBinding binding;
+  std::vector<EntryStop> stops;
+  std::vector<ReadingCall> tails;
+  OpenPathEvidence paths;
+  std::optional<std::uint64_t> maximum_bias;
+};
+using VisitCalledPrefix = std::function<void(CalledPrefix&&)>;
+
 struct ProcedurePrefix {
   std::string body;
   VirtualAddress slot;
@@ -1571,6 +1583,8 @@ class Backend {
       std::size_t, OpenImageBinding::Model = OpenImageBinding::Model::kFixed) const { return {}; }
   // A verified direct first hop, ending before the runtime register transfer.
   virtual std::optional<ProcedurePrefix> RecoverProcedurePrefix(VirtualAddress) const { return {}; }
+  // Distinct observed destinations in increasing order. Synchronous visit.
+  virtual void RecoverCalledPrefixes(std::span<const VirtualAddress>, const VisitCalledPrefix&) const {}
   // Checked entries are in ascending directory order from this backend.
   // Additional groups must be ordered by strictly increasing byte offset.
   // Only one indirect site may remain for the primary candidates. Match its

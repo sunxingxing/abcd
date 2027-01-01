@@ -621,6 +621,79 @@ std::vector<artifact::Function> DiscoverCalledFunctions(
   return result;
 }
 
+void CallIndex::RecoverCalledPrefixes(std::span<const artifact::CodeWindow> windows,
+                                      std::span<const artifact::VirtualAddress> targets,
+                                      const artifact::VisitCalledPrefix& visit) const {
+  if (model_ == AddressModel::kSections || windows.empty() || !DisjointWindows(windows)) return;
+  for (std::size_t i = 0; i < targets.size(); ++i)
+    if (targets[i].value % 4 || (i && targets[i - 1].value >= targets[i].value)) return;
+
+  // Sweep the final index, including discovered ranges and ambiguous
+  // overlaps. A rejected destination still bounds its predecessor.
+  auto next = addresses_.begin();
+  std::uint64_t occupied = 0;
+  for (std::size_t i = 0; i < targets.size(); ++i) {
+    const auto address = targets[i].value;
+    while (next != addresses_.end() && !next->location.first && next->location.second < address) {
+      const auto start = next->location.second;
+      const auto size = functions_[next->index].code.size();
+      if (size > UINT64_MAX - start) return;
+      occupied = std::max(occupied, start + size);
+      ++next;
+    }
+    if (address < occupied) continue;
+    auto bytes = WindowAt(windows, address);
+    if (bytes.empty()) continue;
+    auto end = address + bytes.size();
+    if (i + 1 < targets.size()) end = std::min(end, targets[i + 1].value);
+    if (next != addresses_.end() && !next->location.first) end = std::min(end, next->location.second);
+    if (end <= address || (end - address) % 4) continue;
+    bytes = bytes.first(end - address);
+    // Follow only local successors. A register jump has no speculative
+    // destination. Do not allocate a dense graph for a whole section.
+    const CodeBase base = model_ == AddressModel::kFixed ? CodeBase{targets[i]} : CodeBase{FunctionBase{0}};
+    detail::SparseFlow flow;
+    flow.graph.SetLimit(bytes.size() / 4);
+    if (detail::ExtendFlow(bytes, target_.decode, flow, base, 0, nullptr) ||
+        flow.instructions != flow.graph.extent() || flow.boundaries.environment_transfer ||
+        (!flow.has_register_jumps && flow.calls.empty()) ||
+        !std::ranges::all_of(flow.calls, [&](auto site) {
+          const auto& op = *flow.graph[site].operation;
+          return op.op == Op::kTailCall && !op.register_target;
+        })) continue;
+    const artifact::Function prefix{targets[i], artifact::Evidence::kDirectCall, {},
+                                    bytes.first(flow.instructions * 4), {}};
+    // Never insert inferred stops into the address index or publish a
+    // callee contract. The open lowering uses the linked PC, not index 0.
+    CallIndex isolated({&prefix, 1}, model_, target_, solve_, reading_);
+    artifact::RecoveryEvidence evidence;
+    isolated.Recover(0, nullptr, reading_.inputs, {}, &evidence);
+    const auto relation = evidence.VisitCalls([](const auto&) {});
+    const auto& binding = evidence.verification.open_binding;
+    if (!binding || binding->entry != address || binding->bytes != prefix.code.size() ||
+        !evidence.reading_stops.empty() || relation.ordinary ||
+        relation.maximum_bias.has_value() != (model_ == AddressModel::kRebased)) continue;
+    auto& tails = evidence.summary.calls;
+    std::vector<artifact::EntryStop> stops;
+    if (flow.has_register_jumps) {
+      auto& region = evidence.prepared_entry;
+      if (!relation.jump_prefix || !region || !tails.empty() || region->stops.empty() ||
+          region->stops.size() != evidence.reading_jumps.size()) continue;
+      stops = std::move(region->stops);
+    } else {
+      // The physical branch out of the window is an environment handoff,
+      // not a claim about the destination's calling convention.
+      if (!relation.modular || tails.empty() || tails.size() != flow.calls.size() ||
+          !std::ranges::all_of(tails, [](const auto& call) {
+            return call.tail && call.address && !call.target_register && !call.function;
+          })) continue;
+      for (auto& call : tails) DescribeFirstHop(call);
+    }
+    visit({std::move(evidence.open_body), *binding, std::move(stops), std::move(tails),
+           evidence.verification.open_paths, relation.maximum_bias});
+  }
+}
+
 std::vector<artifact::Function> DiscoverFunctions(
     std::span<const artifact::CodeWindow> windows, std::uint64_t entry,
     const Target& machine, AddressModel model) {

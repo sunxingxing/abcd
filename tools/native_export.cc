@@ -2863,7 +2863,7 @@ struct ProcedureRelay : Host {
                              std::ios::out | std::ios::ate};
 };
 
-Json DescribeTransfer(const artifact::Function& f, const artifact::ReadingCall& call,
+Json DescribeTransfer(const artifact::Address& start, const artifact::ReadingCall& call,
                       const artifact::Description& description, artifact::ProcedureEntries& procedure_entries,
                       ProcedurePrefixes* prefixes = nullptr, ProviderLinks::Site site = {}) {
   const auto describe_definition = [&](const artifact::ProcedureDefinition& definition) {
@@ -2932,7 +2932,7 @@ Json DescribeTransfer(const artifact::Function& f, const artifact::ReadingCall& 
       // Keep loader metadata separate from transfer binding.
       if (base->kind == Kind::kPcRelative && description.module) {
         const artifact::TargetLoad::TableBase address{base->value, base->offset, base->alignment_shift};
-        if (auto slot = DescribeSlotImport(*description.module, f.start, *call.target_load, address, site)) {
+        if (auto slot = DescribeSlotImport(*description.module, start, *call.target_load, address, site)) {
           if (slot->kind == artifact::SymbolKind::kUntyped)
             load["untyped_import"] = std::move(slot->declaration);
           else
@@ -2974,7 +2974,7 @@ Json EnvironmentBoundary() {
 // Describe the physical stop in its own image. Dispatch tables and call
 // binding belong to the enclosing export, never to a borrowed fragment.
 void DescribeRegisterStop(Json& item, std::string& header, const artifact::EntryStop& stop,
-                          const artifact::RegisterDestination& reg, const artifact::Function& f,
+                          const artifact::RegisterDestination& reg, const artifact::Address& start,
                           const artifact::Description& description, bool window,
                           ProviderLinks::Site site = {}) {
   const bool call = stop.kind == artifact::EntryStop::Kind::kCall;
@@ -3019,7 +3019,7 @@ void DescribeRegisterStop(Json& item, std::string& header, const artifact::Entry
               " from " + LoadAddressText(origin);
     DescribeLoad(origin, header, load);
     if (description.module && load.table_base) {
-      if (auto slot = DescribeSlotImport(*description.module, f.start, load, *load.table_base, site)) {
+      if (auto slot = DescribeSlotImport(*description.module, start, load, *load.table_base, site)) {
         header += ", " + SlotNote(slot->declaration);
         const auto key = slot->kind == artifact::SymbolKind::kUntyped ? "untyped_import" : "slot_import";
         origin[key] = std::move(slot->declaration);
@@ -3027,6 +3027,77 @@ void DescribeRegisterStop(Json& item, std::string& header, const artifact::Entry
     }
   }
 }
+
+// Collect physical sites before decoding so every observed destination
+// bounds its predecessor. One prefix per address, no dispatch registration.
+class CalledPrefixes {
+ public:
+  void Observe(const artifact::ReadingCall& call, std::size_t function, std::size_t position) {
+    if (!call.address || call.tail || call.target_register || call.requires_preservation ||
+        call.function || call.preemptible || call.imported || call.procedure_definition ||
+        call.relocation || call.section_target) return;
+    sites_[call.address->value].emplace_back(function, position);
+  }
+
+  bool Publish(const artifact::Backend& backend, const std::filesystem::path& directory,
+               Json& manifest, Json& entries, artifact::ProcedureEntries& procedures,
+               ProcedurePrefixes& stubs) const {
+    if (sites_.empty()) return true;
+    std::vector<artifact::VirtualAddress> targets;
+    targets.reserve(sites_.size());
+    for (const auto& [address, _] : sites_) targets.push_back({address});
+    bool ok = true;
+    const auto description = backend.Describe();
+    backend.RecoverCalledPrefixes(targets, [&](artifact::CalledPrefix&& prefix) {
+      if (!ok) return;
+      const auto& binding = prefix.binding;
+      const auto& paths = prefix.paths;
+      const auto name = "called_" + std::to_string(binding.entry);
+      const auto file = name + ".prefix.inc";
+      Json proof{{"path", file}, {"scope", "until_first_abrupt_completion_or_handoff"},
+                 {"linked_entry", binding.entry}, {"extent_bytes", binding.bytes},
+                 {"address_model", prefix.maximum_bias ? "rebased" : "fixed"},
+                 {"steps", paths.matched}, {"ordered_memory_steps", paths.ordered_fault_steps},
+                 {"register_exits", paths.register_exits}, {"return_sites", paths.returns},
+                 {"global_dispatch", false}, {"binding_verified", false},
+                 {"requires", {"equal_entry_state", "faithful_local_primitives", "same_dynamic_replies_and_effects",
+                               "stop_before_local_unwind", "stable_executable_bytes"}}};
+      if (paths.returns) proof["requires"].push_back("return_to");
+      if (!prefix.stops.empty()) proof["requires"].push_back("stop_before_register_jump");
+      if (!prefix.tails.empty()) {
+        proof["requires"].push_back("tail_handoff");
+        for (const auto& call : prefix.tails)
+          proof["tail_requests"].push_back(DescribeTransfer(artifact::VirtualAddress{binding.entry}, call,
+                                                           description, procedures, &stubs));
+      }
+      if (prefix.maximum_bias) {
+        proof["bias_alignment"] = binding.stride;
+        proof["maximum_bias"] = *prefix.maximum_bias;
+        proof["requires"].push_back("same_loaded_instance_and_valid_bias");
+      }
+      DescribeAccessSites(proof, paths);
+      DescribeAccessRequirements(proof, paths);
+      std::string header = "// Partial direct destination. No callable contract. Hand off at external transfers.\n";
+      for (const auto& stop : prefix.stops) {
+        const auto* reg = std::get_if<artifact::RegisterDestination>(&stop.destination);
+        if (!reg || stop.kind != artifact::EntryStop::Kind::kJump) return;
+        Json item{{"byte_offset", stop.offset}};
+        DescribeRegisterStop(item, header, stop, *reg, artifact::VirtualAddress{binding.entry}, description, false);
+        if (reg->load) header += "\n";
+        proof["jump_boundaries"].push_back(std::move(item));
+      }
+      ok = Write(directory / file, header + prefix.body);
+      if (!ok) return;
+      manifest["called_prefixes"][name] = std::move(proof);
+      for (const auto& [caller, position] : sites_.at(binding.entry))
+        entries.at(caller).at("call_summary").at("calls").at(position)["called_prefix"] = name;
+    });
+    return ok;
+  }
+
+ private:
+  std::map<std::uint64_t, std::vector<std::pair<std::size_t, std::size_t>>> sites_;
+};
 
 // A call-free reading can be identical to the already solved entry
 // region. Its stops own the jump facts even when no open adapter exists.
@@ -3038,7 +3109,7 @@ bool WriteEntryReading(std::ostream& out, Json& view, const artifact::EntryRegio
     const auto* reg = std::get_if<artifact::RegisterDestination>(&stop.destination);
     if (!reg || stop.kind != artifact::EntryStop::Kind::kJump) return false;
     Json boundary{{"byte_offset", stop.offset}};
-    DescribeRegisterStop(boundary, header, stop, *reg, f, description, false);
+    DescribeRegisterStop(boundary, header, stop, *reg, f.start, description, false);
     if (reg->load) header += "\n";
     view["jump_boundaries"].push_back(std::move(boundary));
   }
@@ -3072,7 +3143,7 @@ void ProviderSources::Recover(const artifact::Backend& provider, const std::set<
       view["va"] = address->value;
     auto& calls = view["calls"] = Json::array();
     facts.VisitCalls([&](const artifact::ReadingCall& call) {
-      calls.push_back(DescribeTransfer(f, call, description, entries));
+      calls.push_back(DescribeTransfer(f.start, call, description, entries));
     });
     DescribeAddressInputs(view, "entry_bases", facts.reading_addresses.bases, &facts.reading_addresses);
     DescribeBaseLoads(view, summary.target_base_loads, f.start, description.module);
@@ -3310,9 +3381,10 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
         std::map<std::string, LoadedDispatch> profile_leaves;
         std::set<std::size_t> tail_destinations;
         artifact::ProcedureEntries procedure_entries(backend);
+        CalledPrefixes called_prefixes;
         ProcedurePrefixes procedure_prefixes(backend);
         const auto describe_call = [&](const artifact::Function& f, const artifact::ReadingCall& call) {
-          return DescribeTransfer(f, call, description, procedure_entries, &procedure_prefixes);
+          return DescribeTransfer(f.start, call, description, procedure_entries, &procedure_prefixes);
         };
         for (const auto& f : functions) {
           const auto id = "function_" + std::to_string(entries.size());
@@ -3359,7 +3431,8 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
             open = facts.VisitCalls([&](const artifact::ReadingCall& call) {
               using enum ProviderLinks::Transfer;
               const ProviderLinks::Site site{&links, entries.size(), call.offset, call.tail ? kTail : kCall};
-              calls.push_back(DescribeTransfer(f, call, description, procedure_entries, &procedure_prefixes, site));
+              called_prefixes.Observe(call, entries.size(), calls.size());
+              calls.push_back(DescribeTransfer(f.start, call, description, procedure_entries, &procedure_prefixes, site));
             });
             row["call_summary"] = {{"entry_guarantees", DescribeGuarantees(summary.entry_guarantees)},
                                    {"local_read", summary.reads_memory},
@@ -4134,7 +4207,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                     // stops, not evidence that a callee will be entered.
                     const ProviderLinks::Site site{call || window ? nullptr : &links, entries.size(),
                                                    stop.offset, ProviderLinks::Transfer::kJump};
-                    DescribeRegisterStop(item, header, stop, reg, f, description, window, site);
+                    DescribeRegisterStop(item, header, stop, reg, f.start, description, window, site);
                     if (reg.relative_target) {
                       const auto& target = *reg.relative_target;
                       auto& relative = item.at("relative_target");
@@ -4739,6 +4812,8 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
         if (!provider_sources.empty()) manifest["provider_links"] = std::move(links).Release();
         for (auto& sources : provider_sources)
           manifest["provider_sources"].push_back(std::move(sources.manifest));
+        if (!called_prefixes.Publish(backend, *output, manifest, entries, procedure_entries, procedure_prefixes))
+          return fail("write_called_prefixes");
         if (!procedure_prefixes.Publish(*output, manifest)) return fail("write_procedure_prefixes");
         for (bool local : {false, true}) {
           const auto& dependencies = local ? local_dependencies : profile_dependencies;
