@@ -2022,8 +2022,15 @@ std::map<string, Code> Inspect(const string& image, std::vector<quality::Transla
       const auto scatter = backend.RecoverChecked(slot("call_scatter"));
       Require(scatter && scatter->checked_registers == (1u << 30) &&
                   scatter->checked_writes.size() == 1 && scatter->checked_writes.front().through_call &&
-                  scatter->checked_writes.front().writes.empty(),
+                  scatter->checked_writes.front().offset == 4 &&
+                  scatter->checked_writes.front().saves.size() == 1 &&
+                  scatter->checked_writes.front().saves.front().reg == 30,
               "state-only tail chain lost its external write barrier");
+      // The tail changes the value in X1, not the destination in X0.
+      const auto& ranges = scatter->checked_writes.front().writes;
+      Require(ranges.size() == 2 && ranges[0].input == 0 && ranges[0].begin == 0 && ranges[0].end == 8 &&
+                  ranges[1].input == 0 && ranges[1].begin == 16 && ranges[1].end == 24,
+              "state-only tail chain lost its disjoint writes");
       for (const auto name : {"scatter", "scatter_tail", "scatter_outer", "optional_scatter",
                               "optional_outer", "optional_link", "optional_link_outer"}) {
         artifact::RecoveryEvidence evidence;

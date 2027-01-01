@@ -244,18 +244,78 @@ std::vector<ParameterWriteRanges> detail::ParameterWrites::Finish() && {
   return std::move(groups);
 }
 
+namespace {
+// Both consumers walk physical sites in order, each with its own cursor.
+// A diagnostic destination must never create a public argument or role.
+void AppendAddressArguments(const RegisterFacts& facts, std::vector<RegisterFacts::Read>::const_iterator& read,
+                            std::uint32_t inputs, const StateCall& call, std::size_t offset,
+                            std::vector<artifact::AddressArgument>& arguments,
+                            artifact::ParameterRoles* roles = nullptr) {
+  using Purpose = RegisterFacts::Purpose;
+  const auto end = facts.reads.end();
+  // Within a site, operand reads follow ascending register order. Advance
+  // across both lists once, ignoring frame arguments and unrelated uses.
+  auto origin = [&](std::size_t site, unsigned slot) -> std::optional<RegisterFacts::ArgumentExpression> {
+    for (; read != end && read->instruction <= site; ++read) {
+      if (read->instruction != site || read->argument < slot ||
+          (read->purpose != Purpose::kForwardedAddress && read->purpose != Purpose::kDerivedArgument))
+        continue;
+      if (read->argument > slot) break;
+      if (read->purpose == Purpose::kDerivedArgument)
+        return facts.entry_addresses[read->value];
+      return RegisterFacts::ArgumentExpression{static_cast<unsigned>(read->value), 0, {}};
+    }
+    return {};
+  };
+  auto bit = [](unsigned reg) { return reg < 32 ? std::uint32_t{1} << reg : 0u; };
+  for (auto mask = call.inputs.Registers() & inputs; mask; mask &= mask - 1) {
+    const auto slot = static_cast<unsigned>(std::countr_zero(mask));
+    const auto from = bit(slot);
+    RegisterFacts::ArgumentExpression expression{slot, 0, {}};
+    if (!(call.retained & from)) {
+      const auto value = origin(call.site, slot);
+      if (!value) continue;
+      expression = *value;
+    }
+    const auto& [base, displacement, index] = expression;
+    if (!(inputs & bit(base)) || (index.width && !(inputs & bit(index.input)))) continue;
+    arguments.push_back({offset, slot, base, displacement, index,
+                         bool(call.inputs.reads & from), bool(call.inputs.writes & from),
+                         bool(call.inputs.indexed & from)});
+    if (roles) {
+      roles->addresses |= bit(base);
+      if (index.width) roles->indices |= bit(index.input);
+    }
+  }
+}
+}  // namespace
+
 void detail::CheckedReturns::Project(const Flow& flow, const RegisterFacts& reads,
                                      std::uint32_t inputs, std::span<const StateCall> calls,
                                      std::span<const artifact::AddressArgument> arguments) {
   writes.reserve(sites.size());
+  auto read = reads.reads.begin();
+  std::vector<artifact::AddressArgument> destinations;
   for (auto& [site, checked] : sites) {
     auto& evidence = checked.evidence;
     if (evidence.saves.empty()) continue;
     ParameterWrites footprint;
     if (evidence.through_call) {
       const auto call = std::ranges::lower_bound(calls, site, {}, &StateCall::site);
-      if (call != calls.end() && call->site == site)
+      const bool bound = call != calls.end() && call->site == site && call->observed;
+      if (bound && flow.graph[site].operation->PlainDirectCall()) {
         footprint.Forward(*call, evidence.offset, arguments);
+      } else if (!checked.raw_writes.empty() || (bound && flow.BoundRegisterCall(flow.graph[site]))) {
+        StateCall raw{site, {}};
+        raw.retained = checked.available;
+        raw.parameter_writes = checked.raw_writes;
+        for (const auto& group : raw.parameter_writes)
+          if (group.slot < 32) raw.inputs.writes |= 1u << group.slot;
+        const auto& writer = checked.raw_writes.empty() ? *call : raw;
+        destinations.clear();
+        AppendAddressArguments(reads, read, inputs, writer, evidence.offset, destinations);
+        footprint.Forward(writer, evidence.offset, destinations);
+      }
     } else {
       footprint.Observe(site, *flow.graph[site].operation, checked.available, reads.address_uses);
     }
@@ -273,26 +333,9 @@ void detail::CheckedReturns::Project(const Flow& flow, const RegisterFacts& read
 std::vector<artifact::AddressArgument> detail::ProjectAddressArguments(
     const Flow& flow, const RegisterFacts& facts, std::uint32_t inputs,
     const ControlLayout& layout, artifact::ParameterRoles& roles, ParameterWrites* writes) {
-  using Purpose = RegisterFacts::Purpose;
   std::vector<artifact::AddressArgument> arguments;
   arguments.reserve(layout.state_calls.size());
   auto read = facts.reads.begin();
-  const auto end = facts.reads.end();
-  // Within a site, operand reads follow ascending register order. Advance
-  // across both lists once, ignoring frame arguments and unrelated uses.
-  auto origin = [&](std::size_t site, unsigned slot) -> std::optional<RegisterFacts::ArgumentExpression> {
-    for (; read != end && read->instruction <= site; ++read) {
-      if (read->instruction != site || read->argument < slot ||
-          (read->purpose != Purpose::kForwardedAddress && read->purpose != Purpose::kDerivedArgument))
-        continue;
-      if (read->argument > slot) break;
-      if (read->purpose == Purpose::kDerivedArgument)
-        return facts.entry_addresses[read->value];
-      return RegisterFacts::ArgumentExpression{static_cast<unsigned>(read->value), 0, {}};
-    }
-    return {};
-  };
-  auto bit = [](unsigned reg) { return reg < 32 ? std::uint32_t{1} << reg : 0u; };
   for (const auto& call : layout.state_calls) {
     const auto& point = flow.graph[call.site];
     const bool project = writes && !call.preserves_caller_frame && writes->inputs != UINT32_MAX;
@@ -305,27 +348,10 @@ std::vector<artifact::AddressArgument> detail::ProjectAddressArguments(
     const bool footprint_only = !call.normal.bits && !call.parameter_writes.empty();
     if (footprint_only && !project) continue;
     const auto first = arguments.size();
-    if (call.index_width && layout.stateful.Reads(call.site, call.index_input))
-      roles.indices |= bit(call.index_input);
-    for (auto mask = call.inputs.Registers() & inputs; mask; mask &= mask - 1) {
-      const auto slot = static_cast<unsigned>(std::countr_zero(mask));
-      const auto from = bit(slot);
-      RegisterFacts::ArgumentExpression expression{slot, 0, {}};
-      if (!(call.retained & from)) {
-        const auto value = origin(call.site, slot);
-        if (!value) continue;
-        expression = *value;
-      }
-      const auto& [base, displacement, index] = expression;
-      if (!(inputs & bit(base)) || (index.width && !(inputs & bit(index.input)))) continue;
-      arguments.push_back({point.Word(call.site) * 4, slot, base, displacement, index,
-                           bool(call.inputs.reads & from), bool(call.inputs.writes & from),
-                           bool(call.inputs.indexed & from)});
-      if (!footprint_only) {
-        roles.addresses |= bit(base);
-        if (index.width) roles.indices |= bit(index.input);
-      }
-    }
+    if (call.index_width && call.index_input < 32 && layout.stateful.Reads(call.site, call.index_input))
+      roles.indices |= std::uint32_t{1} << call.index_input;
+    AppendAddressArguments(facts, read, inputs, call, point.Word(call.site) * 4, arguments,
+                           footprint_only ? nullptr : &roles);
     if (project)
       writes->Forward(call, point.Word(call.site) * 4, std::span{arguments}.subspan(first));
     if (footprint_only) arguments.resize(first);

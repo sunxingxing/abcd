@@ -366,6 +366,7 @@ struct CheckedReturns {
   struct Site {
     artifact::CheckedWrite evidence;
     std::uint32_t available;
+    std::span<const ParameterWriteRanges> raw_writes{};
   };
   ReturnChecks registers{};
   std::map<std::size_t, Site> sites;
@@ -407,6 +408,8 @@ struct CallEffects {
     std::size_t site;
     // Possible argument bases, never a no-alias or frame-preservation fact.
     std::uint32_t inputs = UINT32_MAX;
+    // Borrowed from the closed record for checked diagnostics only.
+    std::span<const ParameterWriteRanges> raw_writes{};
   };
   std::vector<ExternalWrite> external_write_sites;
   std::span<const std::size_t> checked_dependencies{};
@@ -513,6 +516,14 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
           !effects.external_write_sites.empty()
       ? Policy::scalar.inputs & flow.ArgumentDefinitions(0) : 0u;
   copies |= possible_frame_inputs;
+  // Keep raw destinations out of forwarded roles, but track unchanged
+  // arguments through the same ABI joins as typed operands.
+  std::uint32_t checked_destinations = 0;
+  if (effects.checked)
+    for (const auto& writer : effects.external_write_sites)
+      if (!writer.raw_writes.empty())
+        checked_destinations |= writer.inputs & Policy::scalar.inputs;
+  copies |= checked_destinations & flow.ArgumentDefinitions(0);
   if (effects.tail_mapping && !flow.BareDirectTail()) {
     VisitMappingOperands(*effects.tail_mapping, [&](const auto& operand) {
       if (operand.entry_register && *operand.entry_register < 32)
@@ -665,6 +676,8 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
       // Save identities only disappear at merges. Retain the first
       // snapshot as a conservative superset, intersecting entry identities.
       it->second.evidence.local_frame_arguments |= local_frame_arguments;
+      if (writer_site != writers.end() && writer_site->site == i)
+        it->second.raw_writes = writer_site->raw_writes;
       if (fresh) Policy::DescribeSaves(state, it->second.evidence);
       else it->second.available &= state.entry_inputs;
     }
@@ -830,7 +843,7 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
     return failure;
   };
   auto entry = Policy::Entry(effects.cleanup && effects.cleanup->reads_stack);
-  entry.entry_inputs = candidates | forwarded | index_arguments;
+  entry.entry_inputs = candidates | forwarded | index_arguments | checked_destinations;
   if (track_writes) entry.entry_inputs |= flow.address_bases & Policy::scalar.inputs;
   if (auto failure = Propagate(flow, std::move(entry), Policy::Join, transfer,
                                artifact::Stage::kCallingConvention))

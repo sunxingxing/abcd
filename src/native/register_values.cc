@@ -2400,7 +2400,7 @@ class RegisterValues {
     // volatile inputs. Never turn diagnostic callback candidates into facts.
     if (flow_.address_arguments && (op.PlainDirectCall() ||
         (calls_ && !calls_->collect_arguments && !calls_->conditional_forwarding &&
-         flow_.track_bases && op.op == Op::kCall && op.register_target))) {
+         op.op == Op::kCall && op.register_target))) {
       for (auto mask = flow_.address_arguments; mask; mask &= mask - 1) {
         const auto reg = static_cast<std::uint8_t>(std::countr_zero(mask));
         const auto value = ReadValue(block, reg);

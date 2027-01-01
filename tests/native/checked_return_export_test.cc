@@ -132,6 +132,18 @@ Examples Mixed() {
                                       "add x3,sp,#12\nadr x9,writer\nblr x9\n" + restore_link},
       {"register_external", save_link + "adr x9,writer\nblr x9\n" + restore_link,
        unproven, {30}, "writer", 8, 9},
+      {"register_shift", save_link + "add x3,x4,#12\nadr x9,writer\nblr x9\n" + restore_link,
+       unproven, {30}, "writer", 12, 9},
+      {"register_unknown", save_link + "ldr x3,[x4]\nadr x9,writer\nblr x9\n" + restore_link,
+       unproven, {30}, "writer", 12, 9},
+      {"raw_external", save_link + "sub x3,x5,#4\nbl raw_pair\n" + restore_link,
+       unproven, {30}, "raw_pair", 8},
+      {"raw_pair", "stp w1,w2,[x3],#8\nret"},
+      {"raw_partial", save_link + "ldr x4,[x5]\nbl raw_split\n" + restore_link,
+       unproven, {30}, "raw_split", 8},
+      {"raw_split", "stp w1,w2,[x3],#8\nstrb w1,[x4,#2]\nret"},
+      {"raw_join", save_link + "add x4,x3,#10\nbl raw_split\n" + restore_link,
+       unproven, {30}, "raw_split", 8},
       {"partial_save", save_link + "add x3,sp,#7\nbl writer\n" + restore_link,
        unproven, {}, "writer", 8},
       {"two_fields", "ldr w0,[x3]\nstrb w1,[x3,#1]\nstrh w0,[x3,#6]\nret"},
@@ -255,6 +267,41 @@ using Rows = std::map<string, Json>;
 void CheckObservations(const Example& test, const Json& row) {
   const auto& facts = row.at("checked_return").at("observations");
   Require(facts.is_object() && facts.at("diagnostic_only") == true, row.dump());
+  if (test.name == "raw_partial" || test.name == "raw_join") {
+    const auto& alias = facts.at("stack_aliases").at(0);
+    Require(alias.at("through_call") == true && !facts.contains("address_arguments") &&
+            !facts.contains("forwarded_address_inputs"), row.dump());
+    if (test.name == "raw_partial") {
+      Require(alias.at("known_footprint") == false && !alias.contains("writes"), alias.dump());
+    } else {
+      Require(alias.at("known_footprint") == true && alias.at("writes").size() == 2, alias.dump());
+      const auto& writes = alias.at("writes");
+      Require(writes[0].at("input") == 3 && writes[0].at("begin") == 0 && writes[0].at("end") == 8 &&
+              writes[1].at("input") == 3 && writes[1].at("begin") == 12 && writes[1].at("end") == 13,
+              alias.dump());
+    }
+  }
+  if (test.name == "register_external" || test.name == "register_shift" ||
+      test.name == "register_unknown" || test.name == "raw_external") {
+    const auto& alias = facts.at("stack_aliases").at(0);
+    Require(alias.at("through_call") == true && alias.at("offset") == test.stop_offset &&
+            !facts.contains("forwarded_address_inputs") && !facts.contains("address_arguments"),
+            row.dump());
+    if (test.name == "register_unknown") {
+      Require(alias.at("known_footprint") == false && !alias.contains("writes"), alias.dump());
+    } else {
+      const bool pair = test.name == "raw_external";
+      const bool shift = test.name == "register_shift";
+      const int begin = pair ? -4 : shift ? 12 : 0;
+      const int end = begin + (pair ? 8 : 4);
+      Require(alias.at("known_footprint") == true && alias.at("writes").size() == 1, alias.dump());
+      const auto& range = alias.at("writes").at(0);
+      Require(range.at("input") == (pair ? 5 : shift ? 4 : 3) &&
+              range.at("begin") == begin && range.at("end") == end &&
+              range.at("conflicting_input_minus_sp").at(0) == Json::array({-15 - end, -8 - begin}),
+              alias.dump());
+    }
+  }
   if (test.name == "pair_store" || test.name == "wide_pair" || test.name == "pair_update" ||
       test.name.starts_with("structure_")) {
     const auto& alias = facts.at("stack_aliases").at(0);

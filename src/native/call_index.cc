@@ -818,7 +818,8 @@ std::optional<Failure> ResolveSealedCalls(Flow& flow,
                                           const Target& target,
                                           CallDomain domain, artifact::RecoveryEvidence* observation,
                                           std::uint32_t guard_inputs, std::size_t* first_deferred,
-                                          std::vector<RegisterFacts::Read>& report_only) {
+                                          std::vector<RegisterFacts::Read>& report_only,
+                                          bool checked_root) {
   const bool collect_partial = observation != nullptr;
   const auto& roles = target.roles;
   if (!roles.Valid() || roles.size > 32)
@@ -828,7 +829,7 @@ std::optional<Failure> ResolveSealedCalls(Flow& flow,
   // A single BLR may pass an address inside this frame. Its target proof
   // and pre-clobber argument origins must come from the same SSA walk.
   const auto copies = flow.calls.size() > 1 ? flow.ArgumentDefinitions(UINT8_MAX) & UINT8_MAX
-                      : flow.derives_stack ? flow.ArgumentDefinitions(0) & UINT8_MAX : 0u;
+                      : (flow.derives_stack || checked_root) ? flow.ArgumentDefinitions(0) & UINT8_MAX : 0u;
   const auto environment = flow.boundaries.needs_selector ? target.environment.registers : 0u;
   domain.project_frame_candidate = observation && guard_inputs && domain.fixed &&
                                    (flow.calls.size() > 1 || flow.leaders > 1);
@@ -3353,7 +3354,8 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
             ? ResolveSealedCalls(frame.flow, target_,
                                  {start, std::holds_alternative<artifact::VirtualAddress>(base)},
                                  observing && !frame.pending_resume ? evidence : nullptr,
-                                 guard_inputs, may_prune(frame) ? &frame.deferred_register : nullptr, report_only)
+                                 guard_inputs, may_prune(frame) ? &frame.deferred_register : nullptr, report_only,
+                                 frame.effects.checked != nullptr)
             : detail::ProveRegisterTargets(frame.flow, start, base, fn.code, target_);
         if (failure) {
           if (frame.pending_resume) return frame.MissingResume();
@@ -3669,8 +3671,12 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
     if (proof.abi.Status() == Summary::kTailWriter && proof.record &&
         !proof.record->parameter_writes.empty() && !caller.effects.return_checks)
       return attach_store_effect(caller, site, proof);
-    if (proof.abi.Status() != Summary::kTailWriter || op.op != Op::kTailCall)
-      return attach_leaf_writer(caller, site, false, proof.abi.StateWriteBases());
+    if (proof.abi.Status() != Summary::kTailWriter || op.op != Op::kTailCall) {
+      if (!attach_leaf_writer(caller, site, false, proof.abi.StateWriteBases())) return false;
+      if (caller.effects.checked && proof.abi.Status() == Summary::kTailWriter && proof.record)
+        caller.effects.external_write_sites.back().raw_writes = proof.record->parameter_writes;
+      return true;
+    }
     // The ABI walk still validates the outgoing frame. Leave this edge
     // on the full register-state adapter without inventing a result.
     if (!op.PlainDirectCall() || caller.effects.return_checks) return false;
