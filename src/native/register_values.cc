@@ -2039,14 +2039,15 @@ class RegisterValues {
             (op.distance <= 3 && (8u << op.distance) == op.memory.bits));
   }
 
-  // Follow the two sealed operands of the final addition. The base is
+  // Follow the two sealed operands of the final arithmetic operation. The base is
   // evaluated there, independently of the registers at the load and exit.
   bool ProjectRelativeTarget(std::size_t stop, Id definition, const AddressOrigins& origins,
                              graph::PhiOriginSearch<AddressOrigins>& unique, RegisterFacts& result) const {
     const auto& node = values_[definition];
-    const auto& add = *flow_.graph[node.site].operation;
-    if (add.op != Op::kAdd || add.bits != 64 || add.immediate || add.left_extension.width ||
-        add.shift != Shift::kLeft || add.distance >= 64 || node.input_count != 2 ||
+    const auto& operation = *flow_.graph[node.site].operation;
+    if ((operation.op != Op::kAdd && operation.op != Op::kSub) ||
+        operation.bits != 64 || operation.immediate || operation.left_extension.width ||
+        operation.shift != Shift::kLeft || operation.distance >= 64 || node.input_count != 2 ||
         node.flag_set || node.vector || node.address_delta || node.reload) return false;
     const auto known_base = [](const Fact& fact) {
       return fact.kind == Kind::kAnchored || fact.kind == Kind::kExact;
@@ -2054,9 +2055,10 @@ class RegisterValues {
     auto base_input = node.first_use;
     auto offset_input = base_input + 1;
     if (!known_base(values_[uses_[base_input].definition].fact)) {
+      if (operation.op == Op::kSub) return false;
       // Only the right operand has an extension and scale. It can supply
       // the base only when the complete address survives unchanged.
-      if (add.distance || (add.right_extension.width && add.right_extension.width != 64)) return false;
+      if (operation.distance || (operation.right_extension.width && operation.right_extension.width != 64)) return false;
       std::swap(base_input, offset_input);
     }
     const auto& base = values_[uses_[base_input].definition].fact;
@@ -2068,13 +2070,13 @@ class RegisterValues {
     if (!OffsetElement(load)) return false;
     // Either extend exactly the loaded bits or consume a value already
     // widened by the load. A signed W result zeroes its upper 32 bits.
-    const auto width = add.right_extension.width;
+    const auto width = operation.right_extension.width;
     if (width && width < load.memory.bits) return false;
     if (width != load.memory.bits && load.memory.sign &&
-        !((width == 32 && add.right_extension.sign) ||
+        !((width == 32 && operation.right_extension.sign) ||
           ((!width || width == 64) && load.bits == 64))) return false;
     result.reads.push_back({stop, site, Purpose::kRelativeLoad});
-    result.reads.push_back({stop, node.site, Purpose::kRelativeAdd});
+    result.reads.push_back({stop, node.site, Purpose::kRelativeOperation});
     result.reads.push_back({stop, base.bits, Purpose::kRelativeBase});
     if (base.kind == Kind::kAnchored)
       result.reads.push_back({stop, base.index, Purpose::kRelativeAnchor});

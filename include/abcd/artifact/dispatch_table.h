@@ -152,6 +152,7 @@ struct RelativeTableKey {
   std::uint64_t address, destination_base, bias_alignment;
   unsigned stride, bits, shift;
   bool sign;
+  bool subtract = false;
   auto operator<=>(const RelativeTableKey&) const = default;
 
   static constexpr bool ElementWidth(unsigned width) {
@@ -166,7 +167,7 @@ struct RelativeTableKey {
       return {};
     return RelativeTableKey{data->address, base->address,
                             std::max(data->bias_alignment, base->bias_alignment),
-                            data->stride, target.bits, target.shift, target.sign};
+                            data->stride, target.bits, target.shift, target.sign, target.subtract};
   }
 
   // Reject a truncated extent before walking even the first element.
@@ -184,10 +185,12 @@ struct RelativeTableKey {
     if (element > mask) return {};
     const bool negative = sign && element > (mask >> 1);
     const auto magnitude = negative ? (mask - element) + 1 : element;
-    const auto room = negative ? destination_base : UINT64_MAX - destination_base;
+    // Reverse the direction, never negate a signed minimum.
+    const bool backward = negative != subtract;
+    const auto room = backward ? destination_base : UINT64_MAX - destination_base;
     if (magnitude > (room >> shift)) return {};
     const auto delta = magnitude << shift;
-    return VirtualAddress{negative ? destination_base - delta : destination_base + delta};
+    return VirtualAddress{backward ? destination_base - delta : destination_base + delta};
   }
 };
 

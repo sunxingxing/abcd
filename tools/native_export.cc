@@ -4874,14 +4874,15 @@ std::optional<BaseSlotObservation> DescribeRegisterStop(
       header += "// +" + std::to_string(stop.offset) + " jump via register " +
                 std::to_string(reg.number);
     header += " uses " + AddressExpressionText(destination) +
-              " + (" + (target.sign ? "i" : "u") + std::to_string(target.bits) +
+              (target.subtract ? " - (" : " + (") + (target.sign ? "i" : "u") + std::to_string(target.bits) +
               " loaded at +" + std::to_string(target.load.offset) + " from " +
               LoadAddressText(load) + " << " + std::to_string(target.shift) + ")";
     describe(load, target.load);
     if (!window) header += "\n";
     auto& relative = item["relative_target"];
     relative = {{"load", std::move(load)}, {"base", destination},
-        {"add_offset", target.add_offset}, {"signed", target.sign}, {"shift", target.shift}};
+        {target.subtract ? "subtract_offset" : "add_offset", target.operation_offset},
+        {"signed", target.sign}, {"shift", target.shift}};
   } else if (reg.load) {
     const auto& load = *reg.load;
     auto& origin = item["target_load"] = DescribeTargetLoad(load);
@@ -6237,6 +6238,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                      {"requires_bias_multiple_of", key.bias_alignment}, {"stride", key.stride},
                      {"bits", key.bits}, {"signed", key.sign}, {"shift", key.shift},
                      {"index_upper_examined", view.upper}, {"exhaustive", false}};
+          if (key.subtract) table["subtract"] = true;
           auto& slots = table["initial_code_slots"] = Json::array();
           JumpLandings landings;
           for (std::uint64_t i = 0; i <= view.upper; ++i) {

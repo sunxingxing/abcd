@@ -252,6 +252,17 @@ void CheckOffsetTable(SharedObject image) {
     CHECK(view && view->key.bias_alignment == 4096 && view->Element(0) == 0xfffffffe &&
           view->Element(1) == 1 && !view->Element(2) && !view->Element(UINT64_MAX));
     auto key = view->key;
+    auto reverse_target = t;
+    reverse_target.subtract = true;
+    const auto reverse = RelativeTableView::From(backend, start, reverse_target);
+    CHECK(reverse && reverse->key != key && reverse->key.subtract);
+    CHECK(reverse->key.Destination(0xfffffffe)->value == SharedObject::code + 8);
+    CHECK(reverse->key.Destination(1)->value == SharedObject::code - 4);
+    auto backward_key = reverse->key;
+    backward_key.sign = false;
+    CHECK(!backward_key.Destination(0xfffffffe));
+    backward_key.destination_base = 3;
+    CHECK(!backward_key.Destination(1) && backward_key.Destination(0)->value == 3);
     CHECK(key.Destination(0xfffffffe)->value == SharedObject::code - 8);
     CHECK(key.Destination(1)->value == SharedObject::code + 4);
     CHECK(!key.Destination(0x80000000) && !key.Destination(1ull << 32));
@@ -263,6 +274,14 @@ void CheckOffsetTable(SharedObject image) {
     key.sign = true;
     key.shift = 0;
     constexpr auto high = std::uint64_t{1} << 63;
+    backward_key.bits = 64;
+    backward_key.sign = true;
+    backward_key.shift = 0;
+    backward_key.destination_base = high - 1;
+    CHECK(backward_key.Destination(high)->value == UINT64_MAX);
+    CHECK(backward_key.Destination(high - 1)->value == 0);
+    ++backward_key.destination_base;
+    CHECK(!backward_key.Destination(high));
     key.destination_base = high;
     const auto lowest = key.Destination(high);
     const auto highest = key.Destination(high - 1);

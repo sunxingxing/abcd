@@ -2405,17 +2405,17 @@ std::optional<artifact::EntryRegion> CallIndex::SolveEntry(
         const auto exit = stop.offset / 4;
         const auto site = facts.At(exit, Purpose::kRelativeLoad);
         if (!site) continue;
-        const auto add_site = *facts.At(exit, Purpose::kRelativeAdd);
-        const auto& point = flow.graph[add_site];
-        const auto& add = *point.operation;
+        const auto operation_site = *facts.At(exit, Purpose::kRelativeOperation);
+        const auto& point = flow.graph[operation_site];
+        const auto& operation = *point.operation;
         const auto& memory = flow.graph[*site].operation->memory;
-        // Full-width addition has identical bits for either signedness.
+        // Full-width arithmetic has identical bits for either signedness.
         // Interpret file displacements as signed so backward edges survive.
         const bool sign = memory.bits == 64 ||
-            (add.right_extension.width == memory.bits ? add.right_extension.sign : memory.sign);
+            (operation.right_extension.width == memory.bits ? operation.right_extension.sign : memory.sign);
         reg->relative_target.emplace(artifact::RelativeTableTarget{
             target_load(*site), address(*facts.At(exit, Purpose::kRelativeBase), facts.At(exit, Purpose::kRelativeAnchor)),
-            point.Word(add_site) * 4, memory.bits, add.distance, sign});
+            point.Word(operation_site) * 4, memory.bits, operation.distance, sign, operation.op == Op::kSub});
       }
     }
     for (std::size_t i = 0; i < sources.size(); ++i) {

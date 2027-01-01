@@ -715,14 +715,15 @@ struct TargetLoad : TargetLoadOperand {
 enum class ExitFrame : std::uint8_t {
   kUnchecked, kRestored, kSignedLink, kStackOffset, kDirtyRegister
 };
-// Base + (extended memory element << shift), modulo the address width.
+// Base +/- (extended memory element << shift), modulo the address width.
 // The load supplies an offset, never an independently callable pointer.
 struct RelativeTableTarget {
   TargetLoad load;
   TargetLoad::TableBase base;
-  std::size_t add_offset;
+  std::size_t operation_offset;
   unsigned bits, shift;
   bool sign;
+  bool subtract = false;
 };
 // Fixed-width bit operations. Right shifts are logical unless explicitly
 // arithmetic. Rotation is to the right within the operation width.

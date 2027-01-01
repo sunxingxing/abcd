@@ -1384,11 +1384,13 @@ void LoadedIndexTable(const string& cli, const string& clang, const string& link
 }
 
 void RelativeTable(const string& cli, const string& clang, const string& linker, bool big,
-                   const string& section, bool available, bool wide = false) {
+                   const string& section, bool available, bool wide = false, bool subtract = false) {
   cli_fixture::Workspace workspace;
   const string load = wide ? "ldr x4,[x5,w3,uxtw #3]" : "ldrh w4,[x5,w3,uxtw #1]";
   std::ofstream("table.s") << ".section " << section
-      << (wide ? "\n.balign 8\noffsets: .quad -4, 4, -4, 8" : "\n.balign 2\noffsets: .hword -1, 1, -1, 2")
+      << (wide ? "\n.balign 8\noffsets: .quad " : "\n.balign 2\noffsets: .hword ")
+      << (wide ? (subtract ? "4,-4,4,-8" : "-4,4,-4,8")
+               : (subtract ? "1,-1,1,-2" : "-1,1,-1,2"))
       << R"(
 .text
 .global dispatch
@@ -1399,7 +1401,8 @@ dispatch:
   adr x5,offsets
   )" << load << R"(
   adr x7,anchor
-  )" << (wide ? "add x7,x4,x7" : "add x7,x7,w4,sxth #2") << R"(
+  )" << (subtract ? (wide ? "sub x7,x7,x4" : "sub x7,x7,w4,sxth #2")
+                  : (wide ? "add x7,x4,x7" : "add x7,x7,w4,sxth #2")) << R"(
   br x7
 done: ret
 anchor: nop
@@ -1411,7 +1414,7 @@ second:
   adr x5,offsets
   )" << load << R"(
   adr x9,anchor
-  )" << (wide ? "add x9,x9,x4" : "add x9,x9,w4,sxth #2") << R"(
+  )" << (subtract ? "sub " : "add ") << (wide ? "x9,x9,x4" : "x9,x9,w4,sxth #2") << R"(
   br x9
 tail:
   cbz x0,done
@@ -1432,6 +1435,11 @@ tail:
           target.dump());
   if (!available) return;
   const auto& table = manifest.at("relative_jump_tables").at(target.at("table").get<unsigned>());
+  const auto text = Read("out/" + row.at("entry_region").at("path").get<string>());
+  Require(target.at(subtract ? "subtract_offset" : "add_offset") == 20 &&
+          !target.contains(subtract ? "add_offset" : "subtract_offset") &&
+          table.value("subtract", false) == subtract &&
+          text.find(subtract ? " - (i" : " + (i") != string::npos, target.dump() + text);
   const auto start = row.at("va").get<std::uint64_t>();
   const auto& slots = table.at("initial_code_slots");
   Require(table.at("bits") == (wide ? 64 : 16) && table.at("stride") == (wide ? 8 : 2) &&
@@ -2294,6 +2302,9 @@ int main(int argc, char** argv) try {
     RelativeTable(argv[1], argv[2], argv[3], big, ".data", false);
     RelativeTable(argv[1], argv[2], argv[3], big, ".rodata", true, true);
     RelativeTable(argv[1], argv[2], argv[3], big, ".data", false, true);
+    RelativeTable(argv[1], argv[2], argv[3], big, ".rodata", true, false, true);
+    RelativeTable(argv[1], argv[2], argv[3], big, ".rodata", true, true, true);
+    RelativeTable(argv[1], argv[2], argv[3], big, ".data", false, false, true);
   }
   RelativeCoordinates(argv[1], argv[2], argv[3]);
   GuardedIndex(argv[1], argv[2], argv[3], "cmp x0,#0; cset w3,ne", 1);
@@ -2429,6 +2440,8 @@ int main(int argc, char** argv) try {
   RelativeJump(argv[1], argv[2], argv[3],
       "ldrsb w9,[x5,x3]; adr x6,.; add x11,x6,w9,sxtw #1", 8, true, 1);
   for (auto body : {"ldrb w9,[x5,x3]; add x11,x6,w9,sxtb #2",
+                    "ldrsw x9,[x5,x3,lsl #2]; adr x6,.; sub x11,x9,x6",
+                    "ldrb w9,[x5,x3]; adr x6,.; sub x11,x6,x9,lsr #2",
                     "ldrb w9,[x5,x3]; adr x6,.; add x11,x9,x6,lsl #2",
                     "ldrb w9,[x5,x3]; adr x6,.; add x11,x9,w6,uxtw",
                     "ldrsb w9,[x5,x3]; adr x6,.; add x11,x9,x6",
