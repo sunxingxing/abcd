@@ -342,7 +342,7 @@ enum class RegisterView : std::uint8_t {
   kScalableVector
 };
 using ir::IntegerRelation;
-enum class Shift { kLeft, kRight, kArithmetic, kRotate };
+using artifact::Shift;
 // Width is nonzero for field operations. Both ranges fit the operand width.
 struct BitField {
   std::uint8_t source, destination, width;

@@ -254,19 +254,22 @@ Json DescribeBaseSource(const artifact::ReadingCall::BaseSource& base) {
   throw std::logic_error("unknown address source");
 }
 
+void WriteEntryAddress(std::ostream& out, const Json& base) {
+  out << "entry reg" << base.at("register");
+  if (base.contains("addend")) {
+    const auto delta = base.at("addend").get<std::int64_t>();
+    out << (delta > 0 ? " + " : " ") << delta;
+  }
+  if (base.contains("index_bits"))
+    out << (base.at("subtract") ? " - " : " + ") << (base.at("sign_extend") ? "i" : "u")
+        << base.at("index_bits") << "(entry reg" << base.at("index_register") << ") * "
+        << base.at("stride_bytes");
+}
+
 void WriteBaseSource(std::ostream& out, const Json& base) {
   out << ", base from ";
-  if (base.at("kind") == "entry") {
-    out << "entry reg" << base.at("register");
-    if (base.contains("addend")) {
-      const auto delta = base.at("addend").get<std::int64_t>();
-      out << (delta > 0 ? " + " : " ") << delta;
-    }
-    if (base.contains("index_bits"))
-      out << (base.at("subtract") ? " - " : " + ") << (base.at("sign_extend") ? "i" : "u")
-          << base.at("index_bits") << "(entry reg" << base.at("index_register") << ") * "
-          << base.at("stride_bytes");
-  } else if (base.at("kind") == "landing") out << "landing reg" << base.at("register");
+  if (base.at("kind") == "entry") WriteEntryAddress(out, base);
+  else if (base.at("kind") == "landing") out << "landing reg" << base.at("register");
   else if (base.at("kind") == "latest_normal_return")
     out << "reg" << base.at("register") << " after latest normal response";
   else if (base.at("kind") == "landing_or_normal_return")
@@ -340,6 +343,13 @@ void WriteBaseLoads(std::ostream& out, const Json& view) {
 
 void DescribeIndex(Json& item, const artifact::AddressIndex& index);
 
+Json DescribeEntryAddress(const artifact::EntryAddress& base) {
+  Json source{{"kind", "entry"}, {"register", base.base}};
+  if (base.displacement) source["addend"] = base.displacement;
+  DescribeIndex(source, base.index);
+  return source;
+}
+
 // Describe the operands at the original load, without rereading memory
 // or implying the observed index domain covers an array of that length.
 void DescribeLoad(Json& origin, std::string& header, const artifact::TargetLoad& load) {
@@ -355,11 +365,7 @@ void DescribeLoad(Json& origin, std::string& header, const artifact::TargetLoad&
     header += AddressExpressionText(operand);
   }
   if (load.entry_base) {
-    const auto& base = *load.entry_base;
-    auto& source = origin["base_source"];
-    source = {{"kind", "entry"}, {"register", base.base}};
-    if (base.displacement) source["addend"] = base.displacement;
-    DescribeIndex(source, base.index);
+    auto& source = origin["base_source"] = DescribeEntryAddress(*load.entry_base);
     std::ostringstream note;
     WriteBaseSource(note, source);
     header += note.str();
@@ -4432,6 +4438,17 @@ std::string_view TargetOperator(artifact::TargetSources::Binary::Kind kind) {
   throw std::logic_error("unknown target operator");
 }
 
+std::string_view TargetShift(artifact::Shift shift) {
+  using enum artifact::Shift;
+  switch (shift) {
+    case kLeft: return "shl";
+    case kRight: return "lshr";
+    case kArithmetic: return "ashr";
+    case kRotate: return "rotr";
+  }
+  throw std::logic_error("unknown target shift");
+}
+
 void DescribeEntrySources(Json& view, std::string& header, const artifact::TargetSources& sources,
                           std::span<const artifact::TargetLoad> loads, const artifact::Address& start,
                           const artifact::Backend& backend, const artifact::ModuleInfo* module) {
@@ -4445,9 +4462,24 @@ void DescribeEntrySources(Json& view, std::string& header, const artifact::Targe
         if constexpr (std::is_same_v<T, artifact::TargetSources::Read>) {
           nodes.push_back({{"prior_load", source.prior_load}});
           header += "prior load #" + std::to_string(source.prior_load);
+        } else if constexpr (std::is_same_v<T, artifact::TargetSources::ScalarRead>) {
+          auto read = DescribeTargetLoad(source.operand, source.bits);
+          read["result_bits"] = source.result_bits;
+          read["sign_extend"] = source.sign;
+          read["value_known"] = false;
+          header += "u" + std::to_string(source.result_bits) + "(" + (source.sign ? "i" : "u") +
+                    std::to_string(source.bits) + " read at +" + std::to_string(source.operand.offset) +
+                    " from " + LoadAddressText(read) + ")";
+          nodes.push_back({{"scalar_read", std::move(read)}});
         } else if constexpr (std::is_same_v<T, artifact::TargetSources::Input>) {
           nodes.push_back({{"entry_register", source.reg}});
           header += "entry reg" + std::to_string(source.reg);
+        } else if constexpr (std::is_same_v<T, artifact::EntryAddress>) {
+          auto address = DescribeEntryAddress(source);
+          std::ostringstream note;
+          WriteEntryAddress(note, address);
+          header += note.str();
+          nodes.push_back({{"entry_address", std::move(address)}});
         } else if constexpr (std::is_same_v<T, artifact::TargetSources::Binary>) {
           const auto op = TargetOperator(source.kind);
           Json binary{{"operator", op}, {"bits", source.bits}, {"left", source.left}, {"right", source.right}};
@@ -4458,7 +4490,13 @@ void DescribeEntrySources(Json& view, std::string& header, const artifact::Targe
             return (ext.sign ? "i" : "u") + std::to_string(ext.width) + "(" + text + ")";
           };
           const auto left = operand("left_extension", source.left, source.left_extension);
-          const auto right = operand("right_extension", source.right, source.right_extension);
+          auto right = operand("right_extension", source.right, source.right_extension);
+          if (source.distance) {
+            const auto shift = TargetShift(source.right_shift);
+            binary["right_shift"] = {{"kind", shift}, {"distance", source.distance}};
+            right = std::string(shift) + std::to_string(source.bits) + "(" + right + ", " +
+                    std::to_string(source.distance) + ")";
+          }
           nodes.push_back(std::move(binary));
           header += "u" + std::to_string(source.bits) + "(" + left + " " + std::string(op) + " " + right + ")";
         } else if constexpr (std::is_same_v<T, artifact::TargetSources::Merge>) {

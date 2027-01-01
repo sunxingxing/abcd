@@ -499,6 +499,25 @@ void SingleSlot(const string& cli, const string& clang, const string& linker,
 }
 
 void ComputedTargets(const string& cli, const string& clang, const string& linker, bool big) {
+  for (bool nested : {false, true}) {
+    cli_fixture::Workspace workspace;
+    const auto row = Export(cli, clang, linker,
+        string("sub x4,x0,#16; add x5,x4,w1,sxtw #2; ") +
+        (nested ? "ldr w7,[x2]; eor x5,x5,x7,ror #9; br x5" : "br x5"), big);
+    const auto& region = row.at("entry_region");
+    const auto& stop = region.at("transfers").at(0);
+    const auto& nodes = region.at("target_sources");
+    const Json expected{{"kind", "entry"}, {"register", 0}, {"addend", -16}, {"index_register", 1},
+                        {"index_bits", 32}, {"sign_extend", true}, {"subtract", false}, {"stride_bytes", 4}};
+    Require(nodes.size() == (nested ? 3 : 1) && nodes.at(nested ? 1 : 0).at("entry_address") == expected &&
+            stop.at("target_source_index") == 0 && !stop.contains("target_entry_register") &&
+            !stop.contains("target_va") && !stop.contains("target_load") && !row.contains("source"), row.dump());
+    if (nested)
+      Require(nodes[0].at("right_shift").at("kind") == "rotr" && nodes[2].at("scalar_read").at("bits") == 32,
+              row.dump());
+    const auto text = Read("out/" + region.at("path").get<string>());
+    Require(text.find("entry reg0 -16 + i32(entry reg1) * 4") != string::npos, text);
+  }
   struct Case { string instruction, symbol; };
   for (const auto& example : {Case{"add", "+"}, Case{"sub", "-"}, Case{"and", "&"},
                               Case{"orr", "|"}, Case{"eor", "^"}}) {
@@ -571,8 +590,50 @@ void ComputedTargets(const string& cli, const string& clang, const string& linke
             nodes.at(2).at("operator") == "+" && nodes.at(4).at("expression").at("absolute") == 4 &&
             region.at("prior_loads").size() == 2, row.dump());
   }
-  for (const string code : {"add w5,w5,w6,lsl #2", "sub x5,x5,w6,sxtw #1", "eor x5,x5,x6,lsr #3",
-                            "madd x5,x5,x6,x7", "smsubl x5,w5,w6,x7",
+  struct ShiftCase { string code, kind; unsigned bits, distance; bool extend = false; };
+  const ShiftCase shifts[] = {
+      {"add w5,w5,w6,lsl #2", "shl", 32, 2},
+      {"sub x5,x5,w6,sxtw #1", "shl", 64, 1, true},
+      {"eor x5,x5,x6,lsr #3", "lshr", 64, 3},
+      {"and w5,w5,w6,asr #31", "ashr", 32, 31},
+      {"orr x5,x5,x6,ror #63", "rotr", 64, 63},
+  };
+  for (const auto& example : shifts) {
+    cli_fixture::Workspace workspace;
+    const auto row = Export(cli, clang, linker, "ldr x5,[x0]; ldr x6,[x1]; " + example.code + "; br x5", big);
+    const auto& region = row.at("entry_region");
+    const auto& root = region.at("target_sources").at(0);
+    const Json shift{{"kind", example.kind}, {"distance", example.distance}};
+    Require(root.at("bits") == example.bits && root.at("right_shift") == shift &&
+            root.contains("right_extension") == example.extend &&
+            (!example.extend || root.at("right_extension") == Json{{"bits", 32}, {"signed", true}}) &&
+            region.at("prior_loads").size() == 2 && !row.contains("source"), row.dump());
+    const auto text = Read("out/" + region.at("path").get<string>());
+    Require(text.find(example.kind + std::to_string(example.bits) + "(" +
+            (example.extend ? "i32(#2)" : "#2") + ", " + std::to_string(example.distance) + ")") != string::npos, text);
+  }
+  struct LoadCase { string code; unsigned bits, result; bool sign; };
+  const LoadCase loads[] = {
+      {"ldrb w8,[x1,#3]", 8, 32, false}, {"ldrsb w8,[x1,#3]", 8, 32, true},
+      {"ldrsh x8,[x1,#2]", 16, 64, true}, {"ldrh w8,[x1,x2,lsl #1]", 16, 32, false},
+      {"ldr w8,[x1]", 32, 32, false}, {"ldrsw x8,[x1],#4", 32, 64, true},
+  };
+  for (const auto& example : loads) {
+    cli_fixture::Workspace workspace;
+    const auto row = Export(cli, clang, linker, example.code + "; add x9,x0,x8,lsl #2; br x9", big);
+    const auto& region = row.at("entry_region");
+    const auto& nodes = region.at("target_sources");
+    const auto& load = nodes.at(2).at("scalar_read");
+    Require(nodes.at(0).at("right_shift").at("distance") == 2 && load.at("byte_offset") == 0 &&
+            load.at("base_register") == 1 && load.at("bits") == example.bits &&
+            load.at("result_bits") == example.result && load.at("sign_extend") == example.sign &&
+            !load.at("value_known") && !region.contains("prior_loads") &&
+            !region.at("transfers").at(0).contains("target_load") && !row.contains("source"), row.dump());
+    if (load.contains("index"))
+      Require(load.at("index").at("register") == 2 && load.at("index").at("scale") == 2, row.dump());
+  }
+  for (const string code : {"madd x5,x5,x6,x7", "smsubl x5,w5,w6,x7",
+                            "adc x5,x5,x6; add x5,x6,x5,lsl #3",
                             "adc x5,x5,x6", "1: add x5,x5,x6; cbnz x2,1b",
                             "1: sub x7,x5,x6; csel x5,x7,x6,eq; cbnz x2,1b"}) {
     cli_fixture::Workspace workspace;
@@ -593,7 +654,10 @@ void EntryChoices(const string& cli, const string& clang, const string& linker, 
       {"ldr x9,[x0]; csel x11,x9,x1,ne; br x11", 1, 1, {{"entry_register", 1}}},
       {"ldr x9,[x0]; ldr x8,[x1]; 1: csel x9,x9,x8,eq; cbnz x2,1b; br x9", 2},
       {"ldr x9,[x0]; ldr x8,[x1]; csel x11,x9,x8,eq; cbz x2,1f; br x11; 1: br x11", 2, 2},
-      {"ldr x9,[x0]; ldr w8,[x1]; csel x11,x9,x8,eq; br x11", 0},
+      {"ldr x9,[x0]; ldr w8,[x1]; csel x11,x9,x8,eq; br x11", 1, 1,
+       {{"scalar_read", {{"byte_offset", 4}, {"bits", 32}, {"result_bits", 32}, {"base_register", 1},
+                         {"displacement", 0}, {"sign_extend", false}, {"value_known", false}}}}},
+      {"ldr x9,[x0]; ldar w8,[x1]; csel x11,x9,x8,eq; br x11", 0},
       {"ldr x9,[x0]; ldr x8,[x1]; csel w11,w9,w8,eq; br x11", 0},
       {"ldr x9,[x0]; ldr x8,[x1]; csinc x11,x9,x8,eq; br x11", 0},
       {"ldr x9,[x0]; ldr x8,[x1]; adc x8,x8,x3; 1: csel x9,x9,x8,eq; cbnz x2,1b; br x9", 0},

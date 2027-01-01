@@ -718,11 +718,21 @@ struct RelativeTableTarget {
   unsigned bits, shift;
   bool sign;
 };
+// Fixed-width bit operations. Right shifts are logical unless explicitly
+// arithmetic. Rotation is to the right within the operation width.
+enum class Shift { kLeft, kRight, kArithmetic, kRotate };
 // Entry-only expressions. Operand indices refer to nodes in the same
 // region, never to destinations or to a set of callable functions.
 struct TargetSources {
   struct Input { unsigned reg; };
   struct Read { std::size_t prior_load; };
+  // A narrow integer result never denotes a pointer slot. Extend the
+  // memory value to result_bits, then zero the high word of a W write.
+  struct ScalarRead {
+    TargetLoadOperand operand;
+    unsigned bits, result_bits;
+    bool sign;
+  };
   struct Merge { std::vector<std::uint32_t> inputs; };
   // Extend the low operand bits before computing modulo 2^bits.
   // A word result is zero-extended before its next use.
@@ -733,8 +743,11 @@ struct TargetSources {
     std::uint32_t left, right;
     unsigned bits;
     Extension left_extension, right_extension;
+    // Applied after extension and before the binary operation.
+    Shift right_shift = Shift::kLeft;
+    unsigned distance = 0;
   };
-  using Node = std::variant<Input, Read, TargetLoad::TableBase, Merge, Binary>;
+  using Node = std::variant<Input, EntryAddress, Read, ScalarRead, TargetLoad::TableBase, Merge, Binary>;
   std::vector<Node> nodes;
 };
 struct RegisterDestination {

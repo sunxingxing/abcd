@@ -2264,7 +2264,15 @@ std::optional<artifact::EntryRegion> CallIndex::SolveEntry(
       std::visit([&](const auto& source) {
         using T = std::decay_t<decltype(source)>;
         if constexpr (std::is_same_v<T, RegisterFacts::SourceLoad>) {
-          target_sources.nodes.emplace_back(artifact::TargetSources::Read{intern_load(source.site, source.part)});
+          const auto& point = flow.graph[source.site];
+          const auto& op = *point.operation;
+          if (op.memory.bits < 64) {
+            target_sources.nodes.emplace_back(artifact::TargetSources::ScalarRead{
+                TargetOperand(point, source.site, target_.roles, source.part),
+                op.memory.bits, op.bits, op.memory.sign});
+          } else {
+            target_sources.nodes.emplace_back(artifact::TargetSources::Read{intern_load(source.site, source.part)});
+          }
         } else if constexpr (std::is_same_v<T, artifact::TargetSources::Binary>) {
           auto binary = source;
           binary.left = intern_source(source.left);

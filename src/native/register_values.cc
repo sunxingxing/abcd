@@ -966,6 +966,20 @@ class RegisterValues {
                             read.argument});
   }
 
+  bool NarrowSource(const Operation& op) const {
+    if (op.op != Op::kLoad || !op.PlainFieldTransfer() || op.memory.discard_result ||
+        op.memory.bits >= 64 || (op.bits != 32 && op.bits != 64) ||
+        op.dst >= roles_.size || op.dst == roles_.zero || op.left >= roles_.size ||
+        op.left == roles_.zero || op.memory.register_post_index) return false;
+    return op.memory.mode == AddressMode::kOffset || OffsetElement(op) ||
+           (op.memory.Writeback() && op.left != op.dst);
+  }
+
+  bool NarrowSource(const Definition& node) const {
+    return node.site != SIZE_MAX && !node.address_delta && !node.vector && !node.flag_set &&
+           !node.reload && NarrowSource(*flow_.graph[node.site].operation);
+  }
+
   // Distinguish ordered computation from identity-preserving alternatives.
   // The condition flags of a select are not a third possible address.
   struct TargetInputs {
@@ -980,7 +994,7 @@ class RegisterValues {
       if (node.site == SIZE_MAX || node.reload || node.address_delta)
         return {};
       const auto& op = *flow.graph[node.site].operation;
-      if ((op.bits != 32 && op.bits != 64) || op.distance ||
+      if ((op.bits != 32 && op.bits != 64) || op.distance >= op.bits ||
           node.input_count != (op.immediate ? 1 : 2)) return {};
       switch (op.op) {
         case Op::kAdd: return Binary::Kind::kAdd;
@@ -1011,6 +1025,10 @@ class RegisterValues {
     }
     Id Target(Id, Id edge) const { return origins.uses[edge].definition; }
   };
+
+  artifact::EntryAddress EntryAddressOf(Fact fact) const {
+    return {fact.origin, std::bit_cast<std::int64_t>(fact.bits), Term(fact.index)};
+  }
 
   void ProjectTargetSources(const AddressOrigins& origins, RegisterFacts& result) {
     std::pmr::vector<unsigned char> demanded(values_.size(), 0, &memory_);
@@ -1049,6 +1067,8 @@ class RegisterValues {
       if (view.First(first) == absent) {
         if (node.pointer_result) {
           nodes.emplace_back(RegisterFacts::SourceLoad{node.site, *node.pointer_result});
+        } else if (NarrowSource(node)) {
+          nodes.emplace_back(RegisterFacts::SourceLoad{node.site, artifact::LoadPart::kSingle});
         } else if (fact.kind == Kind::kExact || fact.kind == Kind::kAnchored) {
           artifact::TargetLoad::TableBase base{fact.bits};
           if (fact.kind == Kind::kAnchored) {
@@ -1057,8 +1077,9 @@ class RegisterValues {
             base.alignment_shift = anchor.operation->distance;
           }
           nodes.emplace_back(base);
-        } else if (fact.kind == Kind::kInput && !fact.bits && !fact.index && fact.origin < roles_.size) {
-          nodes.emplace_back(artifact::TargetSources::Input{fact.origin});
+        } else if (fact.kind == Kind::kInput && fact.origin < roles_.size) {
+          if (fact.bits || fact.index) nodes.emplace_back(EntryAddressOf(fact));
+          else nodes.emplace_back(artifact::TargetSources::Input{fact.origin});
         } else return publish(absent);
       } else if (const auto kind = view.Computation(first)) {
         const auto left = resolved[view.Target(first, node.first_use)].source;
@@ -1077,8 +1098,11 @@ class RegisterValues {
               ? TargetInputs::Binary::Extension{ext.width, ext.sign}
               : TargetInputs::Binary::Extension{};
         };
+        // RightOperand already incorporates the immediate. Register
+        // extension is followed by left scaling, never a signed shift.
         nodes.emplace_back(TargetInputs::Binary{*kind, left, right, op.bits,
-            extension(op.left_extension), extension(op.right_extension)});
+            extension(op.left_extension), extension(op.right_extension),
+            op.right_extension.width ? Shift::kLeft : op.shift, op.immediate ? 0u : op.distance});
       } else {
         work.clear();
         for (auto id : members) {
@@ -1187,8 +1211,7 @@ class RegisterValues {
     bool target_choices = false;
     const auto record_address = [&](const Read& read, Fact fact, Purpose purpose) {
       result.reads.push_back({read.instruction, result.entry_addresses.size(), purpose, read.argument});
-      result.entry_addresses.push_back(
-          {fact.origin, std::bit_cast<std::int64_t>(fact.bits), Term(fact.index)});
+      result.entry_addresses.push_back(EntryAddressOf(fact));
     };
     for (const auto& read : reads_) {
       if (read.purpose == Purpose::kAddressUpdate) {
@@ -1309,7 +1332,7 @@ class RegisterValues {
         if (read.purpose == Purpose::kEntryTarget) {
           const auto root = definition == absent ? read.value : definition;
           if (fact.kind == Kind::kUnknown &&
-              TargetInputs{flow_, origins, {}}.First(root) != absent) {
+              (NarrowSource(values_[root]) || TargetInputs{flow_, origins, {}}.First(root) != absent)) {
             result.reads.push_back({read.instruction, root, Purpose::kTargetSource});
             target_choices = true;
           }
@@ -1352,6 +1375,9 @@ class RegisterValues {
         } else if (read.purpose == Purpose::kForwardedAddress) {
           record_address(read, fact, Purpose::kDerivedArgument);
           derived_arguments = true;
+        } else if (flow_.entry_targets && read.purpose == Purpose::kEntryTarget) {
+          result.reads.push_back({read.instruction, read.value, Purpose::kTargetSource});
+          target_choices = true;
         }
         continue;
       }
@@ -2622,13 +2648,13 @@ class RegisterValues {
         }
         if ((flow_.TrackExpressions() || target_spills_) &&
             LiftSpill(block, i, op, resumed, pending)) return;
-        // Narrow relative-table elements have their own projection and
-        // still need an identity even though they are not pointer results.
-        if (pointer && op.memory.bits < 64) {
+        Write(block, i, resumed, pending);
+        // Keep a narrow integer definition separate from pointer evidence.
+        // Write applies base writeback before we name the data result.
+        if (flow_.entry_targets && NarrowSource(op) && tracked_.Has(op.dst)) {
           Slot(block, op.dst) = Define({0, Kind::kUnknown}, i);
           return;
         }
-        Write(block, i, resumed, pending);
         // Write has applied the normal-edge base update and invalidated
         // the old data slots. Keep distinct identities even for two
         // destinations at one site, without claiming a memory value.
