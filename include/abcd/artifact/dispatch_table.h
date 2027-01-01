@@ -62,8 +62,13 @@ struct LoadCoordinate {
 
 // An operand of a computation is not itself a destination. Follow only
 // identity alternatives, once per region even when many stops share them.
+inline bool RestoredJump(const EntryStop& stop, const RegisterDestination& reg) {
+  return stop.kind == EntryStop::Kind::kJump && !reg.authenticated && reg.frame == ExitFrame::kRestored;
+}
+enum class TargetScope { kObservation, kRestoredJump };
 inline std::vector<bool> DirectTargetSources(const TargetSources& sources,
-                                             std::span<const EntryStop> stops) {
+                                             std::span<const EntryStop> stops,
+                                             TargetScope scope = TargetScope::kObservation) {
   std::vector<bool> direct(sources.nodes.size());
   std::vector<std::uint32_t> work;
   const auto include = [&](std::uint32_t id) {
@@ -74,7 +79,8 @@ inline std::vector<bool> DirectTargetSources(const TargetSources& sources,
   };
   for (const auto& stop : stops) {
     const auto* reg = std::get_if<RegisterDestination>(&stop.destination);
-    if (reg && !reg->authenticated && reg->target_source) include(*reg->target_source);
+    if (reg && !reg->authenticated && reg->target_source &&
+        (scope == TargetScope::kObservation || RestoredJump(stop, *reg))) include(*reg->target_source);
   }
   for (std::size_t i = 0; i < work.size(); ++i)
     if (const auto* merge = std::get_if<TargetSources::Merge>(&sources.nodes[work[i]]))

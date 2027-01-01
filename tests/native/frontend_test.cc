@@ -308,6 +308,41 @@ void CheckProcedureEntries() {
     for (auto at : {513u, 536u, 544u, 552u}) CHECK(!entries.FindInitialPointer({at}));
   }
   CHECK(image.queries == 3 && image.reads == 6);
+  for (unsigned count : {200, 201, 402, 804}) {
+    Function source{VirtualAddress{16}, Evidence::kDefinedFunction, "sender", {}, {}};
+    EntryRegion region{};
+    auto& nodes = region.target_sources.nodes;
+    nodes.emplace_back(TargetLoad::TableBase{16, 0});
+    nodes.emplace_back(TargetLoad::TableBase{20, 0});  // interior
+    for (unsigned i = 2; i < count; ++i)
+      nodes.emplace_back(TargetSources::Merge{{i - 2, i - 1}});
+    RegisterDestination reg{9, false, ExitFrame::kRestored};
+    reg.target_source = count - 1;
+    for (unsigned i = 0; i < count; ++i)
+      region.stops.push_back({4 * i, EntryStop::Kind::kJump, reg});
+    const auto plan = [&] { return EntryJumpPlan::From(source, 1, region, nullptr, entries); };
+    const auto full = plan();
+    CHECK(full.sites.size() == count && full.order.size() == count - 1);
+    CHECK(full.order.front().target && full.order.front().target->function == 0 &&
+          full.order.front().target->address == 32 && full.order.back().source == count - 1);
+    CHECK(EntryJumpPlan::From(source, 0, region, nullptr, entries).sites.empty());
+    nodes[0] = TargetSources::Merge{{count - 1, 1}};
+    CHECK(plan().sites.empty());
+    nodes[0] = TargetLoad::TableBase{16, 0};
+    auto& only = region.stops.front();
+    region.stops.resize(1);
+    only.kind = EntryStop::Kind::kCall;
+    CHECK(plan().sites.empty());
+    only.kind = EntryStop::Kind::kJump;
+    auto& jump = std::get<RegisterDestination>(only.destination);
+    jump.authenticated = true;
+    CHECK(plan().sites.empty());
+    jump.authenticated = false;
+    CHECK(plan().sites.size() == 1);
+    source.exceptions = std::make_shared<ExceptionTable>();
+    CHECK(plan().sites.empty());
+    CHECK(image.queries == 3 && image.reads == 6);
+  }
   ReadingCall direct{0, false};
   direct.address = VirtualAddress{32};
   direct.symbol = "primary";

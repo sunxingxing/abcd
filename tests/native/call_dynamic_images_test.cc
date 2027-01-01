@@ -128,7 +128,15 @@ void IndexedJumps(const Tools& tools, bool big) {
                                              "1: and x1,x1,#3\nldr x9,[x8,x1,lsl #3]\nbr x9") +
       floating_guest::Function("other_source", "adrp x8,other_table\nadd x8,x8,:lo12:other_table\n"
                                               "and x1,x1,#3\nldr x9,[x8,x1,lsl #3]\nbr x9") +
-      floating_guest::Function("other_target", "mov x0,x1\nbr x8") + R"(
+      floating_guest::Function("other_target", "mov x0,x1\nbr x8") +
+      floating_guest::Function("single", "adrp x8,slots\nldr x9,[x8,:lo12:slots]\nbr x9") +
+      floating_guest::Function("choice", "adr x8,slots\nldp x9,x10,[x8]\ncmp x0,#0\n"
+                                         "csel x11,x9,x10,eq\ncbz x2,1f\nbr x11\n1: br x9") +
+      floating_guest::Function("dirty_single", "sub sp,sp,#16\nadr x8,slots\nldr x9,[x8]\nbr x9") +
+      floating_guest::Function("inside", "adr x8,slots\nldr x9,[x8,#16]\nbr x9") +
+      floating_guest::Function("computed", "adr x8,slots\nldr x9,[x8]\neor x9,x9,x0\nbr x9") +
+      floating_guest::Function("declared", "adr x8,self_table\nldr x9,[x8,#16]\nbr x9") +
+      floating_guest::Function("self_only", "adr x8,own\nldr x9,[x8]\nbr x9") + R"(
 .data
 .balign 8
 .rept 4095
@@ -145,6 +153,7 @@ object_slot: .quad observed
 self_slot: .quad self_table
 self_table: .quad self_first,self_first,leaf,leaf
 other_table: .quad other_target,other_target,mixed_return,leaf
+own: .quad self_only
 )");
   RunChecked({"ccache", "aarch64-linux-gnu-gcc", big ? "-mbig-endian" : "-mlittle-endian",
               "-c", name + ".S", "-o", name + ".o"});
@@ -153,7 +162,17 @@ other_table: .quad other_target,other_target,mixed_return,leaf
   const auto rows = Export(tools, name, name + "-out", 3);
   const auto manifest = Json::parse(Read(name + "-out/manifest.json"));
   const auto& tables = manifest.at("dispatch_tables");
-  Require(tables.size() == 3 && rows.size() == 16, tables.dump());
+  Require(tables.size() == 3 && rows.size() == 23, tables.dump());
+  const auto& singles = manifest.at("entry_jump_lookup");
+  Require(singles.at("sources") == 4 && singles.at("physical_entries") == 2 &&
+          singles.at("loaded_handoff").at("entry") == "entry_jump_try_loaded" &&
+          !singles.at("automatic"), singles.dump());
+  for (unsigned i = 16; i < 23; ++i) {
+    const auto& row = rows.at(i);
+    for (const auto& stop : row.at("entry_region").at("transfers"))
+      Require(stop.contains("entry_jump_lookup") == (i == 16 || i == 17 || i == 21) &&
+              !stop.contains("target_va") && !row.contains("source"), row.dump());
+  }
   const auto& group = tables.at(0);
   // Index zero is bit 63 of the 65th bitmap (after the first direct
   // relocation). Verify the fixture exercises this restart boundary.
@@ -194,7 +213,8 @@ other_table: .quad other_target,other_target,mixed_return,leaf
           self.at("jump_landings").size() == 2 && self.at("entry_handoff").at("sources") == 1,
           self.dump());
   const auto& other = tables.at(2);
-  const auto code = Read(std::filesystem::path(name + "-out") / lookup.at("path").get<string>()) +
+  const auto code = Read(std::filesystem::path(name + "-out") / singles.at("path").get<string>()) +
+      Read(std::filesystem::path(name + "-out") / lookup.at("path").get<string>()) +
       Read(std::filesystem::path(name + "-out") / self.at("jump_lookup").at("path").get<string>()) +
       Read(std::filesystem::path(name + "-out") / other.at("jump_lookup").at("path").get<string>());
   const auto targets = Read(std::filesystem::path(name + "-out") /
@@ -247,6 +267,47 @@ Step prefix(State& s, u64 id, u64& offset, Enter enter) {
 }
 int main() {
   constexpr auto bias = 0x78000000ull;
+  {
+    using Step = entry_jump_step;
+    State s;
+    LoadedLeaves<Boundary> env;
+    unsigned reads = 0, attempts = 0, expected = 9;
+    u64 actual = leaf + bias;
+    const auto read = [&](unsigned reg) {
+      if (reg != expected) throw 13;
+      ++reads;
+      return actual;
+    };
+    const unsigned rejected[] = {18,19,20,22};
+    for (auto id : rejected)
+      if (entry_jump_handoff(id, id == 18 || id == 20 ? 12 : 8, bias, read).known) return 30;
+    if (entry_jump_handoff(16, 4, bias, read).known || reads) return 31;
+    auto enter = [&](auto from, u64 target, u64 next) {
+      if (from.function != 16 || from.byte_offset != 8 || next || target != actual) throw 14;
+      return ++attempts == 2;
+    };
+    const auto run = [&] { return entry_jump_try_loaded({16,8}, s, env, read, enter); };
+    if (run() != Step::declined || attempts != 1 || reads != 1 || env.returned) return 32;
+    actual += 4;
+    if (run() != Step::stopped || attempts != 1 || reads != 2 || env.returned) return 33;
+    actual = leaf + bias;
+    if (run() != Step::departed || attempts != 2 || reads != 3 || env.returned != 99 ||
+        s.loads || s.x30 != 99) return 34;
+    if (!entry_jump_handoff(21, 8, bias, read).known) return 35;
+    actual += 8;
+    if (entry_jump_handoff(17, 24, bias, read).known) return 36;
+    expected = 11;
+    const auto other = entry_jump_handoff(17, 20, bias, read);
+    if (!other.known || other.function != 1 || reads != 6) return 37;
+    actual = leaf + bias;
+    const auto first = entry_jump_handoff(17, 20, bias, read);
+    if (!first.known || first.function || reads != 7) return 38;
+    expected = 9;
+    actual = leaf + bias + 1;
+    if (entry_jump_handoff(16, 8, bias + 1, read).known) return 39;
+    actual = leaf;
+    if (entry_jump_handoff(16, 8, bias, read).known || reads != 9) return 40;
+  }
   {
     State s;
     LoadedLeaves<Boundary> env;

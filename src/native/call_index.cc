@@ -9,6 +9,8 @@
 #include <utility>
 
 #include "abcd/artifact/call_binding.h"
+#include "abcd/artifact/dispatch_table.h"
+#include "abcd/graph/dense_components.h"
 #include "abcd/graph/strong_components.h"
 #include "abcd/graph/value_flow.h"
 #include "abcd/ir/call_contract.h"
@@ -139,6 +141,92 @@ std::optional<ProcedureEntries::InitialPointer> ProcedureEntries::FindInitialPoi
     }
   }
   return where->second;
+}
+
+EntryJumpPlan EntryJumpPlan::From(const Function& function, std::size_t owner, const EntryRegion& region,
+                                  const ModuleInfo* module, ProcedureEntries& entries) {
+  EntryJumpPlan plan;
+  if (function.exceptions || !std::holds_alternative<VirtualAddress>(function.start)) return plan;
+  const auto candidate = [&](VirtualAddress address, std::uint64_t alignment) -> std::optional<Target> {
+    const auto location = entries.Locate(address);
+    if (!location || location->offset || location->function == owner) return {};
+    return Target{address.value, alignment, location->function};
+  };
+  const auto coordinate = [&](TargetLoad::TableBase base) -> std::optional<Target> {
+    const auto linked = LoadCoordinate::LinkedTarget(function.start, base);
+    if (!linked) return {};
+    return candidate({linked->address}, linked->bias_alignment);
+  };
+  const auto pointer = [&](const TargetLoad& load) -> std::optional<Target> {
+    if (load.index_width || !module || module->incomplete) return {};
+    const auto slot = LoadCoordinate::From(function.start, load);
+    if (!slot || !slot->bias_alignment || slot->address % 8) return {};
+    const VirtualAddress at{slot->address};
+    if (const auto* definition = module->FindPointerDefinition(at))
+      return candidate(definition->definition, slot->bias_alignment);
+    if (module->FindPointerSlot(at)) return {};
+    const auto initial = entries.FindInitialPointer(at);
+    if (!initial) return {};
+    return candidate(initial->target, slot->bias_alignment);
+  };
+  const auto& nodes = region.target_sources.nodes;
+  bool choices = false;
+  for (std::size_t i = 0; i < region.stops.size(); ++i) {
+    const auto& stop = region.stops[i];
+    const auto* reg = std::get_if<RegisterDestination>(&stop.destination);
+    if (!reg || !RestoredJump(stop, *reg)) continue;
+    if (reg->target_source && *reg->target_source < nodes.size()) {
+      choices = true;
+      plan.sites.push_back({i, *reg->target_source});
+    } else if (reg->address_expression) {
+      if (auto target = coordinate(*reg->address_expression)) plan.sites.push_back({i, *target});
+    } else if (reg->load) {
+      if (auto target = pointer(*reg->load)) plan.sites.push_back({i, *target});
+    }
+  }
+  if (!choices) return plan;
+  PhaseArena scratch;
+  const auto active = DirectTargetSources(region.target_sources, region.stops, TargetScope::kRestoredJump);
+  struct Inputs {
+    const std::vector<TargetSources::Node>& nodes;
+    const std::vector<bool>& active;
+    auto Size() const { return nodes.size(); }
+    bool Includes(std::uint32_t id) const { return id < active.size() && active[id]; }
+    std::size_t First(std::uint32_t id) const {
+      const auto* merge = std::get_if<TargetSources::Merge>(&nodes[id]);
+      return merge && !merge->inputs.empty() ? 0 : SIZE_MAX;
+    }
+    std::size_t Next(std::uint32_t id, std::size_t edge) const {
+      return edge + 1 < std::get<TargetSources::Merge>(nodes[id]).inputs.size() ? edge + 1 : SIZE_MAX;
+    }
+    auto Target(std::uint32_t id, std::size_t edge) const {
+      return std::get<TargetSources::Merge>(nodes[id]).inputs[edge];
+    }
+  };
+  std::pmr::vector<unsigned char> available(nodes.size(), 0, &scratch);
+  const auto known = [&](std::uint32_t id) { return id < nodes.size() && available[id]; };
+  graph::VisitDenseComponents(Inputs{nodes, active}, scratch, [&](auto members, bool cycle) {
+    if (cycle) return;
+    const auto id = members.front();
+    const auto& node = nodes[id];
+    std::optional<Target> target;
+    if (const auto* merge = std::get_if<TargetSources::Merge>(&node)) {
+      if (!std::ranges::any_of(merge->inputs, known)) return;
+    } else {
+      if (const auto* base = std::get_if<TargetLoad::TableBase>(&node)) target = coordinate(*base);
+      if (const auto* read = std::get_if<TargetSources::Read>(&node);
+          read && read->prior_load < region.prior_loads.size())
+        target = pointer(region.prior_loads[read->prior_load]);
+      if (!target) return;
+    }
+    available[id] = 1;
+    plan.order.push_back({id, target});
+  });
+  std::erase_if(plan.sites, [&](const Site& site) {
+    const auto* source = std::get_if<std::uint32_t>(&site.destination);
+    return source && !known(*source);
+  });
+  return plan;
 }
 
 std::optional<std::size_t> ProcedureEntries::FindPreemptible(const ReadingCall& call) {

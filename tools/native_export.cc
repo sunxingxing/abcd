@@ -539,8 +539,13 @@ class JumpLandings {
       if (kind == LoadedEntry::kLeaf || kind == LoadedEntry::kBody || kind == LoadedEntry::kPrefix)
         routes[kind].push_back(id);
     }
+    return LoadedRoutes("jump_table_" + std::to_string(group), routes, table);
+  }
+
+  static std::string LoadedRoutes(const std::string& name,
+                                  const std::map<LoadedEntry, std::vector<std::size_t>>& routes,
+                                  Json& table) {
     if (routes.empty()) return {};
-    const auto name = "jump_table_" + std::to_string(group);
     auto& proof = table["loaded_handoff"];
     proof = {{"entry", name + "_try_loaded"}, {"automatic", false},
              {"requires", {"same_loaded_instance", "verified_entry_stop", "host_branch_confirmation"}},
@@ -2659,6 +2664,87 @@ bool Write(const std::filesystem::path& path, const std::string& value,
   stream.close();
   return !stream.fail();
 }
+
+// Non-indexed origins share one lookup per image. Keep the stop's own
+// root even when different branches share part of an expression.
+class EntryJumps {
+ public:
+  void Observe(std::size_t owner, const artifact::EntryRegion& region,
+               const artifact::EntryJumpPlan& plan, Json& transfers) {
+    if (plan.sites.empty()) return;
+    const auto name = [](auto id) { return "choice_" + std::to_string(id); };
+    const auto match = [&](const artifact::EntryJumpPlan::Target& target) {
+      targets_.insert(target.function);
+      return "match(" + std::to_string(target.address) + "ull, " +
+             std::to_string(target.alignment) + "ull, " + std::to_string(target.function) + "ull)";
+    };
+    cases_ += "    case " + std::to_string(owner) + "ull: {\n"
+              "      unsigned reg;\n      switch (at) {\n";
+    std::string results;
+    for (const auto& site : plan.sites) {
+      const auto& stop = region.stops[site.stop];
+      const auto& reg = std::get<artifact::RegisterDestination>(stop.destination);
+      transfers.at(site.stop)["entry_jump_lookup"] = "entry_jump_handoff";
+      const auto label = "        case " + std::to_string(stop.offset) + "ull: ";
+      cases_ += label + "reg = " + std::to_string(reg.number) + "; break;\n";
+      const auto* id = std::get_if<std::uint32_t>(&site.destination);
+      results += label + "return " + (id ? name(*id) :
+          match(std::get<artifact::EntryJumpPlan::Target>(site.destination))) + ";\n";
+    }
+    sites_ += plan.sites.size();
+    cases_ += "        default: return {};\n      }\n"
+              "      const unsigned long long loaded = read_register(reg);\n"
+              "      if (loaded < bias) return {};\n"
+              "      const auto match = [&](unsigned long long address, unsigned long long alignment,\n"
+              "                             unsigned long long function) -> entry_jump_location {\n"
+              "        if (bias % alignment || loaded - bias != address) return {};\n"
+              "        return {true, function};\n      };\n";
+    std::vector<bool> emitted(region.target_sources.nodes.size());
+    for (const auto& choice : plan.order) {
+      const auto var = name(choice.source);
+      if (choice.target) {
+        cases_ += "      const auto " + var + " = " + match(*choice.target) + ";\n";
+      } else {
+        cases_ += "      entry_jump_location " + var + "{};\n";
+        const auto& merge = std::get<artifact::TargetSources::Merge>(region.target_sources.nodes[choice.source]);
+        for (auto input : merge.inputs)
+          if (input < emitted.size() && emitted[input])
+            cases_ += "      if (!" + var + ".known) " + var + " = " + name(input) + ";\n";
+      }
+      emitted[choice.source] = true;
+    }
+    cases_ += "      switch (at) {\n" + results + "        default: return {};\n      }\n    }\n";
+  }
+
+  bool Publish(const std::filesystem::path& output, std::span<const LoadedEntry> entries, Json& manifest) const {
+    if (!sites_) return true;
+    std::map<LoadedEntry, std::vector<std::size_t>> routes;
+    for (auto id : targets_) {
+      const auto kind = entries[id];
+      if (kind == LoadedEntry::kBody || kind == LoadedEntry::kLeaf || kind == LoadedEntry::kPrefix)
+        routes[kind].push_back(id);
+    }
+    auto& proof = manifest["entry_jump_lookup"];
+    proof = {{"path", "entry_jump.inc"}, {"entry", "entry_jump_handoff"}, {"sources", sites_},
+             {"physical_entries", targets_.size()}, {"automatic", false}, {"miss", "unknown"},
+             {"requires", {"same_loaded_instance", "verified_entry_stop"}},
+             {"follow", "entry_jump_follow"}, {"termination", "unproved"}};
+    const auto text =
+        "// Match a register at an actual prefix stop. Do not repeat the original load.\n"
+        "struct entry_jump_location { bool known; unsigned long long function; };\n"
+        "template<class ReadRegister>\n"
+        "inline entry_jump_location entry_jump_handoff(unsigned long long source, unsigned long long at,\n"
+        "    unsigned long long bias, ReadRegister&& read_register) {\n"
+        "  switch (source) {\n" + cases_ + "    default: return {};\n  }\n}\n" +
+        JumpLandings::Follow("entry_jump") + JumpLandings::LoadedRoutes("entry_jump", routes, proof);
+    return Write(output / "entry_jump.inc", text);
+  }
+
+ private:
+  std::size_t sites_ = 0;
+  std::string cases_;
+  std::set<std::size_t> targets_;
+};
 
 bool ProviderSources::Publish(const std::filesystem::path& output, std::size_t index) {
   manifest["provider_index"] = index;
@@ -5184,6 +5270,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
           std::vector<JumpSource> restored;
         };
         std::map<artifact::DispatchTableKey, TableGroup> dispatch_ids;
+        EntryJumps entry_jumps;
         std::vector<std::uint8_t> prefix_eligible(functions.size());
         std::vector<LoadedEntry> loaded_entries(functions.size());
         auto dispatch_tables = Json::array();
@@ -5805,6 +5892,11 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                   }
                   if (window) header += "\n";
                   transfers.push_back(std::move(item));
+                }
+                if (!window) {
+                  const auto plan = artifact::EntryJumpPlan::From(f, entries.size(), *region,
+                                                                  description.module, procedure_entries);
+                  entry_jumps.Observe(entries.size(), *region, plan, transfers);
                 }
                 auto& entry = row["entry_region"];
                 entry = {{"path", path}, {"instructions", region->instructions},
@@ -6543,6 +6635,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
             }
           }
         }
+        if (!entry_jumps.Publish(*output, loaded_entries, manifest)) return fail("write_entry_jump_lookup");
         if (!dispatch_tables.empty()) manifest["dispatch_tables"] = std::move(dispatch_tables);
         if (!relative_groups.empty()) manifest["relative_jump_tables"] = std::move(relative_groups);
         if (!callback_tables.empty()) manifest["callback_tables"] = std::move(callback_tables);

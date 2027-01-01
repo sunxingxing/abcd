@@ -113,6 +113,27 @@ class ProcedureEntries {
   std::map<std::uint64_t, std::optional<InitialPointer>> initial_;
 };
 
+// A non-indexed jump can be compared with physical entries after the
+// prefix stops. A choice borrows its inputs by ID from this region only.
+struct EntryJumpPlan {
+  struct Target {
+    std::uint64_t address, alignment;
+    std::size_t function;
+  };
+  struct Choice {
+    std::uint32_t source;
+    std::optional<Target> target;  // Absent for a merge.
+  };
+  struct Site {
+    std::size_t stop;
+    std::variant<Target, std::uint32_t> destination;
+  };
+  std::vector<Choice> order;
+  std::vector<Site> sites;
+  static EntryJumpPlan From(const Function&, std::size_t owner, const EntryRegion&,
+                            const ModuleInfo*, ProcedureEntries&);
+};
+
 // Export-local dependency schedule. Only previously rejected exact local
 // callers participate. Never publish these adapters as image-wide summaries.
 class CheckedContinuations {
