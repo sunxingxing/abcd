@@ -257,7 +257,8 @@ void AddWriterCases(std::vector<Example>& examples) {
   reject("pair_update_hit", pair_call(12, "tail_pair_update"), 12, artifact::Stage::kCallingConvention);
   reject("pair_update_escape", pair_call(28, "tail_pair_update"), 12, artifact::Stage::kCallingConvention);
   reject("pair_update_external", Ordinary("mov x3,x1", "pair_update"), 8);
-  reject("tail_writer_release", "b writer_release", 0);
+  examples.push_back({"tail_writer_release", "b writer_release", {}});
+  reject("call_writer_release", Ordinary("mov x3,x1", "writer_release"), 8);
   const auto cursor = std::make_shared<const Members>(Members{{0, 32, true, true, {.update = true}}});
   examples.push_back({"tail_writer_writeback", "b writer_writeback", {{3, 0, {}, cursor, true}}});
   examples.push_back({"tail_writer_preindex", "b writer_preindex", {}});
@@ -1448,11 +1449,11 @@ void Inspect(const string& image, const std::vector<Example>& examples, bool con
       CheckProjections(name, source, slots);
       CheckForest(name, source);
       using Steps = std::vector<artifact::AddressStep>;
-      if (name == "tail_pair_update" || name == "tail_writer_preindex") {
+      if (name == "tail_pair_update" || name == "tail_writer_preindex" || name == "tail_writer_release") {
         const auto target = slots.at(name.substr(5));
         Require(source.stateful_calls.empty() && !source.store_bits && !source.stateful.result_bits &&
                     source.text.find("return function_" + std::to_string(target) + "(s);") != string::npos,
-                name + ": writeback must retain the complete state transfer");
+                name + ": tail must retain the complete state transfer");
       } else if (name == "raw_pair_gap" || name == "raw_chain_gap" || name == "split_single_gap") {
         const auto target = slots.at(name.substr(0, name.size() - 4));
         Require(source.stateful_calls.empty() && !source.store_bits && !source.stateful.result_bits &&

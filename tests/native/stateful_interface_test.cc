@@ -947,6 +947,28 @@ constexpr Example writer_controls[] = {
   ldr x30,[sp],#16
   ret
 )", true},
+    {"release_outer", R"(
+  str x30,[sp,#-16]!
+  ldr x30,[sp],#16
+  b tail_release
+)", true},
+    {"call_release", R"(
+  str x30,[sp,#-16]!
+  bl release_outer
+  ldr x30,[sp],#16
+  ret
+)", true},
+    {"call_release_frame", R"(
+  str x30,[sp,#-16]!
+  mov x0,sp
+  bl tail_release
+  ldr x30,[sp],#16
+  ret
+)", true},
+    {"release_unrestored", R"(
+  sub sp,sp,#16
+  b release_update
+)", true},
     {"tail_release", R"(
   b release_update
 )", true},
@@ -2011,7 +2033,21 @@ std::map<string, Code> Inspect(const string& image, std::vector<quality::Transla
                 string(name) + ": expected " + reason + ", got " +
                     (failure ? string(failure->reason) : "source"));
       }
-      for (const auto name : {"call_update_outer", "tail_release", "call_fill", "call_fill_frame",
+      for (const auto& [name, child] : {std::pair{"release_outer", "tail_release"},
+                                        std::pair{"tail_release", "release_update"}}) {
+        artifact::RecoveryEvidence evidence;
+        const auto result = backend.Recover(slot(name), nullptr, &evidence);
+        const auto* source = std::get_if<artifact::Source>(&result);
+        const auto& facts = evidence.summary.entry_guarantees;
+        Require(source && source->stateful_calls.empty() && !source->stateful.result_bits &&
+                source->text.find("return function_" + std::to_string(slot(child)) + "(s);") != string::npos &&
+                facts.return_convention && !facts.preserves_caller_frame && !facts.no_memory_write &&
+                !facts.no_fault, string(name) + ": expected a full-state tail with external writes");
+        Require(std::get<artifact::Source>(recover(name)).text == source->text, "cached release tail");
+      }
+      const auto invalid = recover("release_unrestored");
+      Require(std::get<artifact::Failure>(invalid).reason == "unbalanced_stack", "unrestored release tail");
+      for (const auto name : {"call_update_outer", "call_release", "call_release_frame", "call_fill", "call_fill_frame",
                               "call_scatter", "call_optional"}) {
         auto rejected = recover(name);
         const auto* failure = std::get_if<artifact::Failure>(&rejected);
@@ -2019,6 +2055,10 @@ std::map<string, Code> Inspect(const string& image, std::vector<quality::Transla
                 string(name) + ": invalid writer edge was not rejected");
       }
       const auto caller = slot("call_fill");
+      const auto release = backend.RecoverChecked(slot("call_release"));
+      Require(release && release->checked_registers == (1u << 30) &&
+              release->checked_writes.size() == 1 && release->checked_writes[0].writes.empty() &&
+              !backend.RecoverChecked(slot("call_release_frame")), "release tail lost its external barrier");
       const auto scatter = backend.RecoverChecked(slot("call_scatter"));
       Require(scatter && scatter->checked_registers == (1u << 30) &&
                   scatter->checked_writes.size() == 1 && scatter->checked_writes.front().through_call &&

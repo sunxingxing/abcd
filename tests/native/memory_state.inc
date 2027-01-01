@@ -31,7 +31,19 @@ enum class BarrierAccess { Reads, Writes, All };
 struct RegisterState {
   // The single-threaded oracle verifies placement and operands in the source.
   void data_sync_barrier(BarrierDomain, BarrierAccess) {}
+#ifdef ABCD_TEST_BARRIER_TRACE
+  unsigned barriers = 0, accesses_before_barrier = 0;
+  BarrierDomain domain{};
+  BarrierAccess scope{};
+  void data_memory_barrier(BarrierDomain d, BarrierAccess a) {
+    ++barriers;
+    accesses_before_barrier = accesses;
+    domain = d;
+    scope = a;
+  }
+#else
   void data_memory_barrier(BarrierDomain, BarrierAccess) {}
+#endif
   void instruction_sync_barrier() {}
   void speculation_barrier() {}
   void consumption_of_speculative_data_barrier() {}

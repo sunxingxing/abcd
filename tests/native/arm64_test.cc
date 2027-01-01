@@ -15532,13 +15532,10 @@ void TestCallIndex() {
       const native::CallIndex index(writer, native::AddressModel::kFixed, target, solve);
       for (unsigned run = 0; run < 2; ++run) {
         const auto result = index.Recover(0);
-        if (code.data() == ordered_store) {
-          CHECK(std::get<Failure>(result).reason == "unproven_callee");
-        } else {
-          const auto& source = std::get<Source>(result);
-          CHECK(!source.store_bits && !source.store_input && !source.stateful.result_bits);
-          CHECK(source.text.find("return function_1(s);") != std::string::npos);
-        }
+        CHECK(std::holds_alternative<Source>(result));
+        const auto& source = std::get<Source>(result);
+        CHECK(!source.store_bits && !source.store_input && !source.stateful.result_bits);
+        CHECK(source.text.find("return function_1(s);") != std::string::npos);
         for (unsigned site : {2, 3})
           CHECK(std::get<Failure>(index.Recover(site)).reason == "unproven_callee");
       }

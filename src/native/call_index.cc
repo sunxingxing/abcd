@@ -1271,6 +1271,8 @@ struct CallFrame {
     terminal_calls = false;
   }
   std::size_t writer_tails = 0;
+  // Count these separately: they cannot close a plain write footprint.
+  std::size_t opaque_writer_tails = 0;
   bool forwards_single_store = false;
   detail::CallEffects effects{};
 };
@@ -3680,7 +3682,7 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
     if (proof.abi.Status() == Summary::kTailWriter && proof.record &&
         !proof.record->parameter_writes.empty() && !caller.effects.return_checks)
       return attach_store_effect(caller, site, proof);
-    if (proof.abi.Status() != Summary::kTailWriter || op.op != Op::kTailCall) {
+    if (op.op != Op::kTailCall) {
       if (!attach_leaf_writer(caller, site, false, proof.abi.StateWriteBases())) return false;
       if (caller.effects.checked && proof.abi.Status() == Summary::kTailWriter && proof.record)
         caller.effects.external_write_sites.back().raw_writes = proof.record->parameter_writes;
@@ -3689,7 +3691,8 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
     // The ABI walk still validates the outgoing frame. Leave this edge
     // on the full register-state adapter without inventing a result.
     if (!op.PlainDirectCall() || caller.effects.return_checks) return false;
-    ++caller.writer_tails;
+    if (proof.abi.Status() == Summary::kTailWriter) ++caller.writer_tails;
+    else ++caller.opaque_writer_tails;
     caller.effects.private_writes = false;
     caller.effects.guarantees.Intersect(proof.abi.Contract());
     caller.effects.callee_preserved_writes = UINT32_MAX;
@@ -3766,7 +3769,7 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
         continue;
       }
       if (status == Summary::kSingleStore || status == Summary::kTailWriter ||
-          status == Summary::kLeafWriter) {
+          status == Summary::kOpaqueWriter) {
         if (!attach_store(frame, site, summary)) return {Step::kReject};
         continue;
       }
@@ -3885,6 +3888,17 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
         proof = writer->stateful.result_bits ? Published::From(Summary::kTailWriter, *writer, bases)
                                              : Published::StateWriter(bases, true);
       }
+      // A restored tail has no caller-owned continuation or live saves.
+      // Keep the whole state adapter even for ordered or opaque effects.
+      // Never infer the wrapper's write bases from its own stores alone.
+      if (proof.Status() == Summary::kUnproven && frame.effects.local_abi_verified &&
+          !frame.flow.boundaries.environment_transfer && frame.effects.local_stack_transfers &&
+          !frame.effects.table && (frame.flow.calls.empty() ||
+              (frame.opaque_writer_tails && frame.opaque_writer_tails + frame.writer_tails +
+                  frame.effects.private_calls == frame.flow.calls.size()))) {
+        proof = Published::StateWriter(frame.flow.calls.empty()
+            ? frame.effects.parameter_writes.inputs : UINT32_MAX);
+      }
       if (proof.Status() != Summary::kUnproven) {
         auto& footprint = frame.effects.parameter_writes;
         const auto bases = proof.StateOnlyWriter() ? proof.StateWriteBases() : proof.StatefulWrites();
@@ -3907,17 +3921,6 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
           return attach_mapping(caller, caller.Visited().back(), attached);
         return attach_store(caller, caller.Visited().back(), attached);
       }
-    }
-    const bool leaf_writer = !proven && !recursive && frame.flow.calls.empty() &&
-        frame.effects.has_return_path && !frame.flow.boundaries.environment_transfer &&
-        frame.effects.local_stack_transfers &&
-        !frame.effects.table && std::holds_alternative<Source>(result);
-    if (current && leaf_writer) {
-      const auto leaf = Published::StateWriter(frame.effects.parameter_writes.inputs);
-      publish(frame.id, leaf.WithGuarantees(frame.effects.guarantees));
-      frames.resize(current - 1);
-      auto& caller = at(parent);
-      return attach_leaf_writer(caller, caller.Visited().back(), false, leaf.StateWriteBases());
     }
     if (current && !proven) return false;
     // An abrupt effect propagates to every member of a strongly connected
@@ -3960,8 +3963,7 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
         return false;
       }
     }
-    const auto summary = leaf_writer ? Summary::kLeafWriter
-                         : !proven     ? Summary::kUnproven
+    const auto summary = !proven ? Summary::kUnproven
                          : no_abrupt ? Summary::kPrivateNoAbrupt
                                      : Summary::kPrivate;
     Proof proof{Published{summary}.WithGuarantees(guarantees)};
@@ -3988,8 +3990,7 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
       } else {
         const auto* source = proven ? &std::get<Source>(result) : nullptr;
         const auto abi = source ? Published::From(summary, *source)
-                         : leaf_writer ? Published::StateWriter(frame.effects.parameter_writes.inputs)
-                                       : Published{summary};
+                                : Published{summary};
         proof = publish(frame.id, abi.WithGuarantees(guarantees), source, frame.effects.preserved_writes);
       }
     }

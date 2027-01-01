@@ -75,26 +75,43 @@ instruction:
   str x8,[x0]
   ret
 .size instruction,.-instruction
+.type call_instruction,%function
+call_instruction:
+  str x30,[sp,#-16]!
+  bl instruction
+  ldr x30,[sp],#16
+  ret
+.size call_instruction,.-call_instruction
+.type call_change,%function
+call_change:
+  str x30,[sp,#-16]!
+  bl change
+  ldr x30,[sp],#16
+  ret
+.size call_change,.-call_change
 )";
   RunTo({"ccache", "aarch64-linux-gnu-gcc", "-c", "tails.S", "-o", "tails.o"});
   RunTo({"aarch64-linux-gnu-ld", "-static", "tails.o", "-o", "tails"});
   RunTo({"qemu-aarch64", "tails"}, "tails.expected");
   RunTo({cli, "d", "tails", "-o", "transfers", "--require-complete", "--json"}, "tails.json", 3);
   const auto rows = Json::parse(Read("transfers/manifest.json")).at("entries");
-  Require(rows.size() == 8, "missing tail controls");
-  for (auto i : {0, 1, 2, 5, 7})
+  Require(rows.size() == 10, "missing tail controls");
+  for (auto i : {0, 1, 2, 4, 5, 6, 7})
     Require(rows.at(i).contains("source"), rows.at(i).at("symbol").get<string>() + " missing source");
-  for (auto i : {3, 4, 6})
+  for (auto i : {3, 8, 9})
     Require(rows.at(i).at("refused") == "unproven_callee", rows.at(i).dump());
   std::ofstream host("tails.cc");
   host << R"cpp(
 #include <cstdio>
+#include <initializer_list>
 #include "abcd/native/guest_field.h"
 using u64 = unsigned long long;
 struct RegisterState {
   u64 x0 = 16, x1 = 1, x8 = 99, x30 = 42, words[2]{};
   unsigned site = 0, fault = 0;
   bool changing = true;
+  bool system_writer = false;
+  u64 tp = 0;
   void step() {
     if (++site == fault) throw site;
   }
@@ -103,17 +120,44 @@ struct RegisterState {
     step();
     return changing ? 70 + site : 73;
   }
+  void write_tpidr_el0(unsigned rt, u64 value) {
+    if (rt != 1 || site) throw 12u;
+    step();
+    tp = value;
+  }
+  u64 system_result(unsigned selector, unsigned rt) {
+    if (selector != 0x4c18u || rt != 8 || site) throw 13u;
+    step();
+    return 74;
+  }
   template<unsigned Bits> void store_le(u64 address, u64 value, bool stack, bool tag) {
     static_assert(Bits == 64);
+    if (system_writer) {
+      if (stack || !tag || address != 16 || site != 1) throw 14u;
+      step();
+      words[0] = value;
+      return;
+    }
     if (stack || !tag || (site != 2 && site != 4) || address != (site == 2 ? 24u : 16u)) throw 11u;
     step();
     words[(address - 16) / 8] = value;
   }
 };
 )cpp";
-  for (int i : {2, 1, 0}) host << Read(fs::path("transfers") / rows.at(i).at("source").get<string>()) << '\n';
+  for (int i : {2, 1, 0, 5, 4, 7, 6}) host << Read(fs::path("transfers") / rows.at(i).at("source").get<string>()) << '\n';
   host << R"cpp(
 int main() {
+  for (auto run : {function_4, function_6}) for (unsigned fault = 0; fault <= 2; ++fault) {
+    RegisterState s;
+    s.system_writer = true;
+    s.fault = fault;
+    unsigned caught = 0;
+    try { run(s); } catch (unsigned n) { caught = n; }
+    if (caught != fault || s.site != (fault ? fault : 2) || s.x30 != 42) return 2;
+    if (s.tp != (run == function_4 && fault != 1 ? 1u : 0u) ||
+        s.x8 != (run == function_6 && fault != 1 ? 74u : 99u) ||
+        s.words[0] != (fault ? 0u : run == function_4 ? 1u : 74u)) return 3;
+  }
   for (unsigned fault = 0; fault <= 5; ++fault) {
     RegisterState s;
     s.fault = fault;

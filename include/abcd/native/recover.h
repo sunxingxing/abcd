@@ -1501,8 +1501,9 @@ class CallIndex {
     kTailWriter,
     // Effect evidence for a restored direct tail only. Never a frame proof.
     kTailMapping,
-    // Strict leaf with optional write bases. No ordinary caller-frame proof.
-    kLeafWriter,
+    // Strict state adapter without a plain footprint. Only leaves may
+    // identify write bases. No ordinary caller-frame proof.
+    kOpaqueWriter,
     kUnproven
   };
   std::span<const artifact::Function> functions_;
@@ -1586,15 +1587,15 @@ class CallIndex {
       if (private_writes) result.inputs = abrupt_private_frame;
       return result;
     }
-    // No typed signature. The status distinguishes a plain writer safe
-    // for restored tails from a leaf usable only with a return guard.
+    // No typed signature. Both forms support restored direct tails.
+    // Only plain writers can supply byte ranges to a live continuation.
     static Published StateWriter(std::uint32_t bases, bool plain_tail = false) {
-      Published result{plain_tail ? Summary::kTailWriter : Summary::kLeafWriter};
+      Published result{plain_tail ? Summary::kTailWriter : Summary::kOpaqueWriter};
       if (bases <= UINT16_MAX) result.inputs = static_cast<std::uint16_t>(bases);
       return result;
     }
     bool StateOnlyWriter() const {
-      return Status() == Summary::kLeafWriter || (Status() == Summary::kTailWriter && !shape);
+      return Status() == Summary::kOpaqueWriter || (Status() == Summary::kTailWriter && !shape);
     }
     std::uint32_t StateWriteBases() const {
       return StateOnlyWriter() && inputs ? inputs : UINT32_MAX;
@@ -1627,7 +1628,7 @@ class CallIndex {
         case Summary::kUnproven:
           return state & abrupt_only;
         case Summary::kPrivate:
-        case Summary::kLeafWriter:
+        case Summary::kOpaqueWriter:
         case Summary::kTailWriter:
           return true;
         case Summary::kSingleStore:
@@ -1716,7 +1717,7 @@ class CallIndex {
           facts.Establish(G::kPreservesCallerFrame);
           [[fallthrough]];
         case Summary::kSingleStore:
-        case Summary::kLeafWriter:
+        case Summary::kOpaqueWriter:
         case Summary::kTailWriter:
           facts.Establish(G::kReturnConvention);
           break;
