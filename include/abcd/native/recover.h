@@ -345,7 +345,8 @@ struct ParameterWrites {
   std::vector<ir::MemoryRange>& Ranges(unsigned slot);
   void Observe(std::size_t site, const Operation& op, std::uint32_t available,
                std::span<const AddressUse> uses);
-  void Forward(const StateCall& call, std::span<const artifact::AddressArgument> arguments);
+  void Forward(const StateCall& call, std::size_t offset,
+               std::span<const artifact::AddressArgument> arguments);
   std::vector<ParameterWriteRanges> Finish() &&;
 };
 
@@ -472,15 +473,15 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
   if (calls.size() > 1) std::ranges::sort(calls, {}, &StateCall::site);
   // An unbounded child must never acquire a footprint from local writes,
   // even when they use exactly the same parameter slots.
-  const bool bounded_tail = flow.calls.size() == 1 && calls.size() == 1 &&
-      !calls.front().parameter_writes.empty() &&
-      flow.graph[calls.front().site].operation->op == Op::kTailCall;
-  const bool track_writes = flow.calls.empty() || bounded_tail;
+  bool track_writes = flow.calls.empty() ||
+      (!effects.cleanup && flow.calls.size() == calls.size());
   if (effects.scalar_calls.size() > 1)
     std::ranges::sort(effects.scalar_calls, {}, &ScalarCall::site);
   std::uint32_t forwarded = 0, index_arguments = 0;
   if (!effects.cleanup) {
     for (const auto& call : calls) {
+      track_writes = track_writes && !call.parameter_writes.empty() &&
+                     flow.graph[call.site].operation->op == Op::kTailCall;
       forwarded |= call.inputs.Registers() & Policy::scalar.inputs;
       for (const auto& shape : call.parameter_layouts)
         if (shape.index.width) index_arguments |= (1u << shape.index.input) & Policy::scalar.inputs;
@@ -1037,8 +1038,13 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
     arguments = ProjectAddressArguments(flow, reads, Policy::scalar.inputs, layout, roles);
   if (effects.checked)
     effects.checked->Project(flow, reads, Policy::scalar.inputs, calls, arguments);
-  if (bounded_tail)
-    effects.parameter_writes.Forward(calls.front(), arguments);
+  if (track_writes) {
+    for (const auto& call : calls) {
+      const auto offset = flow.graph[call.site].Word(call.site) * 4;
+      effects.parameter_writes.Forward(call, offset, arguments);
+      if (effects.parameter_writes.inputs == UINT32_MAX) break;
+    }
+  }
   // Resolve the operand identity before collecting field uses. Only the
   // use of the loaded bits can flow back into the enclosing layout.
   if (!effects.entry_region && !effects.cleanup &&

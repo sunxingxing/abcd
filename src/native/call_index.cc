@@ -1254,16 +1254,16 @@ struct CallFrame {
     for (const auto site : flow.calls) flow.graph[site].ordinary_call_no_return = false;
     terminal_calls = false;
   }
-  bool forwards_writer = false;
+  std::size_t writer_tails = 0;
   detail::CallEffects effects{};
 };
 
 // The ABI walk has already checked every exit. Only publish a plain
-// external writer, or a wrapper whose sole call forwards such a writer.
+// external writer, or a wrapper whose calls all forward such writers.
 // An address layout alone says nothing about ordering or extra effects.
 bool PlainTailWriter(const CallFrame& frame) {
   if (frame.effects.table || frame.flow.derives_stack || !frame.effects.local_stack_transfers ||
-      (!frame.flow.calls.empty() && (!frame.forwards_writer || frame.flow.calls.size() != 1)))
+      frame.writer_tails != frame.flow.calls.size())
     return false;
   bool writes = false;
   for (const auto& point : frame.flow.graph) {
@@ -1296,7 +1296,7 @@ bool PlainTailWriter(const CallFrame& frame) {
       return false;
     }
   }
-  return writes || frame.forwards_writer;
+  return writes || frame.writer_tails != 0;
 }
 
 using ActiveCalls = std::unordered_map<std::size_t, std::size_t>;
@@ -3555,7 +3555,7 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
     std::span<const ParameterWriteRanges> ranges;
     if (stateful && proof.record) ranges = proof.record->parameter_writes;
     if (op.op == Op::kTailCall) {
-      if (stateful) caller.forwards_writer = true;
+      if (stateful) ++caller.writer_tails;
       caller.effects.private_writes = false;
     } else if (caller.effects.return_checks && stateful) {
       // The callee itself returns normally, but can modify a caller save.
@@ -3599,7 +3599,7 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
     // The ABI walk still validates the outgoing frame. Leave this edge
     // on the full register-state adapter without inventing a result.
     if (!op.PlainDirectCall() || caller.effects.return_checks) return false;
-    caller.forwards_writer = true;
+    ++caller.writer_tails;
     caller.effects.private_writes = false;
     caller.effects.guarantees.Intersect(proof.abi.Contract());
     caller.effects.callee_preserved_writes = UINT32_MAX;

@@ -298,6 +298,15 @@ constexpr Example examples[] = {
   mov x0,x8
   ret
 )", true},
+    {"select_outer", R"(
+  b select_stores
+)", true},
+    {"select_stores", R"(
+  cbz x2,1f
+  b scatter
+1:
+  b scatter_tail
+)", true},
     {"scatter_outer", R"(
   b scatter_tail
 )", true},
@@ -1359,6 +1368,12 @@ void CheckInterface(const string& symbol, const artifact::Source& source,
                   source.text.find("s.x30 =") == string::npos,
               symbol + ": incorrect state transfer\n" + source.text);
     }
+    return;
+  }
+  if (symbol == "select_outer" || symbol == "select_stores") {
+    Require(!entry.result_bits && source.stateful_calls.empty() && !source.store_bits &&
+                source.forwarded_results.empty() && source.text.find("s.x30 =") == string::npos,
+            symbol + ": invented a typed return or link write");
     return;
   }
   if (symbol == "fill_cursor" || symbol == "fill_tail" || symbol == "fill_outer") {
@@ -3376,6 +3391,7 @@ std::vector<quality::Trial> Inputs() {
         trial.symbol = item.symbol;
         trial.pointer = item.pointer;
         trial.pointer_result = trial.symbol.starts_with("scatter") ||
+                               trial.symbol == "select_outer" || trial.symbol == "select_stores" ||
                                trial.symbol == "advance_cursor" || trial.symbol == "advance_tail";
         trial.arguments = {item.pointer ? 0ull : 0x12345678fffffff0ull, value, guard};
         if (trial.symbol.starts_with("fill_")) {

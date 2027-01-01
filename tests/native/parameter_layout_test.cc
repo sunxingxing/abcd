@@ -220,11 +220,17 @@ void AddWriterCases(std::vector<Example>& examples) {
   reject("pair_external", Ordinary("mov x3,x1", "writer_pair"), 8);
   // The same entry pointer is written locally at +16 and by the tail at +0.
   // Keeping either mask alone would lose one of the two disjoint ranges.
-  auto mixed_call = [](unsigned link) {
+  auto mixed_call = [](unsigned link, string target = "mixed_writer") {
     return "sub sp,sp,#32\nstr x30,[sp,#" + std::to_string(link) +
-           "]\nmov x3,sp\nbl mixed_writer\nldr x30,[sp,#" + std::to_string(link) +
+           "]\nmov x3,sp\nbl " + target + "\nldr x30,[sp,#" + std::to_string(link) +
            "]\nadd sp,sp,#32\nret";
   };
+  // Both sites supply slot 3 to the same callee, with different origins.
+  // The saved link can lie in the hole but never in either possible store.
+  examples.push_back({"choice_gap", mixed_call(8, "choose_pair"), {}});
+  reject("choice_first_hit", mixed_call(0, "choose_pair"), 12, artifact::Stage::kCallingConvention);
+  reject("choice_second_hit", mixed_call(16, "choose_pair"), 12, artifact::Stage::kCallingConvention);
+  reject("choice_unknown", mixed_call(8, "choose_index"), 12);
   examples.push_back({"mixed_gap", mixed_call(8), {}});
   reject("mixed_local_hit", mixed_call(16), 12, artifact::Stage::kCallingConvention);
   reject("mixed_tail_hit", mixed_call(0), 12, artifact::Stage::kCallingConvention);
@@ -713,6 +719,12 @@ void Assemble(const std::vector<Example>& examples) {
     out << ".global " << name << "\n.type " << name << ",%function\n" << name << ":\n"
         << "ldr w8,[x3]\nadd w0,w8,#1\n" << store << "\nret\n.size " << name << ",.-" << name << '\n';
   }
+  out << ".type choose_pair,%function\nchoose_pair:\n"
+         "cbz x2,1f\nb writer_pair\n1: add x3,x3,#16\nb writer_pair\n"
+         ".size choose_pair,.-choose_pair\n"
+         ".type choose_index,%function\nchoose_index:\n"
+         "cbz x2,1f\nb writer_pair\n1: b cursor_index\n"
+         ".size choose_index,.-choose_index\n";
   out << ".type cursor_index,%function\ncursor_index:\n"
          "str w1,[x3],#8\nstr w1,[x3,x2]\nmov x0,x1\nret\n"
          ".size cursor_index,.-cursor_index\n";
@@ -1396,7 +1408,19 @@ void Inspect(const string& image, const std::vector<Example>& examples, bool con
       CheckProjections(name, source, slots);
       CheckForest(name, source);
       using Steps = std::vector<artifact::AddressStep>;
-      if (name == "pair_before_link" || name == "pair_after_link") {
+      if (name == "choice_gap") {
+        Require(source.stateful_calls.size() == 1 && !source.stateful_calls.front().tail &&
+                    source.stateful_calls.front().target == slots.at("choose_pair") &&
+                    source.stateful_calls.front().offset == 12 && !source.store_bits,
+                "branch writes must not become definite initialization");
+        auto result = backend.Recover(slots.at("choose_pair"));
+        const auto& choice = std::get<artifact::Source>(result);
+        Require(choice.stateful_calls.size() == 2 && choice.stateful_calls[0].tail &&
+                    choice.stateful_calls[1].tail &&
+                    choice.address_arguments == std::vector<artifact::AddressArgument>{
+                        {4, 3, 3, 0, {}, true, true, false}, {12, 3, 3, 16, {}, true, true, false}},
+                "lost site-specific tail argument");
+      } else if (name == "pair_before_link" || name == "pair_after_link") {
         Require(source.stateful_calls.size() == 1 && !source.stateful_calls.front().tail &&
                     source.stateful_calls.front().target == slots.at("tail_writer_pair") &&
                     source.stateful_calls.front().offset == 12 && !source.store_bits,

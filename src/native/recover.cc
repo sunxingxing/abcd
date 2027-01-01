@@ -195,10 +195,12 @@ void detail::ParameterWrites::Observe(std::size_t site, const Operation& op,
   inputs = previous | (1u << base);
 }
 
-void detail::ParameterWrites::Forward(const StateCall& call,
-                                      std::span<const artifact::AddressArgument> arguments) {
-  // The caller supplies only arguments of this site. They already intersect
-  // ABI identity and SSA provenance across every reachable predecessor.
+void detail::ParameterWrites::Forward(const StateCall& call, std::size_t offset,
+                                      std::span<const artifact::AddressArgument> all_arguments) {
+  // ProjectAddressArguments emits physical call order. Even two jumps to
+  // the same function can pass different expressions in the same slot.
+  const auto arguments = std::ranges::equal_range(all_arguments, offset, {},
+                                                  &artifact::AddressArgument::offset);
   // A missing input revokes the entire proof, even when another slot
   // maps to the same caller argument and would give the same output mask.
   auto projected = std::exchange(inputs, UINT32_MAX);
@@ -243,8 +245,7 @@ void detail::CheckedReturns::Project(const Flow& flow, const RegisterFacts& read
     if (evidence.through_call) {
       const auto call = std::ranges::lower_bound(calls, site, {}, &StateCall::site);
       if (call != calls.end() && call->site == site)
-        footprint.Forward(*call, std::ranges::equal_range(arguments, evidence.offset, {},
-                                                        &artifact::AddressArgument::offset));
+        footprint.Forward(*call, evidence.offset, arguments);
     } else {
       footprint.Observe(site, *flow.graph[site].operation, checked.available, reads.address_uses);
     }

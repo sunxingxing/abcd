@@ -725,10 +725,10 @@ void CheckWriteUnion() {
     native::StateCall call{0, {}};
     call.parameter_writes = child;
     auto incomplete = writes;
-    incomplete.Forward(call, {arguments, 1});
-    incomplete.Forward(call, arguments);
+    incomplete.Forward(call, 0, {arguments, 1});
+    incomplete.Forward(call, 0, arguments);
     Check(incomplete.inputs == UINT32_MAX);
-    writes.Forward(call, arguments);
+    writes.Forward(call, 0, arguments);
     Check(writes.inputs == (1u << 3));
     const auto groups = std::move(writes).Finish();
     Check(groups.size() == 1 && groups.front().slot == 3 &&
@@ -736,6 +736,26 @@ void CheckWriteUnion() {
     for (int i = 0; i < count; ++i) {
       const auto range = groups.front().bytes[i];
       Check(range.begin == 4 * i && range.end == 4 * i + 3);
+    }
+
+    // Reuse the same target and slot at distinct physical sites.
+    std::vector<artifact::AddressArgument> sites;
+    for (int i = 0; i < count; ++i)
+      sites.push_back({8u * i, 1, 3, 4 * i, {}, false, true, false});
+    child[0].bytes.resize(1);
+    call.parameter_writes = {child, 1};
+    ParameterWrites branches;
+    for (const auto& site : sites)
+      branches.Forward(call, site.offset, sites);
+    auto missing = branches;
+    missing.Forward(call, 4, sites);
+    Check(missing.inputs == UINT32_MAX);
+    Check(branches.inputs == (1u << 3));
+    const auto merged = std::move(branches).Finish();
+    Check(merged.size() == 1 && merged.front().bytes.size() == sites.size());
+    for (int i = 0; i < count; ++i) {
+      const auto range = merged.front().bytes[i];
+      Check(range.begin == 4 * i && range.end == 4 * i + 1);
     }
   }
 }
