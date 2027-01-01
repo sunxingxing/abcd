@@ -57,6 +57,8 @@ void DescribeEventRequirements(Json& relation, const artifact::OpenPathEvidence&
 void DescribeSystemRequirements(Json& relation, const artifact::OpenPathEvidence& paths) {
   if (paths.system_register_sites)
     relation["requires"].push_back("same_system_register_access_at_pc_including_permissions_and_faults");
+  if (paths.system_instruction_sites)
+    relation["requires"].push_back("same_system_instruction_at_pc_including_storage_effects_permissions_and_faults");
 }
 
 void DescribeVectorRequirements(Json& relation, const artifact::OpenPathEvidence& paths) {
@@ -107,6 +109,8 @@ void DescribeAccessSites(Json& record, const artifact::OpenPathEvidence& paths) 
   DescribeFloatingSites(record, paths);
   if (paths.system_register_sites)
     record["system_register_sites"] = paths.system_register_sites;
+  if (paths.system_instruction_sites)
+    record["system_instruction_sites"] = paths.system_instruction_sites;
   DescribeEventSites(record, paths);
   if (paths.ordered_accesses)
     record["ordered_accesses"] = paths.ordered_accesses;
@@ -2110,7 +2114,7 @@ class LoadedDispatch {
   bool IncludeStrictLeaf(const artifact::OpenTailLeaf& leaf, const std::string& path) {
     if (scope_ != Scope::kStrictLeaf || !leaf.binding || !leaf.binding->Valid() ||
         leaf.binding->model != artifact::OpenImageBinding::Model::kRebased ||
-        !leaf.paths.CoversReturningLeaf()) return false;
+        !leaf.paths.CoversLoadedLeaf()) return false;
     const auto& binding = *leaf.binding;
     return entries_.try_emplace(binding.entry, binding.ExtentBiasLimit(),
                                 binding.stride, path).second;
@@ -3157,6 +3161,8 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                     relation["observes"].push_back("scalable_count_pc_word_and_access_before_destination");
                   if (paths.system_register_sites)
                     relation["observes"].push_back("system_register_pc_selector_rt_and_fault_before_commit");
+                  if (paths.system_instruction_sites)
+                    relation["observes"].push_back("system_instruction_pc_selector_rt_and_effects_before_successor");
                   if (paths.atomic_updates)
                     relation["observes"].push_back("atomic_address_action_input_and_old_value_before_register_commit");
                   if (paths.monitor_steps)
@@ -3266,11 +3272,12 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                          {"steps", paths.matched}, {"return_sites", paths.returns},
                          {"ordered_memory_steps", paths.ordered_fault_steps},
                          {"requires", {"same_loaded_instance_and_valid_bias", "equal_entry_state",
-                                       "faithful_local_primitives", "return_to", "same_ordered_memory_replies",
+                                       "faithful_local_primitives", "same_ordered_memory_replies",
                                        "synchronous_fault_before_step_commit", "nonmutating_observer"}},
                          {"binding", {{"linked_entry", binding.entry}, {"extent_bytes", binding.bytes},
                                       {"bias_alignment", binding.stride},
                                       {"maximum_bias", binding.ExtentBiasLimit()}}}};
+                if (paths.returns) proof["requires"].push_back("return_to");
                 if (leaf->requires_supervisor) {
                   proof["supervisor_sites"] = paths.supervisor_sites;
                   proof["requires"].push_back("supervisor_with_resume");

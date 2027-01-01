@@ -85,6 +85,10 @@ probe:
   msr tpidr_el0,x0
   mrs xzr,cntvct_el0
   msr tpidr_el0,xzr
+  sys #3,c7,c5,#1,x1
+  sysl x2,#1,c8,c3,#0
+  sys #0,c7,c5,#0,xzr
+  sysl xzr,#0,c8,c3,#0
   ret
 .size probe,.-probe
 .global partial
@@ -103,6 +107,9 @@ partial:
   const auto& proof = rows.at(0).at("semantic_verification").at("call_boundary");
   const auto& prefix = rows.at(1).at("semantic_verification").at("range_prefix");
   Require(proof.at("local_exits").at("system_register_sites") == 5 &&
+          proof.at("local_exits").at("system_instruction_sites") == 4 &&
+          std::ranges::count(proof.at("terminal_fault_relation").at("requires"),
+              "same_system_instruction_at_pc_including_storage_effects_permissions_and_faults") == 1 &&
           proof.at("normal_paths").at("requests") == 1 && proof.contains("modular_relation") &&
           !rows.at(0).contains("source") && !rows.at(1).contains("source") &&
           prefix.at("system_register_sites") == 2 && prefix.at("resume_offset") == 12, rows.dump());
@@ -115,25 +122,34 @@ using u64=unsigned long long;
 constexpr u64 bias=0x300000000ull;
 constexpr u64 base=bias+)cpp" << rows.at(0).at("va") << R"cpp(ull;
 struct State {
-  u64 x0=10,x1=11,x3=77,x30=0,tp=12;
+  u64 x0=10,x1=11,x2=19,x3=77,x30=0,tp=12,effect=0;
   unsigned stop,attempts=0,observed=0;
   void access(unsigned rt) {
-    constexpr unsigned registers[]{0,1,0,31,31};
-    if(attempts>=5 || registers[attempts]!=rt || observed!=attempts+1) throw 1;
+    constexpr unsigned registers[]{0,1,0,31,31,1,2,31,31};
+    if(attempts>=9 || registers[attempts]!=rt || observed!=attempts+1) throw 1;
     if(attempts++==stop) throw 2;
   }
   u64 read_tpidr_el0(unsigned rt){access(rt);return tp;}
   u64 read_cntvct_el0(unsigned rt){access(rt);return 41;}
   void write_tpidr_el0(unsigned rt,u64 value){access(rt);tp=value;}
+  void system_instruction(unsigned selector,unsigned rt,u64 value){
+    if(selector!=(rt==1?0x5ba9u:0x43a8u) || value!=(rt==1?33:0))throw 6;
+    access(rt);effect+=value+1;
+  }
+  u64 system_result(unsigned selector,unsigned rt){
+    if(selector!=(rt==2?0x4c18u:0x4418u))throw 7;
+    access(rt);return effect+10;
+  }
 };
 struct Env {
   State& s;
   bool returned=false;
   u64 image_load_bias() const {return bias;}
   void observe_system_site(u64 pc,unsigned word) {
-    constexpr unsigned words[]{0xd53bd040,0xd53bd041,0xd51bd040,0xd53be05f,0xd51bd05f};
+    constexpr unsigned words[]{0xd53bd040,0xd53bd041,0xd51bd040,0xd53be05f,0xd51bd05f,
+                               0xd50b7521,0xd5298302,0xd508751f,0xd528831f};
     const auto i=s.observed++;
-    if(i>=5 || word!=words[i] || pc!=base+(i?4*(i+1):0))throw 3;
+    if(i>=9 || word!=words[i] || pc!=base+(i?4*(i+1):0))throw 3;
   }
   bool call(State&,u64 pc,u64 target){
     if(pc!=base+4 || target!=77 || s.x0!=12 || s.x30!=base+8)throw 4;
@@ -145,11 +161,12 @@ void run(State& s,Env& env){
 )cpp" << body << R"cpp(
 }
 int main(){
-  for(unsigned stop=0;stop<=5;++stop){
+  for(unsigned stop=0;stop<=9;++stop){
     State s; s.stop=stop; Env env{s};
-    try{run(s,env);}catch(int e){if(e!=2 || stop==5)return 1;}
-    constexpr u64 expected_tp[]{12,33,33,12,12,0};
-    if(s.attempts!=(stop==5?5:stop+1) || env.returned!=(stop==5) ||
+    try{run(s,env);}catch(int e){if(e!=2 || stop==9)return 1;}
+    constexpr u64 expected_tp[]{12,33,33,12,12,0,0,0,0,0};
+    if(s.attempts!=(stop==9?9:stop+1) || env.returned!=(stop==9) ||
+       s.x2!=(stop>6?44:19) || s.effect!=(stop>7?35:stop>5?34:0) ||
        s.x0!=(stop?12:10) || s.x1!=(stop>1?33:11) || s.tp!=expected_tp[stop])return 2;
   }
 }

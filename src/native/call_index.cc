@@ -2547,7 +2547,8 @@ std::optional<artifact::OpenTailLeaf> CallIndex::RecoverOpenLeaf(std::size_t ind
   auto* source = std::get_if<Source>(&result);
   const auto& paths = proof.paths;
   if (!source || source->text.empty() || !proof.completions_verified ||
-      !paths.CoversLeaf() || supervisor != (paths.supervisor_sites != 0)) return {};
+      !(rebased ? paths.CoversLoadedLeaf() : paths.CoversLeaf()) ||
+      supervisor != (paths.supervisor_sites != 0)) return {};
   if (rebased) {
     // This proves execution only after the host selected this physical
     // address. Even a preemptible entry says nothing about symbol binding.
@@ -2556,7 +2557,7 @@ std::optional<artifact::OpenTailLeaf> CallIndex::RecoverOpenLeaf(std::size_t ind
         proof.binding->entry != base->value || proof.binding->bytes != fn.code.size() ||
         paths.reachable > proof.binding->bytes / proof.binding->stride ||
         paths.fragmented_instructions != fn.fragmented_instructions ||
-        !paths.CoversReturningLeaf() || !proof.requests_verified ||
+        !proof.requests_verified ||
         proof.resume != artifact::OpenResumeProof::kNoCalls) return {};
   }
   return artifact::OpenTailLeaf{std::move(source->text), supervisor, paths,

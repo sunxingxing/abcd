@@ -4,6 +4,7 @@
 #include "cli_fixture.h"
 #include "floating_guest.h"
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <elf.h>
@@ -1461,6 +1462,62 @@ int main(){
   RunChecked({"./relay"});
 }
 
+void StrictTrapLeaves(const Tools& tools, bool big) {
+  const string name = big ? "trap-be" : "trap-le";
+  floating_guest::Assemble(name, floating_guest::Function("stop",
+      "cbz x0,1f\nadd x0,x0,#2\nbrk #7\n1: svc #9\nudf #17"), big);
+  RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", name + ".o", "-o", name});
+  const auto dir = name + "-out";
+  const auto row = Export(tools, name, dir, 0).at(0);
+  const auto& leaf = row.at("semantic_verification").at("loaded_leaf");
+  const auto& required = leaf.at("requires");
+  Require(row.contains("source") && leaf.at("return_sites")==0 && leaf.at("terminal_traps")==2 &&
+          leaf.at("supervisor_sites")==1 && std::ranges::count(required,"return_to")==0 &&
+          std::ranges::count(required,"same_terminal_trap_at_runtime_pc")==1, row.dump());
+  const auto manifest = Json::parse(Read(dir + "/manifest.json"));
+  const auto path = manifest.at("loaded_leaves").at("path").get<string>();
+  Write("traps.cc", "using u64=unsigned long long;\nconstexpr u64 entry=" + row.at("va").dump() + R"cpp(ull;
+struct Trap {u64 pc;unsigned word;};
+struct RegisterState {
+  u64 x0;
+  [[noreturn]] void synchronous_trap_at(u64 pc,unsigned word){throw Trap{pc,word};}
+};
+struct Host {
+  u64 bias,redirected=0;
+  unsigned mode,requests=0;
+  Host(u64 base,unsigned m):bias(base),mode(m){}
+  u64 image_load_bias(){return bias;}
+  struct Reply {bool resumed;u64 destination;};
+  Reply supervisor_with_resume(RegisterState& s,u64 pc,unsigned n){
+    if(++requests!=1 || pc!=bias+entry+12 || n!=9 || s.x0)throw 1;
+    s.x0=42;
+    return {mode!=2,mode==3?123:pc+4};
+  }
+  void redirect(RegisterState&,u64 pc,u64 dest){
+    if(pc!=bias+entry+12 || mode!=3)throw 2;
+    redirected=dest;
+  }
+};
+)cpp" + "#include \"" + dir + "/" + path + "\"\n" + R"cpp(
+int main(){
+  constexpr u64 bases[]{0,0x100000000ull};
+  for(auto base:bases)for(unsigned mode=0;mode<4;++mode){
+    LoadedLeaves<Host> env{base,mode};
+    RegisterState s{mode?0u:5u};
+    try{
+      if(!env.try_leaf(s,base+entry) || mode<2 || env.redirected!=(mode==3?123:0))return 1;
+    }catch(Trap t){
+      if(mode>1 || t.pc!=base+entry+(mode?16:8) || t.word!=(mode?17u:0xd42000e0u))return 2;
+    }
+    if(env.requests!=bool(mode) || s.x0!=(mode?42:7))return 3;
+  }
+}
+)cpp");
+  RunChecked({"ccache", tools.compiler, "-std=c++20", "-c", "traps.cc", "-o", "traps.o"});
+  RunChecked({tools.compiler, "traps.o", "-o", "traps"});
+  RunChecked({"./traps"});
+}
+
 void StrictMachineCallers(const Tools& tools, bool big) {
   using floating_guest::Function;
   const string name = big ? "bound-be" : "bound-le";
@@ -2690,6 +2747,7 @@ int main(int argc, char** argv) try {
     ProcedureCaller(tools, big);
     StrictMachineLeaves(tools, big);
     StrictMachineCallers(tools, big);
+    StrictTrapLeaves(tools, big);
     if (!big) FixedProcedureLookup(tools);
     CalledRanges(tools, big);
     UnsizedProcedures(tools, big);

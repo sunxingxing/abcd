@@ -29,18 +29,24 @@ std::optional<OpenStateChecks::SystemEvent>
 OpenStateChecks::SystemRegisterAccess(std::size_t site) {
   if (!UnseenInstruction(site)) return {};
   const auto& op = *graph_[site].operation;
-  const bool read = op.op == Op::kSystemRead;
-  if ((!read && op.op != Op::kSystemWrite) || op.bits != 64 || op.flags || op.immediate ||
+  const bool read = op.op == Op::kSystemRead || op.op == Op::kSystemInstructionResult;
+  if ((!read && op.op != Op::kSystemWrite && !op.SingleSystemInstruction()) || op.bits != 64 || op.flags || op.immediate ||
       op.symbolic_pc || !op.GeneralData() || op.left_view != native::RegisterView::kGeneral ||
       op.destination_stack || op.left_stack || (!read && op.dst != kRegisters.zero)) return {};
   // Check direction, selector and Rt independently of the decoded operation.
   // Rt=31 still performs the access and can trap.
   const auto word = Word(site);
   const auto selector = (word >> 5) & 0xffff;
-  const auto* reg = DataRegister(selector);
-  if (!reg || (!read && !reg->writable) || selector != op.value ||
-      (word >> 20) != (read ? 0xd53u : 0xd51u) || (word & 31) != (read ? op.dst : op.left) ||
-      !order_.Consume(site)) return {};
+  if (selector != op.value || (word & 31) != (read ? op.dst : op.left)) return {};
+  if (op.SingleSystemInstruction()) {
+    // SYS and SYSL forward the complete selector and Rt to the host.
+    // Permission, storage effects and faults belong to that dynamic event.
+    if ((word & 0xfff80000u) != (read ? 0xd5280000u : 0xd5080000u)) return {};
+  } else {
+    const auto* reg = DataRegister(selector);
+    if (!reg || (!read && !reg->writable) || (word >> 20) != (read ? 0xd53u : 0xd51u)) return {};
+  }
+  if (!order_.Consume(site)) return {};
   MarkLocal(site, false);
   steps_[site].boundary = native::OpenStep::Boundary::kEnvironment;
   return SystemEvent{Pc(site), word};
@@ -4521,7 +4527,7 @@ native::Result Render(const native::StructuredFunction& function) {
           const auto& paths = open->paths;
           if (open->completions_verified && plan.reading_calls.empty() &&
               !forwarded_tails && !guarded_resumes &&
-              (paths.CoversStoppedPrefix() || paths.CoversReturningLeaf() || paths.CoversStatePrefix()))
+              (paths.CoversStoppedPrefix() || paths.CoversLoadedLeaf() || paths.CoversStatePrefix()))
             open->resume = artifact::OpenResumeProof::kNoCalls;
           else if (open->completions_verified && paths.Covers(plan.reading_calls.size()) &&
               forwarded_tails == paths.tails && guarded_resumes == paths.requests - paths.tails)
@@ -5276,7 +5282,8 @@ native::Result Render(const native::StructuredFunction& function) {
       const auto statement = SystemAccessStatement(o, i, pairs);
       if (statement.empty())
         return Failure{point.Word(i) * 4, "unsupported_system_register", artifact::Stage::kRender};
-      if (open && plan.open_call_base && (o.op == Op::kSystemRead || o.op == Op::kSystemWrite)) {
+      if (open && plan.open_call_base &&
+          (o.op == Op::kSystemRead || o.op == Op::kSystemWrite || o.SingleSystemInstruction())) {
         const auto event = state_checks.SystemRegisterAccess(i);
         if (!event) return Failure{point.Word(i) * 4, "unverified_system_register", artifact::Stage::kRender};
         observe_site(*event, system_observer, "system_site");

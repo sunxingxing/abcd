@@ -2335,7 +2335,18 @@ void TestOpenOperandEvidence() {
         op.immediate = false;
         CHECK(!MatchesStateStep(word, op));
       }
-  for (unsigned word : {0xd53bd041u, 0xd51bd05fu, 0xd53be05fu, 0xd51b4423u}) {
+  // Independently constructed scalar FCVT encodings cover every ordered
+  // pair of distinct precisions, including half without FP16 arithmetic.
+  for (unsigned word : {0x1e22c0e3u, 0x1e23c0e3u, 0x1e6240e3u,
+                        0x1e63c0e3u, 0x1ee240e3u, 0x1ee2c0e3u}) {
+    auto op = std::get<native::Operation>(arm64::Baseline(word, 0));
+    CHECK(op.op == Op::kFloatConvert && arm64::FloatingStep(op) && MatchesStateStep(word, op));
+    for (unsigned bit = 0; bit < 32; ++bit) CHECK(!MatchesStateStep(word ^ (1u << bit), op));
+    op.bits = op.source_bits;
+    CHECK(!MatchesStateStep(word, op));
+  }
+  for (unsigned word : {0xd53bd041u, 0xd51bd05fu, 0xd53be05fu, 0xd51b4423u,
+                        0xd50b7521u, 0xd5298302u, 0xd508751fu, 0xd528831fu}) {
     std::array<native::Point, 1> point{};
     point[0].operation = std::get<native::Operation>(arm64::Baseline(word, 0));
     auto match = [&](unsigned encoding) {
@@ -3273,7 +3284,7 @@ void TestOpenControlReplay() {
         } else if (op.Waits()) {
           const auto wait = checks.Wait(i);
           CHECK(wait && wait->pc == 4 * i && !checks.Wait(i));
-        } else if (op.op == Op::kSystemRead || op.op == Op::kSystemWrite) {
+        } else if (op.op == Op::kSystemRead || op.op == Op::kSystemWrite || op.SingleSystemInstruction()) {
           const auto event = checks.SystemRegisterAccess(i);
           CHECK(event && event->pc == 4 * i);
         } else if (op.op == Op::kPointerTransform) {
@@ -3339,13 +3350,17 @@ void TestOpenControlReplay() {
       CHECK(paired.interaction_closed == (event == Step::Boundary::kInvoke));
     }
     for (auto op : {Op::kSupervisorCall, Op::kHypervisorCall, Op::kMonitorCall, Op::kDebugHalt,
-                    Op::kSystemRead, Op::kSystemWrite, Op::kSystemReadPair, Op::kSystemInstruction}) {
+                    Op::kSystemRead, Op::kSystemWrite, Op::kSystemReadPair, Op::kSystemInstruction,
+                    Op::kSystemInstructionResult, Op::kSystemInstructionPair}) {
       const native::Operation request{op, 32};
       Step witness{};
       CHECK(!witness.MatchesBoundary(request));
       witness.boundary = Step::Boundary::kEnvironment;
       CHECK(witness.MatchesBoundary(request) ==
             (op == Op::kSupervisorCall || op == Op::kSystemRead || op == Op::kSystemWrite));
+      CHECK(witness.MatchesBoundary(native::Operation{op, 64}) ==
+            (op == Op::kSupervisorCall || op == Op::kSystemRead || op == Op::kSystemWrite ||
+             op == Op::kSystemInstruction || op == Op::kSystemInstructionResult));
     }
     const auto system_loop = {0xd2800021u, 0xd63f0060u, 0xd53bd041u, 0xd51bd05fu,
                               0x8b0000c6u, 0xb5ffff82u, 0xd65f03c0u};
@@ -3354,6 +3369,14 @@ void TestOpenControlReplay() {
           !system.unresolved_local_exits && !system.supervisor_sites && system.interaction_closed);
     const auto lost_system = solve(system_loop, 4);
     CHECK(!lost_system.system_register_sites && !lost_system.requests && !lost_system.interaction_closed);
+    const auto maintenance_loop = {0xd2800021u, 0xd63f0060u, 0xd50b7521u, 0xd5298302u,
+                                   0x8b0000c6u, 0xb5ffff82u, 0xd65f03c0u};
+    const auto maintenance = solve(maintenance_loop, SIZE_MAX);
+    CHECK(maintenance.Covers(1) && maintenance.system_instruction_sites == 2 &&
+          !maintenance.system_register_sites && !maintenance.supervisor_sites && maintenance.interaction_closed);
+    const auto lost_maintenance = solve(maintenance_loop, 4);
+    CHECK(!lost_maintenance.system_instruction_sites && !lost_maintenance.requests &&
+          !lost_maintenance.interaction_closed);
     CHECK(!revoked.ordered_fault_steps && !revoked.store_prefixes);
     const auto save_loop = {0xd2800021u, 0xd63f0060u, 0xa9bf7bfdu, 0x8b0000c6u,
                             0xb5ffffa2u, 0xd65f03c0u};
@@ -3869,6 +3892,12 @@ void TestOpenControlReplay() {
         auto paths = std::move(checks).Finish();
         CHECK(paths.terminal_traps == 1 && paths.matched == 1 &&
               !paths.returns && !paths.unresolved_local_exits);
+        CHECK(paths.CoversLoadedLeaf() && !paths.CoversLeaf() && !paths.CoversReturningLeaf());
+        paths.returns = 1;
+        CHECK(!paths.CoversLoadedLeaf());
+        paths.returns = 0;
+        paths.terminal_traps = 0;
+        CHECK(!paths.CoversLoadedLeaf());
         return true;
       };
       CHECK(bind(word));

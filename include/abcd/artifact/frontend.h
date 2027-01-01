@@ -888,6 +888,7 @@ struct OpenPathEvidence {
   std::size_t packed_floating_sites = 0;
   std::size_t landing_checks = 0;
   std::size_t system_register_sites = 0;
+  std::size_t system_instruction_sites = 0;
   std::size_t link_operations = 0;
   std::size_t pointer_operations = 0;
   std::size_t prefetch_sites = 0;
@@ -948,19 +949,27 @@ struct OpenPathEvidence {
            returns <= matched && supervisor_sites <= matched - returns &&
            (no_local_exit ? !returns && !terminal_traps : explicit_returns && explicit_returns <= returns);
   }
-  // A leaf can expose non-ABI state. Require a witnessed exit and a
-  // complete local relation, without importing any callee guarantees.
-  bool CoversLeaf() const {
+  bool CoversLeafSteps() const {
     return !explicit_returns && !no_local_exit && !register_exits && !instruction_exits && !taken_exits && !fallthrough_exit &&
            leaf_interactions_closed && reachable && matched == reachable &&
            !requests && !tails &&
-           (returns || terminal_supervisor) && returns <= matched && supervisor_sites <= matched - returns &&
+           returns <= matched && supervisor_sites <= matched - returns &&
+           terminal_traps <= matched - returns - supervisor_sites &&
            (!terminal_supervisor || supervisor_sites) &&
            !unresolved_local_exits && ordered_fault_steps == memory_steps;
   }
-  bool CoversReturningLeaf() const {
+  // Fixed tail destinations still require a return or a supervisor handoff.
+  bool CoversLeaf() const {
+    return (returns || terminal_supervisor) && CoversLeafSteps();
+  }
+  // An exact physical entry can also finish solely through terminal traps.
+  // This witnesses a local exit, not termination of every path.
+  bool CoversLoadedLeaf() const {
     return (!fragmented_instructions || fragmented_instructions == reachable) &&
-           !range_bytes && !terminal_supervisor && returns && CoversLeaf();
+           !range_bytes && !terminal_supervisor && (returns || terminal_traps) && CoversLeafSteps();
+  }
+  bool CoversReturningLeaf() const {
+    return returns && CoversLoadedLeaf();
   }
 };
 // One emission's verified continuation protocol. Missing evidence cannot
@@ -1491,7 +1500,7 @@ struct OpenTailLeaf {
   std::string body;
   bool requires_supervisor = false;
   OpenPathEvidence paths;
-  // Only rebased, independently verified returning leaves have a binding.
+  // Only rebased, independently verified machine leaves have a binding.
   std::optional<OpenImageBinding> binding{};
 };
 

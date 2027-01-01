@@ -107,6 +107,7 @@ struct OpenStep {
     if (op.op == Op::kRegionExit && boundary == Boundary::kTerminal)
       return !op.register_target && !op.immediate;
     if (op.op == Op::kBranchTargetIdentification) return boundary == Boundary::kLanding;
+    if (op.SingleSystemInstruction()) return op.bits == 64 && boundary == Boundary::kEnvironment;
     if (op.ScalarScalableCount() || op.Waits() ||
         op.op == Op::kSystemRead || op.op == Op::kSystemWrite ||
         op.op == Op::kSupervisorCall || op.op == Op::kRegionExit)
@@ -190,6 +191,8 @@ artifact::OpenPathEvidence VerifyOpenPaths(std::span<const Point> graph, std::sp
         update(result.scalable_count_sites);
       } else if (step.boundary == kEnvironment && op.Waits()) {
         update(result.wait_sites);
+      } else if (step.boundary == kEnvironment && op.SingleSystemInstruction()) {
+        update(result.system_instruction_sites);
       } else if (step.boundary == kEnvironment && op.SystemAccess()) {
         update(result.system_register_sites);
       } else if (step.boundary == kEnvironment && op.op == Op::kRegionExit && op.register_target) {

@@ -25,6 +25,8 @@ inline bool FusedFloatingStep(const native::Operation& op) {
 
 inline bool ScalarFloatingStep(const native::Operation& op) {
   if (!op.element_bits && FusedFloatingStep(op)) return true;
+  if (!op.element_bits && op.op == native::Op::kFloatConvert && op.bits == 16)
+    return op.source_bits == 32 || op.source_bits == 64;
   if (op.element_bits || (op.bits != 32 && op.bits != 64)) return false;
   using enum native::Op;
   switch (op.op) {
@@ -357,9 +359,15 @@ inline bool MatchesScalarFloating(std::uint32_t word, const native::Operation& o
            op.rounding == (kind == 4 ? Rounding::kNearestAway : static_cast<Rounding>(kind >> 3));
   }
   if (op.left_view != kVectorLow || op.data_view != kVectorLow) return false;
-  if (op.op == kFloatConvert)
-    return (word & 0xfffffc00u) == (width == 32 ? 0x1e22c000u : 0x1e624000u) &&
-           op.source_bits == width && op.bits != width && op.rounding == Rounding::kCurrent;
+  if (op.op == kFloatConvert) {
+    // FCVT independently encodes both precisions. Type 2 is reserved
+    // here, including the separate BFCVT encoding.
+    constexpr unsigned precision[]{32, 64, 0, 16};
+    const auto from = precision[(word >> 22) & 3];
+    const auto to = precision[(word >> 15) & 3];
+    return (word & 0xff3e7c00u) == 0x1e224000u && from && to && from != to &&
+           op.source_bits == from && op.bits == to && op.rounding == Rounding::kCurrent;
+  }
   if (op.bits != width) return false;
   if (op.op == kFloatRound) {
     const auto mode = (word >> 15) & 7;

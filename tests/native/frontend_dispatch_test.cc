@@ -896,7 +896,8 @@ void FloatingEvents(const string& cli, const string& compiler, const string& inc
                                             "scvtf v29.4s,v29.4s,#2\nfcvtzs v30.4s,v30.4s,#1\n"
                                             "ucvtf d31,d31,#64\n"
                                             "fmul s12,s0,v12.s[3]\nfmulx d13,d5,v8.d[1]\n"
-                                            "fmulx v7.2d,v6.2d,v12.d[1]\nret") +
+                                            "fmulx v7.2d,v6.2d,v12.d[1]\n"
+                                            "fcvt h2,d5\nfcvt s6,h2\nfcvt h6,s6\nfcvt d2,h6\nret") +
                               Function("partial", "fmadd d5,d2,d7,d3\nfmls v0.4s,v1.4s,v2.s[3]\n"
                                                   "faddp s3,v0.2s\nblr x4"));
   RunChecked({"aarch64-linux-gnu-ld", "-shared", "float_events.o", "-o", "float_events.so"});
@@ -912,9 +913,9 @@ void FloatingEvents(const string& cli, const string& compiler, const string& inc
           partial.dump());
   const auto& row = entries.at(0);
   const auto& boundary = row.at("semantic_verification").at("call_boundary");
-  Require(boundary.at("local_exits").at("floating_sites") == 35 &&
+  Require(boundary.at("local_exits").at("floating_sites") == 39 &&
           boundary.at("local_exits").at("packed_floating_sites") == 19 &&
-          boundary.at("local_exits").at("vector_access_sites") == 37 &&
+          boundary.at("local_exits").at("vector_access_sites") == 41 &&
           std::ranges::count(boundary.at("terminal_fault_relation").at("requires"),
                              "same_low_to_high_fp_lane_traps_before_vector_commit") == 1 &&
           std::ranges::count(boundary.at("terminal_fault_relation").at("requires"),
@@ -988,7 +989,9 @@ int main() {
       if (s.vectors[8][0]!=0x4022000000000000ull || s.vectors[8][1]!=0x4039000000000000ull) return 11;
       for (unsigned v : {9u,10u})
         if (s.vectors[v][0]!=~0ull || s.vectors[v][1]!=~0ull) return 12;
-      if (!env.returned || env.sites!=37 || s.fpsr!=0x8000010 || s.vectors[4][1]) return 1;
+      if (!env.returned || env.sites!=41 || s.fpsr!=0x8000010 || s.vectors[4][1]) return 1;
+      if (s.vectors[2][0]!=0x4000000000000000ull || s.vectors[2][1] ||
+          s.vectors[6][0]!=0x4000 || s.vectors[6][1]) return 24;
       if (s.vectors[12][0]!=0x40c00000 || s.vectors[12][1] ||
           s.vectors[13][0]!=0x4049000000000000ull || s.vectors[13][1] ||
           s.vectors[7][0] || s.vectors[7][1]!=0xc000000000000000ull) return 22;

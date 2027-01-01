@@ -472,17 +472,18 @@ struct Operation {
     return op == Op::kSupervisorCall || op == Op::kHypervisorCall ||
            op == Op::kMonitorCall || op == Op::kDebugHalt;
   }
+  constexpr bool SingleSystemInstruction() const {
+    return op == Op::kSystemInstruction || op == Op::kSystemInstructionResult;
+  }
   constexpr bool SystemAccess() const {
     return op == Op::kSystemRead || op == Op::kSystemWrite ||
            op == Op::kSystemReadPair || op == Op::kSystemWritePair ||
-           op == Op::kSystemInstruction || op == Op::kSystemInstructionPair ||
-           op == Op::kSystemInstructionResult || op == Op::kWriteProcessorState;
+           SingleSystemInstruction() || op == Op::kSystemInstructionPair || op == Op::kWriteProcessorState;
   }
   // Target-defined system operations may affect storage without an
   // ordinary load/store address, e.g. cache maintenance by address.
   bool UnknownStorageEffect() const {
-    return EnvironmentTransfer() || op == Op::kSystemInstruction ||
-           op == Op::kSystemInstructionPair || op == Op::kSystemInstructionResult ||
+    return EnvironmentTransfer() || SingleSystemInstruction() || op == Op::kSystemInstructionPair ||
            op == Op::kSystemWritePair;
   }
   constexpr bool Waits() const {
