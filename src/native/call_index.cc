@@ -2717,8 +2717,9 @@ static bool SupportsSupervisorResumption(const Flow& flow, detail::CheckedReturn
     if (!checked) return false;
     const auto& op = *flow.graph[site].operation;
     if (!op.PlainDirectCall()) return false;
+    // A tail has no local continuation. Bind its own checked entry or
+    // strict return contract in advance(), after resolving the target.
     if (op.op == Op::kCall) needs_frames = true;
-    else if (checked->available.empty()) return false;
   }
   if (needs_frames) checked->pending_frames = std::move(resumed);
   return true;
@@ -3799,7 +3800,6 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
     if (frame.effects.return_checks) {
       // Only the root may use checked callees. The normal continuation
       // of such an edge requires a successful run-time return check.
-      // Each tail must independently bind to an actual adapter in advance().
       // Keep complete state for pre-call and exit checks even when
       // all calls bind to strict implementations.
       const bool supervisor = frame.flow.boundaries.environment_transfer &&
@@ -4187,8 +4187,7 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
       // local continuation requiring a private frame. Environment and
       // abrupt summaries still reject both fresh and cached attachments.
       if (!current && checked && point.operation->op == Op::kTailCall) {
-        if (!point.operation->PlainDirectCall() || frame.flow.boundaries.environment_transfer)
-          return {Step::kReject};
+        if (!point.operation->PlainDirectCall()) return {Step::kReject};
         checked->checks_closed_tail = true;
         frame.effects.entry_region = true;
       }

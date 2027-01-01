@@ -1417,6 +1417,10 @@ void CheckEnvironment(const string& cli, bool reverse) {
       {"reply_loop", "1: " + save_link + "bl service\nldr x30,[sp],#16\nsvc #3\ncbnz x0,1b\nret"},
       {"reply_join", "cbz x0,1f\nsvc #3\n1: " + save_link + "bl service\n" + restore_link},
       {"reply_writer", save_link + "svc #5\nbl write_first\n" + restore_link},
+      {"reply_closed_tail", save_link + "svc #5\nldr x30,[sp],#16\nb write_first"},
+      {"reply_closed_value", save_link + "cbz x0,1f\nsvc #5\n1: ldr x30,[sp],#16\nb select_number"},
+      {"reply_bad_tail", save_link + "svc #5\nb write_first"},
+      {"reply_other_tail", save_link + "hvc #5\nldr x30,[sp],#16\nb write_first"},
       {"reply_bad_frame", "str x30,[sp,#-8]!\nsvc #5\nbl service\nldr x30,[sp],#8\nret"},
       {"reply_other", save_link + "hvc #5\nbl service\n" + restore_link},
       {"reply_depths", save_link + "svc #5\nbl service\nsub sp,sp,#16\nbl service\n"
@@ -1489,8 +1493,16 @@ void CheckEnvironment(const string& cli, bool reverse) {
             checked.dump());
   }
   for (auto name : {"mixed_unbalanced", "mixed_wrong", "reply_bad_frame",
-                    "reply_other", "last_hypervisor"})
+                    "reply_other", "last_hypervisor", "reply_bad_tail", "reply_other_tail"})
     Require(!rows.at(name).contains("source") && !rows.at(name).contains("checked_return"), rows.at(name).dump());
+  for (auto name : {"reply_closed_tail", "reply_closed_value"}) {
+    const auto& row = rows.at(name);
+    Require(!row.contains("source") && row.contains("checked_return"), row.dump());
+    const auto& checked = row.at("checked_return");
+    Require(checked.at("registers") == guard.at("registers") &&
+            checked.at("vector_low64") == guard.at("vector_low64") &&
+            !checked.contains("call_frame_checks") && !checked.contains("checked_dependencies"), row.dump());
+  }
   for (auto name : {"mixed_ordinary", "reply_loop", "reply_join", "reply_writer", "reply_depths"}) {
     const auto& row = rows.at(name);
     Require(!row.contains("source") && row.contains("checked_return"), row.dump());
@@ -1579,6 +1591,7 @@ struct RegisterState {
       if (mode == 3) ++x18;
       if (mode == 4) ++x20;
       if (mode == 5) saved = 987;
+      if (mode == 6) ++vectors[9][0];
       return;
     }
     if (immediate == 4) {
@@ -1628,7 +1641,8 @@ struct RegisterState {
                     "outer_service", "after_tail", "service", "invoke", "twice", "conditional", "resume",
                     "advance_post", "advance_pre", "last_request", "after_write",
                     "prepared_request", "invoke_prepared", "live_request",
-                    "writer_break", "writer_undefined", "reply_writer", "reply_loop"}) {
+                    "writer_break", "writer_undefined", "reply_writer", "reply_loop",
+                    "reply_closed_tail", "reply_closed_value"}) {
     const auto& item = rows.at(name).at("checked_return");
     out << Read(directory / item.at("path").get<string>()) << "\nconstexpr auto run_" << name
         << " = &" << item.at("entry").get<string>() << ";\n";
@@ -1656,6 +1670,22 @@ int main() {
         s.stored != (stopped ? 0 : 75) || s.x30 != (mode == 5 ? 987 : 123) ||
         s.sp != (stopped ? (mode == 1 ? 64 : mode == 2 ? 81 : 80) : 96)) return 43;
   }
+  for (unsigned mode : {0u, 1u, 3u, 4u, 5u, 6u}) {
+    for (bool writer : {false, true}) {
+      RegisterState s;
+      s.mode = mode;
+      s.nested = 123;
+      s.x0 = 75;
+      s.x8 = 88;
+      if ((writer ? run_reply_closed_tail(s) : run_reply_closed_value(s)) != !mode ||
+          s.requests != 1 || s.loads != (mode != 1) || s.sp != (mode == 1 ? 80 : 96) ||
+          s.x30 != (mode == 5 ? 987 : 123) || s.stored != (writer && !mode ? 75 : 0) ||
+          s.x8 != (!writer && !mode ? 222 : 88)) return 45;
+    }
+  }
+  RegisterState bypass_reply;
+  if (!run_reply_closed_value(bypass_reply) || bypass_reply.requests ||
+      bypass_reply.loads != 1 || bypass_reply.x8 != 222) return 46;
   RegisterState loop;
   loop.mode = 11;
   if (run_reply_loop(loop) || loop.requests != 2 || loop.loads != 1 ||
