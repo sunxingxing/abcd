@@ -222,10 +222,12 @@ bool CheckedContinuations::Observe(std::size_t caller, const CallSummary& summar
     if (!call.function || *call.function == caller) return withdraw();
     const auto binding = native::ProjectBinding(call);
     if (!binding || !binding->ExactLocalEntry()) return withdraw();
-    // This is a scheduling hint. Recovery re-resolves the physical site.
+    // This is a scheduling hint. Recovery re-resolves the physical site
+    // and checks independence for a rebased register call. Register tails
+    // still require a fixed address.
     if (binding->address != ir::AddressProof::kEncoded &&
         !(binding->address == ir::AddressProof::kDataFlow && call.address &&
-          !call.image_relative)) return withdraw();
+          (!call.image_relative || !call.tail))) return withdraw();
   }
   auto& request = requests_[caller];
   request.pending = 0;
@@ -3399,9 +3401,10 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
           return Failure{0, "unsupported_checked_control", Stage::kControl};
         // A register jump becomes a tail only after target propagation
         // validates all incoming paths and Resolve binds the image entry.
-        const bool resolved_tail = op.op == Op::kTailCall && point.target_observed &&
+        const bool resolved_tail = model_ == AddressModel::kFixed &&
+            op.op == Op::kTailCall && point.target_observed &&
             point.target != SIZE_MAX && !op.symbolic_pc && !frame.flow.has_authenticated_calls;
-        if (op.register_target && (model_ != AddressModel::kFixed ||
+        if (op.register_target && (model_ == AddressModel::kSections ||
             (!resolved_tail && !frame.flow.BoundRegisterCall(point))))
           return Failure{0, "unsupported_checked_control", Stage::kControl};
       }
@@ -3658,8 +3661,14 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
       rejected_external_writer = &caller == &root && op.op == Op::kCall && op.PlainDirectCall();
       return false;
     }
-    if ((op.op != Op::kCall && !(checked_child && op.op == Op::kTailCall)) ||
-        (!op.PlainDirectCall() && !(checked_child && op.register_target))) return false;
+    // The checked root already validated register tails. Ordinary register
+    // calls need the same sealed entry proof for raw and typed writers.
+    if (op.op == Op::kTailCall) {
+      if (!checked_child || (!op.PlainDirectCall() && !op.register_target)) return false;
+    } else if (op.op != Op::kCall ||
+               (!op.PlainDirectCall() && !caller.flow.BoundRegisterCall(caller.flow.graph[site]))) {
+      return false;
+    }
     caller.effects.external_write_sites.push_back({site, bases});
     caller.effects.private_writes = false;
     caller.effects.guarantees = {};

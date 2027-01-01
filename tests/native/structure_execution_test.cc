@@ -451,7 +451,7 @@ void CheckRegisterWriters(const string& engine, bool big, const string& compiler
            (refresh ? "bl prior\nadr x19,pair\n" : "adr x19,pair\nbl prior\n") +
            "mov x3,sp\nblr x19\nldp x19,x30,[sp,#16]\nadd sp,sp,#32\nret";
   };
-  Assemble("indirect", ".hidden pair,typed,variable,prior\n" +
+  Assemble("indirect", ".hidden pair,typed,variable,prior,guard_leaf\n" +
       Function("safe", caller("add x3,sp,#8")) +
       Function("pair", "stp w1,w2,[x3],#8\nret") +
       Function("overlap", caller("add x3,sp,#12")) +
@@ -471,14 +471,20 @@ void CheckRegisterWriters(const string& engine, bool big, const string& compiler
       Function("repeat", "sub sp,sp,#32\nstr x30,[sp,#16]\nmov x3,sp\nadr x9,pair\nblr x9\n"
                          "add x3,sp,#8\nadr x10,pair\nblr x10\nldr x30,[sp,#16]\nadd sp,sp,#32\nret") +
       Function("prior", "ret") + Function("inherited", across_call(false)) +
-      Function("refreshed", across_call(true)), big);
+      Function("refreshed", across_call(true)) +
+      Function("typed_external", caller("mov x3,x1", "typed")) +
+      Function("guard_parent", "sub sp,sp,#32\nstr x30,[sp,#16]\nadr x9,guard_leaf\nblr x9\n"
+                               "mov x2,#42\nldr x30,[sp,#16]\nadd sp,sp,#32\nret") +
+      Function("guard_leaf", "str x30,[sp,#-16]!\nstr x1,[x3]\nldr x30,[sp],#16\nret") +
+      Function("guard_inherited", "stp x19,x30,[sp,#-16]!\nadr x19,guard_leaf\nbl prior\n"
+                                  "blr x19\nldp x19,x30,[sp],#16\nret"), big);
   for (bool shared : {false, true}) {
     const string dir = shared ? "movable" : "fixed";
     const auto image = dir + ".elf";
     RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", shared ? "-shared" : "-static",
                 "-e", "safe", "-o", image, "indirect.o"});
     const auto rows = Export(engine, image, dir);
-    Require(rows.size() == 19, rows.dump());
+    Require(rows.size() == 23, rows.dump());
     for (auto id : {0, 1, 5, 7, 8, 10, 15, 16, 18})
       Require(rows.at(id).contains("source"), dir + rows.at(id).dump());
     const auto& inherited = rows.at(17);
@@ -486,21 +492,80 @@ void CheckRegisterWriters(const string& engine, bool big, const string& compiler
                    : inherited.contains("source"), dir + inherited.dump());
     Require(rows.at(12).at("refused") == "unresolved_call_target" &&
             rows.at(13).at("refused") == "unproven_register_target", dir + rows.at(13).dump());
-    for (auto id : {2, 3, 4, 6, 9, 11, 14}) {
+    for (auto id : {2, 3, 4, 6, 9, 11, 14, 19}) {
       const auto& row = rows.at(id);
       Require(!row.contains("source") && row.at("refused") == "unproven_callee" &&
               row.at("byte_offset") == (id == 6 ? 28 : id == 14 ? 24 : 16), dir + row.dump());
     }
+    for (auto id : {2, 3, 6, 9, 11, 12, 13, 14, 17})
+      Require(!rows.at(id).contains("checked_return"), dir + rows.at(id).dump());
+    for (auto id : {4, 19}) {
+      const auto& row = rows.at(id);
+      Require(row.contains("checked_return"), dir + row.dump());
+      const auto& checked = row.at("checked_return");
+      const auto& alias = checked.at("observations").at("stack_aliases").at(0);
+      Require(checked.at("registers") == Json::array({30}) && checked.at("stack_pointer") == true &&
+              alias.at("known_footprint") == true && alias.at("through_call") == true &&
+              alias.at("offset") == 16 && alias.at("writes").size() == 1, row.dump());
+      const auto& write = alias.at("writes").at(0);
+      Require(write.at("input") == 1 && write.at("begin") == 0 &&
+              write.at("end") == (id == 4 ? 8 : 4), row.dump());
+    }
     const auto& safe = rows.at(0);
+    const auto& parent = rows.at(20);
+    const auto& leaf = rows.at(21);
+    Require(!parent.contains("source") && parent.contains("checked_return") &&
+            parent.at("checked_return").at("checked_dependencies") == Json::array({"checked_function_21"}),
+            dir + parent.dump());
+    const auto& conditional = rows.at(22);
+    Require(!conditional.contains("checked_return") && !conditional.contains("source") &&
+            conditional.at("call_summary").at("calls").at(1).contains("conditional_transfer"),
+            dir + conditional.dump());
     Require(safe.at("call_summary").at("calls").at(0).at("target_register") == 30 &&
             !safe.contains("scalar_projection"), safe.dump());
     const auto body = [&](unsigned id) {
       return Read(fs::path(dir) / rows.at(id).at("source").get<string>());
     };
-    Write(dir + ".cc", Read(state) + "\n" + body(1) + "\n" + body(0) +
+    const auto& external = rows.at(4);
+    const auto checked = Read(fs::path(dir) / external.at("checked_return").at("path").get<string>());
+    const auto guard = [&](const Json& row) {
+      return Read(fs::path(dir) / row.at("checked_return").at("path").get<string>());
+    };
+    Write(dir + ".cc", Read(state) + "\n" + body(1) + "\n" + body(0) + "\n" + checked +
+        "\n" + guard(leaf) + "\n" + guard(parent) +
+        "\nconstexpr u64 wrapper = " + parent.at("va").dump() + "ull;\n" +
+        "\nconstexpr u64 guarded = " + external.at("va").dump() + "ull;\n" +
         "\nconstexpr u64 entry = " + safe.at("va").dump() + "ull;\n" +
         "constexpr bool shared = " + (shared ? "true" : "false") + R"cpp(;
 int main() {
+  for (u64 bias : {0ull, 0x100000000ull}) for (u64 address : {16ull, 80ull, 112ull}) {
+    RegisterState s;
+    s.literal_pc = wrapper + (shared ? bias : 0);
+    s.x3 = address;
+    s.x1 = 77;
+    if (checked_function_20(s) != (address == 16)) return 14;
+    if (s.x2 != (address == 80 ? 0u : 42u) || s.x30 != (address == 16 ? 30u : 77u)) return 15;
+    if (s.sp != (address == 80 ? 96u : 128u) || s.accesses != (address == 80 ? 4u : 5u)) return 16;
+  }
+  for (u64 bias : {0ull, 0x100000000ull}) for (u64 address : {16ull, 112ull}) {
+    for (int fault = -1; fault < 4; ++fault) {
+      RegisterState s;
+      s.literal_pc = guarded + (shared ? bias : 0);
+      s.x1 = address;
+      s.x2 = 0x55667788;
+      s.fault = fault;
+      try {
+        if (checked_function_4(s) != (address == 16) || fault >= 0) return 7;
+      } catch (int) {
+        if (fault < 0) return 8;
+      }
+      if (s.accesses != unsigned(fault < 0 ? 4 : fault + 1) || s.sp != (fault < 0 ? 128u : 96u)) return 9;
+      if (fault > 0 && s.x30 != s.literal_pc + 20) return 10;
+      if (fault == 0 && s.x30 != 30) return 11;
+      if (fault < 0 && (s.x30 == 30) != (address == 16)) return 12;
+      if (s.x3 != (fault == 0 ? 16u : fault == 1 || fault == 2 ? address : address + 8)) return 13;
+    }
+  }
   for (u64 bias : {0ull, 0x100000000ull}) for (int fault = -1; fault < 4; ++fault) {
     RegisterState s;
     s.literal_pc = entry + (shared ? bias : 0);

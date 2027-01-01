@@ -761,9 +761,13 @@ void CallViews() {
   summary.calls[0].target_register = 9;
   CHECK(continuations.Observe(0, summary));
   summary.calls[0].image_relative = true;
+  CHECK(continuations.Observe(0, summary));
+  summary.calls[0].tail = true;
+  CHECK(!continuations.Observe(0, summary));
+  summary.calls[0].tail = false;
+  summary.calls[0].requires_preservation = true;
   CHECK(!continuations.Observe(0, summary));
   summary.calls[0].image_relative = false;
-  summary.calls[0].requires_preservation = true;
   CHECK(!continuations.Observe(0, summary));
   summary.calls[0].requires_preservation = false;
   summary.calls[0].target_register.reset();
