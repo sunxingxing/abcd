@@ -347,6 +347,10 @@ std::string_view DescribeFrame(artifact::ExitFrame frame) {
   return "unchecked";
 }
 
+// The machine entry actually published for this image. Profile-specific
+// adapters require independent host confirmation and cannot be substituted.
+enum class LoadedEntry : std::uint8_t { kNone, kBody, kPrefix, kLeaf, kProfileOnly };
+
 struct JumpSource {
   std::size_t function, offset;
   unsigned reg;
@@ -470,6 +474,59 @@ class JumpLandings {
         "  if (target.known && target.function != source && !target.byte_offset) return target;\n"
         "  return {};\n"
         "}\n" + Follow(name);
+  }
+
+  // Bind a matched physical destination to its machine adapter, never
+  // to a source signature. The host commits only after both lookups.
+  std::string LoadedHandoff(std::size_t group, std::span<const JumpSource> sites,
+                            std::span<const LoadedEntry> entries, Json& table) const {
+    if (sites.empty()) return {};
+    const auto widest = std::ranges::max_element(sites, {}, &JumpSource::upper);
+    std::optional<std::uint64_t> other;
+    for (const auto& site : sites)
+      if (site.function != widest->function && (!other || site.upper > *other)) other = site.upper;
+    std::map<LoadedEntry, std::vector<std::size_t>> routes;
+    for (const auto& [address, landing] : first_) {
+      const auto& target = landing.location;
+      if (!target || target->offset || target->function >= entries.size()) continue;
+      const auto id = target->function;
+      // The widest source can reach every other entry in its domain.
+      // Its own entry requires a second source with sufficient reach.
+      if (id == widest->function ? !other || landing.first > *other : landing.first > widest->upper)
+        continue;
+      const auto kind = entries[id];
+      if (kind == LoadedEntry::kLeaf || kind == LoadedEntry::kBody || kind == LoadedEntry::kPrefix)
+        routes[kind].push_back(id);
+    }
+    if (routes.empty()) return {};
+    const auto name = "jump_table_" + std::to_string(group);
+    auto& proof = table["loaded_handoff"];
+    proof = {{"entry", name + "_try_loaded"}, {"automatic", false},
+             {"requires", {"same_loaded_instance", "verified_entry_stop", "host_branch_confirmation"}},
+             {"hit", "one_machine_adapter"}, {"miss", "unchanged_state"}};
+    std::string text =
+        "\n// One original jump. A hit delegates completion to the selected machine adapter.\n"
+        "template<class State, class Instance, class ReadRegister, class Enter>\n"
+        "[[nodiscard]] inline " + name + "_step " + name + "_try_loaded(" + name + "_stop from,\n"
+        "    State& s, Instance& env, ReadRegister&& read_register, Enter&& enter) {\n"
+        "  using Step = " + name + "_step;\n"
+        "  unsigned long long loaded = 0;\n"
+        "  const auto next = " + name + "_handoff(from.function, from.byte_offset, env.image_load_bias(),\n"
+        "      [&](unsigned reg) { return loaded = read_register(reg); });\n"
+        "  if (!next.known) return Step::stopped;\n"
+        "  auto commit = [&] { return enter(from, loaded, next.function); };\n"
+        "  switch (next.function) {\n";
+    for (const auto& [kind, ids] : routes) {
+      const bool leaf = kind == LoadedEntry::kLeaf, prefix = kind == LoadedEntry::kPrefix;
+      proof[leaf ? "loaded_leaves" : prefix ? "loaded_prefixes" : "loaded_dispatch"] = ids.size();
+      const std::string method = leaf ? "try_leaf_if" : prefix ? "try_prefix_if" : "try_entry_if";
+      const auto invoke = "env." + method + "(s, loaded, commit)";
+      for (const auto id : ids) text += "    case " + std::to_string(id) + "ull:\n";
+      text += "      if constexpr (requires { " + invoke + "; })\n"
+              "        if (" + invoke + ") return Step::departed;\n"
+              "      return Step::declined;\n";
+    }
+    return text + "    default: return Step::declined;\n  }\n}\n";
   }
 
   // Include each body once. Separate lambda scopes isolate function-local
@@ -2415,8 +2472,6 @@ void DescribeLoadedLeaf(Json& proof, const artifact::OpenTailLeaf& leaf, const s
 // Partition function ranges by the machine entry actually exported. A
 // strict source may also have a body adapter. A conditional profile can
 // supply a leaf even when the selected profile already has an entry.
-enum class LoadedEntry { kNone, kBody, kPrefix, kLeaf, kProfileOnly };
-
 struct LoadedEntryCounts {
   std::size_t bodies = 0, prefixes = 0, leaves = 0, profile_only = 0, missing = 0;
 
@@ -2523,11 +2578,11 @@ class LoadedDispatch {
   u64 image_load_bias() const { return instance_bias_; }
   [[nodiscard]] bool )cpp" << method << "(RegisterState& s, const u64 pc"
         << (handoff ? ", const u64 destination" : "") << ") {\n";
-    const bool guarded = leaf && profile.empty();
-    if (guarded) source << R"cpp(  return try_leaf_if(s, pc, [] { return true; });
+    const bool guarded = !handoff && profile.empty();
+    if (guarded) source << "  return " << method << R"cpp(_if(s, pc, [] { return true; });
 }
 template<class Enter>
-[[nodiscard]] bool try_leaf_if(RegisterState& s, const u64 pc, Enter enter) {
+[[nodiscard]] bool )cpp" << method << R"cpp(_if(RegisterState& s, const u64 pc, Enter enter) {
 )cpp";
     source << R"cpp(  const u64 bias = instance_bias_;
   if (pc < bias) return false;
@@ -4248,6 +4303,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
         };
         std::map<artifact::DispatchTableKey, TableGroup> dispatch_ids;
         std::vector<std::uint8_t> prefix_eligible(functions.size());
+        std::vector<LoadedEntry> loaded_entries(functions.size());
         auto dispatch_tables = Json::array();
         std::map<artifact::RelativeTableKey, std::size_t> relative_ids;
         struct RelativeGroup {
@@ -4968,6 +5024,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
           }
           auto& counts = std::holds_alternative<artifact::Source>(recovered) ? strict_entries : refused_entries;
           counts.Observe(loaded_entry);
+          loaded_entries[entries.size()] = loaded_entry;
           const auto index = entries.size();
           entries.push_back(std::move(row));
           if (facts.HasReading()) {
@@ -5257,6 +5314,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                 landings.FilterHandoffs(demand.restored);
                 if (!demand.restored.empty()) {
                   source += JumpLandings::Handoff(group, demand.restored);
+                  source += landings.LoadedHandoff(group, demand.restored, loaded_entries, table);
                   table["entry_handoff"] = {{"sources", demand.restored.size()},
                       {"requires", "verified_entry_prefix"}, {"executes_transfer", false},
                       {"match", "other_physical_entry"}, {"miss", "unknown"}};

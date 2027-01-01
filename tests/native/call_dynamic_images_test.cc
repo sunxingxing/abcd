@@ -171,6 +171,9 @@ other_table: .quad other_target,other_target,mixed_return,leaf
                                 Json{{"index", 5}, {"linked_target_va", leaf + 28}},
                                 Json{{"index", 7}, {"linked_target_va", leaf}}}), group.dump());
   const auto& lookup = group.at("jump_lookup");
+  const auto& loaded = group.at("loaded_handoff");
+  Require(loaded.at("entry") == "jump_table_0_try_loaded" &&
+          loaded.at("loaded_leaves") == 1 && !loaded.at("automatic"), loaded.dump());
   for (unsigned i : {10, 11, 12}) {
     const auto& row = rows.at(i);
     const auto& transfer = row.at("entry_region").at("transfers").at(0);
@@ -227,6 +230,13 @@ struct State {
   template<unsigned Bits> u64 load_le(u64 a, bool, bool) { return load<Bits>(a); }
   template<unsigned Bits> u64 load_be(u64 a, bool, bool) { return load<Bits>(a); }
 };
+using RegisterState = State;
+struct Boundary {
+  u64 returned = 0;
+  u64 image_load_bias() const { return base; }
+  void return_to(State&, u64 address) { returned = address; }
+};
+#include ")" + name + R"(-out/loaded-leaves.inc"
 using Step = jump_table_0_step;
 template<class Enter>
 Step prefix(State& s, u64 id, u64& offset, Enter enter) {
@@ -237,6 +247,28 @@ Step prefix(State& s, u64 id, u64& offset, Enter enter) {
 }
 int main() {
   constexpr auto bias = 0x78000000ull;
+  {
+    State s;
+    LoadedLeaves<Boundary> env;
+    u64 actual = leaf + bias;
+    unsigned reads = 0, attempts = 0;
+    auto observe = [&](unsigned reg) {
+      if (reg != 9) throw 9;
+      ++reads;
+      return actual;
+    };
+    auto enter = [&](auto from, u64 target, u64 next) {
+      if (from.function != 1 || from.byte_offset != 16 || target != actual || next) throw 10;
+      return ++attempts == 2;
+    };
+    const auto run = [&] { return jump_table_0_try_loaded({1,16}, s, env, observe, enter); };
+    if (run() != Step::declined || reads != 1 || attempts != 1 || env.returned || s.x30 != 99) return 21;
+    actual += 4;
+    if (run() != Step::stopped || reads != 2 || attempts != 1 || env.returned) return 22;
+    actual = leaf + bias;
+    if (run() != Step::departed || reads != 3 || attempts != 2 || env.returned != 99 ||
+        s.x30 != 99 || s.loads) return 23;
+  }
   {
     using Step = jump_table_2_step;
     State s;
@@ -2670,6 +2702,11 @@ int main(){
     LoadedLeaves<LoadedPrefixes<LoadedInstance<Boundary>>> env{other};
     RegisterState s;
     s.x0=45;s.x30=73;
+    unsigned attempts=0;
+    auto decline=[&]{++attempts;return false;};
+    if(env.try_entry_if(s,other+request,decline)||env.try_prefix_if(s,other+split,decline)||
+       attempts||env.try_entry_if(s,other+split,decline)||env.try_prefix_if(s,other+request,decline)||
+       attempts!=2||s.x0!=45||s.x30!=73||s.x19||env.visits||env.returned)return 24;
     if(env.try_entry(s,other+request) || env.try_prefix(s,other+service) ||
        env.try_prefix(s,other+split) || env.try_prefix(s,other-1) ||
        env.visits || env.redirects || env.returned || s.x19 || s.x30!=73)return 12;
