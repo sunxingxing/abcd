@@ -3,6 +3,7 @@
 
 #include "abcd/artifact/call_binding.h"
 #include "abcd/artifact/frontend.h"
+#include "abcd/artifact/initial_text.h"
 
 #include <algorithm>
 #include <array>
@@ -245,6 +246,51 @@ std::string Run(bool big) {
   CHECK(std::get<int>(visited) == 7);
   return text;
 }
+void CheckInitialText() {
+  struct Image final : Backend {
+    std::vector<std::uint8_t> data;
+    Description Describe() const override { return {}; }
+    std::span<const Function> Functions() const override { return {}; }
+    Result Recover(std::size_t, std::vector<FunctionArgument>*, RecoveryEvidence*) const override {
+      std::abort();
+    }
+    std::optional<EntryRegion> RecoverEntry(std::size_t) const override { return {}; }
+    Bytes ReadOnlyData(VirtualAddress address) const override {
+      return address.value < data.size() ? Bytes(data).subspan(address.value) : Bytes{};
+    }
+  };
+  ReadingInput input{0, 0, 0, 64, {}, ReadingInput::Evaluation::kImmutable};
+  for (unsigned n : {200, 201, 402, 804, 1608}) {
+    for (int stop : {-1, 1, 0}) {
+      Image image;
+      image.data.assign(n, 'x');
+      if (stop >= 0) image.data.push_back(stop);
+      image.data.push_back('z');
+      if (stop >= 0) image.data.push_back(0);
+      for (bool reverse : {false, true}) {
+        InitialTextIndex index(image);
+        for (unsigned i = 0; i <= n; ++i) {
+          const auto offset = reverse ? n - i : i;
+          input.pc_address = TargetLoad::TableBase{offset, 0, 0};
+          auto text = index.Observe(VirtualAddress{0}, input);
+          CHECK(bool(text) == (stop == 0 && offset < n));
+          if (text) CHECK(text->text.size() == n - offset && text->coordinate.address == offset);
+        }
+        input.pc_address = TargetLoad::TableBase{n + 1, 0, 0};
+        auto tail = index.Observe(VirtualAddress{0}, input);
+        CHECK(bool(tail) == (stop >= 0));
+        if (tail) CHECK(tail->text == "z");
+        input.pc_address = TargetLoad::TableBase{0, 0, 12};
+        auto page = index.Observe(VirtualAddress{1}, input);
+        CHECK(bool(page) == (stop == 0));
+        if (page) CHECK(page->coordinate.bias_alignment == 4096 && page->text.size() == n);
+        input.pc_address = TargetLoad::TableBase{0};
+        CHECK(!index.Observe(VirtualAddress{0}, input));
+      }
+    }
+  }
+}
+
 void CheckProcedureEntries() {
   struct Image final : Backend {
     Function body{VirtualAddress{32}, Evidence::kDefinedFunction, "primary", {}, {}};
@@ -703,6 +749,7 @@ void CheckSummaryRefresh() {
 }
 }  // namespace
 int main() {
+  CheckInitialText();
   CheckSummaryRefresh();
   CheckContinuationClosure();
   CheckProfileDependencies();

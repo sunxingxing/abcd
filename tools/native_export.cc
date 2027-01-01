@@ -1615,7 +1615,7 @@ class StackViews {
 // interface. A load denotes the observed result at its original site.
 // Never attribute a read, return type or preservation guarantee to the target.
 struct ReadingImage {
-  const artifact::Backend& backend;
+  artifact::InitialTextIndex& texts;
   const artifact::Address& start;
 };
 
@@ -1701,7 +1701,7 @@ std::string ReadingState(ReadingImage image, const Json& edge, Json& notes, std:
     if (joined) value["evaluation"] = "joined";
     else value["definition_offset"] = input.definition_offset;
     if (at_definition) value["evaluation"] = "definition";
-    if (const auto initial = artifact::InitialText::Observe(image.backend, image.start, input)) {
+    if (const auto initial = image.texts.Observe(image.start, input)) {
       const auto alignment = initial->coordinate.bias_alignment;
       const Json literal = std::string(initial->text);
       value["initial_ascii"] = {{"linked_va", initial->coordinate.address},
@@ -2219,10 +2219,11 @@ void WriteExceptionMetadata(std::ostream& out, const Json& boundary) {
   }
 }
 
-bool WriteReading(const artifact::Backend& backend, const std::filesystem::path& directory, Json& entries, const ReadingBody& body,
+bool WriteReading(artifact::InitialTextIndex& texts, std::span<const artifact::Function> functions,
+                  const std::filesystem::path& directory, Json& entries, const ReadingBody& body,
                   const artifact::MappingEffects& mappings) {
   auto& caller = entries.at(body.caller);
-  const ReadingImage image{backend, backend.Functions()[body.caller].start};
+  const ReadingImage image{texts, functions[body.caller].start};
   auto& reading = caller.at("reading");
   const auto& transfers = caller.contains("call_summary")
       ? caller.at("call_summary").at("calls") : reading.at("calls");
@@ -5171,6 +5172,7 @@ bool ProviderSources::Recover(const artifact::Backend& provider, const std::set<
               {"roots", roots}, {"unavailable", Json::array()}, {"definitions", Json::array()},
               {"readings", Json::array()}};
   const auto functions = provider.Functions();
+  artifact::InitialTextIndex texts(provider);
   artifact::ProcedureEntries entries(provider);
   MachineOutput output(index, machine_files);
   LoadedDispatch bodies(LoadedDispatch::Scope::kBody);
@@ -5242,11 +5244,11 @@ bool ProviderSources::Recover(const artifact::Backend& provider, const std::set<
     } else {
       DescribeBoundaries(view, provider, f.start, facts.reading_stops, facts.reading_jumps);
       WriteBaseLoads(out, view);
-      written = WriteProjection({provider, f.start}, out, nullptr, view, {}, calls, facts.reading, facts.reading_inputs,
+      written = WriteProjection({texts, f.start}, out, nullptr, view, {}, calls, facts.reading, facts.reading_inputs,
                                 facts.reading_positions, facts.reading_stack_writes);
     }
     if (written && facts.candidate_handlers)
-      written = WriteLandingReading({provider, f.start}, out, nullptr, view, {}, facts.candidate_handlers.get(),
+      written = WriteLandingReading({texts, f.start}, out, nullptr, view, {}, facts.candidate_handlers.get(),
                                     view.at("exception_boundary").contains("verified_layout"));
     if (!written) {
       machine_files.erase(stem + ".exception-selection.inc");
@@ -5323,6 +5325,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
       [&](const artifact::Backend& backend) {
         const auto description = backend.Describe();
         const auto functions = backend.Functions();
+        artifact::InitialTextIndex texts(backend);
         Json report = {
             {"format", factory->Format()},
             {"machine", description.machine},
@@ -5880,7 +5883,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                                   body->unverified_linkage ? nullptr : description.module,
                                   body->target_base_selections);
                 WriteBaseLoads(out, view);
-                if (!WriteProjection({backend, f.start}, out, nullptr, view, {}, calls, body->text, body->inputs,
+                if (!WriteProjection({texts, f.start}, out, nullptr, view, {}, calls, body->text, body->inputs,
                                      body->positions, {})) return fail("conditional_call_projection");
                 out.close();
                 if (!out) return fail("write_conditional_body");
@@ -6145,10 +6148,10 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
             // Only these bodies depend on observations from later callers.
             if (callback_inputs.contains(index)) callback_bodies.push_back(std::move(body));
             else if (ready > index) waiting.emplace(ready, std::move(body));
-            else if (!WriteReading(backend, *output, entries, body, mappings)) return fail("write_reading_body");
+            else if (!WriteReading(texts, functions, *output, entries, body, mappings)) return fail("write_reading_body");
           }
           while (!waiting.empty() && waiting.begin()->first == index) {
-            if (!WriteReading(backend, *output, entries, waiting.begin()->second, mappings)) return fail("write_reading_body");
+            if (!WriteReading(texts, functions, *output, entries, waiting.begin()->second, mappings)) return fail("write_reading_body");
             waiting.erase(waiting.begin());
           }
         }
@@ -6354,7 +6357,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                 StackViews views;
                 std::string declarations;
                 Json observation;
-                const auto state = ReadingState({backend, functions[function].start}, request, observation, inputs, uses.Registers(),
+                const auto state = ReadingState({texts, functions[function].start}, request, observation, inputs, uses.Registers(),
                                                 declaration != DeclarationKind::kNone,
                                                 views, 0, declarations);
                 if (!state.empty()) {
@@ -6537,7 +6540,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
           // Both sequences follow function index order. A receiver without
           // a guard still owns a reading, so drain before the empty-set exit.
           if (!callback_bodies.empty() && callback_bodies.front().caller == receiver) {
-            if (!WriteReading(backend, *output, entries, callback_bodies.front(), mappings))
+            if (!WriteReading(texts, functions, *output, entries, callback_bodies.front(), mappings))
               return fail("write_reading_body");
             callback_bodies.pop_front();
           }

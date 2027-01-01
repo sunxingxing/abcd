@@ -1458,8 +1458,9 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
               const auto& literal = note.at("text").get_ref<const string&>();
               Require(value.at("definition_bits") == 64 && value.contains("definition_offset") &&
                       note.at("linked_va").is_number_unsigned() && (alignment == 1 || alignment == 4096) &&
-                      !literal.empty() && literal.size() <= 80 &&
-                      std::ranges::all_of(literal, [](unsigned char c) { return c >= 32 && c <= 126; }), note.dump());
+                      !literal.empty() && std::ranges::all_of(literal, [](unsigned char c) {
+                        return (c >= 32 && c <= 126) || c == '\n' || c == '\r' || c == '\t';
+                      }), note.dump());
               expected += " [initial ASCII " + note.at("text").dump();
               if (alignment != 1) expected += " if load bias is a multiple of " + alignment.dump();
               expected += "]";
