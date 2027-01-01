@@ -46,6 +46,9 @@ Paths FixedPaths() {
       // Equal incoming offsets survive a join or a loop.
       "sub sp,sp,#16\ncbz x0,1f\nmov x2,#8\nb 2f\n1: mov w2,#8\n2: str x19,[sp,x2]\nmov x19,x0\nldr x19,[sp,#8]\nadd sp,sp,#16\nret",
       "sub sp,sp,#16\nmov x2,#8\n1: str x0,[sp,x2]\ncbnz x1,1b\nadd sp,sp,#16\nret",
+      // Unequal offsets lose slot identity, but both reads fit in this frame.
+      "sub sp,sp,#16\nmov x2,#8\ncbz x1,1f\nmov w2,#0\n1: ldr x0,[sp,x2]\nadd sp,sp,#16\nret",
+      "sub sp,sp,#16\nmov x2,#8\n1: ldr x0,[sp,x2]\nmov x2,#0\ncbnz x1,1b\nadd sp,sp,#16\nret",
       // Paired restores, aliases and conditional paths.
       "cbz x0, 1f\nmov x16, x0\n1:\nstp x29, x30, [sp, #-16]!\nmov x29, x0\nmov x30, x0\nldp x29, x30, [sp], #16\nret",
       "stp x29, x30, [sp, #-16]!\nmov w29, w0\nmov w30, w0\nldp x29, x30, [sp], #16\nret",
@@ -91,8 +94,10 @@ Paths FixedPaths() {
       // A conflicting predecessor or backedge invalidates an earlier offset.
       "sub sp,sp,#16\nldr x0,[sp,x2]\nadd sp,sp,#16\nret",
       "sub sp,sp,#16\nmov w2,#-1\nldr x0,[sp,w2,sxtw #3]\nadd sp,sp,#16\nret",
-      "sub sp,sp,#16\nmov x2,#8\ncbz x1,1f\nmov w2,#0\n1: ldr x0,[sp,x2]\nadd sp,sp,#16\nret",
-      "sub sp,sp,#16\nmov x2,#8\n1: ldr x0,[sp,x2]\nmov x2,#0\ncbnz x1,1b\nadd sp,sp,#16\nret",
+      "sub sp,sp,#16\nmov x2,#8\ncbz x1,1f\nmov w2,#9\n1: ldr x0,[sp,x2]\nadd sp,sp,#16\nret",
+      "sub sp,sp,#16\nmov x2,#8\n1: ldr x0,[sp,x2]\nmov x2,#9\ncbnz x1,1b\nadd sp,sp,#16\nret",
+      "str x19,[sp,#-16]!\nmov x2,#8\ncbz x1,1f\nmov w2,#0\n1: ldr x19,[sp,x2]\nadd sp,sp,#16\nret",
+      "str x19,[sp,#-16]!\nmov x2,#0\n1: ldr x19,[sp,x2]\nmov x2,#8\ncbnz x1,1b\nadd sp,sp,#16\nret",
       "sub sp,sp,#16\nmov x2,#8\nldr x2,[sp,x2]\nldr x0,[sp,x2]\nadd sp,sp,#16\nret",
       "sub sp,sp,#16\nmov x2,#8\nldp x0,x2,[sp]\nldr x0,[sp,x2]\nadd sp,sp,#16\nret",
       "sub sp,sp,#16\nmov x2,#8\nldr x0,[x2],#8\nldr x0,[sp,x2]\nadd sp,sp,#16\nret",
@@ -183,7 +188,7 @@ void CheckPaths(const Tools& tools) {
   auto paths = FixedPaths();
   SweepOverlaps(paths);
   PathOracle(paths);
-  Require(paths.valid.size() == 519 && paths.invalid.size() == 455, "incomplete frame path catalog");
+  Require(paths.valid.size() == 521 && paths.invalid.size() == 457, "incomplete frame path catalog");
   string program;
   std::size_t count = 0;
   for (const auto* group : {&paths.valid, &paths.invalid})

@@ -112,11 +112,11 @@ struct AddressProjection {
            accept(offset(fixed | split), offset(last | split), false);
   }
 
-  // Each interval is a may-write, even if its width equals one transfer.
+  // Each interval is a possible access, never proof of a specific slot.
   template<class Accept>
-  static bool CheckIndexedStore(const Operation& op, const RegisterRoles& roles,
-                                Offset base, ir::KnownBits index, Accept accept) {
-    if (op.op != Op::kStore || op.memory.mode != AddressMode::kRegisterOffset ||
+  static bool CheckIndexedTransfer(const Operation& op, const RegisterRoles& roles,
+                                   Offset base, ir::KnownBits index, Accept accept) {
+    if (op.memory.mode != AddressMode::kRegisterOffset ||
         op.memory.pair || op.memory.register_post_index || op.destination_stack ||
         op.right >= roles.size || op.right == roles.zero ||
         op.distance > (op.memory.bits == 128 ? 4u : 3u) ||

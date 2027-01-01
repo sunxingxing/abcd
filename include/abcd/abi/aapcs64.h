@@ -74,6 +74,7 @@ struct Aapcs64 {
       std::optional<std::uint64_t> link_site = std::nullopt,
       std::uint32_t* preserved_writes = nullptr,
       native::ReturnChecks* return_checks = nullptr, bool external_writer = false,
-      ir::CallContract completion = {}, bool check_preservation_at_exit = false);
+      ir::CallContract completion = {}, bool check_preservation_at_exit = false,
+      std::optional<ir::KnownBits> load_index = std::nullopt);
 };
 }  // namespace abcd::abi

@@ -150,6 +150,18 @@ Examples Mixed() {
                         "mov x2,#0\ncbnz x0,2b\n" + restore_link, unproven, {}, "single_index", 12},
       {"constant_scale", save_link + "add x3,sp,#4\nmov x2,#1\nbl single_index\n" + restore_link},
       {"split_index", gap + "mov x3,sp\nmov x2,#0\ncbz x0,1f\nmov x2,#4\n1: bl single_index\n" + restore_gap},
+      {"masked_load", gap + "and x2,x0,#3\nldr x1,[sp,x2,lsl #3]\n" + restore_gap},
+      {"signed_load", gap + "and w2,w0,#7\nldr w1,[sp,w2,sxtw #2]\n" + restore_gap},
+      {"masked_quad", gap + "and x2,x0,#1\nldr q0,[sp,x2,lsl #4]\n" + restore_gap},
+      {"quad_escape", gap + "and x2,x0,#3\nldr q0,[sp,x2,lsl #4]\n" + restore_gap,
+                      "unproven_stack_index"},
+      {"masked_link", gap + "and x2,x0,#3\nldr x30,[sp,x2,lsl #3]\n" + restore_gap},
+      {"ambiguous_restore", gap + "and x2,x0,#1\nldr x30,[sp,x2,lsl #3]\nadd sp,sp,#32\nret",
+                            "unrestored_register"},
+      {"load_escape", gap + "and x2,x0,#7\nldr x1,[sp,x2,lsl #3]\n" + restore_gap,
+                      "unproven_stack_index"},
+      {"load_below", gap + "orr w2,w0,#0xfffffffe\nldr w1,[sp,w2,sxtw #2]\n" + restore_gap,
+                     "unproven_stack_index"},
       {"direct_masked", gap + "mov x4,#5\nand x2,x0,x4\nstr w1,[sp,x2,lsl #2]\n" + restore_gap},
       {"derived_masked", gap + "mov x3,sp\nmov x4,#5\nand x2,x0,x4\nstr w1,[x3,x2,lsl #2]\n" + restore_gap},
       {"derived_negative", gap + "add x3,sp,#24\norr w2,w0,#0xfffffffe\nstr w1,[x3,w2,sxtw #2]\n" + restore_gap},
@@ -655,6 +667,7 @@ struct RegisterState {
   bool fault = false;
   bool fault_choice = false;
   u64 fault_address = ~u64{0};
+  u64 load_fault_address = ~u64{0};
   unsigned loads = 0;
   unsigned releases = 0;
   template<int Bits> void store_release_le(u64 p, u64 v, bool stack, bool tagged) {
@@ -670,6 +683,7 @@ struct RegisterState {
   }
   template<int Bits> u64 load_le(u64 p, bool, bool) {
     ++loads;
+    if (p == load_fault_address) throw Fault{};
     u64 v = 0;
     for (int i = 0; i < Bits / 8; ++i) v |= u64(bytes[p+i]) << (8*i);
     return v;
@@ -687,6 +701,7 @@ struct RegisterState {
     source << Read(directory / rows.at(name).at("source").get<string>()) << '\n';
   for (const auto* name : {"choice", "choice_register", "constant_scale", "constant_signed", "constant_bytes",
                            "constant_computed", "constant_register", "constant_join", "split_index",
+                           "masked_load", "signed_load", "masked_link",
                            "direct_masked", "derived_masked", "derived_negative",
                            "masked_index", "masked_register", "negative_index"}) {
     const auto& row = rows.at(name);
@@ -742,6 +757,35 @@ int main() {
     try { run(s); return 88; }
     catch (const Fault&) {
       if (s.sp != 80 || s.x30 == s.link || s.loads != 1 || s.bytes[88] != 5) return 89;
+    }
+  }
+  for (auto run : {masked_load, signed_load, masked_link}) {
+    for (unsigned input = 0; input < 8; ++input) {
+      const unsigned offset = run == signed_load ? 4 * input : 8 * (input & 3);
+      RegisterState s;
+      s.x0 = input;
+      s.bytes[64 + offset] = 91;
+      run(s);
+      u64 expected = offset == 8 ? s.link : offset == 12 ? s.link >> 32 : 91;
+      if (run == signed_load) expected = u32(expected);
+      if (s.sp != 96 || s.x30 != s.link || s.loads != 2 ||
+          s.x1 != (run == masked_link ? 17 : expected)) return 93;
+      s.x1 = 42;
+      s.load_fault_address = 64 + offset;
+      try { run(s); return 94; }
+      catch (const Fault&) {
+        if (s.sp != 64 || s.x30 != s.link || s.loads != 3 || s.x1 != 42) return 95;
+      }
+    }
+  }
+  // The dynamic load clobbers the link before the fixed restore faults.
+  {
+    RegisterState s;
+    s.bytes[64] = 91;
+    s.load_fault_address = 72;
+    try { masked_link(s); return 96; }
+    catch (const Fault&) {
+      if (s.sp != 64 || s.x30 != 91 || s.loads != 2) return 97;
     }
   }
   for (auto run : {split_index, masked_index, masked_register, negative_index,

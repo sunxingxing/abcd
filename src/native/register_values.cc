@@ -1373,13 +1373,18 @@ class RegisterValues {
         result.reads.push_back({read.instruction, fact.origin, Purpose::kEntryTarget});
         continue;
       }
-      if (fact.kind == Kind::kUnknown && !masks.empty() && masks[read.value] &&
-          ((flow_.track_bases && read.purpose == Purpose::kForwardedAddress) ||
-           (read.purpose == Purpose::kStackIndex &&
-            flow_.graph[read.instruction].operation->op == Op::kStore))) {
-        result.reads.push_back({read.instruction, result.partial_indices.size(),
-                                Purpose::kPartialIndex, read.argument});
-        result.partial_indices.push_back(Contribution{fact, masks[read.value]}.Integer());
+      if (fact.kind == Kind::kUnknown && !masks.empty() && masks[read.value]) {
+        bool publish = flow_.track_bases && read.purpose == Purpose::kForwardedAddress;
+        if (read.purpose == Purpose::kStackIndex) {
+          const auto& op = *flow_.graph[read.instruction].operation;
+          publish = op.memory.mode == AddressMode::kRegisterOffset &&
+                    (op.op == Op::kStore || (op.memory.stack && op.op == Op::kLoad));
+        }
+        if (publish) {
+          result.reads.push_back({read.instruction, result.partial_indices.size(),
+                                  Purpose::kPartialIndex, read.argument});
+          result.partial_indices.push_back(Contribution{fact, masks[read.value]}.Integer());
+        }
       }
       if (read.purpose == Purpose::kForwardedAddress || read.purpose == Purpose::kStoredInput ||
           read.purpose == Purpose::kEntryTarget) {

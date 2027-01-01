@@ -753,7 +753,7 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
       if (const auto bits = reads.PartialIndex(i)) {
         const auto origin = op.memory.stack ? state.offset : std::bit_cast<std::int64_t>(*base);
         const auto prior = frame_accesses.size();
-        bounded_store = AddressProjection::CheckIndexedStore(
+        bounded_store = AddressProjection::CheckIndexedTransfer(
             op, target.roles, origin, *bits, [&](ir::MemoryRange range) {
               if (!Policy::AllowsFrameWrites(state, range)) return false;
               frame_accesses.push_back({.site = i, .range = range, .possible_store = true});
@@ -858,7 +858,10 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
       return Policy::Transfer(op, target.roles, state, &effects.private_writes,
                               target.data_order, index, base, false, range, link_site,
                               &effects.preserved_writes, effects.return_checks, external_writer,
-                              flow.graph[i].InvocationCompletion(), check_preservation_at_exit);
+                              flow.graph[i].InvocationCompletion(), check_preservation_at_exit,
+                              !index && !effects.cleanup && op.op == Op::kLoad && op.memory.stack &&
+                                      op.memory.mode == AddressMode::kRegisterOffset
+                                  ? reads.PartialIndex(i) : std::nullopt);
     };
     if (writer) {
       // Only exact pre-clobber addresses can establish a definite store.

@@ -503,7 +503,8 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
                                    std::optional<std::uint64_t> link_site,
                                    std::uint32_t* preserved_writes,
                                    native::ReturnChecks* return_checks, bool external_writer,
-                                   ir::CallContract completion, bool check_preservation_at_exit) {
+                                   ir::CallContract completion, bool check_preservation_at_exit,
+                                   std::optional<ir::KnownBits> load_index) {
   if (roles.size > 32) return "invalid_register_roles";
   if (op.TransformsLink()) {
     using enum native::PointerAction;
@@ -582,6 +583,16 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
     return "unproven_authenticated_stack";
   // Block size and alignment depend on runtime control registers.
   bool stack_access = access.DirectStack() && !op.DynamicTagBlock();
+  if (stack_access && !stack_index && load_index && op.op == Op::kLoad &&
+      !require_defined_load && state.offset % entry_stack_alignment == 0) {
+    // A bounded read can observe a live save without restoring it. Keep
+    // the normal destination writes below, but publish no exact slot.
+    const ir::MemoryRange frame{state.offset, 0};
+    if (native::AddressProjection::CheckIndexedTransfer(
+            op, roles, state.offset, *load_index,
+            [&](ir::MemoryRange range) { return frame.Contains(range); }))
+      stack_access = false;
+  }
   if (stack_access || op.AdjustsStack()) {
     if (op.ReplacesStackBase() && !frame_base) return "unproven_stack_base";
     const auto base = op.ReplacesStackBase()
