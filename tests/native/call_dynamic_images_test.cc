@@ -1719,54 +1719,39 @@ void ItaniumDeclarations(const Tools& tools, bool big) {
   using floating_guest::Function;
   const string name = big ? "spellings-be" : "spellings-le";
   const auto folder = name + "-out";
-  floating_guest::Assemble(name, Function("_ZNK3Box4readEi",
+  struct Tail {
+    string spelling, target, target_spelling;
+  };
+  std::map<string, Tail> tails{
+      {"_ZN2io3BoxC1ERKS0_", {"io::Box::Box(io::Box const&)", "_Z4sendPKcS0_", "send(char const*, char const*)"}},
+      {"_ZThn8_NK3BoxclB2v2Ei", {"non-virtual thunk to Box::operator()[abi:v2](int) const",
+                                "_Znam", "operator new[](unsigned long)"}},
+      {"_ZN3BoxIiE4pushERKS0_", {"Box<int>::push(Box<int> const&)", "_Z4takeSt6vectorIiSaIiEE",
+                                "take(std::vector<int, std::allocator<int> >)"}},
+      {"_ZN3BoxIiE4readIiEEiv", {"int Box<int>::read<int>()", "_Z2idIiET_S0_", "int id<int>(int)"}},
+      {"_ZN3BoxIiEC1IdEET_", {"Box<int>::Box<double>(double)", "_Z1fIiiEvT_T0_S0_S1_",
+                             "void f<int, int>(int, int, int, int)"}}};
+  auto program = Function("_ZNK3Box4readEi",
       "str x30,[sp,#-16]!\nbl _ZN2io5writeEPKcm\nldr x30,[sp],#16\nret") +
-      Function("_Z3badP", "ret") + Function("plain", "b _Z3badP") +
-      Function("_ZN2io3BoxC1ERKS0_", "b _Z4sendPKcS0_") +
-      Function("_ZThn8_NK3BoxclB2v2Ei", "b _Znam") +
-      Function("_ZN3BoxIiE4pushERKS0_", "b _Z4takeSt6vectorIiSaIiEE"), big);
+      Function("_Z3badP", "ret") + Function("plain", "b _Z3badP");
+  for (const auto& [caller, tail] : tails) program += Function(caller, "b " + tail.target);
+  floating_guest::Assemble(name, program, big);
   RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", "-s", name + ".o", "-o", name});
   const auto rows = Export(tools, name, folder, 3);
-  Require(rows.size() == 6, rows.dump());
-  bool found = false, repeated = false, thunk = false, instance = false;
+  Require(rows.size() == 3 + tails.size(), rows.dump());
+  bool found = false;
   for (const auto& row : rows) {
-    if (row.at("symbol") == "_ZN3BoxIiE4pushERKS0_") {
-      instance = true;
+    if (auto it = tails.find(row.at("symbol").get<string>()); it != tails.end()) {
+      const auto& expected = it->second;
       const auto& edge = row.at("call_summary").at("calls").at(0);
       const auto& link = edge.at("link_symbol");
-      Require(row.at("itanium_spelling") == "Box<int>::push(Box<int> const&)" &&
-              link.at("name") == "_Z4takeSt6vectorIiSaIiEE" &&
-              link.at("itanium_spelling") == "take(std::vector<int, std::allocator<int> >)" &&
-              edge.at("tail") && !edge.contains("function") && edge.at("implementation") == "unknown" &&
+      Require(row.at("itanium_spelling") == expected.spelling && link.at("name") == expected.target &&
+              link.at("itanium_spelling") == expected.target_spelling && edge.at("tail") &&
+              !edge.contains("function") && edge.at("implementation") == "unknown" &&
               !row.contains("source"), row.dump());
       const auto body = Read(std::filesystem::path(folder) / row.at("reading").at("path").get<string>());
-      Require(body.find("take(std::vector<int, std::allocator<int> >)") != string::npos &&
-              body.find("tail_transfer(") != string::npos, body);
-      continue;
-    }
-    if (row.at("symbol") == "_ZThn8_NK3BoxclB2v2Ei") {
-      thunk = true;
-      const auto& edge = row.at("call_summary").at("calls").at(0);
-      const auto& link = edge.at("link_symbol");
-      Require(row.at("itanium_spelling") == "non-virtual thunk to Box::operator()[abi:v2](int) const" &&
-              link.at("name") == "_Znam" && link.at("itanium_spelling") == "operator new[](unsigned long)" &&
-              edge.at("tail") && !edge.contains("function") && edge.at("implementation") == "unknown" &&
-              !row.contains("source"), row.dump());
-      const auto body = Read(std::filesystem::path(folder) / row.at("reading").at("path").get<string>());
-      Require(body.find("operator new[](unsigned long)") != string::npos &&
-              body.find("tail_transfer(") != string::npos, body);
-      continue;
-    }
-    if (row.at("symbol") == "_ZN2io3BoxC1ERKS0_") {
-      repeated = true;
-      const auto& edge = row.at("call_summary").at("calls").at(0);
-      const auto& link = edge.at("link_symbol");
-      Require(row.at("itanium_spelling") == "io::Box::Box(io::Box const&)" &&
-              link.at("name") == "_Z4sendPKcS0_" && link.at("itanium_spelling") == "send(char const*, char const*)" &&
-              edge.at("tail") && !edge.contains("function") && edge.at("implementation") == "unknown", row.dump());
-      const auto body = Read(std::filesystem::path(folder) / row.at("reading").at("path").get<string>());
-      Require(body.find("send(char const*, char const*)") != string::npos &&
-              body.find("tail_transfer(") != string::npos, body);
+      Require(body.find(expected.target_spelling) != string::npos && body.find("tail_transfer(") != string::npos, body);
+      tails.erase(it);
       continue;
     }
     if (row.at("symbol") != "_ZNK3Box4readEi") {
@@ -1785,7 +1770,7 @@ void ItaniumDeclarations(const Tools& tools, bool big) {
     Require(body.find(R"note(declared import "_ZN2io5writeEPKcm" (Itanium "io::write(char const*, unsigned long)") (runtime implementation unknown))note")
                 != string::npos && body.find("normal_return_of(image_address(") != string::npos, body);
   }
-  Require(found && repeated && thunk && instance, rows.dump());
+  Require(found && tails.empty(), rows.dump());
 }
 
 void CalledInstructionStops(const Tools& tools, bool big) {

@@ -16,6 +16,26 @@ void Check(std::string_view input, std::string_view expected = {}) {
 
 int main() try {
   Check("_Z4walkv", "walk()");
+  Check("_Z1aIiEvi", "void a<int>(int)");
+  Check("_ZN3BoxIiE4readIiEEiv", "int Box<int>::read<int>()");
+  Check("_ZN3BoxIiEC1IdEET_", "Box<int>::Box<double>(double)");
+  Check("_Z2idIiET_S0_", "int id<int>(int)");
+  Check("_Z4sendIicET0_T_S0_S1_", "char send<int, char>(int, char, int)");
+  Check("_Z1fIiiEvT_T0_S0_S1_", "void f<int, int>(int, int, int, int)");
+  Check("_ZN2io4readIiEET_RKS1_", "int io::read<int>(int const&)");
+  Check("_Z1fIiE3BoxIT_ES2_", "Box<int> f<int>(Box<int>)");
+  Check("_Z1fILi1EEvv", "void f<1>()");
+  Check("_Z1fIvET_v", "void f<void>()");
+  Check("_Z1fIRiEvOT_", "void f<int&>(int&)");
+  Check("_Z1fIOiEvRT_", "void f<int&&>(int&)");
+  Check("_ZplI3BoxET_RKS1_S3_", "Box operator+<Box>(Box const&, Box const&)");
+  Check("_Z1fIiiiiiiiiiiidET10_v", "double f<int, int, int, int, int, int, int, int, int, int, int, double>()");
+  Check("_Z1fIKvEvT_");
+  Check("_ZN3BoxclIiE4nextEv");
+  for (auto name : {"_Z1aIiEv", "_Z1aIiE", "_Z1aIiET0_v", "_Z1aIiEvT00_", "_Z1aIiEvTA_",
+                    "_Z1aIiEvT18446744073709551615_", "_Z1aILi1EET_v", "_Z1aIT_Evv", "_Z1aT_",
+                    "_Z1aIiEvS_", "_Z1aIvEvT_", "_Z1aIRiEvPT_", "_ZN3BoxIiE4readIiEEi"})
+    Check(name);
   Check("_ZN3BoxIiEC1Ev", "Box<int>::Box()");
   Check("_ZN3BoxIiED1Ev", "Box<int>::~Box()");
   Check("_ZN3BoxIiE4pushERKS0_", "Box<int>::push(Box<int> const&)");
@@ -34,7 +54,7 @@ int main() try {
     Check(name);
   for (auto name : {"_Z1f3BoxIE", "_Z1f3BoxIi", "_Z1f3BoxIiES_", "_Z1fSa", "_Z1fSbIE",
                     "_Z1fSaIRvE", "_Z1f3BoxIS0_E", "_Z1f3BoxIiES0_IdE", "_Z1f3BoxIivEE",
-                    "_ZN3BoxIiEEv", "_ZN3BoxIiE4readIiEEiv", "_Z1f3BoxIKiES0_"})
+                    "_ZN3BoxIiEEv", "_Z1f3BoxIKiES0_"})
     Check(name);
   Check("_Z1fDuDsDiDn", "f(char8_t, char16_t, char32_t, decltype(nullptr))");
   Check("_Z1fPKDsS0_", "f(char16_t const*, char16_t const*)");
@@ -92,9 +112,13 @@ int main() try {
   for (auto name : {"walk", "_Z", "_Z4walk", "_Z04walkv", "_Z0v", "_Z18446744073709551616av",
                     "_Z7shortv", "_ZN4walkEv", "_ZN2io3BoxD0Ei", "_ZNK3BoxC1Ev", "_Z1aR",
                     "_Z1aKKi", "_Z1aPRi", "_Z1aRv", "_Z1aiv", "_Z1azi", "_Z1av.cold", "_Z1aS_",
-                    "_Z1aIiEvi", "_Z3a\nbv", "_Z3a/bv", "_Z3a\"bv", "_ZN2io3Boxv"})
+                    "_Z3a\nbv", "_Z3a/bv", "_Z3a\"bv", "_ZN2io3Boxv"})
     Check(name);
   for (auto n : {200, 201, 402, 804, 65536}) {
+    std::string signature = "_Z1fI" + std::string(n, 'i') + "dET" + std::to_string(n - 1) + "_v";
+    std::string returned = "double f<";
+    for (int i = 0; i < n; ++i) returned += "int, ";
+    Check(signature, returned + "double>()");
     std::string nested = "_Z1f1AI", spelling = "f(A<";
     for (int i = 1; i < n; ++i) {
       nested += "S_I";
