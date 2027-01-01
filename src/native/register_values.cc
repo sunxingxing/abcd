@@ -4472,15 +4472,11 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
         loads[index].address |= address;
         return source;
       };
-      const auto base_source = [&](std::size_t site) -> std::optional<Source> {
-        if (!flow_.graph[site].operation || flow_.graph[site].operation->memory.stack) return {};
-        return input_source(site, plan[site].right, true);
-      };
       // A merge before an adjustment can hide the root while all paths
       // still agree on the physical calculation. Unlike the base query,
       // the component query stops even at a full-width register copy.
-      const auto calculation = [&](std::size_t site) -> std::optional<Source> {
-        const auto input = plan[site].right;
+      const auto observation = [&](std::size_t site, Id input, bool address) -> std::optional<Source> {
+        if (auto source = input_source(site, input, address)) return source;
         if (input == absent || input <= zero) return {};
         const auto writer = unique(components.Origin(input));
         if (writer == absent) return {};
@@ -4501,14 +4497,16 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
         else return {};
         return result;
       };
+      const auto base_source = [&](std::size_t site) -> std::optional<Source> {
+        if (!flow_.graph[site].operation || flow_.graph[site].operation->memory.stack) return {};
+        return observation(site, plan[site].right, true);
+      };
       for (std::size_t i = 0; i < layout->reading_calls.size(); ++i) {
         const auto& load = layout->reading_calls[i].HistoricalTargetLoad();
         if (!load || load->offset % 4) continue;
         const auto site = load->offset / 4;
         if (site >= plan.size() || flow_.graph[site].Word(site) != site) continue;
-        auto source = base_source(site);
-        if (!source && !load->stack) source = calculation(site);
-        if (source) origins->target_bases.emplace_back(i, *source);
+        if (auto source = base_source(site)) origins->target_bases.emplace_back(i, *source);
       }
       // Both queues can grow during either query. A selection operand
       // describes a pre-write value, not an unconditional pointer use.
@@ -4520,8 +4518,8 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
           continue;
         }
         const auto site = selections[next_selection++];
-        const auto left = input_source(site, plan[site].left, false);
-        const auto right = input_source(site, plan[site].right, false);
+        const auto left = observation(site, plan[site].left, false);
+        const auto right = observation(site, plan[site].right, false);
         // A flag writer may be identifiable even if neither data input is.
         origins->base_selections.push_back({flow_.graph[site].Word(site) * 4, left, right});
       }

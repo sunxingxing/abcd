@@ -331,6 +331,12 @@ Json DescribeBaseSource(const artifact::ReadingCall::BaseSource& base) {
   return node;
 }
 
+void DescribeBaseObservation(Json& node, const artifact::ReadingCall::BaseSource& source,
+                             const char* origin_key, const char* calculation_key) {
+  const bool calculation = source.kind == artifact::ReadingCall::BaseSource::Kind::kRegisterAtCalculation;
+  node[calculation ? calculation_key : origin_key] = DescribeBaseSource(source);
+}
+
 void WritePhysicalIndex(std::ostream& out, const Json& index) {
   out << (index.at("subtract") ? " - " : " + ") << (index.at("sign_extend") ? "i" : "u")
       << index.at("index_bits") << "(reg" << index.at("index_register") << ") * "
@@ -421,6 +427,12 @@ void WriteBaseSlot(std::ostream& out, const Json& load) {
   }
 }
 
+void WriteBaseCalculation(std::ostream& out, const Json& base, std::string_view role = "base") {
+  out << ", " << role << " calculated at +" << base.at("byte_offset") << " using reg" << base.at("register");
+  WriteAddressAddend(out, base);
+  if (auto index = base.find("computed_index"); index != base.end()) WritePhysicalIndex(out, *index);
+}
+
 void WriteBaseLoads(std::ostream& out, const Json& view) {
   if (const auto selections = view.find("target_base_selections"); selections != view.end()) {
     for (const auto& selection : *selections) {
@@ -429,7 +441,11 @@ void WriteBaseLoads(std::ostream& out, const Json& view) {
       if (selection.contains("condition_holds"))
         out << (selection.at("condition_holds").get<bool>() ? ", condition always true" : ", condition always false");
       if (selection.contains("true_source")) WriteBaseSource(out, selection.at("true_source"), "true input");
+      if (const auto step = selection.find("true_calculation"); step != selection.end())
+        WriteBaseCalculation(out, *step, "true input");
       if (selection.contains("false_source")) WriteBaseSource(out, selection.at("false_source"), "false input");
+      if (const auto step = selection.find("false_calculation"); step != selection.end())
+        WriteBaseCalculation(out, *step, "false input");
       out << ". Inputs before selection.\n";
     }
   }
@@ -440,6 +456,7 @@ void WriteBaseLoads(std::ostream& out, const Json& view) {
           << " (registers at load)";
       if (load.contains("pair_element")) out << ", element " << load.at("pair_element");
       if (const auto base = load.find("base_source"); base != load.end()) WriteBaseSource(out, *base);
+      if (const auto step = load.find("base_calculation"); step != load.end()) WriteBaseCalculation(out, *step);
       WriteBaseSlot(out, load);
       if (const auto fields = load.find("pointee_accesses"); fields != load.end()) {
         out << ", observed accesses through loaded pointer";
@@ -1819,12 +1836,6 @@ std::string SlotNote(const Json& slot) {
          " (runtime value unknown)";
 }
 
-void WriteBaseCalculation(std::ostream& out, const Json& base) {
-  out << ", base calculated at +" << base.at("byte_offset") << " using reg" << base.at("register");
-  WriteAddressAddend(out, base);
-  if (auto index = base.find("computed_index"); index != base.end()) WritePhysicalIndex(out, *index);
-}
-
 void WriteTargetLoad(std::ostream& out, const Json& edge, const Json& load) {
   out << "target loaded at +" << load.at("byte_offset")
       << " from " << LoadAddressText(load) << " (registers at load)";
@@ -2397,8 +2408,8 @@ void DescribeBaseLoads(Json& view, std::span<const artifact::TargetBaseLoad> loa
     Json node{{"byte_offset", selection.offset}};
     if (selection.flags_offset) node["flags_offset"] = *selection.flags_offset;
     if (selection.condition_holds) node["condition_holds"] = *selection.condition_holds;
-    if (selection.when_true) node["true_source"] = DescribeBaseSource(*selection.when_true);
-    if (selection.when_false) node["false_source"] = DescribeBaseSource(*selection.when_false);
+    if (selection.when_true) DescribeBaseObservation(node, *selection.when_true, "true_source", "true_calculation");
+    if (selection.when_false) DescribeBaseObservation(node, *selection.when_false, "false_source", "false_calculation");
     view["target_base_selections"].push_back(std::move(node));
   }
   if (loads.empty()) return;
@@ -2410,7 +2421,7 @@ void DescribeBaseLoads(Json& view, std::span<const artifact::TargetBaseLoad> loa
     if (!load.pointee.empty()) node["pointee_accesses"] = DescribeMembers(load.pointee);
     for (const auto& use : load.accesses) node["pointee_sites"].push_back(DescribeDereference(use));
     if (const auto& source = load.base_source) {
-      node["base_source"] = DescribeBaseSource(*source);
+      DescribeBaseObservation(node, *source, "base_source", "base_calculation");
       if (!load.selection_input_only && source->kind == artifact::ReadingCall::BaseSource::Kind::kPcRelative &&
           !source->computed_index) {
         const artifact::TargetLoad::TableBase address{source->value, source->offset, source->alignment_shift};
@@ -4473,8 +4484,7 @@ Json DescribeTransfer(const artifact::Address& start, const artifact::ReadingCal
     load["value_known"] = false;
     if (const auto& base = call.target_base_source) {
       using Kind = artifact::ReadingCall::BaseSource::Kind;
-      edge[base->kind == Kind::kRegisterAtCalculation ? "target_base_calculation" : "target_base_source"] =
-          DescribeBaseSource(*base);
+      DescribeBaseObservation(edge, *base, "target_base_source", "target_base_calculation");
       if (const auto& root = call.target_root) {
         auto& record = edge["target_root"];
         record["entry_register"] = root->entry;
@@ -4500,8 +4510,7 @@ Json DescribeTransfer(const artifact::Address& start, const artifact::ReadingCal
   if (call.conditional_target_load) {
     auto& load = edge["conditional_target_load"] = DescribeTargetLoad(*call.conditional_target_load);
     if (const auto& base = call.target_base_source) {
-      const bool calculation = base->kind == artifact::ReadingCall::BaseSource::Kind::kRegisterAtCalculation;
-      load[calculation ? "base_calculation" : "base_source"] = DescribeBaseSource(*base);
+      DescribeBaseObservation(load, *base, "base_source", "base_calculation");
     }
     load["requires"] = "preceding_normal_returns_preserve_abi_state";
     load["value_known"] = false;

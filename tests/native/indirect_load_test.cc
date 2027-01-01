@@ -1292,6 +1292,32 @@ void BaseCalculation(const string& cli, const string& clang, const string& linke
   check(choice + "add x8,x4,#8; cbz x1,2f; add x8,x4,#8; 2: ", nullptr);
   check(choice + "add w8,w4,#8; ", nullptr);
   check(choice + "add x8,x4,#8; blr x1; ", nullptr);
+  for (bool conflict : {false, true}) {
+    cli_fixture::Workspace workspace;
+    const auto row = Export(cli, clang, linker, choice + "sub x8,x4,#24; " +
+        (conflict ? "cbz x1,2f; sub x8,x4,#24; 2: " : "") +
+        "ldr x10,[x8]; add x6,x4,w5,sxtw #3; mov x7,x4; csel x6,x6,x7,eq; "
+        "csel x9,x10,x6,ne; ldr x9,[x9]; blr x9; ret", big);
+    const auto& summary = row.at("call_summary");
+    const auto& load = summary.at("target_base_loads").at(0);
+    Require(summary.at("target_base_selections").size() == 2, summary.dump());
+    const auto& outer = summary.at("target_base_selections").at(0);
+    const auto& inner = summary.at("target_base_selections").at(1);
+    const unsigned add = conflict ? 28 : 20;
+    Require(load.at("selection_input_only") && !load.contains("base_source") &&
+            load.contains("base_calculation") == !conflict &&
+            outer.at("true_source").at("kind") == "load" && !outer.contains("true_calculation") &&
+            outer.at("false_source").at("kind") == "selection" && !outer.contains("false_calculation") &&
+            !inner.contains("true_source") && !inner.contains("false_source") &&
+            inner.at("true_calculation") == Json{{"byte_offset",add},{"register",4},
+                {"computed_index",ComputedIndex(5,add,32,true,8)}} &&
+            inner.at("false_calculation") == Json{{"byte_offset",add+4},{"register",4}} &&
+            !summary.at("calls")[0].contains("target_root") && !row.contains("source"), summary.dump());
+    const auto text = Read("out/" + row.at("reading").at("path").get<string>());
+    Require((text.find("base calculated at +12 using reg4 -24") != string::npos) == !conflict &&
+            text.find("true input calculated at +" + std::to_string(add) + " using reg4 + i32(reg5) * 8") != string::npos &&
+            text.find("false input calculated at +" + std::to_string(add+4) + " using reg4") != string::npos, text);
+  }
 }
 
 void EntryLoadBase(const string& cli, const string& clang, const string& linker, bool big) {
