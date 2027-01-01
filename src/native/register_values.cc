@@ -3560,12 +3560,16 @@ bool UpdatesLeftOperand(const Operation& op) {
          !op.left_stack && !op.destination_stack && op.GeneralData();
 }
 
+bool ImmediateAddressStep(const Operation& op) {
+  return (op.op == Op::kAdd || op.op == Op::kSub) && op.bits == 64 &&
+         op.immediate && !op.flags && !op.left_stack && !op.destination_stack &&
+         op.GeneralData();
+}
+
 // A full-width scalar producer can seed a table cursor. Its value is
 // captured where computed, never recomputed after an opaque call.
 bool OffsetBase(const Operation& op) {
-  return (op.op == Op::kAdd || op.op == Op::kSub) && op.bits == 64 &&
-         op.immediate && !op.flags && !op.left_stack && !op.destination_stack &&
-         op.GeneralData() && op.dst != op.left;
+  return ImmediateAddressStep(op) && op.dst != op.left;
 }
 
 // Two adjacent fields can be proved by one transfer. This only nominates
@@ -4263,7 +4267,8 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
           if (value.auxiliary_response || value.pointer_result) return {source};
           if (binding.destination == source) {
             const auto& point = flow.graph[value.first];
-            if (detail::StaticPointerBase(*point.operation, point.Word(value.first) * 4))
+            if (ImmediateAddressStep(*point.operation) ||
+                detail::StaticPointerBase(*point.operation, point.Word(value.first) * 4))
               return {source};
           }
         }
@@ -4305,6 +4310,42 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
         return load_index[site][part == Part::kSecond];
       };
       auto& loads = origins->base_load_sites;
+      // Phi/copy search stops at each adjustment. Follow only a unique
+      // input definition and retain the original PC and alignment. A
+      // pending entry is also a negative result on a loop backedge.
+      std::pmr::map<Id, std::optional<Source>> adjusted(&memory_);
+      std::pmr::vector<decltype(adjusted)::iterator> steps(&memory_);
+      const auto adjusted_base = [&](Id id) {
+        steps.clear();
+        std::optional<Source> base;
+        while (id != absent) {
+          const auto& value = info[id];
+          if (value.count || value.first >= plan.size() || plan[value.first].destination != id) break;
+          const auto& point = flow_.graph[value.first];
+          const auto& op = *point.operation;
+          if (!ImmediateAddressStep(op)) {
+            base = detail::StaticPointerBase(op, point.Word(value.first) * 4);
+            break;
+          }
+          auto [it, inserted] = adjusted.try_emplace(id);
+          if (!inserted) {
+            base = it->second;
+            break;
+          }
+          steps.push_back(it);
+          id = (*search)(bases.Origin(plan[value.first].left));
+        }
+        if (base) {
+          for (auto it = steps.rbegin(); it != steps.rend(); ++it) {
+            const auto site = info[(*it)->first].first;
+            const auto& point = flow_.graph[site];
+            base->value = ScalarTransfer::Evaluate(*point.operation, base->value, 0);
+            if (base->kind == Source::Kind::kConstant) base->offset = point.Word(site) * 4;
+            (*it)->second = base;
+          }
+        }
+        return base;
+      };
       const auto base_source = [&](std::size_t site) -> std::optional<Source> {
         if (!flow_.graph[site].operation || flow_.graph[site].operation->memory.stack ||
             plan[site].right <= zero) return {};
@@ -4325,8 +4366,8 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
           if (op.op == Op::kCall)
             return Source{offset, Source::Kind::kNormalResponse,
                           value.auxiliary_response.value_or(layout->reading_register)};
-          else if (auto source = detail::StaticPointerBase(op, offset))
-            return source;
+          else if (ImmediateAddressStep(op)) return adjusted_base(origin);
+          else if (auto source = detail::StaticPointerBase(op, offset)) return source;
           else if (auto part = value.pointer_result) {
             if (load_index.empty()) load_index.resize(plan.size(), {absent, absent});
             auto& index = index_of(value.first, *part);

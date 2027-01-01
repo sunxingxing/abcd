@@ -504,6 +504,25 @@ void BaseSource(const string& cli, const string& clang, const string& linker,
             text.find("base from " + note) != string::npos, call.dump() + text);
   }
 }
+
+void AdjustedAddress(const string& cli, const string& clang, const string& linker, bool big) {
+  cli_fixture::Workspace workspace;
+  const auto row = Export(cli, clang, linker,
+      "nop; adrp x12,-4096; add x13,x12,#96; cbz w1,1f; mov x14,x13; b 2f; "
+      "1: mov x14,x13; 2: sub x14,x14,#8; ldr x19,[x14,#24]; blr x19; blr x19; ret", big);
+  const Json base{{"kind", "pc_relative"}, {"pc_offset", 4}, {"alignment", 4096}, {"addend", -4008}};
+  for (const auto* view : {"reading", "call_summary"}) {
+    const auto& calls = row.at(view).at("calls");
+    Require(calls.size() == 2 && calls[0].at("target_base_source") == base &&
+            calls[0].at("target_load").at("displacement") == 24 &&
+            calls[1].at("conditional_target_load").at("base_source") == base &&
+            !calls[1].contains("target_base_source") && !calls[1].contains("target_slot_import"),
+            calls.dump());
+  }
+  const auto text = Read("out/" + row.at("reading").at("path").get<string>());
+  Require(text.find("base from align_down(pc(+4), 4096) -4008") != string::npos, text);
+}
+
 void SingleSlot(const string& cli, const string& clang, const string& linker,
                 const string& body, unsigned bits, unsigned offset = 0) {
   cli_fixture::Workspace workspace;
@@ -2277,6 +2296,23 @@ int main(int argc, char** argv) try {
              "align_down(pc(+4), 4096) -4096");
   BaseSource(argv[1], argv[2], argv[3], "mov x8,#0x4000; ",
              {{"kind", "constant"}, {"byte_offset", 0}, {"absolute", 16384}}, "constant 16384 at +0");
+  for (bool big : {false, true}) AdjustedAddress(argv[1], argv[2], argv[3], big);
+  BaseSource(argv[1], argv[2], argv[3], "mov x8,#0; sub x8,x8,#4; add x8,x8,#12; ",
+             {{"kind", "constant"}, {"byte_offset", 8}, {"absolute", 8}}, "constant 8 at +8");
+  LoadBoundary(argv[1], argv[2], argv[3], "adr x4,.+44; sub x4,x4,#12; ",
+               {{"kind", "pc_relative"}, {"pc_offset", 0}, {"alignment", 1}, {"addend", 32}});
+  for (unsigned count : {2u, 200u, 201u, 400u, 800u}) {
+    string body = "adr x8, .+32; ";
+    for (unsigned i = 0; i < count; ++i) body += "add x8,x8,#8; ";
+    BaseSource(argv[1], argv[2], argv[3], body,
+               {{"kind", "pc_relative"}, {"pc_offset", 0}, {"alignment", 1}, {"addend", 32 + count * 8}},
+               "pc(+0) + " + std::to_string(32 + count * 8));
+  }
+  for (auto setup : {"adr x8,.+32; add w8,w8,#4; ", "adr x8,.+32; add x8,x8,x2; ",
+                     "adr x8,.+32; 1: add x8,x8,#8; cbnz x2,1b; ",
+                     "adr x8,.+32; cbz x2,1f; sub x8,x8,#8; 1: add x8,x8,#8; ",
+                     "adr x8,.+32; blr x1; add x8,x8,#8; "})
+    BaseSource(argv[1], argv[2], argv[3], setup, nullptr);
   for (auto setup : {"adr x8, .+32; cbz x2,1f; adr x8, .+32; 1: ",
                      "adr x8, .+32; blr x1; ", "adr x3, .+32; mov w8,w3; ",
                      "mov x8,#0x4000; cbz x2,1f; mov x8,#0x4000; 1: "})
