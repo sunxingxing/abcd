@@ -48,9 +48,16 @@ void Check(const string& cli, const string& clang, const string& linker, bool bi
   function("both", "blr x3; cbnz w1,1f; ret x5; 1: ret x9");
   function("indirect", ".cfi_startproc\n.cfi_personality 0x1b,cycle\n.cfi_lsda 0x1b,.Ltable\n"
                        "1: blr x3; str w0,[x2]; b 1b\n.cfi_endproc");
+  function("unwind_end", ".cfi_startproc\n.cfi_personality 0x9b,.Lslot\n.cfi_lsda 0x1b,.Lshared\n"
+                         "ldr x9,[x2,#24]; blr x9\n.cfi_endproc");
+  function("unwind_loop", ".cfi_startproc\n.cfi_personality 0x9b,.Lslot\n.cfi_lsda 0x1b,.Lshared\n"
+                          "1: ldr x9,[x2,#24]; blr x9; b 1b\n.cfi_endproc");
+  function("after_call", "ldr x9,[x2,#24]; blr x9; add x1,x0,#1");
   function("cycle", ".cfi_startproc\n.cfi_personality 0x1b,cycle\n.cfi_lsda 0x1b,.Ltable\n"
                     "1: bl external; str w0,[x2]; b 1b\n.cfi_endproc");
   input << ".protected cycle\n.section .gcc_except_table,\"a\",%progbits\n.Ltable: .byte 255,255,1,4,0,4,0,0\n";
+  input << ".Lshared: .byte 255,255,1,4,4,4,4,0\n";
+  input << ".data\n.balign 8\n.Lslot: .xword cycle\n";
   input.close();
   RunChecked({"ccache", clang, big ? "--target=aarch64_be-linux-gnu" : "--target=aarch64-linux-gnu",
               "-c", "exits.s", "-o", "exits.o"});
@@ -77,6 +84,27 @@ void Check(const string& cli, const string& clang, const string& linker, bool bi
             resume < stop && stop != string::npos, row.dump() + text);
   }
   const auto service = body("service");
+  for (const string name : {"unwind_end", "unwind_loop", "after_call"}) {
+    const auto& row = rows.at(name);
+    const auto& reading = row.at("reading");
+    Require(!row.contains("source") &&
+            row.at("refused") == (name == "unwind_loop" ? "no_proven_return" : "fallthrough_outside"),
+            row.dump());
+    for (const auto* view : {"reading", "call_summary"}) {
+      const auto& call = row.at(view).at("calls").at(0);
+      Require(call.at("target_load").at("byte_offset") == 0 &&
+              call.at("target_load").at("displacement") == 24 &&
+              !call.at("target_load").at("value_known") && !call.contains("function"), call.dump());
+    }
+    if (name == "after_call") continue;
+    const auto& boundary = reading.at("exception_boundary");
+    Require(boundary.contains("candidate_handlers"), name + reading.dump());
+    const auto& landing = boundary.at("candidate_handlers");
+    const auto& call = landing.at("calls").at(0);
+    Require(landing.at("entry_offsets") == Json::array({4}) && call.at("target_register") == 9 &&
+            !call.contains("target_load") && !call.contains("target_input") && !call.contains("function"),
+            landing.dump());
+  }
   for (const string name : {"cut_load", "jump_load", "cut_input"}) {
     const auto& row = rows.at(name);
     Require(!row.contains("source") && !row.contains("frame_callback_candidate") &&

@@ -1193,6 +1193,16 @@ void DirectCalls() {
   CHECK(invalid.reading.empty() && invalid.reading_stops.empty());
   constexpr unsigned jump7 = 0xd61f00e0, jump8 = 0xd61f0100;
   constexpr unsigned load9 = 0xf9400069, invoke9 = 0xd63f0120;
+  for (bool handlers : {false, true}) {
+    const auto range = prefix({load9, invoke9}, handlers, Scope::kRangePrefix);
+    CHECK(range.summary.reading_omits_handlers == handlers);
+    CHECK(range.summary.calls.front().target_load && range.summary.calls.front().target_load->offset == 0);
+    CHECK(!range.summary.calls.front().function && !range.summary.calls.front().target_input);
+    const auto split = prefix({0xb4000040, load9, invoke9}, handlers, Scope::kRangePrefix);
+    CHECK(!split.summary.calls.front().target_load);
+  }
+  const auto stale = prefix({load9, invoke9, 0x17ffffff}, true, Scope::kUnwindPrefix);
+  CHECK(stale.summary.reading_no_local_exit && !stale.summary.calls.front().target_load);
   for (const auto& result : {prefix({load9, invoke9, jump7}, false, Scope::kJumpPrefix),
                              prefix({load9, invoke9, count, invoke9}, false, cut),
                              prefix({0xb4ffffe0, load9, invoke9}, false, cut)}) {

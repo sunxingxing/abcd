@@ -2761,6 +2761,27 @@ struct CallOrigins {
       call.input_requires_preservation = AfterReply(read.instruction);
     }
   }
+
+  // Called only after all normal edges in the dense reading graph have
+  // destinations. Landing entries have different roots and never borrow
+  // these facts. Keep the solve local to this projection.
+  void ObservePrefix(artifact::CallSummary& summary, const artifact::Function& fn, AddressModel model) {
+    if (!summary.reading_control_available || summary.reading_environment_boundary ||
+        flow.has_register_jumps || !flow.has_register_targets ||
+        std::ranges::none_of(summary.calls, [](const auto& call) { return call.target_register.has_value(); }))
+      return;
+    const auto start = std::get<artifact::VirtualAddress>(fn.start).value;
+    const auto facts = ProveRegisterReads(flow, roles, CallDomain{start, model == AddressModel::kFixed});
+    auto next = facts.reads.begin();
+    for (auto& call : summary.calls) {
+      if (!call.target_register) continue;
+      const auto site = call.offset / 4;
+      while (next != facts.reads.end() && next->instruction <= site) {
+        if (next->instruction == site) Observe(call, *next);
+        ++next;
+      }
+    }
+  }
 };
 }  // namespace
 
@@ -3235,6 +3256,7 @@ void CallIndex::ReadControl(std::size_t index, Flow& flow,
     flow.has_register_jumps = false;
     flow.has_exit = true;
     flow.sealed_reads.reset();
+    CallOrigins{flow, target_.roles}.ObservePrefix(evidence.summary, functions_[index], model_);
   }
   if (summary.calls.empty() && !evidence.reading_jumps.empty() &&
       evidence.reading_stops.empty() && !summary.incomplete_continuation) {
@@ -3250,26 +3272,6 @@ void CallIndex::ReadControl(std::size_t index, Flow& flow,
     }
     flow.has_register_targets = false;
     evidence.prepared_entry = SolveEntry(flow, std::move(stops), targets);
-  }
-  // Only now are all cut edges terminal, including synthetic taken edges
-  // and opaque jumps. Physical SSA facts may have different predecessors.
-  // Solve once for the consumed prefix, without feeding the result back
-  // into address discovery, the ABI cache or the original failure.
-  if ((!evidence.reading_stops.empty() || !evidence.reading_jumps.empty()) &&
-      !summary.reading_environment_boundary && !flow.has_register_jumps &&
-      std::ranges::any_of(summary.calls, [](const auto& call) { return call.target_register.has_value(); })) {
-    const auto start = std::get<artifact::VirtualAddress>(functions_[index].start).value;
-    const auto facts = ProveRegisterReads(flow, target_.roles, CallDomain{start, model_ == AddressModel::kFixed});
-    CallOrigins origins{flow, target_.roles};
-    auto next = facts.reads.begin();
-    for (auto& call : evidence.summary.calls) {
-      if (!call.target_register) continue;
-      const auto site = call.offset / 4;
-      while (next != facts.reads.end() && next->instruction <= site) {
-        if (next->instruction == site) origins.Observe(call, *next);
-        ++next;
-      }
-    }
   }
   auto layout = PlanControl(flow.graph, target_.roles.link);
   layout.reading_calls = summary.calls;
@@ -3614,6 +3616,10 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
     for (const auto& stop : evidence->reading_stops)
       if (stop.taken_displacement)
         detail::AppendTakenBoundary(root.flow, stop.offset / 4, stop);
+    // The pending-resume path already consumed its sealed reads. Opaque
+    // jumps must wait for ReadControl to install the last stop edges.
+    if (!root.pending_resume && evidence->reading_jumps.empty())
+      CallOrigins{root.flow, target_.roles}.ObservePrefix(summary, functions_[index], model_);
   };
   auto enter = [&](CallFrame& frame) -> std::optional<Failure> {
     const auto id = frame.id;
