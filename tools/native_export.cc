@@ -1913,6 +1913,16 @@ bool WriteLandingReading(std::ostream& out, const Json& entries, Json& reading,
   return true;
 }
 
+void WriteExceptionType(std::ostream& out, const Json& node) {
+  if (node.contains("type_va")) out << " at " << node.at("type_va");
+  if (node.contains("slot_va")) out << " at slot " << node.at("slot_va");
+  for (const auto* key : {"slot_import", "object_definition"}) {
+    if (const auto ref = node.find(key); ref != node.end())
+      out << " " << key << " " << ref->at("name").dump(-1, ' ', true, Json::error_handler_t::replace);
+  }
+  if (node.contains("initial_data_va")) out << " initially " << node.at("initial_data_va");
+}
+
 void WriteExceptionMetadata(std::ostream& out, const Json& boundary) {
   if (const auto actions = boundary.find("actions"); actions != boundary.end()) {
     out << (boundary.contains("candidate_layout") ? "// Candidate actions" : "// Table actions")
@@ -1921,15 +1931,22 @@ void WriteExceptionMetadata(std::ostream& out, const Json& boundary) {
       out << "// #" << node.at("id") << " " << node.at("kind").get_ref<const std::string&>();
       if (node.contains("list_offset")) out << " list offset " << node.at("list_offset");
       else out << " selector " << node.at("selector");
-      if (node.contains("type_va")) out << " at " << node.at("type_va");
-      if (node.contains("slot_va")) out << " at slot " << node.at("slot_va");
-      for (const auto* key : {"slot_import", "object_definition"}) {
-        if (const auto ref = node.find(key); ref != node.end())
-          out << " " << key << " " << ref->at("name").dump(-1, ' ', true, Json::error_handler_t::replace);
-      }
-      if (node.contains("initial_data_va")) out << " initially " << node.at("initial_data_va");
+      WriteExceptionType(out, node);
       if (node.contains("next")) out << ", next #" << node.at("next");
       out << "\n";
+    }
+  }
+  if (const auto entries = boundary.find("specification_entries"); entries != boundary.end()) {
+    out << "// Candidate exception specifications. List positions count bytes from 1.\n";
+    for (const auto& node : *entries) {
+      out << "// Specification +" << node.at("offset");
+      if (node.contains("end")) {
+        out << " end of list\n";
+        continue;
+      }
+      out << " type index " << node.at("type_index");
+      WriteExceptionType(out, node);
+      out << ", next +" << node.at("next_offset") << "\n";
     }
   }
   const auto layout = boundary.find("candidate_layout");
@@ -4032,6 +4049,34 @@ Json ExceptionBoundary() {
   return Json{{"scope", "normal_paths_only"}, {"on_throw_or_fault", "stop"},
               {"handlers", "not_projected"}};
 }
+
+// Only expose lists reachable from the projected actions. A shared suffix
+// is already complete when another head reaches its first operand.
+void IncludeSpecification(std::map<std::size_t, Json>& nodes, const artifact::ExceptionLayout& layout,
+                          std::uint64_t head, const artifact::Backend& backend,
+                          const artifact::ModuleInfo* module) {
+  const auto& entries = layout.specifications;
+  auto it = std::ranges::lower_bound(entries, head, {}, &artifact::SpecificationEntry::offset);
+  while (it != entries.end() && it->offset == head) {
+    auto [where, fresh] = nodes.try_emplace(it->offset);
+    if (!fresh) return;
+    auto& node = where->second;
+    node["offset"] = it->offset;
+    if (!it->type) {
+      node["end"] = true;
+      return;
+    }
+    const auto& type = *it->type;
+    node["type_index"] = type.index;
+    node[type.indirect ? "slot_va" : "type_va"] = type.address.value;
+    if (type.indirect)
+      DescribeLinkedData(node, {type.address.value, 1}, backend, module, DataSlotRole::kExceptionType);
+    node["next_offset"] = type.next_offset;
+    head = type.next_offset;
+    ++it;
+  }
+}
+
 bool DescribeReadingExceptions(Json& view, const artifact::Function& f,
                                const artifact::RecoveryEvidence& facts, const std::string& id,
                                const MachineOutput& output, const artifact::Backend& backend,
@@ -4057,6 +4102,7 @@ bool DescribeReadingExceptions(Json& view, const artifact::Function& f,
     // Keep the frontend's one-based IDs. Visit only chains reached by a
     // projected call, sharing suffixes across normal and landing paths.
     std::map<std::size_t, Json> actions;
+    std::map<std::size_t, Json> specifications;
     auto describe = [&](Json& edge, const artifact::ExceptionRoute* route) {
       auto& hint = edge[layout->candidate ? "candidate_exception_route" : "table_exception_route"];
       if (!route) {
@@ -4091,6 +4137,8 @@ bool DescribeReadingExceptions(Json& view, const artifact::Function& f,
         if (item.next) node["next"] = item.next;
         if (item.kind == artifact::HandlerKind::kIndirect)
           DescribeLinkedData(node, {item.address, 1}, backend, description.module, DataSlotRole::kExceptionType);
+        if (item.kind == artifact::HandlerKind::kSpecification && layout->candidate)
+          IncludeSpecification(specifications, *layout->candidate, item.selector, backend, description.module);
         index = item.next;
       }
       const auto& first = layout->actions[route->action - 1];
@@ -4125,6 +4173,8 @@ bool DescribeReadingExceptions(Json& view, const artifact::Function& f,
       });
     }
     for (auto& [index, action] : actions) boundary["actions"].push_back(std::move(action));
+    for (auto& [offset, entry] : specifications)
+      boundary["specification_entries"].push_back(std::move(entry));
     if (selection.sites && !selection.conflicting) {
       auto program = selection.Render(layout->actions);
       const auto path = id + ".exception-selection.inc";

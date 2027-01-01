@@ -135,7 +135,7 @@ class ActionIndex {
 struct CallSiteLayout {
   std::vector<artifact::ExceptionRoute> routes;
   std::vector<artifact::ExceptionAction> actions;
-  bool has_specification = false;
+  std::vector<artifact::SpecificationEntry> specifications;
 };
 
 // Negative filters start one-based lists after the type base. Cache the
@@ -145,28 +145,44 @@ class SpecificationIndex {
  public:
   explicit SpecificationIndex(artifact::Bytes bytes) : bytes_(bytes) {}
 
-  template <class ValidateType>
-  bool Validate(std::uint64_t index, ValidateType validate) {
+  template <class ReadType>
+  bool Decode(std::uint64_t index, ReadType read_type) {
     if (!index || index > bytes_.size()) return false;
     auto at = static_cast<std::size_t>(index - 1);
     for (;;) {
-      const auto next = ends_.lower_bound(at);
-      if (next != ends_.end() && next->first == at) return true;
-      if (next != ends_.begin() && std::prev(next)->second > at) return false;
+      const auto next = records_.lower_bound(at);
+      if (next != records_.end() && next->first == at) return true;
+      if (next != records_.begin() && std::prev(next)->second.end > at) return false;
       auto tail = bytes_.subspan(at);
       const auto slot = TakeUnsigned(tail);
       const auto end = bytes_.size() - tail.size();
-      if (!slot || (next != ends_.end() && end > next->first)) return false;
-      ends_.emplace_hint(next, at, end);
+      if (!slot || (next != records_.end() && end > next->first)) return false;
+      auto record = records_.emplace_hint(next, at, Record{end, {}});
       if (!*slot) return true;
-      if (!validate(*slot)) return false;
+      artifact::ExceptionAction type{};
+      if (end >= bytes_.size() || !read_type(*slot, type) ||
+          (type.kind != artifact::HandlerKind::kDirect && type.kind != artifact::HandlerKind::kIndirect))
+        return false;
+      record->second.type = artifact::SpecificationEntry::Type{
+          *slot, {type.address}, type.kind == artifact::HandlerKind::kIndirect, end + 1};
       at = end;
     }
   }
 
+  std::vector<artifact::SpecificationEntry> Entries() const {
+    std::vector<artifact::SpecificationEntry> result;
+    result.reserve(records_.size());
+    for (const auto& [at, record] : records_) result.push_back({at + 1, record.type});
+    return result;
+  }
+
  private:
+  struct Record {
+    std::size_t end;
+    std::optional<artifact::SpecificationEntry::Type> type;
+  };
   artifact::Bytes bytes_;
-  std::map<std::size_t, std::size_t> ends_;
+  std::map<std::size_t, Record> records_;
 };
 
 // Itanium LSDA with implicit landing base and ULEB128 call sites.
@@ -219,18 +235,16 @@ std::optional<CallSiteLayout> CallSiteTable(artifact::Bytes bytes,
   for (auto& item : table.actions) {
     if (!item.selector) continue;
     if (item.kind == artifact::HandlerKind::kSpecification) {
-      table.has_specification = true;
-      if (!lists.Validate(item.selector, [&](std::uint64_t slot) {
+      if (!lists.Decode(item.selector, [&](std::uint64_t slot, artifact::ExceptionAction& type) {
             if (!actions.ContainsSlot(slot)) return false;
-            artifact::ExceptionAction type{};
-            return read_type(type, type_end - slot * width, encoding) &&
-                   type.kind != artifact::HandlerKind::kCatchAll;
+            return read_type(type, type_end - slot * width, encoding);
           })) return {};
       continue;
     }
     const auto offset = type_end - item.selector * width;
     if (!read_type(item, offset, encoding)) return {};
   }
+  table.specifications = lists.Entries();
   return table;
 }
 }  // namespace abcd::elf::detail

@@ -137,6 +137,19 @@ struct FrameRow {
   std::int64_t displacement;
   std::vector<FrameSave> saves;
 };
+// One operand in a dynamic exception specification. Offsets are one-based
+// byte positions, not type indices. A missing type is an explicit list end.
+struct SpecificationEntry {
+  struct Type {
+    std::uint64_t index;
+    VirtualAddress address;
+    bool indirect;
+    std::size_t next_offset;
+  };
+  std::size_t offset;
+  std::optional<Type> type;
+};
+
 // Bounded table syntax for readers only. Its handler binding or frame
 // contract is unresolved. Never feed these offsets to executable routing.
 struct ExceptionLayout {
@@ -144,6 +157,7 @@ struct ExceptionLayout {
   bool indirect;
   std::vector<ExceptionRoute> routes;
   std::vector<ExceptionAction> actions;
+  std::vector<SpecificationEntry> specifications{};  // Ordered by offset, suffixes shared.
 };
 struct ExceptionTable {
   std::vector<ExceptionRoute> routes;

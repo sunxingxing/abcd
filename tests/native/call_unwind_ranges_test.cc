@@ -181,10 +181,13 @@ void ExceptionSpecifications(const Tools& tools, bool big) {
     bool valid;
   };
   const string type = ".word helper - .\n";
-  const Example examples[]{
+  std::vector<Example> examples{
       {"empty", "127,0", "", "0", true},
       {"typed", "127,0", type, "1,0", true},
       {"suffix", "126,1,127,0", type, "1,1,0", true},
+      {"reverse_suffix", "127,1,126,0", type, "1,1,0", true},
+      {"wide", "127,0", type + ".zero 508\n", "128,1,0", true},
+      {"indirect", "127,0", type, "1,0", true},
       {"cleanup_first", "0,1,127,0", type, "1,0", true},
       {"bad_slot", "127,0", type, "2,0", false},
       {"null_type", "127,0", ".word 0\n", "1,0", false},
@@ -194,11 +197,17 @@ void ExceptionSpecifications(const Tools& tools, bool big) {
       {"reverse_split", "126,1,127,0", type, "129,0,0", false},
       {"minimum", "128,128,128,128,128,128,128,128,128,127,0", type, "0", false},
   };
+  for (unsigned size : {200u, 201u, 402u, 804u}) {
+    string list;
+    for (unsigned i = 0; i < size; ++i) list += "1,";
+    examples.push_back({"long_" + std::to_string(size), "126,1,127,0", type, list + "0", true});
+  }
   for (const auto& example : examples) {
     const auto path = (big ? "spec-be-" : "spec-le-") + example.name;
     auto program = SiteProgram({"spec", {}, invalid});
     program.resize(program.find(".Ltable:\n"));
-    program += ".Ltable:\n.byte 255,27\n.uleb128 .Ltypes-.Lpayload\n"
+    program += ".Ltable:\n.byte 255," + string(example.name == "indirect" ? "155" : "27") +
+               "\n.uleb128 .Ltypes-.Lpayload\n"
                ".Lpayload:\n.byte 1,4,4,4,16,1\n.byte " + example.actions + "\n" +
                example.types + ".Ltypes:\n.byte " + example.lists + "\n";
     Build(path, program, path, big, true, false);
@@ -213,6 +222,8 @@ void ExceptionSpecifications(const Tools& tools, bool big) {
     Require(edge.contains("candidate_exception_route") == example.valid &&
             view.at("exception_boundary").contains("candidate_layout") == example.valid,
             path + root->dump());
+    Require(view.at("exception_boundary").contains("specification_entries") == example.valid,
+            root->dump());
     if (example.valid) {
       const auto& hint = edge.at("candidate_exception_route");
       const auto& actions = view.at("exception_boundary").at("actions");
@@ -221,6 +232,25 @@ void ExceptionSpecifications(const Tools& tools, bool big) {
               !view.at("exception_boundary").contains("selection"), actions.dump());
       const auto text = cli_fixture::Read(std::filesystem::path(path + "-out") /
                                           view.at("path").get<string>());
+      const auto& entries = view.at("exception_boundary").at("specification_entries");
+      const bool suffix = example.name.ends_with("suffix") || example.name.starts_with("long_");
+      const bool slot = example.name == "indirect";
+      const bool wide = example.name == "wide";
+      const auto count = wide ? 2u : 1u + std::ranges::count(example.lists, ',');
+      Require(entries.size() == count &&
+              entries.back().at("end") == true && !entries.back().contains("type_index") &&
+              entries.back().at("offset") == (wide ? 3 : entries.size()) &&
+              text.find("Specification +1") != string::npos, entries.dump() + text);
+      for (std::size_t i = 0; i + 1 < entries.size(); ++i) {
+        const auto& item = entries.at(i);
+        Require(item.at("offset") == i + 1 && item.at("type_index") == (wide ? 128 : 1) &&
+                item.at("next_offset") == entries.at(i + 1).at("offset") &&
+                item.at(slot ? "slot_va" : "type_va") == rows.at(1).at("va") &&
+                !item.contains("selector"), item.dump());
+      }
+      if (suffix)
+        Require(actions.size() == 2 && actions.at(0).at("list_offset") == (example.name == "reverse_suffix" ? 2 : 1) &&
+                actions.at(1).at("list_offset") == (example.name == "reverse_suffix" ? 1 : 2), actions.dump());
       Require(hint.at("first_action") == (example.name == "cleanup_first"
                                             ? "cleanup" : "exception_specification") &&
               hint.at("exception_specification") == "unverified" &&
@@ -979,6 +1009,38 @@ void PersonalitySlots(const Tools& tools, bool big) {
               view.dump());
     }
   }
+  // An imported type behind a slot must retain its own symbol when the
+  // shared object is projected through a consumer with a different module.
+  auto program = SiteProgram({"indirect_slot", {}, invalid});
+  program.resize(program.find(".section .gcc_except_table"));
+  program += R"asm(.weak type_record
+.type type_record,%object
+.Ltype_slot: .xword type_record
+.section .gcc_except_table,"a",%progbits
+.Ltable: .byte 255,155
+.uleb128 .Ltypes-.Lpayload
+.Lpayload: .byte 1,4,4,4,16,1,127,0
+.word .Ltype_slot - .
+.Ltypes: .byte 1,0
+)asm";
+  link(library, program, false);
+  const auto consumer = stem + "-spec-client";
+  link(consumer, ".text\n.global caller\n.type caller,%function\ncaller: b _start\n.size caller,.-caller\n", true);
+  const auto rows = Export(tools, library, stem + "-spec", 3);
+  const auto& boundary = rows.at(0).at("reading").at("exception_boundary");
+  const auto& entries = boundary.at("specification_entries");
+  const auto& symbol = entries.at(0).at("slot_import");
+  Require(entries.size() == 2 && symbol.at("name") == "type_record" && symbol.at("weak") &&
+          entries.at(0).at("slot_va") != boundary.at("candidate_layout").at("personality_slot_va") &&
+          !boundary.contains("selection"), boundary.dump());
+  const auto dir = stem + "-spec-provider";
+  RunChecked({tools.engine, "d", consumer, "--json", "-o", dir, "--elf-provider", library}, 3);
+  const auto manifest = Json::parse(cli_fixture::Read(dir + "/manifest.json"));
+  const auto& view = manifest.at("provider_sources").at(0).at("readings").at(0);
+  Require(view.at("exception_boundary").at("specification_entries") == entries &&
+          !view.at("exception_boundary").contains("selection") &&
+          cli_fixture::Read(dir + "/" + view.at("path").get<string>()).find("type_record") != string::npos,
+          view.dump());
 }
 
 void SharedHandlerActions(const Tools& tools, bool big) {

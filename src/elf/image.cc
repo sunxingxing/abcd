@@ -2031,11 +2031,12 @@ struct Parser {
       auto layout = detail::CallSiteTable(
           r.Range(file_start, limit - start_address), shared ? INT32_MAX : range.span, read_type);
       if (!layout) return {};
-      if (shared || range.format->indirect || range.format->key_b || layout->has_specification) {
+      if (shared || range.format->indirect || range.format->key_b || !layout->specifications.empty()) {
         artifact::ExceptionTable unresolved;
         unresolved.candidate = std::make_shared<const artifact::ExceptionLayout>(
             artifact::ExceptionLayout{personality, range.format->indirect,
-                                      std::move(layout->routes), std::move(layout->actions)});
+                                      std::move(layout->routes), std::move(layout->actions),
+                                      std::move(layout->specifications)});
         if (shared) {
           shared->layout = unresolved.candidate;
           for (const auto& route : shared->layout->routes)
