@@ -331,7 +331,10 @@ class NativeBackend final : public Backend {
       std::size_t index, std::span<const std::size_t> offsets) const override {
     return Calls().RecoverJumpRegion(index, offsets);
   }
-  std::optional<OpenTailLeaf> RecoverOpenLeaf(std::size_t index) const override {
+  std::optional<OpenTailLeaf> RecoverOpenLeaf(std::size_t index, OpenImageBinding::Model model) const override {
+    if (model == OpenImageBinding::Model::kRebased) {
+      if (model_ != native::AddressModel::kRebased || inferred_ranges_ || !unbound_.empty()) return {};
+    } else if (model_ != native::AddressModel::kFixed) return {};
     return Calls().RecoverOpenLeaf(index);
   }
   std::optional<ProcedurePrefix> RecoverProcedurePrefix(VirtualAddress address) const override {

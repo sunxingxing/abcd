@@ -1267,6 +1267,10 @@ void ProcedureCaller(const Tools& tools, bool big) {
   const auto catalog = Json::parse(Read(provider + "-out/manifest.json"));
   const auto& dispatch = catalog.at("loaded_dispatch");
   const auto& prefixes = catalog.at("loaded_prefixes");
+  const auto& leaves = catalog.at("loaded_leaves");
+  Require(leaves.at("entries") == 1 && leaves.at("method") == "try_leaf" &&
+          !leaves.at("global_dispatch").get<bool>() && !leaves.at("binding_verified").get<bool>() &&
+          destinations.at(2).at("semantic_verification").contains("loaded_leaf"), leaves.dump());
   Require(prefixes.at("entries") == 1 && prefixes.at("requires_explicit_resume") &&
           prefixes.at("hit") == "until_first_abrupt_completion_or_handoff" &&
           !prefixes.at("handlers_verified").get<bool>() && !prefixes.at("global_dispatch").get<bool>() &&
@@ -1316,6 +1320,7 @@ struct RegisterState {
 };
 struct Reply {bool resumed; u64 destination;};
 )cpp" + "#include \"" + provider + "-out/" + dispatch.at("path").get<string>() + "\"\n" +
+      "#include \"" + provider + "-out/" + leaves.at("path").get<string>() + "\"\n" +
       "#include \"" + provider + "-out/" + prefixes.at("path").get<string>() + "\"\n" + R"cpp(
 struct Provider {
   u64 bias,returned=0;
@@ -1388,7 +1393,7 @@ struct Host {
 int main(){
   constexpr u64 biases[]{other,other+1,~3ull-service};
   {
-    LoadedPrefixes<LoadedInstance<Boundary>> env{other};
+    LoadedLeaves<LoadedPrefixes<LoadedInstance<Boundary>>> env{other};
     RegisterState s;
     s.x0=45;s.x30=73;
     if(env.try_entry(s,other+request) || env.try_prefix(s,other+service) ||
@@ -1397,6 +1402,10 @@ int main(){
     if(!env.try_prefix(s,other+request) || env.redirects!=1 || env.visits!=1 ||
        env.returned || s.x19 || s.x30!=82 || env.queries!=1)return 13;
     if(!env.try_entry(s,other+split) || s.x19!=45 || env.returned!=82)return 14;
+    if(env.try_leaf(s,other+service) || env.try_leaf(s,other+request) || env.try_leaf(s,other+saved) ||
+       env.try_leaf(s,other+leaf+4) || s.x0!=45 || env.queries!=1)return 15;
+    s.x30=116;
+    if(!env.try_leaf(s,other+leaf) || s.x0!=46 || env.returned!=116 || env.queries!=1)return 16;
   }
   {
     LoadedInstance<Provider> provider{other};
@@ -1450,6 +1459,88 @@ int main(){
   RunChecked({"ccache", tools.compiler, "-std=c++20", "-c", "relay.cc", "-o", "relay.o"});
   RunChecked({tools.compiler, "relay.o", "-o", "relay"});
   RunChecked({"./relay"});
+}
+
+void StrictMachineLeaves(const Tools& tools, bool big) {
+  const string name = big ? "strict-be" : "strict-le";
+  floating_guest::Assemble(name, floating_guest::Function("read_value",
+      "adr x9,.\nldr x8,[x0]\nadd x0,x8,#1\nret") +
+      ".text\n.global split\n.type split,%function\nsplit:\n"
+      "b 1f\n.rept 201\n.inst 0xffffffff\n.endr\n1: add x0,x0,#3\nret\n", big);
+  const auto dir = name + "-out";
+  RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", name + ".o", "-o", name});
+  const auto rows = Export(tools, name, dir, 0);
+  const auto& row = rows.at(0);
+  const auto& proof = row.at("semantic_verification").at("loaded_leaf");
+  const auto& binding = proof.at("binding");
+  const auto address = row.at("va").get<uint64_t>();
+  Require(row.contains("source") && row.at("semantic_verification").at("strict") &&
+          proof.at("steps")==4 && proof.at("ordered_memory_steps")==1 && proof.at("return_sites")==1 &&
+          binding.at("linked_entry")==address && binding.at("extent_bytes")==16 &&
+          binding.at("bias_alignment")==4 && binding.at("maximum_bias")==UINT64_MAX-address-16, row.dump());
+  const auto manifest = Json::parse(Read(dir + "/manifest.json"));
+  Require(!manifest.contains("loaded_dispatch") && !manifest.contains("loaded_prefixes"), name);
+  const auto path = manifest.at("loaded_leaves").at("path").get<string>();
+  const auto& split = rows.at(1);
+  const auto& sparse = split.at("semantic_verification").at("loaded_leaf");
+  Require(split.contains("source") && sparse.at("steps")==3 &&
+          sparse.at("binding").at("extent_bytes")==204*4, split.dump());
+  Write("machine.cc", "using u64=unsigned long long;\nconstexpr u64 split=" + split.at("va").dump() +
+      "ull, entry=" + row.at("va").dump() + R"cpp(ull;
+struct RegisterState {
+  u64 x0=24,x8=5,x9=6,x30=77;
+  bool fault=false;
+  template<unsigned Bits> u64 load_)cpp" + (big ? "be" : "le") + R"cpp((u64 addr,bool stack,bool tag){
+    static_assert(Bits==64);
+    if(addr!=24 || stack || !tag)throw 1;
+    if(fault)throw 2;
+    return 0x1234000000000000ull;
+  }
+};
+struct Host {
+  u64 bias;
+  unsigned queries=0,sites=0,returns=0;
+  explicit Host(u64 value):bias(value){}
+  u64 image_load_bias(){if(++queries!=1)throw 3;return bias;}
+  void observe_memory_site(u64 pc,unsigned count){
+    if(++sites!=1 || pc!=bias+entry+4 || count!=1)throw 4;
+  }
+  void return_to(RegisterState& s,u64 target){
+    if(++returns!=1 || target!=77 || target!=s.x30)throw 5;
+  }
+};
+)cpp" + "#include \"" + dir + "/" + path + "\"\n" + R"cpp(
+int main(){
+  constexpr u64 bases[]{0,0x200000000ull,(~0ull-entry-16)&~3ull};
+  for(auto base:bases)for(unsigned fault=0;fault<2;++fault){
+    LoadedLeaves<Host> env{base};
+    RegisterState s;
+    s.fault=fault;
+    try {
+      if(!env.try_leaf(s,base+entry) || fault || s.x8!=0x1234000000000000ull || s.x0!=s.x8+1)return 1;
+    }catch(int reason){
+      if(!fault || reason!=2 || s.x8!=5 || s.x0!=24)return 2;
+    }
+    if(s.x9!=base+entry || env.returns!=1-fault || env.sites!=1 || env.queries!=1)return 3;
+  }
+  constexpr u64 invalid[]{1,~3ull-entry};
+  constexpr u64 valid[]{0,0x200000000ull};
+  for(auto base:valid){
+    LoadedLeaves<Host> env{base};
+    RegisterState s;
+    if(env.try_leaf(s,base+split+4) || env.try_leaf(s,base+split+202*4) || s.x0!=24)return 5;
+    if(!env.try_leaf(s,base+split) || s.x0!=27 || env.returns!=1 || env.queries!=1)return 6;
+  }
+  for(auto base:invalid){
+    LoadedLeaves<Host> env{base};
+    RegisterState s;
+    if(env.try_leaf(s,base+entry) || env.returns || env.sites || s.x9!=6)return 4;
+  }
+}
+)cpp");
+  RunChecked({"ccache", tools.compiler, "-std=c++20", "-c", "machine.cc", "-o", "machine.o"});
+  RunChecked({tools.compiler, "machine.o", "-o", "machine"});
+  RunChecked({"./machine"});
 }
 
 void FixedProcedureLookup(const Tools& tools) {
@@ -2517,6 +2608,7 @@ int main(int argc, char** argv) try {
     DefinedProcedures(tools, big);
     DeclaredRequestValues(tools, big);
     ProcedureCaller(tools, big);
+    StrictMachineLeaves(tools, big);
     if (!big) FixedProcedureLookup(tools);
     CalledRanges(tools, big);
     UnsizedProcedures(tools, big);

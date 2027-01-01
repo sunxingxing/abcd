@@ -982,6 +982,8 @@ struct OpenImageBinding {
     return stride && !(stride & (stride - 1)) && bytes &&
            !(entry % stride) && !(bytes % stride) && bytes <= UINT64_MAX - entry;
   }
+  // After Valid(), keep the one-past-end PC representable as well.
+  constexpr std::uint64_t ExtentBiasLimit() const { return UINT64_MAX - entry - bytes; }
   constexpr bool Include(const ReadingCall& call, std::uint64_t& maximum_bias,
                          ResumeScope scope = ResumeScope::kLocal) const {
     if (call.image_relative != (model == Model::kRebased) || call.relocation || call.section_target ||
@@ -1247,7 +1249,7 @@ struct RecoveryEvidence {
     bool located = binding && binding->Valid() &&
                    (binding->model == OpenImageBinding::Model::kRebased) == relative &&
                    paths.reachable <= binding->bytes / binding->stride;
-    auto limit = located && relative ? UINT64_MAX - binding->entry - binding->bytes : std::uint64_t{};
+    auto limit = located && relative ? binding->ExtentBiasLimit() : std::uint64_t{};
     const ReadingCall* previous = nullptr;
     bool ordered = true;
     for (const auto& call : summary.calls) {
@@ -1489,6 +1491,8 @@ struct OpenTailLeaf {
   std::string body;
   bool requires_supervisor = false;
   OpenPathEvidence paths;
+  // Only rebased, independently verified returning leaves have a binding.
+  std::optional<OpenImageBinding> binding{};
 };
 
 struct DispatchSite;
@@ -1541,9 +1545,10 @@ class Backend {
   virtual std::optional<EntryRegion> RecoverEntry(std::size_t index) const = 0;
   virtual std::optional<JumpRegion> RecoverJumpRegion(
       std::size_t, std::span<const std::size_t>) const { return {}; }
-  // Independent physical state proof for an exact tail destination. The
+  // Independent physical state proof for an exact entry. The
   // ordinary ABI projection may omit observable register writes.
-  virtual std::optional<OpenTailLeaf> RecoverOpenLeaf(std::size_t) const { return {}; }
+  virtual std::optional<OpenTailLeaf> RecoverOpenLeaf(
+      std::size_t, OpenImageBinding::Model = OpenImageBinding::Model::kFixed) const { return {}; }
   // A verified direct first hop, ending before the runtime register transfer.
   virtual std::optional<ProcedurePrefix> RecoverProcedurePrefix(VirtualAddress) const { return {}; }
   // Checked entries are in ascending directory order from this backend.

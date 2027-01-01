@@ -2476,12 +2476,42 @@ std::optional<artifact::ReadingCall> CallIndex::SoleResumeCall(std::size_t index
   return *exit;
 }
 
+static std::optional<Failure> DecodeFragmented(const artifact::Function& fn, const CodeBase& base,
+                                               const Target& target, Flow& flow) {
+  const auto* address = std::get_if<artifact::VirtualAddress>(&fn.start);
+  if (!address || !fn.calls.empty() || !fn.embedded_data.empty())
+    return Failure{0, "invalid_fragmented_range", Stage::kRange};
+  detail::SparseFlow sparse;
+  if (auto failure = detail::DecodeSparse(fn.code, address->value, base,
+                                          target, sparse))
+    return failure;
+  if (sparse.instructions != fn.fragmented_instructions ||
+      sparse.graph.extent() != sparse.graph.size())
+    return Failure{0, "fragmented_range_mismatch", Stage::kControl};
+  sparse.graph.Compact(flow, sparse.calls);
+  flow.instructions = sparse.instructions;
+  flow.leaders = sparse.leaders;
+  flow.stack_indices = sparse.stack_indices;
+  flow.link_modifiers = sparse.link_modifiers;
+  flow.derives_stack = sparse.derives_stack;
+  flow.address_bases = sparse.address_bases;
+  flow.address_definitions = sparse.address_definitions;
+  flow.pointer_loads = sparse.pointer_loads;
+  flow.split_address_bases = sparse.split_address_bases;
+  flow.address_writebacks = sparse.address_writebacks;
+  flow.word_definitions = sparse.word_definitions;
+  flow.boundaries = sparse.boundaries;
+  flow.has_exit = true;
+  return {};
+}
+
 std::optional<artifact::OpenTailLeaf> CallIndex::RecoverOpenLeaf(std::size_t index) const {
-  if (model_ != AddressModel::kFixed || index >= functions_.size()) return {};
+  const bool rebased = model_ == AddressModel::kRebased;
+  if ((!rebased && model_ != AddressModel::kFixed) || index >= functions_.size()) return {};
   const auto& fn = functions_[index];
   const auto* base = std::get_if<artifact::VirtualAddress>(&fn.start);
-  if (!base || fn.exceptions || fn.fragmented_instructions || !fn.refusal.empty() ||
-      fn.preemptible || !fn.calls.empty() || fn.code.size() > UINT64_MAX - base->value ||
+  if (!base || fn.exceptions || (!rebased && fn.fragmented_instructions) || !fn.refusal.empty() ||
+      (!rebased && fn.preemptible) || !fn.calls.empty() || fn.code.size() > UINT64_MAX - base->value ||
       !OwnsEntry(index, {0, base->value})) return {};
   // The original solver's graph has already retired. Re-lift just the
   // demanded entry, without replaying ABI inference or solving callees.
@@ -2497,13 +2527,20 @@ std::optional<artifact::OpenTailLeaf> CallIndex::RecoverOpenLeaf(std::size_t ind
     return decoded;
   };
   Flow flow;
-  if (DecodeFlow(fn.code, bounded, flow, *base, {}, fn.embedded_data) ||
-      !flow.calls.empty() || flow.has_register_jumps ||
-      flow.has_authenticated_calls) return {};
+  const auto code_base = FunctionCodeBase(fn, index, model_);
+  if (fn.fragmented_instructions) {
+    if (DecodeFragmented(fn, code_base, target_, flow) || flow.boundaries.environment_transfer) return {};
+  } else if (DecodeFlow(fn.code, bounded, flow, code_base, {}, fn.embedded_data)) return {};
+  if (!flow.calls.empty() || flow.has_register_jumps || flow.has_authenticated_calls) return {};
   auto layout = PlanControl(flow.graph, target_.roles.link);
   layout.open_call_base = base->value;
+  if (rebased) {
+    layout.open_image_function = index;
+    PlanOpenProgress(flow.graph, layout);
+  }
   if (!VerifyOpenControl(flow.graph, layout, target_.roles.link)) return {};
   OpenLowering proof{fn.code};
+  proof.fragmented_instructions = fn.fragmented_instructions;
   proof.supervisor_events = supervisor;
   auto result = target_.render({flow.graph, layout, flow.instructions, target_.data_order,
                                 nullptr, nullptr, &proof});
@@ -2511,7 +2548,19 @@ std::optional<artifact::OpenTailLeaf> CallIndex::RecoverOpenLeaf(std::size_t ind
   const auto& paths = proof.paths;
   if (!source || source->text.empty() || !proof.completions_verified ||
       !paths.CoversLeaf() || supervisor != (paths.supervisor_sites != 0)) return {};
-  return artifact::OpenTailLeaf{std::move(source->text), supervisor, paths};
+  if (rebased) {
+    // This proves execution only after the host selected this physical
+    // address. Even a preemptible entry says nothing about symbol binding.
+    if (!proof.binding || !proof.binding->Valid() ||
+        proof.binding->model != artifact::OpenImageBinding::Model::kRebased ||
+        proof.binding->entry != base->value || proof.binding->bytes != fn.code.size() ||
+        paths.reachable > proof.binding->bytes / proof.binding->stride ||
+        paths.fragmented_instructions != fn.fragmented_instructions ||
+        !paths.CoversReturningLeaf() || !proof.requests_verified ||
+        proof.resume != artifact::OpenResumeProof::kNoCalls) return {};
+  }
+  return artifact::OpenTailLeaf{std::move(source->text), supervisor, paths,
+                                rebased ? proof.binding : std::nullopt};
 }
 
 void CallIndex::ReadControl(std::size_t index, Flow& flow,
@@ -2776,35 +2825,6 @@ std::optional<artifact::CheckedSource> CallIndex::RecoverChecked(
     else bound_targets->clear();
   }
   return source;
-}
-
-static std::optional<Failure> DecodeFragmented(const artifact::Function& fn, const CodeBase& base,
-                                               const Target& target, Flow& flow) {
-  const auto* address = std::get_if<artifact::VirtualAddress>(&fn.start);
-  if (!address || !fn.calls.empty() || !fn.embedded_data.empty())
-    return Failure{0, "invalid_fragmented_range", Stage::kRange};
-  detail::SparseFlow sparse;
-  if (auto failure = detail::DecodeSparse(fn.code, address->value, base,
-                                          target, sparse))
-    return failure;
-  if (sparse.instructions != fn.fragmented_instructions ||
-      sparse.graph.extent() != sparse.graph.size())
-    return Failure{0, "fragmented_range_mismatch", Stage::kControl};
-  sparse.graph.Compact(flow, sparse.calls);
-  flow.instructions = sparse.instructions;
-  flow.leaders = sparse.leaders;
-  flow.stack_indices = sparse.stack_indices;
-  flow.link_modifiers = sparse.link_modifiers;
-  flow.derives_stack = sparse.derives_stack;
-  flow.address_bases = sparse.address_bases;
-  flow.address_definitions = sparse.address_definitions;
-  flow.pointer_loads = sparse.pointer_loads;
-  flow.split_address_bases = sparse.split_address_bases;
-  flow.address_writebacks = sparse.address_writebacks;
-  flow.word_definitions = sparse.word_definitions;
-  flow.boundaries = sparse.boundaries;
-  flow.has_exit = true;
-  return {};
 }
 
 std::optional<artifact::CheckedSource> CallIndex::RecoverCheckedLeaf(std::size_t index) const {

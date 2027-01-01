@@ -2085,11 +2085,11 @@ constexpr auto entry_lookup_end = R"cpp(  };
 }
 )cpp";
 
-// Both scopes use the same physical binding. Keep their entry domains
-// separate so a prefix can never be selected by a complete-body lookup.
+// Keep the three physical entry tables separate. A prefix cannot replace
+// a body, and a strict ABI definition alone cannot serve as a state leaf.
 class LoadedDispatch {
  public:
-  enum class Scope { kBody, kPrefix };
+  enum class Scope { kBody, kPrefix, kStrictLeaf };
   explicit LoadedDispatch(Scope scope) : scope_(scope) {}
 
   bool Include(const artifact::RecoveryEvidence::OpenRelation& relation,
@@ -2097,7 +2097,8 @@ class LoadedDispatch {
     const bool body = relation.modular || relation.state_leaf;
     const bool prefix = relation.range_prefix || relation.unwind_prefix || relation.jump_prefix ||
                         relation.instruction_prefix || relation.state_prefix;
-    if (body == prefix || prefix != (scope_ == Scope::kPrefix) || !relation.maximum_bias || !binding.Valid() ||
+    if (scope_ == Scope::kStrictLeaf || body == prefix || prefix != (scope_ == Scope::kPrefix) ||
+        !relation.maximum_bias || !binding.Valid() ||
         binding.model != artifact::OpenImageBinding::Model::kRebased) return false;
     if (!entries_.try_emplace(binding.entry, *relation.maximum_bias, binding.stride, path).second)
       return false;
@@ -2106,11 +2107,21 @@ class LoadedDispatch {
     return true;
   }
 
+  bool IncludeStrictLeaf(const artifact::OpenTailLeaf& leaf, const std::string& path) {
+    if (scope_ != Scope::kStrictLeaf || !leaf.binding || !leaf.binding->Valid() ||
+        leaf.binding->model != artifact::OpenImageBinding::Model::kRebased ||
+        !leaf.paths.CoversReturningLeaf()) return false;
+    const auto& binding = *leaf.binding;
+    return entries_.try_emplace(binding.entry, binding.ExtentBiasLimit(),
+                                binding.stride, path).second;
+  }
+
   bool Publish(const std::filesystem::path& directory, Json& manifest) const {
     if (entries_.empty()) return true;
     const bool prefix = scope_ == Scope::kPrefix;
-    const auto type = prefix ? "LoadedPrefixes" : "LoadedInstance";
-    const auto method = prefix ? "try_prefix" : "try_entry";
+    const bool leaf = scope_ == Scope::kStrictLeaf;
+    const auto type = leaf ? "LoadedLeaves" : prefix ? "LoadedPrefixes" : "LoadedInstance";
+    const auto method = leaf ? "try_leaf" : prefix ? "try_prefix" : "try_entry";
     std::ostringstream source;
     source << "// One immutable loaded image. The host selects the instance before entry.\n";
     if (prefix) source << "// Prefix only. Stop before local unwinding. A hit does not prove a return.\n";
@@ -2137,14 +2148,16 @@ class LoadedDispatch {
              << "\"\n    }},\n";
     }
     source << entry_lookup_end << "};\n";
-    const auto file = prefix ? "loaded-prefixes.inc" : "loaded-dispatch.inc";
+    const auto file = leaf ? "loaded-leaves.inc" : prefix ? "loaded-prefixes.inc" : "loaded-dispatch.inc";
     if (!Write(directory / file, std::move(source).str())) return false;
-    auto& table = manifest[prefix ? "loaded_prefixes" : "loaded_dispatch"];
+    auto& table = manifest[leaf ? "loaded_leaves" : prefix ? "loaded_prefixes" : "loaded_dispatch"];
     table = {{"path", file}, {"entries", entries_.size()},
         {"type", type}, {"method", method}, {"scope", "one_loaded_image"},
         {"global_dispatch", false}, {"binding_verified", false},
         {"miss", "unchanged_state"}, {"requires_explicit_resume", ordinary_}};
-    if (prefix) {
+    if (leaf) {
+      table["hit"] = "one_verified_leaf_state";
+    } else if (prefix) {
       table["hit"] = "until_first_abrupt_completion_or_handoff";
       table["handlers_verified"] = false;
     } else {
@@ -2799,6 +2812,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
         OpenDispatch open_dispatch;
         LoadedDispatch loaded_dispatch(LoadedDispatch::Scope::kBody);
         LoadedDispatch loaded_prefixes(LoadedDispatch::Scope::kPrefix);
+        LoadedDispatch loaded_leaves(LoadedDispatch::Scope::kStrictLeaf);
         std::set<std::size_t> tail_destinations;
         artifact::ProcedureEntries procedure_entries(backend);
         ProcedurePrefixes procedure_prefixes(backend);
@@ -3240,6 +3254,32 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
               return fail("write_source");
             row["source"] = path;
             row["instructions"] = source->instructions;
+            if (facts.verification.closed && summary.calls.empty()) {
+              if (auto leaf = backend.RecoverOpenLeaf(entries.size(), artifact::OpenImageBinding::Model::kRebased)) {
+                const auto file = id + ".loaded-leaf.inc";
+                if (!loaded_leaves.IncludeStrictLeaf(*leaf, file)) return fail("invalid_loaded_leaf");
+                if (!Write(*output / file, leaf->body)) return fail("write_loaded_leaf");
+                const auto& binding = *leaf->binding;
+                const auto& paths = leaf->paths;
+                auto& proof = row["semantic_verification"]["loaded_leaf"];
+                proof = {{"path", file}, {"scope", "leaf_machine_state"}, {"global_dispatch", false},
+                         {"steps", paths.matched}, {"return_sites", paths.returns},
+                         {"ordered_memory_steps", paths.ordered_fault_steps},
+                         {"requires", {"same_loaded_instance_and_valid_bias", "equal_entry_state",
+                                       "faithful_local_primitives", "return_to", "same_ordered_memory_replies",
+                                       "synchronous_fault_before_step_commit", "nonmutating_observer"}},
+                         {"binding", {{"linked_entry", binding.entry}, {"extent_bytes", binding.bytes},
+                                      {"bias_alignment", binding.stride},
+                                      {"maximum_bias", binding.ExtentBiasLimit()}}}};
+                if (leaf->requires_supervisor) {
+                  proof["supervisor_sites"] = paths.supervisor_sites;
+                  proof["requires"].push_back("supervisor_with_resume");
+                }
+                if (paths.vector_access_sites) proof["vector_access_sites"] = paths.vector_access_sites;
+                DescribeAccessSites(proof, paths);
+                DescribeAccessRequirements(proof, paths);
+              }
+            }
             const auto& scalar = source->scalar;
             if (scalar.result_bits)
               row["scalar_projection"] = DescribeIntegerInterface(scalar);
@@ -4353,6 +4393,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
         open_dispatch.DescribeCoverage(manifest);
         if (!loaded_dispatch.Publish(*output, manifest)) return fail("write_loaded_dispatch");
         if (!loaded_prefixes.Publish(*output, manifest)) return fail("write_loaded_prefixes");
+        if (!loaded_leaves.Publish(*output, manifest)) return fail("write_loaded_leaves");
         auto composition = open_dispatch.Composition();
         if (const auto count = composition.Entries()) {
           const bool chainable = composition.Chainable();
