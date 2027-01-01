@@ -557,10 +557,6 @@ class NativeBackend final : public Backend {
     return *platform_replay_;
   }
 
-  static bool RejectedSave(const Failure& failure) {
-    return failure.reason == "preserved_register_modified" || failure.reason == "link_register_modified";
-  }
-
   static bool RejectedWriter(const Failure& failure) {
     return failure.reason == "unproven_callee" &&
            (failure.rejected_external_writer || failure.stage == Stage::kCallingConvention);
@@ -593,7 +589,7 @@ class NativeBackend final : public Backend {
       return;
     }
     const auto& failure = std::get<Failure>(result);
-    if (!RejectedSave(failure) && !RejectedWriter(failure)) return;
+    if (!failure.RejectedRegisterRestore() && !RejectedWriter(failure)) return;
     if (auto checked = local_reading_->RecoverChecked(index, &targets)) {
       auto& view = ProjectCheckedBody(index, *checked, evidence);
       view.requires_local_definitions = true;
@@ -681,7 +677,7 @@ class NativeBackend final : public Backend {
         VerifyProfileLeaf(index, PlatformTarget(), PlatformProfile(), source->instructions, view);
     } else {
       const auto& failure = std::get<Failure>(result);
-      if (RejectedSave(failure)) {
+      if (failure.RejectedRegisterRestore()) {
         ReadCheckedPlatform(index, evidence);
       } else if (RejectedWriter(failure)) {
         // A writer may have been bound only after relaxing the platform

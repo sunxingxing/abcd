@@ -546,7 +546,16 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
   }
   if (op.UnknownStorageEffect()) {
     if (private_writes) *private_writes = false;
-    state.slots.reset();
+    if (return_checks && op.op == Op::kSupervisorCall) {
+      // Only save/reload pairing survives. A reply can replace the entire
+      // state, including protected values with no local writes. The checked
+      // body performs the real loads and validates all of them at exit.
+      const auto environment = EnvironmentReturn(roles);
+      return_checks->general |= environment.general;
+      return_checks->vector_low64 |= environment.vector_low64;
+    } else {
+      state.slots.reset();
+    }
     state.initialized.Forget();
     if (op.EnvironmentTransfer()) {
       state.entry_inputs = 0;

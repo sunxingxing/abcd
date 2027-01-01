@@ -1173,6 +1173,9 @@ std::optional<Failure> detail::ProveRegisterTargets(FlowStorage<Graph>& flow,
 template std::optional<Failure> detail::ProveRegisterTargets(
     FlowStorage<detail::DiscoveryGraph>&, std::uint64_t, const CodeBase&,
     artifact::Bytes, const Target&);
+
+static bool SupportsSupervisorResumption(const Flow& flow, bool checked_tails);
+
 namespace {
 // Resume only after the current transfer's completion contract is known.
 // A point is queued once even if several incoming edges meet there.
@@ -1283,9 +1286,12 @@ struct CallFrame {
   bool CheckableEnvironmentReturn(const artifact::Function& fn) const {
     if (!effects.local_abi_verified || flow.has_register_targets || fn.exceptions ||
         fn.fragmented_instructions || fn.preemptible) return false;
-    if (!forwards_supervisor &&
-        (!flow.boundaries.environment_transfer || !flow.boundaries.return_site || !flow.calls.empty()))
-      return false;
+    if (!forwards_supervisor) {
+      if (!flow.boundaries.environment_transfer || !flow.boundaries.return_site) return false;
+      // Closed helpers can prepare the request. The guard wraps the entire
+      // body, so no helper may run on an unchecked environment reply.
+      if (!flow.calls.empty() && !SupportsSupervisorResumption(flow, false)) return false;
+    }
     return std::ranges::all_of(flow.graph, [&](const auto& point) {
       if (!point.operation) return true;
       const auto& op = *point.operation;
@@ -2243,7 +2249,10 @@ std::optional<artifact::EntryRegion> CallIndex::SolveEntry(
 static bool SupportsCheckedReturn(const Operation& op, bool allow_tail) {
   const bool checked_tail = allow_tail && op.op == Op::kTailCall &&
       (op.PlainDirectCall() || (op.register_target && !op.AuthenticatesTarget()));
-  if ((LocalPath(op.op) == ir::NormalPath::kTerminal && !op.PlainReturn() && !checked_tail) ||
+  // A synchronous trap has no normal continuation. The solver still
+  // requires a separate reachable return or validated returning tail.
+  if ((LocalPath(op.op) == ir::NormalPath::kTerminal && !op.PlainReturn() &&
+       !checked_tail && !SynchronousTrap(op.op)) ||
       op.TransformsLink() || op.relocated_call || op.UnknownStorageEffect()) return false;
   if (!op.WritesMemory() || op.memory.stack) return true;
   return op.CheckableFieldStore();
@@ -3504,16 +3513,18 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
       // Only the root may use checked callees. The normal continuation
       // of such an edge requires a successful run-time return check.
       // Each tail must independently bind to an actual adapter in advance().
-      const bool supervisor_tail = frame.flow.boundaries.environment_transfer &&
-          !checked->available.empty() && !frame.flow.has_register_targets &&
+      // Ordinary calls before a request or on a disjoint path cannot
+      // observe its reply. Keep the complete state for the exit check
+      // even when all those calls bind to strict implementations.
+      const bool supervisor = frame.flow.boundaries.environment_transfer &&
+          !frame.flow.calls.empty() && !frame.flow.has_register_targets &&
           !fn.fragmented_instructions && !fn.exceptions &&
-          std::ranges::any_of(frame.flow.calls, [&](auto site) {
-            return frame.flow.graph[site].operation->op == Op::kTailCall;
-          }) && SupportsSupervisorResumption(frame.flow, true);
+          SupportsSupervisorResumption(frame.flow, !checked->available.empty());
+      if (supervisor) frame.effects.entry_region = true;
       for (const auto& point : frame.flow.graph) {
         if (!point.operation) continue;
         const auto& op = *point.operation;
-        if (supervisor_tail && op.op == Op::kSupervisorCall) continue;
+        if (supervisor && op.op == Op::kSupervisorCall) continue;
         // Sealed SSA and exact image binding prove the destination only.
         // The edge walk independently requires either a checked adapter or
         // a closed call contract, including for mixed direct/indirect calls.

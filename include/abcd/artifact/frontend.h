@@ -48,6 +48,12 @@ struct Failure {
   // A closed writer could not be attached to the root's ordinary
   // continuation. Its effects still require an independent return check.
   bool rejected_external_writer = false;
+  // A possible clobber may surface on the write or only at a normal
+  // exit when another path faults. Both require an independent proof.
+  bool RejectedRegisterRestore() const {
+    return reason == "preserved_register_modified" || reason == "link_register_modified" ||
+           reason == "unrestored_register";
+  }
   static Failure Disabled(std::size_t offset, std::string_view reason) {
     return {offset, reason, Stage::kDecode, {}, true};
   }

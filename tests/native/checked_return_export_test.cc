@@ -1264,6 +1264,22 @@ void CheckEnvironment(const string& cli, bool reverse) {
       {"mixed_unbalanced", "sub sp,sp,#16\nsvc #2\nb raw_service"},
       {"mixed_wrong", "hvc #2\nb raw_service"},
       {"mixed_ordinary", "svc #2\nstr x30,[sp,#-16]!\nbl raw_service\nldr x30,[sp],#16\nb raw_service"},
+      {"last_request", save_link + "bl service\nldr x30,[sp],#16\nsvc #3\nret"},
+      {"live_request", save_link + "bl service\nsvc #4\n" + restore_link},
+      {"select_number", "mov x8,#222\nret"},
+      {"prepared_request", save_link + "bl select_number\nldr x30,[sp],#16\nsvc #0\nret"},
+      {"invoke_prepared", save_link + "bl prepared_request\nadd x0,x0,#7\n" + restore_link},
+      {"late_call", "svc #3\n" + save_link + "bl select_number\n" + restore_link},
+      {"invoke_late", save_link + "bl late_call\n" + restore_link},
+      {"write_first", "str x0,[x8]\nret"},
+      {"writer_break", save_link + "bl write_first\ncbz x0,1f\nbrk #37\n1: " + restore_link},
+      {"writer_undefined", save_link + "str x0,[x8]\ncbz x0,1f\nudf #42\n1: " + restore_link},
+      {"writer_stop", save_link + "bl write_first\nbrk #37"},
+      {"after_write", save_link + "bl write_first\nldr x30,[sp],#16\nsvc #3\nret"},
+      {"alternate_request", "cbz x0,1f\nsvc #3\nret\n1: " + save_link + "bl service\n" + restore_link},
+      {"reply_loop", "1: " + save_link + "bl service\nldr x30,[sp],#16\nsvc #3\ncbnz x0,1b\nret"},
+      {"reply_join", "cbz x0,1f\nsvc #3\n1: " + save_link + "bl service\n" + restore_link},
+      {"last_hypervisor", save_link + "bl service\nldr x30,[sp],#16\nhvc #3\nret"},
       {"wrong_environment", "hvc #7\nret"},
       {"tail_wrong", "b wrong_environment"},
       {"tail_partial", "b only_stop"},
@@ -1306,6 +1322,20 @@ void CheckEnvironment(const string& cli, bool reverse) {
     Require(!rows.at(name).contains("source"), rows.at(name).dump());
   Require(service.contains("source") && service.contains("checked_return"), service.dump());
   const auto& guard = service.at("checked_return");
+  for (auto name : {"writer_break", "writer_undefined"}) {
+    const auto& row = rows.at(name);
+    Require(!row.contains("source") && row.contains("checked_return") &&
+            row.at("checked_return").at("registers") == Json::array({30}), row.dump());
+  }
+  Require(!rows.at("writer_stop").contains("checked_return"), rows.at("writer_stop").dump());
+  const auto& prepared = rows.at("prepared_request");
+  const auto& caller = rows.at("invoke_prepared");
+  Require(prepared.contains("source") && prepared.contains("checked_return") &&
+          prepared.at("checked_return").at("state_body") == prepared.at("source") &&
+          !caller.contains("source") && caller.at("checked_return").at("checked_dependencies") ==
+              Json::array({prepared.at("checked_return").at("entry")}), prepared.dump());
+  Require(!rows.at("invoke_late").contains("checked_return") &&
+          !rows.at("late_call").contains("checked_return"), rows.at("late_call").dump());
   for (auto name : {"mixed_service", "joined_service", "loop_service"}) {
     const auto& row = rows.at(name);
     Require(!row.contains("source") && row.at("refused") == unproven && row.contains("checked_return"),
@@ -1316,12 +1346,21 @@ void CheckEnvironment(const string& cli, bool reverse) {
             checked.at("checked_dependencies") == Json::array({rows.at("raw_service").at("checked_return").at("entry")}),
             checked.dump());
   }
-  for (auto name : {"mixed_unbalanced", "mixed_wrong", "mixed_ordinary"})
+  for (auto name : {"mixed_unbalanced", "mixed_wrong", "mixed_ordinary", "reply_loop",
+                    "reply_join", "last_hypervisor"})
     Require(!rows.at(name).contains("source") && !rows.at(name).contains("checked_return"), rows.at(name).dump());
   Require(guard.at("state_body") == service.at("source") &&
           guard.at("registers") == Json::array({18,19,20,21,22,23,24,25,26,27,28,29,30}) &&
           guard.at("vector_low64") == Json::array({8,9,10,11,12,13,14,15}), guard.dump());
-  for (auto name : {"invoke", "twice"}) {
+  for (auto name : {"last_request", "live_request", "alternate_request", "after_write"}) {
+    const auto& row = rows.at(name);
+    Require(!row.contains("source") && row.contains("checked_return"), row.dump());
+    const auto& checked = row.at("checked_return");
+    Require(checked.at("registers") == guard.at("registers") &&
+            checked.at("vector_low64") == guard.at("vector_low64") &&
+            checked.contains("checked_dependencies") == (name != string("after_write")), row.dump());
+  }
+  for (auto name : {"invoke", "twice", "last_request", "live_request", "alternate_request"}) {
     const auto& row = rows.at(name);
     Require(row.at("refused") == unproven && row.at("recovery_level") == "interface" &&
             row.at("checked_return").at("checked_dependencies") == Json::array({guard.at("entry")}),
@@ -1349,16 +1388,37 @@ struct RegisterState {
   u64 stored = 0;
   template<int Bits> void store_le(u64 p, u64 v, bool, bool) {
     if (Bits != 64) throw 1;
+    if (p == 64) { nested = v; return; }
     if (p == 88) { stored = v; return; }
     if (p != 80) throw 1;
     saved = v;
   }
   template<int Bits> u64 load_le(u64 p, bool, bool) {
+    if (p == 64 && Bits == 64) return nested;
     if (Bits != 64 || p != 80) throw 2;
     ++loads;
     return saved;
   }
+  [[noreturn]] void software_breakpoint(u32 immediate) { throw int(immediate); }
+  [[noreturn]] void undefined_instruction(u32 immediate) { throw -int(immediate); }
   void supervisor_call(u32 immediate) {
+    if (immediate == 4) {
+      if (sp != 80 || loads || requests != 1) throw 4;
+      ++requests;
+      if (mode == 15) saved = 999;
+      if (mode == 16) ++x20;
+      return;
+    }
+    if (immediate == 3) {
+      if (sp != 96 || loads != 1) throw 4;
+      ++requests;
+      if (mode == 10) ++vectors[15][0];
+      if (mode == 11) ++x18;
+      if (mode == 12) ++sp;
+      if (mode == 13) ++x30;
+      if (mode == 14) throw 14;
+      return;
+    }
     if (immediate != (via_tail ? (local_request && !requests ? 2u : 7u) : 0u)) throw 3;
     if (x8 != 222 || sp != 80 || x30 == 123) throw 3;
     x0 = 10 + ++requests;
@@ -1376,16 +1436,20 @@ struct RegisterState {
     }
   }
   bool via_tail = false;
+  u64 nested = 0;
   bool local_request = false;
 };
 )cpp";
-  for (auto name : {"service", "raw_service", "prepare_service", "outer_service", "bypass_service", "separate_service"})
+  for (auto name : {"service", "raw_service", "prepare_service", "outer_service", "bypass_service",
+                    "separate_service", "write_first", "select_number", "prepared_request"})
     out << Read(directory / rows.at(name).at("source").get<string>()) << '\n';
   out << "constexpr auto bypass = &" << rows.at("bypass_service").at("id").get<string>() << ";\n";
   out << "constexpr auto separate = &" << rows.at("separate_service").at("id").get<string>() << ";\n";
   for (auto name : {"raw_service", "mixed_service", "joined_service", "loop_service",
                     "outer_service", "after_tail", "service", "invoke", "twice", "conditional", "resume",
-                    "advance_post", "advance_pre"}) {
+                    "advance_post", "advance_pre", "last_request", "after_write",
+                    "prepared_request", "invoke_prepared", "live_request",
+                    "writer_break", "writer_undefined"}) {
     const auto& item = rows.at(name).at("checked_return");
     out << Read(directory / item.at("path").get<string>()) << "\nconstexpr auto run_" << name
         << " = &" << item.at("entry").get<string>() << ";\n";
@@ -1402,6 +1466,51 @@ int main() {
           state.x8 != address + (pre ? 0 : 8) || state.sp != 96 || state.loads != 1 ||
           state.x30 != (alias ? 876 : 123) || state.stored != (alias ? 0 : 876)) return 9;
     }
+  }
+  for (auto run : {run_writer_break, run_writer_undefined}) {
+    for (bool trap : {false, true}) {
+      for (bool overlap : {false, true}) {
+        RegisterState s;
+        s.x8 = overlap ? 80 : 88;
+        s.x0 = trap ? 31 : 0;
+        try {
+          if (run(s) == overlap || trap || s.sp != 96 || s.loads != 1 ||
+              s.x30 != (overlap ? 0 : 123)) return 41;
+        } catch (int code) {
+          if (!trap || code != (run == run_writer_break ? 37 : -42) ||
+              s.loads || s.sp != 80 || (overlap ? s.saved : s.stored) != 31) return 42;
+        }
+      }
+    }
+  }
+  for (bool child : {false, true}) {
+    for (unsigned mode : {0u, 10u, 11u, 12u, 13u, 14u}) {
+      RegisterState s;
+      s.mode = mode;
+      s.x0 = 555;
+      s.x8 = 88;
+      try {
+        if ((child ? run_last_request : run_after_write)(s) != !mode || mode == 14) return 35;
+      } catch (int code) {
+        if (mode != 14 || code != 14) return 36;
+      }
+      if (s.requests != (child ? 2u : 1u) || (!child && s.stored != 555)) return 37;
+    }
+  }
+  RegisterState rejected;
+  rejected.mode = 3;
+  if (run_last_request(rejected) || rejected.requests != 1 || rejected.loads) return 38;
+  for (unsigned mode : {0u, 15u, 16u}) {
+    RegisterState s;
+    s.mode = mode;
+    if (run_live_request(s) != !mode || s.requests != 2 || s.loads != 1 ||
+        s.sp != 96 || s.x30 != (mode == 15 ? 999 : 123)) return 40;
+  }
+  for (unsigned mode : {0u, 3u, 6u}) {
+    RegisterState s;
+    s.mode = mode;
+    if (run_invoke_prepared(s) != !mode || s.requests != 1 || s.loads != (mode != 3) ||
+        s.x0 != (mode == 3 ? 11 : 18) || (mode == 6 && s.x30 != 456)) return 39;
   }
   RegisterState branch;
   for (unsigned mode : {0u,1u,2u,3u,4u,5u,7u,9u}) {

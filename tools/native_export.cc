@@ -5285,9 +5285,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
             }
             // The independent checked walk can expose a second refusal
             // that was hidden by the first failed register restoration.
-            if (failure.reason == "preserved_register_modified" ||
-                failure.reason == "link_register_modified" ||
-                failure.reason == "unproven_callee") {
+            if (failure.RejectedRegisterRestore() || failure.reason == "unproven_callee") {
               if (auto checked = backend.RecoverChecked(entries.size(), {}, &facts)) {
                 if (!write_checked(entries.size(), row, *checked)) return fail("write_checked_return");
                 continuations.ObserveChecked(entries.size());
