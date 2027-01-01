@@ -12,6 +12,7 @@
 #include <type_traits>
 
 #include "abcd/graph/disjoint_sets.h"
+#include "abcd/graph/dense_components.h"
 #include "abcd/graph/unique_phi_origin.h"
 #include "abcd/graph/value_dependents.h"
 #include "abcd/graph/value_flow.h"
@@ -965,6 +966,101 @@ class RegisterValues {
                             read.argument});
   }
 
+  // Only identity-preserving alternatives participate. In particular the
+  // condition flags of a select are not a third possible address.
+  struct TargetInputs {
+    const RegisterProjection& flow;
+    const AddressOrigins& origins;
+    std::span<const unsigned char> demanded;
+    std::size_t Size() const { return origins.size(); }
+    bool Includes(Id id) const { return demanded[id]; }
+    Id First(Id id) const {
+      const auto& node = origins.values[id];
+      if (node.fact.kind != Kind::kUnknown || node.pointer_result || node.vector ||
+          node.flag_set || node.first_use == absent) return absent;
+      if (node.site == SIZE_MAX) return node.first_use;
+      const auto& op = *flow.graph[node.site].operation;
+      return op.op == Op::kSelect && op.bits == 64 && node.input_count == 2
+          ? node.first_use : absent;
+    }
+    Id Next(Id id, Id edge) const {
+      const auto& node = origins.values[id];
+      if (node.site != SIZE_MAX) return edge == node.first_use ? edge + 1 : absent;
+      return edge + 1 < origins.uses.size() && origins.uses[edge + 1].consumer == id
+          ? edge + 1 : absent;
+    }
+    Id Target(Id, Id edge) const { return origins.uses[edge].definition; }
+  };
+
+  void ProjectTargetSources(const AddressOrigins& origins, RegisterFacts& result) {
+    std::pmr::vector<unsigned char> demanded(values_.size(), 0, &memory_);
+    const TargetInputs view{flow_, origins, demanded};
+    std::pmr::vector<Id> work(&memory_);
+    const auto include = [&](Id id) {
+      if (!demanded[id]) {
+        demanded[id] = 1;
+        work.push_back(id);
+      }
+    };
+    for (const auto& read : result.reads)
+      if (read.purpose == Purpose::kTargetSource) include(static_cast<Id>(read.value));
+    for (std::size_t i = 0; i < work.size(); ++i) {
+      const auto id = work[i];
+      for (auto e = view.First(id); e != absent; e = view.Next(id, e)) include(view.Target(id, e));
+    }
+    // Components close in dependency order. A back edge is neutral, a
+    // closed unknown input poisons the whole choice, and a cycle lacking
+    // any concrete source cannot justify itself.
+    struct Resolution { Id source = absent; bool closed = false; };
+    std::pmr::vector<Resolution> resolved(values_.size(), &memory_);
+    auto& nodes = result.target_sources;
+    graph::VisitDenseComponents(view, memory_, [&](std::span<const Id> members) {
+      const auto first = members.front();
+      const auto& node = values_[first];
+      const auto& fact = node.fact;
+      const auto publish = [&](Id source) {
+        for (auto id : members) resolved[id] = {source, true};
+      };
+      const auto next = static_cast<Id>(nodes.size());
+      if (view.First(first) == absent) {
+        if (node.pointer_result) {
+          nodes.emplace_back(RegisterFacts::SourceLoad{node.site, *node.pointer_result});
+        } else if (fact.kind == Kind::kExact || fact.kind == Kind::kAnchored) {
+          artifact::TargetLoad::TableBase base{fact.bits};
+          if (fact.kind == Kind::kAnchored) {
+            const auto& anchor = flow_.graph[fact.index];
+            base.pc_offset = anchor.Word(fact.index) * 4;
+            base.alignment_shift = anchor.operation->distance;
+          }
+          nodes.emplace_back(base);
+        } else if (fact.kind == Kind::kInput && !fact.bits && !fact.index && fact.origin < roles_.size) {
+          nodes.emplace_back(artifact::TargetSources::Input{fact.origin});
+        } else return publish(absent);
+      } else {
+        work.clear();
+        for (auto id : members) {
+          for (auto e = view.First(id); e != absent; e = view.Next(id, e)) {
+            const auto input = resolved[view.Target(id, e)];
+            if (!input.closed) continue;
+            if (input.source == absent) return publish(absent);
+            work.push_back(input.source);
+          }
+        }
+        if (work.empty()) return publish(absent);
+        std::ranges::sort(work);
+        const auto end = std::ranges::unique(work).begin();
+        if (end == work.begin() + 1) return publish(work.front());
+        nodes.emplace_back(artifact::TargetSources::Merge{{work.begin(), end}});
+      }
+      publish(next);
+    });
+    for (auto& read : result.reads)
+      if (read.purpose == Purpose::kTargetSource) read.value = resolved[read.value].source;
+    std::erase_if(result.reads, [](const auto& read) {
+      return read.purpose == Purpose::kTargetSource && read.value == absent;
+    });
+  }
+
   RegisterFacts Run() {
     if (!SelectRegisters() || tracked_.Empty()) return {};
     Initialize();
@@ -1043,6 +1139,7 @@ class RegisterValues {
     else
       result.reads.reserve(reads_.size());
     bool derived_arguments = false;
+    bool target_choices = false;
     const auto record_address = [&](const Read& read, Fact fact, Purpose purpose) {
       result.reads.push_back({read.instruction, result.entry_addresses.size(), purpose, read.argument});
       result.entry_addresses.push_back(
@@ -1163,7 +1260,15 @@ class RegisterValues {
           else if (read.purpose == Purpose::kEntryTarget)
             ProjectRelativeTarget(read.instruction, definition, origins, unique, result);
         }
-        if (read.purpose == Purpose::kEntryTarget) continue;
+        if (read.purpose == Purpose::kEntryTarget) {
+          const auto root = definition == absent ? read.value : definition;
+          if (fact.kind == Kind::kUnknown &&
+              TargetInputs{flow_, origins, {}}.First(root) != absent) {
+            result.reads.push_back({read.instruction, root, Purpose::kTargetSource});
+            target_choices = true;
+          }
+          continue;
+        }
         // The unresolved call still participates in frame projection.
       }
       if (read.purpose == Purpose::kCallTarget && fact.kind == Kind::kInput &&
@@ -1254,6 +1359,7 @@ class RegisterValues {
       else if (project && read.purpose == Purpose::kCallTarget)
         requests.push_back(read);
     }
+    if (target_choices) ProjectTargetSources(origins, result);
     // Call operands can be the only consumers of two reloads. Their
     // common physical store is independent of entry-expression recovery.
     if (derived_arguments || (flow_.TrackExpressions() && frame_reloads_.size() > 1))

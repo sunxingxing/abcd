@@ -106,7 +106,7 @@ struct RegisterFacts {
     kFrameArgument, kPossibleFrameMinimum, kPossibleFrameMaximum, kFrameMinimum, kFrameMaximum,
     kStoredInput, kDerivedArgument, kForwardedWord, kAddressUpdate, kEntryTarget,
     kCodeArgument, kPointerSlot, kPointerIndex, kPointerTable, kCallbackInput, kTargetLoad,
-    kEntryAddress, kEntryAnchor, kTableIndexUpper, kTableBaseLoad, kTableEntryBase,
+    kEntryAddress, kEntryAnchor, kTargetSource, kTableIndexUpper, kTableBaseLoad, kTableEntryBase,
     kRelativeLoad, kRelativeAdd, kRelativeBase, kRelativeAnchor,
     kEnvironmentConstant, kEnvironmentInput, kStopConstant, kForwardedConstant, kFrameCallbackInput,
     kIsolatedFrameCallbackInput
@@ -122,6 +122,11 @@ struct RegisterFacts {
     artifact::LoadPart part = artifact::LoadPart::kSingle;  // kTargetLoad only
   };
   std::vector<Read> reads;
+  // Keep load identity until the entry projection interns its prior reads.
+  struct SourceLoad { std::size_t site; artifact::LoadPart part; };
+  using TargetSource = std::variant<artifact::TargetSources::Input, SourceLoad,
+                                    artifact::TargetLoad::TableBase, artifact::TargetSources::Merge>;
+  std::vector<TargetSource> target_sources;
   std::vector<AddressUse> address_uses;
   // kDerivedArgument and kTableEntryBase index the same owned expressions.
   // A direct argument identity still uses kForwardedAddress.

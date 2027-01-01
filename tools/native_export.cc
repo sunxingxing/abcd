@@ -4419,9 +4419,35 @@ std::optional<BaseSlotObservation> DescribeEntryRead(
   return observation;
 }
 
-void DescribePriorLoads(Json& view, std::string& header, std::span<const artifact::TargetLoad> loads,
-                        const artifact::Address& start, const artifact::Backend& backend,
-                        const artifact::ModuleInfo* module) {
+void DescribeEntrySources(Json& view, std::string& header, const artifact::TargetSources& sources,
+                          std::span<const artifact::TargetLoad> loads, const artifact::Address& start,
+                          const artifact::Backend& backend, const artifact::ModuleInfo* module) {
+  if (!sources.nodes.empty()) {
+    auto& nodes = view["target_sources"] = Json::array();
+    header += "// Possible origins at entry stops. No target binding or path feasibility is implied.\n";
+    for (const auto& node : sources.nodes) {
+      header += "// source #" + std::to_string(nodes.size()) + " = ";
+      std::visit([&](const auto& source) {
+        using T = std::decay_t<decltype(source)>;
+        if constexpr (std::is_same_v<T, artifact::TargetSources::Read>) {
+          nodes.push_back({{"prior_load", source.prior_load}});
+          header += "prior load #" + std::to_string(source.prior_load);
+        } else if constexpr (std::is_same_v<T, artifact::TargetSources::Input>) {
+          nodes.push_back({{"entry_register", source.reg}});
+          header += "entry reg" + std::to_string(source.reg);
+        } else if constexpr (std::is_same_v<T, artifact::TargetSources::Merge>) {
+          nodes.push_back({{"alternatives", source.inputs}});
+          header += "one of";
+          for (auto id : source.inputs) header += " #" + std::to_string(id);
+        } else {
+          auto expression = DescribeAddressExpression(source);
+          header += AddressExpressionText(expression);
+          nodes.push_back({{"expression", std::move(expression)}});
+        }
+      }, node);
+      header += "\n";
+    }
+  }
   if (loads.empty()) return;
   auto& rows = view["prior_loads"] = Json::array();
   for (const auto& load : loads) {
@@ -4452,6 +4478,14 @@ std::optional<BaseSlotObservation> DescribeRegisterStop(
   if (!call && !window && reg.frame != artifact::ExitFrame::kUnchecked)
     item["exit_frame"] = DescribeFrame(reg.frame);
   if (window) header += " via register " + std::to_string(reg.number);
+  if (reg.target_source) {
+    item["target_source_index"] = *reg.target_source;
+    if (!window)
+      header += "// +" + std::to_string(stop.offset) + (call ? " call" : " jump") +
+                " via register " + std::to_string(reg.number);
+    header += " from source #" + std::to_string(*reg.target_source);
+    if (!window) header += "\n";
+  }
   if (reg.address_expression) {
     auto& expression = item["target_expression"] = DescribeAddressExpression(*reg.address_expression);
     if (!window)
@@ -4680,8 +4714,8 @@ class CalledPrefixes {
         header += "// Hand off sequential execution at the next physical destination via env.fallthrough.\n";
       else if (paths.range_bytes)
         header += "// At the extent end redirect every resumed call, including the exact link.\n";
-      DescribePriorLoads(proof, header, prefix.prior_loads, artifact::VirtualAddress{binding.entry},
-                         backend, description.module);
+      DescribeEntrySources(proof, header, prefix.target_sources, prefix.prior_loads,
+                           artifact::VirtualAddress{binding.entry}, backend, description.module);
       for (const auto& stop : prefix.stops) {
         const auto* reg = std::get_if<artifact::RegisterDestination>(&stop.destination);
         if (!reg || stop.kind != artifact::EntryStop::Kind::kJump) {
@@ -4761,7 +4795,7 @@ bool WriteEntryReading(const artifact::Backend& backend, std::ostream& out, Json
                        artifact::ProcedureEntries& entries) {
   if (region.text.empty() || region.stops.empty()) return false;
   std::string header;
-  DescribePriorLoads(view, header, region.prior_loads, f.start, backend, description.module);
+  DescribeEntrySources(view, header, region.target_sources, region.prior_loads, f.start, backend, description.module);
   for (const auto& stop : region.stops) {
     const auto* reg = std::get_if<artifact::RegisterDestination>(&stop.destination);
     if (!reg || stop.kind != artifact::EntryStop::Kind::kJump) return false;
@@ -5681,7 +5715,8 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                 auto& entry = row["entry_region"];
                 entry = {{"path", path}, {"instructions", region->instructions},
                          {"stop_offsets", std::move(offsets)}, {"transfers", std::move(transfers)}};
-                DescribePriorLoads(entry, header, region->prior_loads, f.start, backend, description.module);
+                DescribeEntrySources(entry, header, region->target_sources, region->prior_loads,
+                                     f.start, backend, description.module);
                 header += region->text;
                 if (!Write(*output / path, header)) return fail("write_entry_region");
                 prefix_eligible[entries.size()] = !window && !f.exceptions && region->stops_or_faults_only;

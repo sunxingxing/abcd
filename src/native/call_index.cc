@@ -2150,6 +2150,7 @@ std::optional<artifact::EntryRegion> CallIndex::SolveEntry(
   if (target_registers && flow.leaders > 1) ProveNonzeroTargets(flow, target_.roles, stops);
   artifact::EntryRegion::StopStatement statement;
   std::vector<artifact::TargetLoad> prior_loads;
+  artifact::TargetSources target_sources;
   if (stops.size() == 1 && stops.front().kind == artifact::EntryStop::Kind::kSupervisor &&
       flow.boundaries.return_site && std::ranges::all_of(flow.graph, [](const auto& point) {
         if (!point.operation) return true;
@@ -2197,15 +2198,29 @@ std::optional<artifact::EntryRegion> CallIndex::SolveEntry(
     PhaseArena scratch;
     std::pmr::map<Result, std::size_t> ids(&scratch);
     std::pmr::vector<Result> pending(&scratch);
+    const auto intern_load = [&](std::size_t site, artifact::LoadPart part) {
+      const Result key{site, part};
+      const auto [it, fresh] = ids.try_emplace(key, pending.size());
+      if (fresh) pending.push_back(key);
+      return it->second;
+    };
     const auto base_operand = [&](std::size_t site, artifact::LoadPart part) {
       auto load = operand(site, part);
-      if (const auto* prior = facts.Find(site, Purpose::kTableBaseLoad)) {
-        const Result key{prior->value, prior->part};
-        const auto [it, fresh] = ids.try_emplace(key, pending.size());
-        if (fresh) pending.push_back(key);
-        load.base_read = it->second;
-      }
+      if (const auto* prior = facts.Find(site, Purpose::kTableBaseLoad))
+        load.base_read = intern_load(prior->value, prior->part);
       return load;
+    };
+    // Publish only sources reachable from successful stops. Failed
+    // alternatives cannot leave orphan loads in the exported projection.
+    std::pmr::vector<std::uint32_t> sources(&scratch);
+    std::pmr::vector<std::uint32_t> published(facts.target_sources.size(), UINT32_MAX, &scratch);
+    const auto intern_source = [&](std::uint32_t source) {
+      auto& id = published[source];
+      if (id == UINT32_MAX) {
+        id = static_cast<std::uint32_t>(sources.size());
+        sources.push_back(source);
+      }
+      return id;
     };
     for (auto& stop : stops) {
       if (auto* supervisor = std::get_if<artifact::SupervisorDestination>(&stop.destination)) {
@@ -2226,6 +2241,8 @@ std::optional<artifact::EntryRegion> CallIndex::SolveEntry(
         reg->entry_register = static_cast<unsigned>(*origin);
       } else if (const auto* read = facts.Find(stop.offset / 4, RegisterFacts::Purpose::kTargetLoad)) {
         reg->load = target_load(read->value, read->part);
+      } else if (const auto source = facts.At(stop.offset / 4, Purpose::kTargetSource)) {
+        reg->target_source = intern_source(static_cast<std::uint32_t>(*source));
       } else if (stop.kind == artifact::EntryStop::Kind::kJump) {
         const auto exit = stop.offset / 4;
         const auto site = facts.At(exit, Purpose::kRelativeLoad);
@@ -2243,6 +2260,20 @@ std::optional<artifact::EntryRegion> CallIndex::SolveEntry(
             point.Word(add_site) * 4, memory.bits, add.distance, sign});
       }
     }
+    for (std::size_t i = 0; i < sources.size(); ++i) {
+      std::visit([&](const auto& source) {
+        using T = std::decay_t<decltype(source)>;
+        if constexpr (std::is_same_v<T, RegisterFacts::SourceLoad>) {
+          target_sources.nodes.emplace_back(artifact::TargetSources::Read{intern_load(source.site, source.part)});
+        } else if constexpr (std::is_same_v<T, artifact::TargetSources::Merge>) {
+          artifact::TargetSources::Merge merge;
+          for (auto input : source.inputs) merge.inputs.push_back(intern_source(input));
+          target_sources.nodes.emplace_back(std::move(merge));
+        } else {
+          target_sources.nodes.emplace_back(source);
+        }
+      }, facts.target_sources[sources[i]]);
+    }
     for (std::size_t i = 0; i < pending.size(); ++i) {
       const auto [site, part] = pending[i];
       prior_loads.push_back(base_operand(site, part));
@@ -2253,7 +2284,8 @@ std::optional<artifact::EntryRegion> CallIndex::SolveEntry(
   if (!source) return {};
   return artifact::EntryRegion{std::move(source->text), flow.instructions - stops.size(),
                                std::move(stops), std::move(source->mapping_requests),
-                               !effects.other_terminal, statement, std::move(prior_loads)};
+                               !effects.other_terminal, statement, std::move(prior_loads),
+                               std::move(target_sources)};
 }
 
 static bool SupportsCheckedReturn(const Operation& op, bool allow_tail) {

@@ -718,6 +718,15 @@ struct RelativeTableTarget {
   unsigned bits, shift;
   bool sign;
 };
+// Entry-only alternatives. A merge refers to other nodes in the same
+// region, never to destinations or to a set of callable functions.
+struct TargetSources {
+  struct Input { unsigned reg; };
+  struct Read { std::size_t prior_load; };
+  struct Merge { std::vector<std::uint32_t> inputs; };
+  using Node = std::variant<Input, Read, TargetLoad::TableBase, Merge>;
+  std::vector<Node> nodes;
+};
 struct RegisterDestination {
   unsigned number;
   bool authenticated;
@@ -734,6 +743,7 @@ struct RegisterDestination {
   std::optional<TargetLoad> base_load{};
   // Value before transfer on the entry paths. No mapping or binding proof.
   std::optional<TargetLoad::TableBase> address_expression{};
+  std::optional<std::uint32_t> target_source{};
 };
 struct SupervisorDestination {
   std::uint64_t immediate;
@@ -763,6 +773,7 @@ struct EntryRegion {
   StopStatement stop_statement{};
   // Shared by all stops beyond their immediate base_load.
   std::vector<TargetLoad> prior_loads{};
+  TargetSources target_sources{};
 };
 struct Description {
   std::string_view format, machine, coverage, profile;
@@ -1558,6 +1569,7 @@ struct CalledPrefix {
   std::vector<RecoveryEvidence::InstructionBoundary> instruction_stops{};
   // Physical containment only. The suffix has no independent ABI identity.
   std::optional<CodeLocation> interior{};
+  TargetSources target_sources{};
 };
 using VisitCalledPrefix = std::function<void(CalledPrefix&&)>;
 // Range ends alone cannot authorize a new entry inside an indexed range.

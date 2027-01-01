@@ -498,6 +498,63 @@ void SingleSlot(const string& cli, const string& clang, const string& linker,
                     value.at("expression").get<string>()) != string::npos, site.dump() + text);
 }
 
+void EntryChoices(const string& cli, const string& clang, const string& linker, bool big) {
+  struct Case { string code; unsigned loads; unsigned stops = 1; Json other = nullptr; };
+  const Case examples[] = {
+      {"cbz x0,1f; ldr x9,[x1]; b 2f; 1: ldr x9,[x1]; 2: br x9", 2},
+      {"ldp x9,x10,[x1]; cmp x0,#0; csel x11,x9,x10,eq; blr x11; ret", 2},
+      {"ldr x9,[x0]; adr x10,.; csel x11,x9,x10,ne; br x11", 1, 1,
+       {{"expression", {{"pc_offset", 4}, {"alignment", 1}, {"addend", 0}}}}},
+      {"ldr x9,[x0]; csel x11,x9,x1,ne; br x11", 1, 1, {{"entry_register", 1}}},
+      {"ldr x9,[x0]; ldr x8,[x1]; 1: csel x9,x9,x8,eq; cbnz x2,1b; br x9", 2},
+      {"ldr x9,[x0]; ldr x8,[x1]; csel x11,x9,x8,eq; cbz x2,1f; br x11; 1: br x11", 2, 2},
+      {"ldr x9,[x0]; ldr w8,[x1]; csel x11,x9,x8,eq; br x11", 0},
+      {"ldr x9,[x0]; ldr x8,[x1]; csel w11,w9,w8,eq; br x11", 0},
+      {"ldr x9,[x0]; ldr x8,[x1]; csinc x11,x9,x8,eq; br x11", 0},
+      {"ldr x9,[x0]; ldr x8,[x1]; add x8,x8,#4; 1: csel x9,x9,x8,eq; cbnz x2,1b; br x9", 0},
+  };
+  for (const auto& example : examples) {
+    cli_fixture::Workspace workspace;
+    const auto row = Export(cli, clang, linker, example.code, big);
+    const auto detail = example.code + row.dump();
+    Require(row.contains("entry_region") && !row.contains("source"), detail);
+    const auto& region = row.at("entry_region");
+    Require(region.at("transfers").size() == example.stops &&
+            region.contains("target_sources") == bool(example.loads) &&
+            region.contains("prior_loads") == bool(example.loads), detail);
+    for (const auto& stop : region.at("transfers"))
+      Require(!stop.contains("target_va") && !stop.contains("target_load") &&
+              !stop.contains("target_expression") &&
+              stop.value("target_source_index", -1) == (example.loads ? 0 : -1), detail);
+    if (!example.loads) continue;
+    const auto& nodes = region.at("target_sources");
+    const auto& loads = region.at("prior_loads");
+    Require(nodes.size() == 3 && nodes[0].at("alternatives") == Json::array({1, 2}) &&
+            loads.size() == example.loads, detail);
+    unsigned reads = 0;
+    for (unsigned i : {1, 2}) {
+      if (nodes[i].contains("prior_load")) Require(nodes[i].at("prior_load") == reads++, detail);
+      else Require(nodes[i] == example.other, detail);
+    }
+    Require(reads == example.loads, detail);
+    if (reads == 2)
+      Require(loads[0].at("byte_offset") != loads[1].at("byte_offset") ||
+              loads[0].at("pair_element") != loads[1].at("pair_element"), detail);
+    const auto text = Read("out/" + region.at("path").get<string>());
+    Require(text.find("from source #0") != string::npos && text.find("source #0 = one of #1 #2") != string::npos, text);
+  }
+  if (big) return;
+  for (unsigned count : {200, 201, 402, 804}) {
+    cli_fixture::Workspace workspace;
+    string body = "ldr x9,[x1]\n";
+    for (unsigned i = 1; i < count; ++i) body += "ldr x8,[x2]; csel x9,x9,x8,eq\n";
+    const auto row = Export(cli, clang, linker, body + "br x9");
+    const auto& region = row.at("entry_region");
+    Require(region.at("prior_loads").size() == count && region.at("target_sources").size() == 2 * count - 1,
+            "unexpected source growth at " + std::to_string(count));
+  }
+}
+
 void EntryAddress(const string& cli, const string& clang, const string& linker, bool big) {
   struct Case { string code; Json expression; };
   const Json anchored{{"pc_offset", 0}, {"alignment", 1}, {"addend", -12}};
@@ -1709,6 +1766,7 @@ int main(int argc, char** argv) try {
     LoadedIndexTable(argv[1], argv[2], argv[3], big);
     LoadedBase(argv[1], argv[2], argv[3], big);
     InitialBaseTable(argv[1], argv[2], argv[3], big);
+    EntryChoices(argv[1], argv[2], argv[3], big);
     EntryAddress(argv[1], argv[2], argv[3], big);
     RelativeTable(argv[1], argv[2], argv[3], big, ".rodata", true);
     RelativeTable(argv[1], argv[2], argv[3], big, ".data", false);
