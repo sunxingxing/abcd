@@ -37,7 +37,9 @@ int main(int argc, char** argv) try {
       "b f1", "b f2", "bl missing; ret", "b f2", "b f5", "b f4",
       "b f7", "str x1,[x0]; str x2,[x0,#8]; ret", "b f9", "add x0,x0,#1; ret",
       "b f11", "blr x9; ret", "b f13", ".inst 0xd503245f; ret", "b f5",
-      ".inst 0xd503233f; blr x9; ret"});
+      ".inst 0xd503233f; blr x9; ret",
+      "str x30,[sp,#-16]!; bl f7; ldr x30,[sp],#16; ret",
+      "b f18", "str x1,[x0]; dmb ish; ret"});
   for (const auto& row : rows)
     Require(row.contains("callee_dependency") == (row.value("refused", "") == "unproven_callee"), row.dump());
   const auto edge = [&](unsigned i) -> const Json& { return rows.at(i).at("callee_dependency"); };
@@ -46,9 +48,16 @@ int main(int argc, char** argv) try {
                             {"reason", "unresolved_call_target"}}, edge(i).dump());
   for (unsigned i : {4, 5, 14})
     Require(edge(i) == Json{{"function", i == 5 ? 4 : 5}, {"status", "dependency_cycle"}}, edge(i).dump());
-  Require(edge(6) == Json{{"function", 7}, {"endpoint", 7}, {"status", "source_without_applicable_contract"}},
-          edge(6).dump());
-  for (unsigned i : {7, 8, 9}) Require(rows.at(i).contains("source"), rows.at(i).dump());
+  // The two writes can be forwarded only after the caller's frame is
+  // restored. The same BL and a tail to an ordered writer still fail.
+  for (unsigned i : {16, 17}) {
+    const auto target = i == 16 ? 7 : 18;
+    Require(edge(i) == Json{{"function", target}, {"endpoint", target},
+                            {"status", "source_without_applicable_contract"}}, edge(i).dump());
+  }
+  for (unsigned i : {6, 7, 8, 9, 18}) Require(rows.at(i).contains("source"), rows.at(i).dump());
+  Require(!rows.at(6).contains("stateful_calls") && !rows.at(6).contains("callee_dependency"),
+          rows.at(6).dump());
   Require(edge(10).at("reason") == "unproven_register_target", edge(10).dump());
   Require(edge(12).at("reason") == "requires_bti", edge(12).dump());
   Require(!rows.at(13).at("semantic_verification").contains("extension_retry"), rows.at(13).dump());

@@ -1559,15 +1559,18 @@ class CallIndex {
       if (private_writes) result.inputs = abrupt_private_frame;
       return result;
     }
-    // Leaf writers have no callable shape or signature. Reuse their
-    // unused input field only for a complete, representable set of bases.
-    static Published LeafWriter(std::uint32_t bases) {
-      Published result{Summary::kLeafWriter};
+    // No typed signature. The status distinguishes a plain writer safe
+    // for restored tails from a leaf usable only with a return guard.
+    static Published StateWriter(std::uint32_t bases, bool plain_tail = false) {
+      Published result{plain_tail ? Summary::kTailWriter : Summary::kLeafWriter};
       if (bases <= UINT16_MAX) result.inputs = static_cast<std::uint16_t>(bases);
       return result;
     }
-    std::uint32_t LeafWriteBases() const {
-      return Status() == Summary::kLeafWriter && inputs ? inputs : UINT32_MAX;
+    bool StateOnlyWriter() const {
+      return Status() == Summary::kLeafWriter || (Status() == Summary::kTailWriter && !shape);
+    }
+    std::uint32_t StateWriteBases() const {
+      return StateOnlyWriter() && inputs ? inputs : UINT32_MAX;
     }
     // Only computed stores can also set both shape bits. Their odd
     // status distinguishes them from the even multi-result encoding.

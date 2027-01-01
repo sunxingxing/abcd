@@ -15495,10 +15495,22 @@ void TestCallIndex() {
     for (auto code : {Bytes{pair_store}, Bytes{post_store}, Bytes{ordered_store}}) {
       const Function writer[] = {
           {VirtualAddress{0}, Evidence::kDefinedFunction, {}, jump, {}},
-          {VirtualAddress{16}, Evidence::kDefinedFunction, {}, code, {}}};
+          {VirtualAddress{16}, Evidence::kDefinedFunction, {}, code, {}},
+          {VirtualAddress{32}, Evidence::kDefinedFunction, {}, to_leaf, {}},
+          {VirtualAddress{48}, Evidence::kDefinedFunction, {}, to_tail, {}}};
       const native::CallIndex index(writer, native::AddressModel::kFixed, target, solve);
-      for (unsigned run = 0; run < 2; ++run)
-        CHECK(std::get<Failure>(index.Recover(0)).reason == "unproven_callee");
+      for (unsigned run = 0; run < 2; ++run) {
+        const auto result = index.Recover(0);
+        if (code.data() == ordered_store) {
+          CHECK(std::get<Failure>(result).reason == "unproven_callee");
+        } else {
+          const auto& source = std::get<Source>(result);
+          CHECK(!source.store_bits && !source.store_input && !source.stateful.result_bits);
+          CHECK(source.text.find("return function_1(s);") != std::string::npos);
+        }
+        for (unsigned site : {2, 3})
+          CHECK(std::get<Failure>(index.Recover(site)).reason == "unproven_callee");
+      }
     }
   }
   // Two simultaneous readers must see the same scalar proof on the cold

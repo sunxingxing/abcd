@@ -298,6 +298,18 @@ constexpr Example examples[] = {
   mov x0,x8
   ret
 )", true},
+    {"scatter_outer", R"(
+  b scatter_tail
+)", true},
+    {"scatter_tail", R"(
+  add x1,x1,#3
+  b scatter
+)", true},
+    {"scatter", R"(
+  str x1,[x0]
+  str x2,[x0,#16]
+  ret
+)", true},
     {"fill_outer", R"(
   b fill_tail
 )", true},
@@ -821,6 +833,16 @@ constexpr Example volatile_read{"volatile_read", R"(
 // Recovery-only controls. A saved link does not authorize an external
 // write through BL, and a release store cannot use the plain writer proof.
 constexpr Example writer_controls[] = {
+    {"call_scatter", R"(
+  str x30,[sp,#-16]!
+  bl scatter_outer
+  ldr x30,[sp],#16
+  ret
+)", true},
+    {"scatter_unrestored", R"(
+  sub sp,sp,#16
+  b scatter
+)", true},
     {"call_fill", R"(
   str x30,[sp,#-16]!
   bl fill_tail
@@ -1325,6 +1347,20 @@ void CheckCallResult(const string& symbol, const artifact::Source& source, const
 void CheckInterface(const string& symbol, const artifact::Source& source,
                     std::span<const artifact::Function> functions) {
   const auto& entry = source.stateful;
+  if (symbol.starts_with("scatter")) {
+    Require(!entry.result_bits && !source.scalar.result_bits && !source.store_bits &&
+                source.stateful_calls.empty() && source.forwarded_results.empty(),
+            symbol + ": invented a return or single-store contract");
+    if (symbol != "scatter") {
+      const auto target = std::ranges::find(functions,
+          symbol == "scatter_outer" ? "scatter_tail" : "scatter", &artifact::Function::name);
+      const auto call = "return function_" + std::to_string(target - functions.begin()) + "(s);";
+      Require(target != functions.end() && source.text.find(call) != string::npos &&
+                  source.text.find("s.x30 =") == string::npos,
+              symbol + ": incorrect state transfer\n" + source.text);
+    }
+    return;
+  }
   if (symbol == "fill_cursor" || symbol == "fill_tail" || symbol == "fill_outer") {
     Require(entry.result_bits == 64 && entry.inputs == 7 && entry.wide_inputs == 7 &&
                 source.stateful_references == 1 && !source.addresses.writes &&
@@ -1853,13 +1889,31 @@ std::map<string, Code> Inspect(const string& image, std::vector<quality::Transla
         return static_cast<std::size_t>(found - functions.begin());
       };
       auto recover = [&](std::string_view name) { return backend.Recover(slot(name)); };
-      for (const auto name : {"call_update_outer", "tail_release", "call_fill", "call_fill_frame"}) {
+      const auto active_frame = recover("scatter_unrestored");
+      const auto* refusal = std::get_if<artifact::Failure>(&active_frame);
+      Require(refusal && refusal->reason == "unbalanced_stack" && refusal->offset == 4,
+              "tail call did not validate the outgoing frame");
+      for (const auto name : {"call_update_outer", "tail_release", "call_fill", "call_fill_frame",
+                              "call_scatter"}) {
         auto rejected = recover(name);
         const auto* failure = std::get_if<artifact::Failure>(&rejected);
         Require(failure && failure->reason == "unproven_callee",
                 string(name) + ": invalid writer edge was not rejected");
       }
       const auto caller = slot("call_fill");
+      const auto scatter = backend.RecoverChecked(slot("call_scatter"));
+      Require(scatter && scatter->checked_registers == (1u << 30) &&
+                  scatter->checked_writes.size() == 1 && scatter->checked_writes.front().through_call &&
+                  scatter->checked_writes.front().writes.empty(),
+              "state-only tail chain lost its external write barrier");
+      for (const auto name : {"scatter", "scatter_tail", "scatter_outer"}) {
+        artifact::RecoveryEvidence evidence;
+        const auto result = backend.Recover(slot(name), nullptr, &evidence);
+        const auto facts = evidence.summary.entry_guarantees;
+        Require(std::holds_alternative<artifact::Source>(result) && facts.return_convention &&
+                    !facts.preserves_caller_frame && !facts.no_memory_write && !facts.no_fault &&
+                    !facts.no_normal_return, string(name) + ": incorrect writer guarantees");
+      }
       const auto fill = backend.RecoverChecked(caller);
       Require(fill && fill->checked_registers == (1u << 30) && fill->checked_writes.size() == 1 &&
                   fill->checked_writes.front().through_call && fill->checked_writes.front().offset == 4 &&
@@ -1895,7 +1949,8 @@ std::map<string, Code> Inspect(const string& image, std::vector<quality::Transla
         auto& source = std::get<artifact::Source>(result);
         CheckInterface(symbol, source, backend.Functions());
         CheckEffect(symbol, source, backend);
-        if (EffectFor(symbol) || ReaderFor(symbol) || DynamicTail(symbol) || CopyIndex(symbol) ||
+        if (symbol.starts_with("scatter") || EffectFor(symbol) || ReaderFor(symbol) ||
+            DynamicTail(symbol) || CopyIndex(symbol) ||
             symbol == "reload_pair" || symbol.starts_with("result_") ||
             symbol == "independent_pair" || symbol == "saved_pair" || symbol.starts_with("field_") ||
             symbol == volatile_read.symbol || symbol == "address_target") {
@@ -2507,7 +2562,8 @@ void CheckFaults(const std::vector<quality::Translation>& functions,
         fn.symbol != "packet_writer" && !fn.symbol.starts_with("load_") &&
         fn.symbol != "update_outer" && fn.symbol != "update_relay" && fn.symbol != "reset_relay" &&
         fn.symbol != "signed_update" && fn.symbol != "signed_reset" &&
-        !fn.symbol.starts_with("fill_") && fn.symbol != "advance_tail" && fn.symbol != "advance_cursor" &&
+        !fn.symbol.starts_with("scatter") && !fn.symbol.starts_with("fill_") &&
+        fn.symbol != "advance_tail" && fn.symbol != "advance_cursor" &&
         fn.symbol != "swap_mixed_outer" && fn.symbol != "swap_mixed" &&
         fn.symbol != "swap_stack_outer" && fn.symbol != "swap_stack" &&
         fn.symbol != "swap_tail" && fn.symbol != "swap_fields" &&
@@ -2662,6 +2718,31 @@ bool check_load(Procedure run, u64 guard, u64 at_store, u64 result) {
   else expected.write<64, false>(24, initial.x1, false, true);
   return s.accesses == initial.accesses + 2 && s.memory == expected.memory &&
          s.x8 == result && s.x0 == result;
+}
+
+bool check_scatter() {
+  RegisterState initial;
+  initial.x0 = 16;
+  initial.x1 = ~u64{1};
+  initial.x2 = 7;
+  initial.x30 = 0x12345678;
+  for (int fault : {0, 1, -1}) {
+    auto s = initial;
+    auto expected = initial;
+    if (fault != 0) expected.write<64, false>(16, 1, false, true);
+    if (fault == -1) expected.write<64, false>(32, 7, false, true);
+    s.fault = fault;
+    try {
+      scatter_outer(s);
+      if (fault != -1) return false;
+    } catch (int error) {
+      if (fault == -1 || error != 1) return false;
+    }
+    if (s.memory != expected.memory || s.accesses != (fault == 0 ? 1u : 2u) ||
+        s.x1 != 1 || s.x2 != initial.x2 || s.x0 != initial.x0 ||
+        s.sp != initial.sp || s.x30 != initial.x30) return false;
+  }
+  return true;
 }
 
 bool check_fill() {
@@ -3216,6 +3297,7 @@ int main() {
   if (!check_swap(swap_fields) || !check_swap(swap_tail)) return 83;
   if (!check_cursor(advance_cursor) || !check_cursor(advance_tail)) return 86;
   if (!check_fill()) return 87;
+  if (!check_scatter()) return 88;
   if (!check_swap(swap_stack, Preparation::spill) ||
       !check_swap(swap_stack_outer, Preparation::spill)) return 84;
   if (!check_swap(swap_mixed, Preparation::store) ||
@@ -3293,7 +3375,8 @@ std::vector<quality::Trial> Inputs() {
         quality::Trial trial;
         trial.symbol = item.symbol;
         trial.pointer = item.pointer;
-        trial.pointer_result = trial.symbol == "advance_cursor" || trial.symbol == "advance_tail";
+        trial.pointer_result = trial.symbol.starts_with("scatter") ||
+                               trial.symbol == "advance_cursor" || trial.symbol == "advance_tail";
         trial.arguments = {item.pointer ? 0ull : 0x12345678fffffff0ull, value, guard};
         if (trial.symbol.starts_with("fill_")) {
           trial.pointer_result = true;
