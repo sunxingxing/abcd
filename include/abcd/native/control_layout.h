@@ -969,7 +969,6 @@ class PredicateCursor {
   FlagInputs Inputs(std::size_t site);
 
  private:
-  FlagInputs Resolve(std::size_t site, bool branch) const;
   const RegisterRoles roles;
   std::size_t last_flag_reader = SIZE_MAX;
   FlagInputs cached{};

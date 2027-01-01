@@ -1284,8 +1284,24 @@ struct PredicateProof {
   bool allow_body_local = false;
   bool needs_body = false;
 
-  FlagInputs Resolve(std::size_t site, bool branch, std::size_t last_flag_reader = SIZE_MAX,
+  FlagInputs Resolve(std::size_t site, std::size_t last_flag_reader = SIZE_MAX,
                      FlagInputs cached = {});
+
+  // Filter after caching. A later reader may need different flags.
+  FlagInputs ForConsumer(std::size_t site, FlagInputs inputs) const {
+    if (!inputs.arithmetic_site) inputs.state_inputs = 0;
+    if (!inputs.result_site) return inputs;
+    const auto op = graph[inputs.result_site - 1].operation->op;
+    const auto& reader = *graph[site].operation;
+    const bool logical = op == Op::kAnd || op == Op::kAndNot;
+    const auto condition = reader.condition;
+    const bool sign_or_zero = condition < 2 || condition == 4 || condition == 5;
+    const bool supported = detail::UsesCarry(reader.op) ? logical :
+        condition < 14 && (logical || sign_or_zero);
+    if (!supported || (!inputs.result_name && inputs.arithmetic_site))
+      inputs.result_name = inputs.result_site = 0;
+    return inputs;
+  }
 };
 }  // namespace
 
@@ -1419,7 +1435,7 @@ void PlanLoopPublications(ControlLayout& layout, std::span<const Point> graph,
           latch.op != Op::kConditional || latch.condition >= 14 ||
           (latch.condition >= 4 && latch.condition <= 7)) continue;
       PredicateProof proof{graph, layout, roles, true};
-      const auto inputs = proof.Resolve(end, true);
+      const auto inputs = proof.ForConsumer(end, proof.Resolve(end));
       if (proof.needs_body && inputs.arithmetic_site && !inputs.result_site &&
           graph[inputs.arithmetic_site - 1].operation->op == Op::kSub) {
         layout.points[first].loop = LoopKind::kUnconditional;
@@ -1637,30 +1653,22 @@ PredicateCursor::FlagInputs PredicateCursor::Inputs(std::size_t site) {
   const auto& graph = function.graph;
   if (site >= graph.size() || !graph[site].operation) return {};
   const auto op = graph[site].operation->op;
-  if (op == Op::kConditional) return Resolve(site, true);
-  // A conditional comparison can consume a preceding select's evidence
-  // but replaces the flags itself, even on its fallback path.
-  if (detail::ConditionalCompare(op)) return Resolve(site, false);
-  if (!detail::Selects(op) && !detail::UsesCarry(op)) return {};
-  const auto result = Resolve(site, false);
-  if (!graph[site].operation->flags) {
+  const bool reusable = detail::Selects(op) || detail::UsesCarry(op);
+  if (!reusable && op != Op::kConditional && !detail::ConditionalCompare(op)) return {};
+  PredicateProof proof{graph, function.layout, roles};
+  const auto result = proof.Resolve(site, last_flag_reader, cached);
+  if (reusable && !graph[site].operation->flags) {
     last_flag_reader = site;
     cached = result;
   }
-  return result;
+  return proof.ForConsumer(site, result);
 }
 
-PredicateCursor::FlagInputs PredicateCursor::Resolve(std::size_t site, bool branch) const {
-  return PredicateProof{function.graph, function.layout, roles}.Resolve(
-      site, branch, last_flag_reader, cached);
-}
-
-PredicateProof::FlagInputs PredicateProof::Resolve(std::size_t site, bool branch,
+PredicateProof::FlagInputs PredicateProof::Resolve(std::size_t site,
                                                   std::size_t last_flag_reader, FlagInputs cached) {
   const auto& bindings = layout.scalars.bindings;
   if ((!bindings.empty() && bindings.size() != graph.size()) ||
       (!layout.points.empty() && layout.points.size() != graph.size())) return {};
-  const auto& consumer = *graph[site].operation;
   const bool repeat = !layout.points.empty() && layout.points[site].transfer == Transfer::kRepeat;
   // An unbound operand in a register-state body still reads the actual
   // register. A projected argument, deferred publication or open adapter
@@ -1691,7 +1699,6 @@ PredicateProof::FlagInputs PredicateProof::Resolve(std::size_t site, bool branch
   };
   // A select or carry reader can overwrite an operand without changing
   // NZCV. A cached comparison must survive the reader's own write too.
-  bool crossed_reader = false;
   for (auto i = site; i; ) {
     if (graph[i].leader) return {};
     if (!layout.points.empty() && (layout.points[i].label || layout.points[i].closes ||
@@ -1717,14 +1724,21 @@ PredicateProof::FlagInputs PredicateProof::Resolve(std::size_t site, bool branch
         // Reordered visits work cold. A loop latch outside the body must
         // recheck the lifetime of the operands at its own lexical point.
         if (i == last_flag_reader && !repeat) {
-          if (cached.state_inputs & changed) return {};
+          // Inputs and result can be killed independently, including
+          // by the cached reader's own destination.
+          if (cached.result_site) {
+            const auto dst = graph[cached.result_site - 1].operation->dst;
+            if (cached.result_name ? overwritten(i, cached.result_name) : (physical(dst) & changed))
+              cached.result_name = cached.result_site = 0;
+          }
+          if (cached.state_inputs & changed) cached.arithmetic_site = 0;
           if (cached.arithmetic_site && !bindings.empty()) {
             const auto& source = bindings[cached.arithmetic_site - 1];
-            if ((source.left || source.right) && overwritten(i, source.left, source.right)) return {};
+            if ((source.left || source.right) && overwritten(i, source.left, source.right))
+              cached.arithmetic_site = 0;
           }
           return cached;
         }
-        crossed_reader = true;
         continue;
       }
       // Shifts on logical operands leave the flags untouched.
@@ -1790,22 +1804,21 @@ PredicateProof::FlagInputs PredicateProof::Resolve(std::size_t site, bool branch
     if (detail::HasPredicateOperands(op, state) &&
         stable(op.left, producer.left) && (op.immediate || stable(op.right, producer.right)))
       result.arithmetic_site = static_cast<std::uint32_t>(i + 1);
-    // Arithmetic results preserve N and Z only. Logical writers also
-    // clear C and V, making every ordinary condition decidable.
     const bool logical = op.op == Op::kAnd || op.op == Op::kAndNot;
-    const auto condition = consumer.condition;
-    if (!branch || crossed_reader || condition >= 14 ||
-        (!logical && ((op.op != Op::kAdd && op.op != Op::kSub) ||
-                      (condition > 1 && condition != 4 && condition != 5))) ||
+    if ((!logical && op.op != Op::kAdd && op.op != Op::kSub) ||
         op.dst == roles.zero || layout.stateful.Joins(op.dst) || layout.stateful.named_result == i)
       return result;
-    const auto name = producer.destination;
-    if (!name && !result.arithmetic_site && (physical(op.dst) & ~changed) &&
+    // A private scalar is emitted under its own site identity. Only
+    // shared storage requires an explicit destination.
+    auto name = producer.destination;
+    if (!name && producer.local && producer.OwnsDefinition(i + 1))
+      name = static_cast<std::uint32_t>(i + 1);
+    if (!name && (physical(op.dst) & ~changed) &&
         !producer.discard_result && !producer.dead && !producer.inline_next &&
         !producer.selected && !producer.local && !producer.initialize && !producer.direct_return &&
         !layout.stateful.Aliases(op.dst) && !op.destination_stack)
       result.result_site = static_cast<std::uint32_t>(i + 1);
-    if (!name || name > bindings.size() || producer.dead || producer.inline_next ||
+    if (!name || name > bindings.size() || producer.dead || producer.discard_result || producer.inline_next ||
         producer.selected || producer.direct_return || bindings[name - 1].reuse_name) return result;
     if (overwritten(i + 1, name) || !visible(name) ||
         (repeat && (producer.local || bindings[name - 1].initialize))) return result;

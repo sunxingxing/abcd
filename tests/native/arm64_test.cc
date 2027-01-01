@@ -11394,6 +11394,62 @@ void TestSharedComparison() {
   CHECK(!latch.Inputs(6).arithmetic_site);
 }
 
+void TestSharedFlagResult() {
+  std::array<native::Point, 4> graph{};
+  native::ControlLayout layout;
+  layout.points.resize(graph.size());
+  auto& writer = graph[0].operation.emplace(Op::kAdd, 64, 8, 8, 1);
+  writer.flags = true;
+  auto& first = graph[1].operation.emplace(Op::kSelect, 32, 9, 1, 2);
+  first.condition = 10;  // GE needs V as well as N.
+  graph[2].operation.emplace(Op::kSelectNegate, 64, 10, 1, 2).condition = 4;
+  auto& last = graph[3].operation.emplace(Op::kConditional, 64);
+  last.condition = 1;
+  const native::StructuredFunction function{graph, layout, graph.size(), artifact::ByteOrder::kLittle};
+  auto check = [&](bool survives) {
+    native::PredicateCursor cursor(function, arm64::kRegisters);
+    CHECK(!cursor.Inputs(1).result_site);
+    for (auto site : {2u, 3u, 2u}) {
+      const auto warm = cursor.Inputs(site);
+      const auto cold = native::PredicateCursor(function, arm64::kRegisters).Inputs(site);
+      CHECK(warm.result_site == unsigned(survives) && warm.result_site == cold.result_site);
+      CHECK(warm.result_name == cold.result_name);
+    }
+  };
+  check(true);
+  first.dst = 8;  // W8 destroys the raw X8 result.
+  check(false);
+  writer.left = 7;
+  for (auto dst : {7u, 8u}) {
+    first.dst = dst;
+    native::PredicateCursor cursor(function, arm64::kRegisters);
+    CHECK(cursor.Inputs(1).arithmetic_site == 1);
+    const auto warm = cursor.Inputs(2);
+    const auto cold = native::PredicateCursor(function, arm64::kRegisters).Inputs(2);
+    CHECK(warm.result_site == (dst == 7) && warm.result_site == cold.result_site);
+    CHECK(warm.arithmetic_site == (dst == 8) && warm.arithmetic_site == cold.arithmetic_site);
+    CHECK(warm.state_inputs == cold.state_inputs);
+  }
+  writer.left = 8;
+  auto& bindings = layout.scalars.bindings;
+  bindings.resize(graph.size());
+  bindings[0].local = true;
+  check(true);
+  bindings[0].discard_result = true;
+  check(false);
+  bindings[0].discard_result = false;
+  bindings[0].local = false;
+  bindings[0].destination = 1;
+  check(true);  // Independent local survives the same register write.
+  bindings[1].destination = 1;
+  check(false);
+  bindings[1].destination = 0;
+  first.op = Op::kAddCarry;
+  check(true);
+  first.flags = true;
+  check(false);
+}
+
 void TestZeroTestValue() {
   std::array<native::Point, 3> graph{};
   native::ControlLayout layout;
@@ -16669,6 +16725,7 @@ int main(int argc, char** argv) {
   TestDiscardedResults();
   TestDecoder();
   TestZeroTestValue();
+  TestSharedFlagResult();
   TestPhysicalCallInputs();
   TestReplyPlacement();
   TestComparisonInputs();

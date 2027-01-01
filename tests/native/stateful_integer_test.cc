@@ -249,6 +249,13 @@ std::vector<Probe> IntegerProbes() {
                                   " > 0", " <= 0"};
   for (const string reg : {"w", "x"}) {
     const string operands = reg + "0," + reg + "0," + reg + "1\n";
+    const string signed_result = reg == "w" ? "int(value" : "static_cast<long long>(value";
+    result.push_back({"adds " + operands + "csel x9,x0,x1,mi\ncsneg x0,x9,x1,pl",
+                      {signed_result, " < 0) ? ", " >= 0) ? "}, {"s.n", "s.v", "(input0 + input1)"}});
+    result.push_back({"subs " + operands + "ccmp x0,x1,#4,mi\ncsel x0,x0,x1,eq",
+                      {signed_result, " < 0)", "set_nzcv(s, 4u);", "(s.z) ? "}, {"s.n"}});
+    result.push_back({"ands " + operands + "csel x9,x0,x1,gt\nadc x0,x9,x1",
+                      {signed_result, " > 0) ? ", " + (false)"}, {"s.n", "s.c", "s.z"}});
     for (const string instruction : {"adds ", "subs ", "ands ", "bics "}) {
       const bool logical_result = instruction == "ands " || instruction == "bics ";
       for (const string condition : {"mi", "pl", "gt", "le"}) {
