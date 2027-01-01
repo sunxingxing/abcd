@@ -1295,6 +1295,10 @@ void ExtentHandoffs(const Tools& tools, bool big) {
   for (const auto& row : rows) entries.emplace(row.at("symbol"), row);
   Require(entries.size() == 11 && manifest.at("extent_prefixes").size() == 2, manifest.dump());
   const auto& module = manifest.at("loaded_extent_handoffs");
+  const auto& coverage = manifest.at("loaded_entry_coverage");
+  Require(coverage.at("strict").at("loaded_leaves") == 1 &&
+          coverage.at("refused").at("loaded_prefixes") == 8 &&
+          coverage.at("refused").at("loaded_dispatch") == 2, coverage.dump());
   Require(module.at("entries") == 6 && module.at("method") == "try_handoff" &&
           module.at("type") == "LoadedExtentHandoffs" && module.at("requires_explicit_resume") &&
           !module.at("automatic") && !module.at("binding_verified") && !module.at("global_dispatch"), module.dump());
@@ -2702,6 +2706,9 @@ void StrictMachineCallers(const Tools& tools, bool big) {
   }
   const auto manifest = Json::parse(Read(dir + "/manifest.json"));
   const auto& table = manifest.at("loaded_dispatch");
+  const auto& strict = manifest.at("loaded_entry_coverage").at("strict");
+  Require(strict.at("loaded_dispatch") == 2 && strict.at("loaded_leaves") == 1 &&
+          strict.at("none") == 0 && manifest.at("written") == 3, strict.dump());
   Require(table.at("entries")==2 && table.at("requires_explicit_resume") &&
           !rows.at(2).contains("open_adapter"), table.dump());
   Write("bound.cc", "using u64=unsigned long long;\nconstexpr u64 invoke=" + rows.at(0).at("va").dump() +

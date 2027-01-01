@@ -65,6 +65,16 @@ GNU 间接函数（IFUNC）的版本声明单列在每个候选库的 `resolver_
 
 默认保护平台寄存器 X18。若已确认目标程序及其调用边界允许把 X18 用作易失临时寄存器，可指定 `--target-profile arm64+x18-scratch`。该后缀放在指令扩展之后，例如 `linux-arm64+cssc+x18-scratch`。显式配置需列出所需的指令扩展。单凭 Linux 或 ELF 标记无法确定 X18 的用途。
 
+共享库导出装载入口表时，命令行 JSON 和 `manifest.json` 都包含 `loaded_entry_coverage`。先按 `strict` 和 `refused` 区分是否生成严格源码，每组再按下表互斥计数。两组分别合计为 `written` 和 `refused`。同一函数可以同时有严格源码和机器状态入口，不能将两者数量相加。
+
+| 字段 | 该范围可用的装载入口 |
+| --- | --- |
+| `loaded_dispatch` | 当前配置的完整开放适配器或状态叶函数 |
+| `loaded_prefixes` | 当前配置下执行到交接或异常为止的前缀 |
+| `loaded_leaves` | 当前配置下独立核验的严格叶函数机器状态入口 |
+| `profile_only` | 仅在另一指令配置下提供机器状态叶函数，详见 `loaded_profile_leaves` |
+| `none` | 未导出以上入口，仍可查看该范围的诊断与阅读结果 |
+
 反编译清单中的 `entries[].versioned_symbols` 列出函数关联的动态符号序号、名称、版本、非默认标志和弱绑定。同址别名共享正文，版本仍逐一记录。非默认符号也可能没有版本名。版本表核对失败时，清单通过 `module.diagnostics.incomplete_versions` 标记缺口。
 
 `arm64+sve` 可恢复 `CNTB/CNTH/CNTW/CNTD` 与 `RDVL` 标量查询、以通用寄存器为目的的 `ADDVL/ADDPL`、标量 `INCB/H/W/D` 和 `DECB/H/W/D`。非流式谓词操作包括初始化、`PTEST`、基础 `CNTP`、布尔逻辑和 `ZIP/UZP/TRN` 排列。生成代码依赖目标执行上下文提供经检查的 SVE 向量长度；谓词使用独立的 P 寄存器。动态写 SP、未列出的 SVE 指令和 SME 流式模式不在上述范围内。

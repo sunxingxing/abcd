@@ -2355,6 +2355,30 @@ void DescribeLoadedLeaf(Json& proof, const artifact::OpenTailLeaf& leaf, const s
   DescribeAccessRequirements(proof, paths);
 }
 
+// Partition function ranges by the machine entry actually exported. A
+// strict source may also have a body adapter. A conditional profile can
+// supply a leaf even when the selected profile already has an entry.
+enum class LoadedEntry { kNone, kBody, kPrefix, kLeaf, kProfileOnly };
+
+struct LoadedEntryCounts {
+  std::size_t bodies = 0, prefixes = 0, leaves = 0, profile_only = 0, missing = 0;
+
+  void Observe(LoadedEntry entry) {
+    switch (entry) {
+      case LoadedEntry::kBody: ++bodies; break;
+      case LoadedEntry::kPrefix: ++prefixes; break;
+      case LoadedEntry::kLeaf: ++leaves; break;
+      case LoadedEntry::kProfileOnly: ++profile_only; break;
+      case LoadedEntry::kNone: ++missing; break;
+    }
+  }
+
+  Json Describe() const {
+    return {{"loaded_dispatch", bodies}, {"loaded_prefixes", prefixes}, {"loaded_leaves", leaves},
+            {"profile_only", profile_only}, {"none", missing}};
+  }
+};
+
 // Keep the three physical entry tables separate. A prefix cannot replace
 // a body, and a strict ABI definition alone cannot serve as a state leaf.
 class LoadedDispatch {
@@ -3635,6 +3659,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
         LoadedDispatch loaded_dispatch(LoadedDispatch::Scope::kBody);
         LoadedDispatch loaded_prefixes(LoadedDispatch::Scope::kPrefix);
         LoadedDispatch loaded_leaves(LoadedDispatch::Scope::kLeaf);
+        LoadedEntryCounts strict_entries, refused_entries;
         std::map<std::string, LoadedDispatch> profile_leaves;
         std::set<std::size_t> tail_destinations;
         CalledPrefixes called_prefixes;
@@ -3680,6 +3705,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
             row["va"] = std::get<artifact::VirtualAddress>(f.start).value;
           artifact::RecoveryEvidence facts;
           const auto recovered = backend.Recover(entries.size(), &function_arguments, &facts);
+          LoadedEntry loaded_entry = LoadedEntry::kNone;
           const auto& summary = facts.summary;
           artifact::RecoveryEvidence::OpenRelation open;
           if (summary.decoded) {
@@ -3788,6 +3814,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
               const auto& binding = *facts.verification.open_binding;
               auto& table = open.state_leaf ? loaded_dispatch : loaded_prefixes;
               if (!table.Include(open, binding, path)) return fail("invalid_loaded_entry");
+              loaded_entry = open.state_leaf ? LoadedEntry::kBody : LoadedEntry::kPrefix;
               if (open.range_prefix) called_prefixes.ObserveEnd(binding, entries.size());
               prefix["binding"] = {{"linked_entry", binding.entry}, {"extent_bytes", binding.bytes},
                                    {"bias_alignment", binding.stride}, {"maximum_bias", *open.maximum_bias}};
@@ -3954,6 +3981,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                   if (open.maximum_bias) {
                     const auto& binding = *facts.verification.open_binding;
                     if (!loaded_dispatch.Include(open, binding, path)) return fail("invalid_loaded_entry");
+                    loaded_entry = LoadedEntry::kBody;
                     boundary["modular_relation"]["binding"] = {
                         {"linked_entry", binding.entry}, {"extent_bytes", binding.bytes},
                         {"bias_alignment", binding.stride}, {"maximum_bias", *open.maximum_bias},
@@ -4000,7 +4028,9 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
             if (facts.verification.closed && summary.calls.empty()) {
               if (auto leaf = backend.RecoverOpenLeaf(entries.size(), artifact::OpenImageBinding::Model::kRebased)) {
                 const auto file = id + ".loaded-leaf.inc";
-                if (!loaded_leaves.IncludeLeaf(*leaf, file)) return fail("invalid_loaded_leaf");
+                if (loaded_entry != LoadedEntry::kNone || !loaded_leaves.IncludeLeaf(*leaf, file))
+                  return fail("invalid_loaded_leaf");
+                loaded_entry = LoadedEntry::kLeaf;
                 if (!Write(*output / file, leaf->body)) return fail("write_loaded_leaf");
                 DescribeLoadedLeaf(row["semantic_verification"]["loaded_leaf"], *leaf, file);
               }
@@ -4163,6 +4193,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                   auto& table = profile_leaves.try_emplace(profile, LoadedDispatch::Scope::kLeaf).first->second;
                   const auto file = id + ".profile-machine.inc";
                   if (!table.IncludeLeaf(machine, file)) return fail("invalid_profile_machine_leaf");
+                  if (loaded_entry == LoadedEntry::kNone) loaded_entry = LoadedEntry::kProfileOnly;
                   if (!Write(*output / file, machine.body)) return fail("write_profile_machine_leaf");
                   auto& state = proof["machine_state"];
                   DescribeLoadedLeaf(state, machine, file);
@@ -4552,6 +4583,8 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
               }
             }
           }
+          auto& counts = std::holds_alternative<artifact::Source>(recovered) ? strict_entries : refused_entries;
+          counts.Observe(loaded_entry);
           const auto index = entries.size();
           entries.push_back(std::move(row));
           if (facts.HasReading()) {
@@ -5073,6 +5106,9 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
         if (checked_returns) report["checked_returns"] = checked_returns;
         if (regions) report["entry_regions"] = regions;
         report["refused"] = functions.size() - emitted;
+        if (strict_entries.missing + refused_entries.missing != functions.size())
+          report["loaded_entry_coverage"] = {{"strict", strict_entries.Describe()},
+                                             {"refused", refused_entries.Describe()}};
         report["coverage"] = description.coverage;
         if (file.CheckUnchanged()) return fail("input_changed");
         const auto summary_text = json ? Dump(report) : std::string{};

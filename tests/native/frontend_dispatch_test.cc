@@ -75,6 +75,37 @@ Json Export(const string& cli, const string& image, const string& output, int ex
     }
   }
   Require(report.at("written") == written, output + ": inconsistent source count");
+  if (manifest.contains("loaded_dispatch") || manifest.contains("loaded_prefixes") ||
+      manifest.contains("loaded_leaves") || manifest.contains("loaded_profile_leaves")) {
+    const Json empty{{"loaded_dispatch", 0}, {"loaded_prefixes", 0}, {"loaded_leaves", 0},
+                     {"profile_only", 0}, {"none", 0}};
+    Json counts{{"strict", empty}, {"refused", empty}};
+    for (const auto& row : entries) {
+      const auto& proofs = row.at("semantic_verification");
+      const auto bound = [&](const char* name) {
+        return proofs.contains(name) && proofs.at(name).contains("binding");
+      };
+      const bool adapter = proofs.contains("call_boundary") &&
+          proofs.at("call_boundary").contains("modular_relation") &&
+          proofs.at("call_boundary").at("modular_relation").contains("binding");
+      const bool prefix = bound("range_prefix") || bound("jump_prefix") || bound("unwind_prefix") ||
+                          bound("instruction_prefix") || bound("state_prefix");
+      const bool alternate = proofs.contains("profile_leaf") && proofs.at("profile_leaf").contains("machine_state");
+      const auto key = bound("loaded_leaf") ? "loaded_leaves" :
+                       adapter || bound("state_leaf") ? "loaded_dispatch" :
+                       prefix ? "loaded_prefixes" : alternate ? "profile_only" : "none";
+      auto& count = counts.at(row.contains("source") ? "strict" : "refused").at(key);
+      count = count.get<unsigned>() + 1;
+    }
+    Require(report.at("loaded_entry_coverage") == counts, output + ": " + counts.dump());
+    for (auto table : {"loaded_dispatch", "loaded_prefixes", "loaded_leaves"}) {
+      const auto total = counts.at("strict").at(table).get<unsigned>() + counts.at("refused").at(table).get<unsigned>();
+      Require(total == (manifest.contains(table) ? manifest.at(table).at("entries").get<unsigned>() : 0u),
+              output + ": inconsistent table " + table);
+    }
+  } else {
+    Require(!report.contains("loaded_entry_coverage"), output + ": no loaded table");
+  }
   return entries;
 }
 
@@ -1809,6 +1840,7 @@ void ProfileMachineLeaves(const string& cli, const string& compiler, bool big) {
   const auto rows = Export(cli, name + ".so", dir, 3);
   const auto manifest = Json::parse(Read(dir + "/manifest.json"));
   const auto& tables = manifest.at("loaded_profile_leaves");
+  Require(manifest.at("loaded_entry_coverage").at("refused").at("profile_only") == 2, manifest.dump());
   const string profile = "arm64+lse+bti";
   const auto& table = tables.at(profile);
   const auto& other = tables.at("arm64+bti");
