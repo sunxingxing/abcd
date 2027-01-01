@@ -1571,9 +1571,35 @@ class RegisterValues {
     std::uint64_t upper = 0;
   };
 
-  // The comparison must consume the very SSA value supplied on this
-  // edge. In particular, two untracked registers share the unknown id.
-  IndexBound EdgeBound(ir::EdgeId edge, Id value) {
+  const Operation* IndexScalar(const Definition& node) const {
+    if (!node.input_count || node.site == SIZE_MAX || node.vector ||
+        node.flag_set || node.reload || node.address_delta) return nullptr;
+    return &*flow_.graph[node.site].operation;
+  }
+
+  bool ZeroExtendsWord(const Definition& node) const {
+    const auto* op = IndexScalar(node);
+    return op && op->bits == 32 && node.input_count == 2 && op->RegisterMove(roles_.zero);
+  }
+
+  // Only inspect explicit scalar inputs. Their definitions precede the
+  // result even when a later Phi seal introduces a loop.
+  std::optional<Id> LowWordInput(const Definition& node) const {
+    if (ZeroExtendsWord(node)) return uses_[node.first_use + 1].definition;
+    const auto* op = IndexScalar(node);
+    if (!op) return {};
+    const auto copy = ScalarTransfer::PreservedPrefix(*op);
+    if (copy.bits < 32) return {};
+    const auto operands = ScalarTransfer::Describe(*op, roles_);
+    if (!operands || operands->count != node.input_count) return {};
+    for (unsigned i = 0; i < operands->count; ++i)
+      if (operands->inputs[i] == copy.reg) return uses_[node.first_use + i].definition;
+    return {};
+  }
+
+  // Compare identities in the requested width only. In particular, two
+  // untracked registers share the unknown id and cannot prove equality.
+  IndexBound EdgeBound(ir::EdgeId edge, Id value, std::span<const Id> origin) {
     if (value == unknown) return {};
     const auto block = edge.source.value;
     const auto test = branch_tests_[block];
@@ -1583,10 +1609,10 @@ class RegisterValues {
     if (!node.flag_set || node.site == SIZE_MAX || !node.input_count) return {};
     const auto& cmp = *flow_.graph[node.site].operation;
     if (cmp.op != Op::kSub || !detail::HasPredicateOperands(cmp, roles_.zero, false)) return {};
-    const bool reversed = uses_[node.first_use].definition != value;
+    const bool reversed = origin[uses_[node.first_use].definition] != value;
     auto limit = cmp.value;
     if (!cmp.immediate) {
-      if (node.input_count != 2 || (reversed && uses_[node.first_use + 1].definition != value)) return {};
+      if (node.input_count != 2 || (reversed && origin[uses_[node.first_use + 1].definition] != value)) return {};
       const auto& other = values_[uses_[node.first_use + (reversed ? 0 : 1)].definition].fact;
       if (other.Bytes() != 0xff) return {};
       limit = other.bits;
@@ -1610,9 +1636,6 @@ class RegisterValues {
     std::uint64_t low = UINT64_MAX, full = UINT64_MAX;
   };
 
-  // A guard narrows one edge (min), while a Phi must cover every path
-  // (max). Stop at a new definition. Never widen a low-word comparison
-  // into a full register bound, even when the register number survives.
   std::pmr::map<Id, IndexLimits> IndexBounds() {
     std::pmr::map<Id, IndexLimits> bounds(&memory_);
     if (!flow_.entry_targets || branch_tests_.empty()) return bounds;
@@ -1628,6 +1651,24 @@ class RegisterValues {
     const Id root = phis_.size();
     std::pmr::vector<Id> owner(values_.size(), root, &scratch);
     for (Id id = 0; id < root; ++id) owner[phis_[id].value] = id;
+    std::pmr::vector<Id> origin(values_.size(), &scratch);
+    for (Id id = 0; id < origin.size(); ++id) origin[id] = id;
+    if (full) PropagateIndexBounds(bounds, owner, origin, 64);
+    // Preserve the complete identity graph until all wide uses have been
+    // solved. Low-word equivalence cannot restore a truncated address.
+    for (Id id = 0; id < origin.size(); ++id) {
+      if (const auto input = LowWordInput(values_[id])) origin[id] = origin[*input];
+    }
+    PropagateIndexBounds(bounds, owner, origin, 32);
+    return bounds;
+  }
+
+  // A guard narrows one edge (min), while a Phi must cover every path
+  // (max). A copy can pass through to an earlier Phi only at its proven width.
+  void PropagateIndexBounds(std::pmr::map<Id, IndexLimits>& bounds, std::span<const Id> owner,
+                            std::span<const Id> origin, unsigned width) {
+    PhaseArena scratch;
+    const Id root = phis_.size();
     struct Edge { Id source, target; IndexBound guard; };
     std::pmr::vector<Edge> edges(&scratch);
     std::pmr::vector<Id> pending(&scratch);
@@ -1637,7 +1678,10 @@ class RegisterValues {
       seen[id] = true;
       pending.push_back(id);
     };
-    for (const auto& [value, limits] : bounds) demand(owner[value]);
+    for (auto& [value, limits] : bounds) {
+      demand(owner[origin[value]]);
+      if (width == 64 && ZeroExtendsWord(values_[value])) limits.full = UINT32_MAX;
+    }
     while (!pending.empty()) {
       const auto id = pending.back();
       pending.pop_back();
@@ -1649,24 +1693,26 @@ class RegisterValues {
       }
       auto use = values_[phi.value].first_use;
       for (auto e = first_[block]; e != absent; e = incoming_[e].next) {
-        const auto source = uses_[use++].definition;
+        const auto source = origin[uses_[use++].definition];
         demand(owner[source]);
-        edges.push_back({owner[source], id, EdgeBound(incoming_[e].edge, source)});
+        auto guard = EdgeBound(incoming_[e].edge, source, origin);
+        if (width == 64 && ZeroExtendsWord(values_[source]) &&
+            (guard.width < 64 || guard.upper > UINT32_MAX))
+          guard = {64, UINT32_MAX};
+        edges.push_back({owner[source], id, guard});
       }
     }
-    if (edges.empty()) return bounds;
+    if (edges.empty()) return;
     const graph::ValueDependents<Edge, Id> users(
         phis_.size() + 1, std::span<const Edge>{edges},
         [](const Edge& edge) { return edge.source; }, [](Edge edge) { return edge; }, scratch);
-    const auto solve = [&](unsigned width, auto member) {
-      const auto limits = graph::WidestPaths<std::uint64_t>(users, root, [width](const Edge& edge) {
-        return edge.guard.width >= width ? edge.guard.upper : UINT64_MAX;
-      }, scratch);
-      for (auto& [value, result] : bounds) result.*member = limits[owner[value]].value_or(UINT64_MAX);
-    };
-    solve(32, &IndexLimits::low);
-    if (full) solve(64, &IndexLimits::full);
-    return bounds;
+    const auto limits = graph::WidestPaths<std::uint64_t>(users, root, [width](const Edge& edge) {
+      return edge.guard.width >= width ? edge.guard.upper : UINT64_MAX;
+    }, scratch);
+    for (auto& [value, result] : bounds) {
+      auto& upper = width == 32 ? result.low : result.full;
+      upper = std::min(upper, limits[owner[origin[value]]].value_or(UINT64_MAX));
+    }
   }
 
   template<class Visit>

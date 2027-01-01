@@ -529,11 +529,14 @@ void GuardedIndex(const string& cli, const string& clang, const string& linker,
 }
 
 void LoadedIndexTable(const string& cli, const string& clang, const string& linker, bool big) {
-  for (bool reload : {false, true}) {
+  enum class Transfer { kFull, kWord, kReload };
+  for (auto transfer : {Transfer::kFull, Transfer::kWord, Transfer::kReload}) {
+    const bool reload = transfer == Transfer::kReload;
     cli_fixture::Workspace workspace;
     const string setup = ".pushsection .rodata\n.balign 2\nslots: .hword 0,2,0\n.popsection\n"
                          "ldr w8,[x0]\ncmp w8,#2\n";
-    const auto row = Export(cli, clang, linker, setup + (reload ? "ldr w8,[x0]" : "mov x9,x8") +
+    const auto move = transfer == Transfer::kWord ? "mov w9,w8" : "mov x9,x8";
+    const auto row = Export(cli, clang, linker, setup + (reload ? "ldr w8,[x0]" : move) +
         "\nb.hi done\nadr x5,slots\nldrh w6,[x5," + (reload ? "w8" : "w9") +
         ",uxtw #1]\nadr x7,first\nadd x7,x7,w6,uxtw #2\nbr x7\n"
         "first: add x0,x0,#1\nret\nsub x0,x0,#1\ndone: ret", big);
@@ -1438,6 +1441,25 @@ int main(int argc, char** argv) try {
   }
   RelativeCoordinates(argv[1], argv[2], argv[3]);
   GuardedIndex(argv[1], argv[2], argv[3], "cmp w3,#86; b.hi 3f", 86);
+  GuardedIndex(argv[1], argv[2], argv[3], "mov w3,w1; cmp w1,#18; b.hi 3f", 18);
+  GuardedIndex(argv[1], argv[2], argv[3], "mov w1,w3; cmp w1,#17; b.hi 3f", 17);
+  GuardedIndex(argv[1], argv[2], argv[3], "cmp w1,#8; mov w3,w1; b.hs 3f", 7);
+  GuardedIndex(argv[1], argv[2], argv[3], "cmp w1,#7; b.hi 3f; mov w3,w1", 7, true);
+  GuardedIndex(argv[1], argv[2], argv[3], "mov w1,w3; cmp x1,#8; b.hi 3f", std::nullopt, true);
+  GuardedIndex(argv[1], argv[2], argv[3], "cmp w1,#9; b.hi 3f; mov w2,w1; cbz x0,3f; mov w3,w2", 9);
+  GuardedIndex(argv[1], argv[2], argv[3], "mov w2,w1; mov w3,w1; cmp w2,#5; b.hi 3f", 5);
+  GuardedIndex(argv[1], argv[2], argv[3], "movz x2,#12; mov w3,w1; cmp w2,w1; b.lo 3f", 12);
+  GuardedIndex(argv[1], argv[2], argv[3], "orr x3,x1,#0x100000000; cmp w1,#11; b.hi 3f", 11);
+  GuardedIndex(argv[1], argv[2], argv[3], "orr x3,x1,#0x100000000; cmp x1,#11; b.hi 3f",
+               std::nullopt, true);
+  GuardedIndex(argv[1], argv[2], argv[3], "mov w3,w1; cmp w1,#7; b.hi 3f; cbz x0,3f", 7, true);
+  GuardedIndex(argv[1], argv[2], argv[3],
+      "cmp w1,#9; b.hi 3f; mov w3,w1; 1: cbz x0,2f; mov w3,w3; b 1b", 9);
+  for (const auto* guard : {"mov w3,w1; add w1,w1,#1; cmp w1,#8; b.hi 3f",
+                            "cmp w1,#8; b.hi 3f; mov w3,w1; add w3,w3,#1",
+                            "orr x3,x1,#0x80000000; cmp w1,#11; b.hi 3f",
+                            "mov w3,w1; cmp w1,#8; b.hi 3f; 1: cbz x0,2f; mov w3,w2; b 1b"})
+    GuardedIndex(argv[1], argv[2], argv[3], guard, std::nullopt);
   GuardedIndex(argv[1], argv[2], argv[3], "ldr w3,[x0]; cmp w3,#15; b.hi 3f", 15);
   GuardedIndex(argv[1], argv[2], argv[3], "ldp w2,w3,[x0]; cmp w3,#11; b.hi 3f; cbz x1,3f", 11);
   GuardedIndex(argv[1], argv[2], argv[3], "ldr w2,[x0]; mov x3,x2; cmp w2,#9; b.hi 3f", 9);
@@ -1624,6 +1646,9 @@ int main(int argc, char** argv) try {
     string chain = "cmp w3,#10; b.hi 3f\n";
     for (unsigned i = 0; i < count; ++i) chain += "cbz x0,3f\n";
     GuardedIndex(argv[1], argv[2], argv[3], chain, 10);
+    string copies = "cmp w3,#9; b.hi 3f\n";
+    for (unsigned i = 0; i < count; ++i) copies += "mov w3,w3\n";
+    GuardedIndex(argv[1], argv[2], argv[3], copies, 9);
     LoadChain(argv[1], argv[2], argv[3], count);
     ManyPaths(argv[1], argv[2], argv[3], count);
     RepeatedResponses(argv[1], argv[2], argv[3], count);
