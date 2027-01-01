@@ -105,6 +105,19 @@ Examples Mixed() {
       {"reload_call", save_link + "str x3,[sp,#8]\nstrb w1,[x3,#4]\nldr x3,[sp,#8]\n"
                                   "bl reader\n" + restore_link, link_modified, {30}, "reader", 16},
       {"write_call", save_link + "bl writer\n" + restore_link, unproven, {30}, "writer", 4},
+      {"single_call", save_link + "bl single\n" + restore_link, unproven, {30}, "single", 4},
+      {"single", "str w1,[x3,#4]\nret"},
+      {"single_register", save_link + "adr x30,single\nblr x30\n" + restore_link,
+       unproven, {30}, "single", 8, 30},
+      {"single_alias", save_link + "mov x3,sp\nbl single\n" + restore_link,
+       unproven, {}, "single", 8},
+      {"single_index", "str w1,[x3,x2,lsl #2]\nret"},
+      {"single_dynamic", save_link + "bl single_index\n" + restore_link,
+       unproven, {30}, "single_index", 4},
+      {"single_index_frame", save_link + "mov x2,sp\nbl single_index\n" + restore_link,
+       unproven, {}, "single_index", 8},
+      {"single_base_frame", save_link + "mov x3,sp\nbl single_index\n" + restore_link,
+       unproven, {}, "single_index", 8},
       {"local_before", save_link + "add x3,sp,#8\nstr w1,[x3]\nbl writer\n" + restore_link},
       {"writer", "ldr w8,[x3]\nadd w0,w8,#1\nstr w0,[x3]\nret"},
       {"local_after", save_link + "add x3,sp,#12\nstr w1,[x3]\nbl writer\n" + restore_link},
@@ -267,6 +280,19 @@ using Rows = std::map<string, Json>;
 void CheckObservations(const Example& test, const Json& row) {
   const auto& facts = row.at("checked_return").at("observations");
   Require(facts.is_object() && facts.at("diagnostic_only") == true, row.dump());
+  if (test.name.starts_with("single_")) {
+    const auto& alias = facts.at("stack_aliases").at(0);
+    Require(alias.at("through_call") == true && alias.at("offset") == test.stop_offset &&
+            alias.at("saves").at(0).at("register") == 30, alias.dump());
+    if (test.name == "single_dynamic") {
+      Require(alias.at("known_footprint") == false && !alias.contains("writes"), alias.dump());
+    } else {
+      Require(alias.at("known_footprint") == true && alias.at("writes").size() == 1, alias.dump());
+      const auto& write = alias.at("writes").at(0);
+      Require(write.at("input") == 3 && write.at("begin") == 4 && write.at("end") == 8 &&
+              write.at("conflicting_input_minus_sp").at(0) == Json::array({-23, -12}), alias.dump());
+    }
+  }
   if (test.name == "raw_partial" || test.name == "raw_join") {
     const auto& alias = facts.at("stack_aliases").at(0);
     Require(alias.at("through_call") == true && !facts.contains("address_arguments") &&
@@ -513,7 +539,10 @@ struct RegisterState {
   }
 };
 )cpp";
-  for (const auto* name : {"pair_store", "wide_pair", "pair_update", "pair_guard", "vector_save", "vector_writer",
+  for (const auto* name : {"single", "single_index"})
+    source << Read(directory / rows.at(name).at("source").get<string>()) << '\n';
+  for (const auto* name : {"single_call", "single_register", "single_dynamic",
+                           "pair_store", "wide_pair", "pair_update", "pair_guard", "vector_save", "vector_writer",
                            "vector_index", "vector_signed", "structure_list", "structure_interleave",
                            "structure_lane"}) {
     const auto& checked = rows.at(name).at("checked_return");
@@ -522,6 +551,24 @@ struct RegisterState {
   }
   source << R"cpp(
 int main() {
+  for (auto run : {single_call, single_register, single_dynamic}) {
+    RegisterState s;
+    s.x2 = 1;
+    s.x3 = 36;
+    s.fault = true;
+    try {
+      (void)run(s);
+      return 18;
+    } catch (const Fault&) {
+      if (s.sp != 80 || s.loads || s.bytes[40] || s.x30 == s.link) return 19;
+    }
+    s = RegisterState{};
+    s.x2 = 1;
+    s.x3 = 36;
+    if (!run(s) || s.sp != 96 || s.x30 != s.link || s.loads != 1 || s.bytes[40] != 17) return 20;
+    s.x3 = 76;
+    if (run(s) || s.sp != 96 || s.x30 != ((s.link >> 32) << 32 | 17) || s.loads != 2) return 21;
+  }
   for (auto run : {structure_list, structure_interleave, structure_lane}) {
     RegisterState s;
     s.vectors[0] = {0x2200000011ull, 0x3300000000ull};

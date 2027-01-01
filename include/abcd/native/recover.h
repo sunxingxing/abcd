@@ -499,6 +499,8 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
           flow.graph[call.site].operation->op == Op::kTailCall)
         ++covered_calls;
       forwarded |= call.inputs.Registers() & Policy::scalar.inputs;
+      if (effects.checked && call.store_bits && call.index_width && call.index_input < 32)
+        index_arguments |= (1u << call.index_input) & Policy::scalar.inputs;
       for (const auto& shape : call.parameter_layouts)
         if (shape.index.width) index_arguments |= (1u << shape.index.input) & Policy::scalar.inputs;
       for (const auto& shape : call.element_layouts)
@@ -634,16 +636,19 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
         call->observed = true;
         if ((call->store_bits || !call->parameter_writes.empty()) && op.op == Op::kCall) writer = &*call;
         if (effects.return_checks && op.op == Op::kCall && !call->preserves_caller_frame &&
-            call->normal.bits && call->inputs.writes) {
-          // A stateful writer has no exact footprint. Never turn an
-          // established frame argument into an unknown external address.
+            (call->normal.bits || call->store_bits) && call->inputs.writes) {
+          // Keep frame-derived addresses on the definite store path.
+          bool frame_base = false;
           for (auto mask = call->inputs.writes; mask; mask &= mask - 1)
-            if (reads.MayPassFrame(i, std::countr_zero(mask)))
-              return std::string_view{"unproven_callee"};
-          external_writer = true;
-          // The footprint describes possible aliases, not a proven store
-          // into this frame. The checked path still validates every reload.
-          writer = nullptr;
+            frame_base |= reads.MayPassFrame(i, std::countr_zero(mask));
+          if ((frame_base && !call->store_bits) ||
+              (call->store_bits && call->index_width && reads.MayPassFrame(i, call->index_input)))
+            return std::string_view{"unproven_callee"};
+          if (!frame_base) {
+            // A possible alias requires checking every live save on reload.
+            external_writer = true;
+            writer = nullptr;
+          }
         }
       }
     }
