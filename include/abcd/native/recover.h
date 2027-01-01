@@ -432,7 +432,7 @@ struct CallEffects {
 };
 std::vector<artifact::AddressArgument> ProjectAddressArguments(
     const Flow& flow, const RegisterFacts& facts, std::uint32_t inputs,
-    const ControlLayout& layout, artifact::ParameterRoles& roles);
+    const ControlLayout& layout, artifact::ParameterRoles& roles, ParameterWrites* writes);
 // The first observation only reads a site after its mask bit is set.
 // Replaying the same site during a join is not a second memory operation.
 struct ParameterSites {
@@ -482,7 +482,7 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
   std::uint32_t forwarded = 0, index_arguments = 0;
   if (!effects.cleanup) {
     for (const auto& call : calls) {
-      if (!call.preserves_caller_frame && !call.parameter_writes.empty() &&
+      if (!call.preserves_caller_frame && (!call.parameter_writes.empty() || call.FixedStoreRange()) &&
           flow.graph[call.site].operation->op == Op::kTailCall)
         ++covered_calls;
       forwarded |= call.inputs.Registers() & Policy::scalar.inputs;
@@ -772,11 +772,8 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
         return true;
       };
       if (definite) {
-        if (!writer->store_displacement || !std::has_single_bit(writer->inputs.writes))
-          return std::string_view{"unproven_callee"};
-        const std::int64_t start = *writer->store_displacement;
-        const ir::MemoryRange single{start, start + writer->store_bits / 8};
-        if (!check(std::countr_zero(writer->inputs.writes), {&single, 1}))
+        const auto single = writer->FixedStoreRange();
+        if (!single || !check(std::countr_zero(writer->inputs.writes), {&*single, 1}))
           return std::string_view{"unproven_callee"};
       } else {
         std::uint32_t covered = 0;
@@ -1039,18 +1036,13 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
   auto& roles = layout.stateful.roles;
   roles = {layout.addresses.Registers(), layout.index_inputs};
   std::vector<artifact::AddressArgument> arguments;
+  auto* writes = track_writes && covered_calls != effects.private_calls ? &effects.parameter_writes : nullptr;
   if (forwarded && !effects.entry_region)
-    arguments = ProjectAddressArguments(flow, reads, Policy::scalar.inputs, layout, roles);
+    arguments = ProjectAddressArguments(flow, reads, Policy::scalar.inputs, layout, roles, writes);
+  else if (writes)
+    writes->inputs = UINT32_MAX;
   if (effects.checked)
     effects.checked->Project(flow, reads, Policy::scalar.inputs, calls, arguments);
-  if (track_writes) {
-    for (const auto& call : calls) {
-      if (call.preserves_caller_frame) continue;
-      const auto offset = flow.graph[call.site].Word(call.site) * 4;
-      effects.parameter_writes.Forward(call, offset, arguments);
-      if (effects.parameter_writes.inputs == UINT32_MAX) break;
-    }
-  }
   // Resolve the operand identity before collecting field uses. Only the
   // use of the loaded bits can flow back into the enclosing layout.
   if (!effects.entry_region && !effects.cleanup &&

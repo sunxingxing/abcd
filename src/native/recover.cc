@@ -204,17 +204,25 @@ void detail::ParameterWrites::Forward(const StateCall& call, std::size_t offset,
   // A missing input revokes the entire proof, even when another slot
   // maps to the same caller argument and would give the same output mask.
   auto projected = std::exchange(inputs, UINT32_MAX);
-  if (projected == UINT32_MAX || call.parameter_writes.empty()) return;
-  for (const auto& group : call.parameter_writes) {
-    const auto arg = std::ranges::find(arguments, group.slot, &artifact::AddressArgument::argument);
-    if (arg == arguments.end() || !arg->write || arg->index.width || arg->base >= 32) return;
+  if (projected == UINT32_MAX) return;
+  auto append = [&](unsigned slot, std::span<const ir::MemoryRange> ranges) {
+    const auto arg = std::ranges::find(arguments, slot, &artifact::AddressArgument::argument);
+    if (arg == arguments.end() || !arg->write || arg->index.width || arg->base >= 32) return false;
     auto& bytes = Ranges(arg->base);
-    for (const auto range : group.bytes) {
+    for (const auto range : ranges) {
       const auto translated = range.Translated(arg->displacement);
-      if (!translated) return;
+      if (!translated) return false;
       bytes.push_back(*translated);
     }
     projected |= 1u << arg->base;
+    return true;
+  };
+  if (call.parameter_writes.empty()) {
+    const auto single = call.FixedStoreRange();
+    if (!single || !append(std::countr_zero(call.inputs.writes), {&*single, 1})) return;
+  } else {
+    for (const auto& group : call.parameter_writes)
+      if (!append(group.slot, group.bytes)) return;
   }
   inputs = projected;
 }
@@ -262,7 +270,7 @@ void detail::CheckedReturns::Project(const Flow& flow, const RegisterFacts& read
 // about more operands, so intersect with the actual callee at this site.
 std::vector<artifact::AddressArgument> detail::ProjectAddressArguments(
     const Flow& flow, const RegisterFacts& facts, std::uint32_t inputs,
-    const ControlLayout& layout, artifact::ParameterRoles& roles) {
+    const ControlLayout& layout, artifact::ParameterRoles& roles, ParameterWrites* writes) {
   using Purpose = RegisterFacts::Purpose;
   std::vector<artifact::AddressArgument> arguments;
   arguments.reserve(layout.state_calls.size());
@@ -284,9 +292,17 @@ std::vector<artifact::AddressArgument> detail::ProjectAddressArguments(
   };
   auto bit = [](unsigned reg) { return reg < 32 ? std::uint32_t{1} << reg : 0u; };
   for (const auto& call : layout.state_calls) {
-    if (!call.observed) continue;
     const auto& point = flow.graph[call.site];
-    if (!point.operation || !point.operation->PlainDirectCall()) continue;
+    const bool project = writes && !call.preserves_caller_frame && writes->inputs != UINT32_MAX;
+    if (!call.observed || !point.operation || !point.operation->PlainDirectCall()) {
+      if (project) writes->inputs = UINT32_MAX;
+      continue;
+    }
+    // A raw adapter's destinations are ABI evidence, not a named layout.
+    // Consume them at this site before exposing arguments to field analysis.
+    const bool footprint_only = !call.normal.bits && !call.parameter_writes.empty();
+    if (footprint_only && !project) continue;
+    const auto first = arguments.size();
     if (call.index_width && layout.stateful.Reads(call.site, call.index_input))
       roles.indices |= bit(call.index_input);
     for (auto mask = call.inputs.Registers() & inputs; mask; mask &= mask - 1) {
@@ -303,9 +319,14 @@ std::vector<artifact::AddressArgument> detail::ProjectAddressArguments(
       arguments.push_back({point.Word(call.site) * 4, slot, base, displacement, index,
                            bool(call.inputs.reads & from), bool(call.inputs.writes & from),
                            bool(call.inputs.indexed & from)});
-      roles.addresses |= bit(base);
-      if (index.width) roles.indices |= bit(index.input);
+      if (!footprint_only) {
+        roles.addresses |= bit(base);
+        if (index.width) roles.indices |= bit(index.input);
+      }
     }
+    if (project)
+      writes->Forward(call, point.Word(call.site) * 4, std::span{arguments}.subspan(first));
+    if (footprint_only) arguments.resize(first);
   }
   return arguments;
 }

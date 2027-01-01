@@ -323,6 +323,43 @@ constexpr Example examples[] = {
   ldr x1,[sp],#16
   ret
 )", true},
+    {"frame_single", R"(
+  sub sp,sp,#32
+  str x30,[sp,#8]
+  str xzr,[sp]
+  str xzr,[sp,#16]
+  mov x3,sp
+  bl packet_choice
+  ldr x8,[sp]
+  ldr x9,[sp,#16]
+  sub x0,x8,x9
+  ldr x30,[sp,#8]
+  add sp,sp,#32
+  ret
+)", false},
+    {"packet_choice", R"(
+  mov x0,x1
+  cbz x2,1f
+  mov x2,x3
+  b packet_writer
+1:
+  add x2,x3,#16
+  b packet_writer
+)", false},
+    {"frame_selection", R"(
+  sub sp,sp,#32
+  str x30,[sp,#8]
+  str xzr,[sp]
+  str xzr,[sp,#16]
+  mov x0,sp
+  bl select_outer
+  ldr x8,[sp]
+  ldr x9,[sp,#16]
+  add x0,x8,x9
+  ldr x30,[sp,#8]
+  add sp,sp,#32
+  ret
+)", false},
     {"select_outer", R"(
   b select_stores
 )", true},
@@ -1395,6 +1432,23 @@ void CheckCallResult(const string& symbol, const artifact::Source& source, const
 void CheckInterface(const string& symbol, const artifact::Source& source,
                     std::span<const artifact::Function> functions) {
   const auto& entry = source.stateful;
+  if (symbol == "packet_choice") {
+    Require(!entry.result_bits && !source.store_bits && source.stateful_calls.empty() &&
+                source.address_arguments == std::vector<artifact::AddressArgument>{
+                    {12, 2, 3, 0, {}, false, true, false}, {20, 2, 3, 16, {}, false, true, false}},
+            symbol + ": merged mutually exclusive stores");
+    return;
+  }
+  if (symbol == "frame_selection" || symbol == "frame_single") {
+    const auto target = std::ranges::find(functions,
+        symbol == "frame_single" ? "packet_choice" : "select_outer", &artifact::Function::name);
+    const auto call = "function_" + std::to_string(target - functions.begin()) + "(s);";
+    Require(target != functions.end() && source.stateful_calls.empty() && !source.store_bits &&
+                !entry.result_bits && source.text.find("s.x30 =") < source.text.find(call) &&
+                source.text.find(call) != string::npos,
+            symbol + ": lost raw call or link write");
+    return;
+  }
   if (symbol.starts_with("scatter")) {
     Require(!entry.result_bits && !source.scalar.result_bits && !source.store_bits &&
                 source.stateful_calls.empty() && source.forwarded_results.empty(),
@@ -3435,6 +3489,7 @@ std::vector<quality::Trial> Inputs() {
         // Only X0 can be relocated by the guest driver. Exercise other
         // pointer slots through callers or the two-base host probe.
         if (std::string_view(item.symbol) == "packet_writer" ||
+            std::string_view(item.symbol) == "packet_choice" ||
             std::string_view(item.symbol) == "nested_reader" ||
             std::string_view(item.symbol) == "pair_relay" ||
             std::string_view(item.symbol) == "field_other") continue;

@@ -231,6 +231,15 @@ void AddWriterCases(std::vector<Example>& examples) {
   reject("choice_first_hit", mixed_call(0, "choose_pair"), 12, artifact::Stage::kCallingConvention);
   reject("choice_second_hit", mixed_call(16, "choose_pair"), 12, artifact::Stage::kCallingConvention);
   reject("choice_unknown", mixed_call(8, "choose_index"), 12);
+  examples.push_back({"raw_field", "ldrh w8,[x3,#6]\nadd w8,w8,#1\nstrh w8,[x3,#6]\nb raw_pair",
+                      {{3, 0, {}, std::make_shared<const Members>(
+                          Members{{6, 16, true, true, {.zero_to_32 = true, .update = true}}}), false}}});
+  for (const string target : {"raw_pair", "raw_chain", "split_single"}) {
+    examples.push_back({target + "_gap", mixed_call(8, target), {}});
+    reject(target + "_first", mixed_call(0, target), 12, artifact::Stage::kCallingConvention);
+    reject(target + "_second", mixed_call(16, target), 12, artifact::Stage::kCallingConvention);
+    reject(target + "_external", Ordinary("mov x3,x1", target), 8);
+  }
   examples.push_back({"optional_gap", mixed_call(8, "optional_pair"), {}});
   reject("optional_hit", mixed_call(0, "optional_pair"), 12, artifact::Stage::kCallingConvention);
   examples.push_back({"local_gap", mixed_call(8, "local_then_read"), {}});
@@ -723,7 +732,13 @@ void Assemble(const std::vector<Example>& examples) {
     out << ".global " << name << "\n.type " << name << ",%function\n" << name << ":\n"
         << "ldr w8,[x3]\nadd w0,w8,#1\n" << store << "\nret\n.size " << name << ",.-" << name << '\n';
   }
-  out << ".type optional_pair,%function\noptional_pair:\n"
+  out << ".type raw_pair,%function\nraw_pair:\n"
+         "str x1,[x3]\nstr x2,[x3,#16]\nret\n.size raw_pair,.-raw_pair\n"
+         ".type raw_chain,%function\nraw_chain:\nb raw_pair\n.size raw_chain,.-raw_chain\n"
+         ".type split_single,%function\nsplit_single:\n"
+         "cbz x2,1f\nb write_half\n1: add x3,x3,#16\nb write_tail\n"
+         ".size split_single,.-split_single\n"
+         ".type optional_pair,%function\noptional_pair:\n"
          "cbz x2,1f\nb writer_pair\n1: b read_pair\n"
          ".size optional_pair,.-optional_pair\n"
          ".type local_then_read,%function\nlocal_then_read:\n"
@@ -1006,6 +1021,11 @@ void Check(const Example& example, const artifact::Source& source) {
       Require(!source.scalar_fields && source.text.find("GuestField<") == string::npos,
               name + ": single access or forwarded member invented a local field");
     }
+  }
+  if (name == "raw_field") {
+    Require(source.scalar_fields == 8 && source.address_arguments.empty() &&
+                source.text.find("GuestField<16> field3{address3 + 6ull};") != string::npos,
+            "a raw write footprint must not replace the local field or name a callee parameter");
   }
   if (name == "conflict" || name == "same_anchor" || name == "two_bases")
     Require(source.address_arguments.size() == 2, name + ": lost one of the two call sites");
@@ -1421,7 +1441,12 @@ void Inspect(const string& image, const std::vector<Example>& examples, bool con
       CheckProjections(name, source, slots);
       CheckForest(name, source);
       using Steps = std::vector<artifact::AddressStep>;
-      if (name == "optional_gap" || name == "local_gap") {
+      if (name == "raw_pair_gap" || name == "raw_chain_gap" || name == "split_single_gap") {
+        const auto target = slots.at(name.substr(0, name.size() - 4));
+        Require(source.stateful_calls.empty() && !source.store_bits && !source.stateful.result_bits &&
+                    source.text.find("function_" + std::to_string(target) + "(s);") != string::npos,
+                name + ": frame proof changed the state adapter");
+      } else if (name == "optional_gap" || name == "local_gap") {
         Require(source.stateful_calls.size() == 1 && !source.stateful_calls.front().tail &&
                     source.stateful_calls.front().target ==
                         slots.at(name == "optional_gap" ? "optional_pair" : "local_then_read") &&

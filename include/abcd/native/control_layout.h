@@ -402,6 +402,16 @@ struct StateCall {
   // alias. Borrowed from the same published record as the signature.
   std::span<const ParameterWriteRanges> parameter_writes{};
 
+  // A single transfer is definite at its own call site. Across a
+  // conditional tail it contributes only a possible write.
+  std::optional<ir::MemoryRange> FixedStoreRange() const {
+    if (!store_displacement || index_width || !std::has_single_bit(inputs.writes) ||
+        !std::has_single_bit(store_bits) || store_bits < 8 || store_bits > 64)
+      return {};
+    const std::int64_t start = *store_displacement;
+    return ir::MemoryRange{start, start + store_bits / 8};
+  }
+
   // The callee uses the architectural state even when it has an explicit
   // signature. Neither address demands alone nor a reader prove this shape.
   bool ValidStateful(const RegisterRoles& roles, ScalarConvention convention) const {

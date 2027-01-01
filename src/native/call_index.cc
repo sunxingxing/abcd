@@ -1255,6 +1255,7 @@ struct CallFrame {
     terminal_calls = false;
   }
   std::size_t writer_tails = 0;
+  bool forwards_single_store = false;
   detail::CallEffects effects{};
 };
 
@@ -1266,6 +1267,10 @@ bool PlainTailWriter(const CallFrame& frame) {
   if (frame.effects.table || frame.flow.derives_stack || !frame.effects.local_stack_transfers ||
       frame.writer_tails + frame.effects.private_calls != frame.flow.calls.size())
     return false;
+  // A single-transfer signature describes the leaf's own operand.
+  // Require a complete projection before combining it with other paths.
+  const auto bases = frame.effects.parameter_writes.inputs;
+  if (frame.forwards_single_store && (!bases || bases == UINT32_MAX)) return false;
   bool writes = false;
   for (const auto& point : frame.flow.graph) {
     if (!point.operation) continue;
@@ -3545,7 +3550,7 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
     caller.effects.callee_preserved_writes = UINT32_MAX;
     return true;
   };
-  auto attach_typed_store = [&](CallFrame& caller, std::size_t site, const Proof& proof) {
+  auto attach_store_effect = [&](CallFrame& caller, std::size_t site, const Proof& proof) {
     const auto& op = *caller.flow.graph[site].operation;
     // AAPCS validates a restored frame at the terminal transfer. No live
     // save belongs to this caller afterwards. An enclosing BL still cannot
@@ -3557,7 +3562,8 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
     std::span<const ParameterWriteRanges> ranges;
     if (stateful && proof.record) ranges = proof.record->parameter_writes;
     if (op.op == Op::kTailCall) {
-      if (stateful) ++caller.writer_tails;
+      ++caller.writer_tails;
+      caller.forwards_single_store |= !stateful;
       caller.effects.private_writes = false;
     } else if (caller.effects.return_checks && stateful) {
       // The callee itself returns normally, but can modify a caller save.
@@ -3576,6 +3582,10 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
     // state at every reachable visit, before attaching any local syntax.
     caller.effects.guarantees.Intersect(proof.abi.Contract());
     proof.Attach(caller.effects, site);
+    // The raw adapter has no result signature. Give the ABI walk only
+    // the destinations needed for the frame check and tail projection.
+    if (proof.abi.StateOnlyWriter())
+      caller.effects.state_calls.push_back(StateCall{site, {0, proof.abi.StateWriteBases()}});
     caller.effects.state_calls.back().parameter_writes = ranges;
     return true;
   };
@@ -3594,8 +3604,11 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
     return true;
   };
   auto attach_store = [&](CallFrame& caller, std::size_t site, const Proof& proof) {
-    if (!proof.abi.StateOnlyWriter()) return attach_typed_store(caller, site, proof);
+    if (!proof.abi.StateOnlyWriter()) return attach_store_effect(caller, site, proof);
     const auto& op = *caller.flow.graph[site].operation;
+    if (proof.abi.Status() == Summary::kTailWriter && proof.record &&
+        !proof.record->parameter_writes.empty() && op.PlainDirectCall() && !caller.effects.return_checks)
+      return attach_store_effect(caller, site, proof);
     if (proof.abi.Status() != Summary::kTailWriter || op.op != Op::kTailCall)
       return attach_leaf_writer(caller, site, false, proof.abi.StateWriteBases());
     // The ABI walk still validates the outgoing frame. Leave this edge
@@ -3798,10 +3811,11 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
       }
       if (proof.Status() != Summary::kUnproven) {
         auto& footprint = frame.effects.parameter_writes;
+        const auto bases = proof.StateOnlyWriter() ? proof.StateWriteBases() : proof.StatefulWrites();
         const bool bounded = proof.Status() == Summary::kTailWriter &&
-            footprint.inputs && footprint.inputs == proof.StatefulWrites();
+            footprint.inputs && footprint.inputs != UINT32_MAX && footprint.inputs == bases;
         const auto attached = publish(frame.id, proof.WithGuarantees(frame.effects.guarantees),
-                                      proof.StateOnlyWriter() ? nullptr : writer, UINT32_MAX,
+                                      proof.StateOnlyWriter() && !bounded ? nullptr : writer, UINT32_MAX,
                                       bounded ? std::move(footprint).Finish() : std::vector<ParameterWriteRanges>{});
         if (!current) {
           if (evidence) entry_contract = attached.abi.Contract();
