@@ -201,6 +201,7 @@ struct VersionedSymbol {
   std::optional<std::string_view> version;
   bool non_default;
   bool weak;
+  bool externally_visible = false;
 };
 struct Function {
   Address start;
@@ -299,6 +300,8 @@ struct ModuleInfo {
   // Verified local-first lookup for references originating in this module.
   // Does not identify the contents of any runtime slot.
   bool symbolic_lookup = false;
+  // Complete versioned dynamic declarations of a shared library.
+  bool versioned_provider = false;
 
   const ImportWrite* FindFunctionSlot(VirtualAddress address) const {
     return FindSlot(function_slots, address);

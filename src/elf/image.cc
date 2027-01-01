@@ -499,6 +499,7 @@ struct Parser {
     std::string_view name;
     bool weak;
     U64 value;
+    bool externally_visible;
   };
   std::vector<DynamicFunction> dynamic_functions{};
   std::set<U64> detached_symbols;
@@ -743,7 +744,8 @@ struct Parser {
       symbol.non_default = id && (raw & 0x8000);
     };
     for (const auto& symbol : dynamic_functions) {
-      artifact::VersionedSymbol item{symbol.index, symbol.name, {}, false, symbol.weak};
+      artifact::VersionedSymbol item{symbol.index, symbol.name, {}, false, symbol.weak,
+                                     symbol.externally_visible};
       describe(item);
       if (item.version || item.non_default) symbol.owner->versions.push_back(item);
     }
@@ -1168,6 +1170,9 @@ struct Parser {
     out.bti_plt = tags.contains(kBtiPlt);
     out.module->signed_procedure_slots = tags.contains(kPacPlt);
     if (verified_symbols) {
+      out.module->versioned_provider = out.kind == Kind::kShared &&
+          !(tags.contains(kFlags1) && (tags.at(kFlags1) & pie)) &&
+          symbols_match->exact && !out.module->incomplete_versions && !out.module->name.empty();
       out.module->symbolic_lookup = out.kind == Kind::kShared && symbols_match->exact && !ambiguous_lookup &&
           !out.module->incomplete_versions &&
           (tags.contains(kSymbolic) || (tags.contains(kFlags) && (tags.at(kFlags) & symbolic)));
@@ -1548,8 +1553,9 @@ struct Parser {
                 "mapping_conflict");
       }
       if (type != 2) continue;
-      const bool preemptible = out.kind == Kind::kShared && !local &&
-                               (r.Get(p + 5, 1) & 3) == 0;
+      const auto visibility = r.Get(p + 5, 1) & 3;
+      constexpr U64 default_visibility = 0, protected_visibility = 3;
+      const bool preemptible = out.kind == Kind::kShared && !local && visibility == default_visibility;
       auto [it, inserted] = definitions.emplace(
           key, Symbol{index, value - base, length, name, preemptible});
       // An alias can weaken the binding proof even when it cannot supply
@@ -1558,7 +1564,8 @@ struct Parser {
         it->second.ambiguous_dynamic_binding = true;
       if (dynamic && dynamic_header && (binding == 1 || binding == 2) && !name.empty()) {
         it->second.named_dynamic = true;
-        dynamic_functions.push_back({&it->second, off / 24, name, binding == 2, value});
+        dynamic_functions.push_back({&it->second, off / 24, name, binding == 2, value,
+                                     visibility == default_visibility || visibility == protected_visibility});
       }
       if (inserted) continue;
       auto& symbol = it->second;
@@ -2469,6 +2476,7 @@ static std::variant<Object, Error> ParseImage(artifact::Bytes bytes, const Direc
     if (directory) {
       parser.out.module->incomplete = true;
       parser.out.module->symbolic_lookup = false;
+      parser.out.module->versioned_provider = false;
     }
     const bool stable = code_stable && !parser.linkage_conflict && !directory;
     if (stable && parser.out.module && parser.out.module->symbolic_lookup) {

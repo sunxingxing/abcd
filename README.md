@@ -42,6 +42,15 @@
 ./abcd d /lib64/libz.so.1 -o libz-output --json
 ```
 
+可用 `--elf-provider` 显式指定一个或多个候选共享库。工具静态读取这些文件，不加载库或执行其中的代码。
+
+```sh
+./abcd i client.so --elf-provider libexample.so --json
+./abcd d client.so --elf-provider libexample.so --elf-provider libother.so -o client-output --json
+```
+
+在检查结果或 `manifest.json` 中查看 `provider_references`。按参数顺序从零编号，每份文件记录 SHA-256 摘要。在调用的 `link_symbol.index` 与候选记录的 `import_index` 相同时，可到对应库的 `provider_va` 查看该版本的函数。仅匹配依赖名、函数名和版本一致的声明。候选保留 `binding_verified: false`，不影响严格恢复结果。
+
 默认保护平台寄存器 X18。若已确认目标程序及其调用边界允许把 X18 用作易失临时寄存器，可指定 `--target-profile arm64+x18-scratch`。该后缀放在指令扩展之后，例如 `linux-arm64+cssc+x18-scratch`。显式配置需列出所需的指令扩展。单凭 Linux 或 ELF 标记无法确定 X18 的用途。
 
 反编译清单中的 `entries[].versioned_symbols` 列出函数关联的动态符号序号、名称、版本、非默认标志和弱绑定。同址别名共享正文，版本仍逐一记录。非默认符号也可能没有版本名。版本表核对失败时，清单通过 `module.diagnostics.incomplete_versions` 标记缺口。

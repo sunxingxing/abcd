@@ -2042,7 +2042,8 @@ void VersionedSymbols(const Tools& tools, bool big) {
            ".symver older,shared_value@FIRST\n.symver newer,shared_value@@SECOND\n");
   Write(stem + ".map", "FIRST {}; SECOND {} FIRST;\n");
   RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", "-soname", dependency,
-              "--version-script", stem + ".map", stem + "-provider.o", "-o", stem + ".so"});
+              "--hash-style=both", "-z", "relro", "--version-script", stem + ".map",
+              stem + "-provider.o", "-o", stem + ".so"});
   Image provider{Read(stem + ".so"), big};
   const auto declarations = provider.TagValues(true);
   const auto base_def = provider.Offset(provider.Get(declarations.at(DT_VERDEF)));
@@ -2263,6 +2264,77 @@ void VersionedSymbols(const Tools& tools, bool big) {
     check("overflow", broken, false);
     check("again", base, true);
   }
+  // Match the exact versioned aliases without importing the provider's
+  // function numbering into the caller's transfer or recovery proof.
+  const auto definitions_out = Json::parse(Read(stem + "-defs-original-out/manifest.json"));
+  const auto caller = Json::parse(Read(stem + "-full-ok-out/manifest.json"));
+  const auto& endpoints = definitions_out.at("entries");
+  const auto& calls = caller.at("entries").at(0).at("call_summary").at("calls");
+  auto hidden = provider;
+  const auto symbols = provider.Offset(provider.Get(declarations.at(DT_SYMTAB)));
+  const auto first_symbol = endpoints.at(0).at("versioned_symbols").at(0).at("index").get<uint64_t>();
+  hidden.Set(symbols + 24 * first_symbol + 5, STV_HIDDEN, 1);
+  Write(stem + "-hidden", hidden.bytes);
+  // A shared object can also have an interpreter. Insert it before the loads.
+  auto dual = provider;
+  const auto ph = dual.Get(32);
+  const auto spare = dual.Segment(PT_GNU_RELRO);
+  dual.bytes.replace(ph + 56, spare - ph, provider.bytes, ph, spare - ph);
+  const auto text = dual.Get(declarations.at(DT_STRTAB)) + dual.Get(declarations.at(DT_SONAME));
+  dual.Set(ph, PT_INTERP, 4);
+  dual.Set(ph + 4, PF_R, 4);
+  dual.Set(ph + 8, dual.Offset(text));
+  dual.Set(ph + 16, text);
+  dual.Set(ph + 24, text);
+  dual.Set(ph + 32, dependency.size() + 1);
+  dual.Set(ph + 40, dependency.size() + 1);
+  dual.Set(ph + 48, 1);
+  Write(stem + "-dual", dual.bytes);
+  dual.Set(declarations.at(DT_HASH) - 8, DT_FLAGS_1);
+  dual.Set(declarations.at(DT_HASH), DF_1_PIE);
+  Write(stem + "-pie", dual.bytes);
+  RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", "-soname", "other.abi",
+              "--version-script", stem + ".map", stem + "-provider.o", "-o", stem + "-other"});
+  const auto output = stem + "-references";
+  const auto run = cli_fixture::RunSeparate({tools.engine, "d", stem, "--json", "-o", output,
+      "--elf-provider", stem + ".so", "--elf-provider=" + stem + "-defs-bare-original",
+      "--elf-provider", stem + "-hidden", "--elf-provider", stem + "-other",
+      "--elf-provider", stem + "-defs-definition-hash",
+      "--elf-provider", stem + "-dual", "--elf-provider", stem + "-pie"});
+  Require(run.status == 3, run.error + run.output);
+  const auto manifest = Json::parse(Read(output + "/manifest.json"));
+  const auto& refs = manifest.at("provider_references");
+  Require(refs.size() == 7 && refs == Json::parse(run.output).at("provider_references") &&
+          manifest.at("entries") == caller.at("entries") && !caller.contains("provider_references"),
+          manifest.dump());
+  for (unsigned i = 0; i < refs.size(); ++i) {
+    const auto& item = refs.at(i);
+    Require(item.at("provider_index") == i && item.at("binding_verified") == false &&
+            item.at("sha256").get<string>().size() == 64, item.dump());
+  }
+  const auto& matches = refs.at(0).at("matches");
+  Require(matches.size() == 2 && matches == refs.at(1).at("matches") &&
+          refs.at(0).at("sha256") != refs.at(1).at("sha256") &&
+          refs.at(2).at("matches") == Json::array({matches.at(1)}) &&
+          refs.at(3).at("matches").empty() && refs.at(4).at("matches").empty() &&
+          refs.at(5).at("matches") == matches && refs.at(6).at("matches").empty(), refs.dump());
+  for (unsigned i = 0; i < 2; ++i) {
+    const auto& endpoint = endpoints.at(i);
+    const auto& link = calls.at(i).at("link_symbol");
+    const auto& match = matches.at(i);
+    Require(match.at("import_index") == link.at("index") && match.at("provider_function") == i &&
+            match.at("provider_va") == endpoint.at("va") && match.at("non_default") == !i &&
+            match.at("definition_index") == endpoint.at("versioned_symbols").at(0).at("index"),
+            match.dump());
+  }
+  const auto inspect = cli_fixture::RunSeparate({tools.engine, "i", stem + "-bare-ok", "--json",
+                                                 "--elf-provider", stem + ".so"});
+  Require(inspect.status == 0 && Json::parse(inspect.output).at("provider_references").at(0) == refs.at(0),
+          inspect.error + inspect.output);
+  const auto missing = cli_fixture::RunSeparate({tools.engine, "d", stem, "--json", "-o", stem + "-absent",
+                                                 "--elf-provider", stem + "-missing"});
+  Require(missing.status == 1 && !std::filesystem::exists(stem + "-absent") &&
+          Json::parse(missing.output).at("error") == "provider_open_failed", missing.output);
 }
 
 void PackedImages(const Tools& tools, bool big) {

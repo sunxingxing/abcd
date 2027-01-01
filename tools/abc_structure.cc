@@ -12,6 +12,7 @@
 #endif
 #endif
 
+#include "file_identity.h"
 #include "native_export.h"
 #include <algorithm>
 #include <array>
@@ -124,16 +125,7 @@ std::ostream& WritePath(std::ostream& out, const std::filesystem::path& path) {
 #endif
   return out << PathText(path);
 }
-std::string Hex(const corpus::Sha256& hash) {
-  constexpr std::string_view digits = "0123456789abcdef";
-  std::string result;
-  result.reserve(hash.bytes.size() * 2);
-  for (const auto byte : hash.bytes) {
-    result += digits[byte >> 4];
-    result += digits[byte & 0xf];
-  }
-  return result;
-}
+using tools::Hex;
 std::string_view PhaseName(source::MethodPhase phase) {
   switch (phase) {
     case source::MethodPhase::kMethod: return "method";
@@ -1176,6 +1168,7 @@ void PrintHelp(std::ostream& out, Command command) {
     out << "usage: abcd inspect [--json] [--target-profile <name>] [--] <input.abc|input.elf>\n\n"
            "Alias: abcd i\n"
            "Report ABC metadata or ARM64 ELF function ranges.\n"
+           "  --elf-provider <file>  Compare versioned declarations (repeatable)\n"
            "  --json      Print a machine-readable result\n"
            "  -h, --help  Show this help\n";
     return;
@@ -1193,6 +1186,7 @@ void PrintHelp(std::ostream& out, Command command) {
          "      --cpu-policy <mode>  auto (default), performance, efficiency, balanced\n"
          "                       Auto uses system scheduling. Other modes request compute placement only.\n"
          "      --json          Print a machine-readable result\n"
+         "      --elf-provider <file>    Compare versioned declarations (repeatable)\n"
          "      --target-profile <name>  ELF profile arm64[+crc][+rdm][+dotprod][+i8mm][+fp16][+frintts][+fprcvt][+hbc][+sb][+lse|+lse128][+lsui][+lsfe][+lut][+faminmax][+fp8][+fp8dot2][+fp8dot4][+fp8fma][+f8f16mm][+f8f32mm][+bf16][+cssc][+flagm|+flagm2][+lor][+rcpc|+rcpc2|+rcpc3][+sve]\n"
          "      --require-complete  Exit 3 if source recovery is incomplete or empty\n"
          "                         ARM64 also accepts +bti and +pauth. Explicit profiles disable ISA inference.\n"
@@ -1353,6 +1347,7 @@ int Run(std::span<const std::string_view> args) {
   bool performance_summary = false, paths_only = false, shard_set = false;
   bool require_complete = false;
   std::string_view target_profile, record_option;
+  std::vector<std::filesystem::path> providers;
   bool value_source = false, language_source = false;
   Shard shard;
   abc::BundleDescriptor bundle_descriptor;
@@ -1384,6 +1379,12 @@ int Run(std::span<const std::string_view> args) {
     if (takes_no_value && option == "--json") { format = json_format; continue; }
     if (const auto removed = tools::ClassifyRemovedSourceOption(option))
       return cli_error("option '" + std::string(option) + "' has been removed", legacy, command, removed);
+    if (option == "--elf-provider") {
+      const auto path = value();
+      if (path.empty()) return error("--elf-provider requires a file");
+      providers.push_back(ArgPath(path));
+      continue;
+    }
     if (option == "--target-profile") {
       if (!target_profile.empty()) return error("target profile was specified twice");
       target_profile = value();
@@ -1527,7 +1528,7 @@ int Run(std::span<const std::string_view> args) {
   if (const auto failure = (*owned)->PrepareSnapshot())
     return Fail(*failure == corpus::FileError::kChanged ? ExportError::kChanged : ExportError::kRead);
   const auto route = tools::DispatchInput(**owned, output ? &*output : nullptr,
-      format != ResultFormat::kText, require_complete, target_profile, record_option);
+      format != ResultFormat::kText, require_complete, target_profile, record_option, providers);
   if (const auto* status = std::get_if<int>(&route)) return *status;
   if (inspect) return InspectAbc(**owned, *input, format, limit);
   const auto workers = requested_workers.value_or(tools::AutomaticWorkers(cpu));

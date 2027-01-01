@@ -7,10 +7,30 @@
 #include <map>
 #include <optional>
 #include <span>
+#include <tuple>
 
 #include "abcd/artifact/frontend.h"
 
 namespace abcd::artifact {
+// The index borrows one consumer visit. Each lookup borrows a provider
+// only while scanning it. Results carry coordinates, never a binding.
+class VersionedImports {
+ public:
+  struct Reference {
+    std::uint64_t import_index, definition_index;
+    std::size_t function;
+    VirtualAddress address;
+    bool weak, non_default;
+  };
+  explicit VersionedImports(const Backend& consumer);
+  std::vector<Reference> Match(const Backend& provider) const;
+
+ private:
+  using Key = std::tuple<std::string_view, std::string_view, std::string_view>;
+  Description consumer_;
+  std::map<Key, std::vector<std::uint64_t>> requests_;
+};
+
 // One export, immutable image and explicit profile. A complete definition
 // becomes visible only when a successful root needs its entire closure.
 class ProfileDependencies {

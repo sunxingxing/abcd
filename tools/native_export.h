@@ -3,6 +3,7 @@
 
 #pragma once
 #include <filesystem>
+#include <span>
 #include <variant>
 #include <string_view>
 
@@ -14,5 +15,6 @@ using DispatchResult = std::variant<AbcInput, int>;
 DispatchResult DispatchInput(const corpus::AbcFile& file,
                              const std::filesystem::path* output, bool json,
                              bool strict, std::string_view profile,
-                             std::string_view record_option);
+                             std::string_view record_option,
+                             std::span<const std::filesystem::path> providers = {});
 }

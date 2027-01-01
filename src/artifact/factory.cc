@@ -19,6 +19,48 @@
 #include "abcd/native/recover.h"
 
 namespace abcd::artifact {
+VersionedImports::VersionedImports(const Backend& consumer) : consumer_(consumer.Describe()) {
+  const auto* module = consumer_.module;
+  if (!module || module->incomplete || module->incomplete_versions || !module->import_writes) return;
+  const std::set<std::string_view> needed(module->needed.begin(), module->needed.end());
+  for (const auto& symbol : module->undefined_symbols) {
+    if (symbol.kind != SymbolKind::kFunction || !symbol.version ||
+        !needed.contains(symbol.version->dependency)) continue;
+    requests_[{symbol.version->dependency, symbol.name, symbol.version->name}].push_back(symbol.index);
+  }
+}
+
+std::vector<VersionedImports::Reference> VersionedImports::Match(const Backend& provider) const {
+  const auto description = provider.Describe();
+  const auto* module = description.module;
+  if (!module || !module->versioned_provider || description.format != consumer_.format ||
+      description.bits != consumer_.bits || description.order != consumer_.order ||
+      description.machine != consumer_.machine) return {};
+  const auto first = requests_.lower_bound({module->name, {}, {}});
+  if (first == requests_.end() || std::get<0>(first->first) != module->name) return {};
+  std::vector<Reference> result;
+  const auto functions = provider.Functions();
+  for (std::size_t i = 0; i < functions.size(); ++i) {
+    const auto& fn = functions[i];
+    const auto* address = std::get_if<VirtualAddress>(&fn.start);
+    if (!address || !fn.refusal.empty() || fn.code.empty()) continue;
+    bool located = false;
+    for (const auto& symbol : fn.versioned_symbols) {
+      if (!symbol.externally_visible || !symbol.version) continue;
+      const auto found = requests_.find({module->name, symbol.name, *symbol.version});
+      if (found == requests_.end()) continue;
+      if (!located) {
+        const auto location = provider.LocateCode(*address);
+        if (!location || location->offset || location->function != i) break;
+        located = true;
+      }
+      for (auto index : found->second)
+        result.push_back({index, symbol.index, i, *address, symbol.weak, symbol.non_default});
+    }
+  }
+  return result;
+}
+
 namespace {
 void PreserveReadingBoundaries(RecoveryEvidence::ConditionalBody& view, const RecoveryEvidence& local) {
   view.omits_handlers = local.summary.reading_omits_handlers;

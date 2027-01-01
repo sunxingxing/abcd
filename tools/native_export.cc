@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "native_export.h"
+#include "file_identity.h"
 
 #include <algorithm>
 #include <array>
@@ -1946,6 +1947,33 @@ void DescribeLoaderReferences(Json& row, const artifact::ModuleInfo& module, art
   }
 }
 
+std::string_view DescribeProvider(const artifact::VersionedImports& requests,
+                                  const std::filesystem::path& path, Json& item) {
+  auto opened = corpus::AbcFile::Open(path);
+  auto* file = std::get_if<std::unique_ptr<corpus::AbcFile>>(&opened);
+  if (!file) return "provider_open_failed";
+  if ((*file)->PrepareSnapshot() || (*file)->Snapshot().empty()) return "provider_read_failed";
+  const auto bytes = (*file)->Snapshot();
+  const auto* factory = artifact::SelectFrontend(bytes);
+  if (!factory) return "provider_requires_native_input";
+  const auto result = factory->Visit(bytes, [&](const artifact::Backend& provider) {
+    const auto description = provider.Describe();
+    if (description.module) item["soname"] = description.module->name;
+    auto& matches = item["matches"] = Json::array();
+    for (const auto& ref : requests.Match(provider))
+      matches.push_back({{"import_index", ref.import_index}, {"definition_index", ref.definition_index},
+                         {"provider_function", ref.function}, {"provider_va", ref.address.value},
+                         {"weak", ref.weak}, {"non_default", ref.non_default}});
+    return 0;
+  });
+  if (std::holds_alternative<artifact::Failure>(result)) return "invalid_provider";
+  const auto fingerprint = (*file)->Fingerprint();
+  const auto* identity = std::get_if<corpus::FileFingerprint>(&fingerprint);
+  if (!identity || (*file)->CheckUnchanged()) return "provider_identity_failed";
+  item["sha256"] = Hex(identity->sha256);
+  return {};
+}
+
 Json DescribeModule(const artifact::ModuleInfo& module) {
   Json symbols = Json::array();
   for (const auto& symbol : module.undefined_symbols) symbols.push_back(DescribeUndefined(symbol));
@@ -2712,7 +2740,8 @@ struct ProcedureRelay : Host {
 DispatchResult DispatchInput(const corpus::AbcFile& file,
                              const std::filesystem::path* output, bool json,
                              bool strict, std::string_view profile,
-                             std::string_view record_option) {
+                             std::string_view record_option,
+                             std::span<const std::filesystem::path> providers) {
   const auto bytes = file.Snapshot();
   std::array<std::uint8_t, abc::kMaxHeaderSize> prefix;
   auto probe = bytes;
@@ -2727,6 +2756,11 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
   }
   const auto* factory = artifact::SelectFrontend(probe);
   if (!factory) {
+    if (!providers.empty()) {
+      if (json) std::cout << Dump({{"error", "provider_requires_native_input"}}) << '\n';
+      else std::cerr << "abcd: --elf-provider requires native input\n";
+      return 2;
+    }
     if (profile.empty()) return AbcInput{};
     if (json)
       std::cout << Dump({{"error", "profile_requires_native_input"}}) << '\n';
@@ -2768,13 +2802,27 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
             {"functions", functions.size()}};
         if (description.module && (json || output))
           report["module"] = DescribeModule(*description.module);
+        std::size_t references = 0;
+        if (!providers.empty()) {
+          const artifact::VersionedImports requests(backend);
+          auto& items = report["provider_references"] = Json::array();
+          for (const auto& path : providers) {
+            Json item{{"provider_index", items.size()}, {"binding_verified", false}};
+            if (auto error = DescribeProvider(requests, path, item); !error.empty()) return fail(error);
+            references += item.at("matches").size();
+            items.push_back(std::move(item));
+          }
+        }
         if (file.CheckUnchanged()) return fail("input_changed");
         if (!output) {
           if (json)
             std::cout << Dump(report) << '\n';
-          else
+          else {
             std::cout << description.format << " " << description.machine
-                      << ", " << functions.size() << " function ranges\n";
+                      << ", " << functions.size() << " function ranges";
+            if (!providers.empty()) std::cout << ", " << references << " versioned declaration matches";
+            std::cout << '\n';
+          }
           return 0;
         }
         std::error_code ec;
