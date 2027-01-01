@@ -106,7 +106,7 @@ struct RegisterFacts {
     kFrameArgument, kPossibleFrameMinimum, kPossibleFrameMaximum, kFrameMinimum, kFrameMaximum,
     kStoredInput, kDerivedArgument, kForwardedWord, kAddressUpdate, kEntryTarget,
     kCodeArgument, kPointerSlot, kPointerIndex, kPointerTable, kCallbackInput, kTargetLoad,
-    kTableBase, kTableAnchor, kTableIndexUpper, kTableBaseLoad, kTableEntryBase,
+    kEntryAddress, kEntryAnchor, kTableIndexUpper, kTableBaseLoad, kTableEntryBase,
     kRelativeLoad, kRelativeAdd, kRelativeBase, kRelativeAnchor,
     kEnvironmentConstant, kEnvironmentInput, kStopConstant, kForwardedConstant, kFrameCallbackInput,
     kIsolatedFrameCallbackInput

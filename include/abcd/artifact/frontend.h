@@ -732,6 +732,8 @@ struct RegisterDestination {
   // Unique full-width read supplying the base of load or relative_target->load.
   // Its address identifies the slot, never the runtime pointer stored in it.
   std::optional<TargetLoad> base_load{};
+  // Value before transfer on the entry paths. No mapping or binding proof.
+  std::optional<TargetLoad::TableBase> address_expression{};
 };
 struct SupervisorDestination {
   std::uint64_t immediate;

@@ -557,6 +557,7 @@ void CheckRegion(const Example& test, const Json& row, const Rows& rows,
   if (test.target_register) {
     transfer["target_register"] = *test.target_register;
     transfer["requires_authentication"] = false;
+    transfer["target_expression"] = {{"absolute", rows.at(test.stop_target).at("va")}};
   } else {
     const auto target = rows.at(test.stop_target).at("va").get<std::int64_t>();
     transfer["target_va"] = target;

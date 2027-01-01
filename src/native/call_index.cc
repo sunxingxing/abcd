@@ -2176,13 +2176,19 @@ std::optional<artifact::EntryRegion> CallIndex::SolveEntry(
       }
       return base;
     };
+    const auto entry_address = [&](std::size_t site) -> std::optional<artifact::TargetLoad::TableBase> {
+      const auto base = facts.At(site, Purpose::kEntryAddress);
+      if (!base) return {};
+      return address(*base, facts.At(site, Purpose::kEntryAnchor));
+    };
     const auto operand = [&](std::size_t site, artifact::LoadPart part = artifact::LoadPart::kSingle) {
       artifact::TargetLoad load{TargetOperand(flow.graph[site], site, target_.roles, part)};
       if (load.index_width) load.index_upper = facts.At(site, Purpose::kTableIndexUpper);
-      if (const auto base = facts.At(site, Purpose::kTableBase))
-        load.table_base = address(*base, facts.At(site, Purpose::kTableAnchor));
-      else if (const auto id = facts.At(site, Purpose::kTableEntryBase))
-        load.entry_base = facts.entry_addresses[*id];
+      load.table_base = entry_address(site);
+      if (!load.table_base) {
+        if (const auto id = facts.At(site, Purpose::kTableEntryBase))
+          load.entry_base = facts.entry_addresses[*id];
+      }
       return load;
     };
     // Intern by physical result, not by address. Publish the ID before
@@ -2210,6 +2216,7 @@ std::optional<artifact::EntryRegion> CallIndex::SolveEntry(
       }
       auto* reg = std::get_if<artifact::RegisterDestination>(&stop.destination);
       if (!reg || reg->authenticated) continue;
+      reg->address_expression = entry_address(stop.offset / 4);
       const auto target_load = [&](std::size_t site, artifact::LoadPart part = artifact::LoadPart::kSingle) {
         if (const auto* base = facts.Find(site, Purpose::kTableBaseLoad))
           reg->base_load = base_operand(base->value, base->part);
@@ -2227,7 +2234,10 @@ std::optional<artifact::EntryRegion> CallIndex::SolveEntry(
         const auto& point = flow.graph[add_site];
         const auto& add = *point.operation;
         const auto& memory = flow.graph[*site].operation->memory;
-        const bool sign = add.right_extension.width == memory.bits ? add.right_extension.sign : memory.sign;
+        // Full-width addition has identical bits for either signedness.
+        // Interpret file displacements as signed so backward edges survive.
+        const bool sign = memory.bits == 64 ||
+            (add.right_extension.width == memory.bits ? add.right_extension.sign : memory.sign);
         reg->relative_target.emplace(artifact::RelativeTableTarget{
             target_load(*site), address(*facts.At(exit, Purpose::kRelativeBase), facts.At(exit, Purpose::kRelativeAnchor)),
             point.Word(add_site) * 4, memory.bits, add.distance, sign});

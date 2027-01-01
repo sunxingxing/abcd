@@ -222,6 +222,15 @@ std::string PcBaseText(const Json& base) {
   return text;
 }
 
+Json DescribeAddressExpression(const artifact::TargetLoad::TableBase& base) {
+  if (base.pc_offset) return DescribePcBase(*base.pc_offset, base.alignment_shift, base.value);
+  return {{"absolute", base.value}};
+}
+
+std::string AddressExpressionText(const Json& expression) {
+  return expression.contains("absolute") ? expression.at("absolute").dump() : PcBaseText(expression);
+}
+
 Json DescribeBaseSource(const artifact::ReadingCall::BaseSource& base) {
   using enum artifact::ReadingCall::BaseSource::Kind;
   switch (base.kind) {
@@ -342,13 +351,8 @@ void DescribeLoad(Json& origin, std::string& header, const artifact::TargetLoad&
     const auto& base = *load.table_base;
     auto& operand = origin[load.index_width ? "table_base" : "address_base"];
     header += ", reg" + std::to_string(load.base) + " = ";
-    if (base.pc_offset) {
-      operand = DescribePcBase(*base.pc_offset, base.alignment_shift, base.value);
-      header += PcBaseText(operand);
-    } else {
-      operand = {{"absolute", base.value}};
-      header += std::to_string(base.value);
-    }
+    operand = DescribeAddressExpression(base);
+    header += AddressExpressionText(operand);
   }
   if (load.entry_base) {
     const auto& base = *load.entry_base;
@@ -4448,6 +4452,14 @@ std::optional<BaseSlotObservation> DescribeRegisterStop(
   if (!call && !window && reg.frame != artifact::ExitFrame::kUnchecked)
     item["exit_frame"] = DescribeFrame(reg.frame);
   if (window) header += " via register " + std::to_string(reg.number);
+  if (reg.address_expression) {
+    auto& expression = item["target_expression"] = DescribeAddressExpression(*reg.address_expression);
+    if (!window)
+      header += "// +" + std::to_string(stop.offset) + (call ? " call" : " jump") +
+                " via register " + std::to_string(reg.number);
+    header += " = " + AddressExpressionText(expression) + " (target validity unknown)";
+    if (!window) header += "\n";
+  }
   std::optional<BaseSlotObservation> observation;
   const auto describe = [&](Json& origin, const artifact::TargetLoad& load) {
     DescribeLoad(origin, header, load);
@@ -4468,13 +4480,11 @@ std::optional<BaseSlotObservation> DescribeRegisterStop(
     const auto& target = *reg.relative_target;
     const auto& base = target.base;
     auto load = DescribeTargetLoad(target.load, target.bits);
-    const auto destination = base.pc_offset
-        ? DescribePcBase(*base.pc_offset, base.alignment_shift, base.value)
-        : Json{{"absolute", base.value}};
+    const auto destination = DescribeAddressExpression(base);
     if (!window)
       header += "// +" + std::to_string(stop.offset) + " jump via register " +
                 std::to_string(reg.number);
-    header += " uses " + (base.pc_offset ? PcBaseText(destination) : std::to_string(base.value)) +
+    header += " uses " + AddressExpressionText(destination) +
               " + (" + (target.sign ? "i" : "u") + std::to_string(target.bits) +
               " loaded at +" + std::to_string(target.load.offset) + " from " +
               LoadAddressText(load) + " << " + std::to_string(target.shift) + ")";

@@ -1072,13 +1072,18 @@ class RegisterValues {
           record_address(read, fact, Purpose::kTableEntryBase);
         if (read.purpose == Purpose::kTableEntryBase) continue;
       }
+      // A memory base and a transfer operand use the same coordinate
+      // evidence. Keep the historical load separately on a proven reload.
+      if (flow_.entry_targets &&
+          (read.purpose == Purpose::kEntryTarget || read.purpose == Purpose::kPointerSlot) &&
+          (fact.kind == Kind::kAnchored || fact.kind == Kind::kExact)) {
+        result.reads.push_back({read.instruction, fact.bits, Purpose::kEntryAddress});
+        if (fact.kind == Kind::kAnchored)
+          result.reads.push_back({read.instruction, fact.index, Purpose::kEntryAnchor});
+      }
       if (read.purpose == Purpose::kPointerSlot || read.purpose == Purpose::kPointerIndex) {
         if (flow_.entry_targets) {
           if (read.purpose == Purpose::kPointerSlot) {
-            if (fact.kind == Kind::kAnchored || fact.kind == Kind::kExact)
-              result.reads.push_back({read.instruction, fact.bits, Purpose::kTableBase});
-            if (fact.kind == Kind::kAnchored)
-              result.reads.push_back({read.instruction, fact.index, Purpose::kTableAnchor});
             // Recovering a symbolic address does not erase the physical
             // reload. A unique producer and a common value are distinct.
             if (fact.kind == Kind::kUnknown || fact.kind == Kind::kAnchored) {
@@ -1818,11 +1823,12 @@ class RegisterValues {
   bool OffsetElement(const Operation& op) const {
     return op.op == Op::kLoad && op.PlainFieldTransfer() &&
            op.memory.mode == AddressMode::kRegisterOffset && !op.memory.register_post_index &&
-           !op.memory.discard_result && op.memory.bits < 64 && (op.bits == 32 || op.bits == 64) &&
+           !op.memory.discard_result && (op.bits == 32 || op.bits == 64) && op.bits >= op.memory.bits &&
            op.left < roles_.size && op.left != roles_.zero && op.dst < roles_.size &&
            op.dst != roles_.zero && op.right < roles_.size && op.right != roles_.zero &&
            (op.right_extension.width == 32 || op.right_extension.width == 64) &&
-           (!op.distance || (op.distance <= 2 && (8u << op.distance) == op.memory.bits));
+           ((!op.distance && op.memory.bits < 64) ||
+            (op.distance <= 3 && (8u << op.distance) == op.memory.bits));
   }
 
   // Follow the two sealed operands of the final addition. The base is
@@ -1834,9 +1840,20 @@ class RegisterValues {
     if (add.op != Op::kAdd || add.bits != 64 || add.immediate || add.left_extension.width ||
         add.shift != Shift::kLeft || add.distance >= 64 || node.input_count != 2 ||
         node.flag_set || node.vector || node.address_delta || node.reload) return;
-    const auto& base = values_[uses_[node.first_use].definition].fact;
-    if (base.kind != Kind::kAnchored && base.kind != Kind::kExact) return;
-    const auto offset = unique(origins.Input(node.first_use + 1));
+    const auto known_base = [](const Fact& fact) {
+      return fact.kind == Kind::kAnchored || fact.kind == Kind::kExact;
+    };
+    auto base_input = node.first_use;
+    auto offset_input = base_input + 1;
+    if (!known_base(values_[uses_[base_input].definition].fact)) {
+      // Only the right operand has an extension and scale. It can supply
+      // the base only when the complete address survives unchanged.
+      if (add.distance || (add.right_extension.width && add.right_extension.width != 64)) return;
+      std::swap(base_input, offset_input);
+    }
+    const auto& base = values_[uses_[base_input].definition].fact;
+    if (!known_base(base)) return;
+    const auto offset = unique(origins.Input(offset_input));
     if (offset == absent) return;
     const auto site = values_[offset].site;
     const auto& load = *flow_.graph[site].operation;

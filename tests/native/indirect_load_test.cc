@@ -498,6 +498,34 @@ void SingleSlot(const string& cli, const string& clang, const string& linker,
                     value.at("expression").get<string>()) != string::npos, site.dump() + text);
 }
 
+void EntryAddress(const string& cli, const string& clang, const string& linker, bool big) {
+  struct Case { string code; Json expression; };
+  const Json anchored{{"pc_offset", 0}, {"alignment", 1}, {"addend", -12}};
+  const Case examples[] = {
+      {"adr x4,.; sub x11,x4,#12; br x11", anchored},
+      {"adr x4,.-12; cbz w0,1f; mov x11,x4; b 2f; 1: mov x11,x4; 2: br x11", anchored},
+      {"adr x4,.-12; sub sp,sp,#16; str x4,[sp]; ldr x11,[sp]; br x11", anchored},
+      {"mov x11,#0x1234; br x11", {{"absolute", 0x1234}}},
+      {"mov x11,#0; blr x11; ret", {{"absolute", 0}}},
+      {"adr x11,.; cbz w0,1f; add x11,x11,#4; 1: br x11", nullptr},
+      {"adr x11,.; mov w11,w11; br x11", nullptr},
+      {"adr x11,.; ldr x11,[x11]; br x11", nullptr},
+      {"adr x4,.; sub sp,sp,#16; str x4,[sp]; strb w0,[sp]; ldr x11,[sp]; br x11", nullptr},
+  };
+  for (const auto& example : examples) {
+    cli_fixture::Workspace workspace;
+    const auto row = Export(cli, clang, linker, example.code, big);
+    Require(row.contains("entry_region"), example.code + row.dump());
+    const auto& region = row.at("entry_region");
+    const auto& stop = region.at("transfers").at(0);
+    Require(!row.contains("source") && !stop.contains("target_va") &&
+            stop.value("target_expression", Json(nullptr)) == example.expression, example.code + row.dump());
+    const auto text = Read("out/" + region.at("path").get<string>());
+    Require((text.find("via register 11 = ") != string::npos) == !example.expression.is_null() &&
+            text.find("incomplete_before(" + stop.at("byte_offset").dump() + ")") != string::npos, text);
+  }
+}
+
 void RelativeJump(const string& cli, const string& clang, const string& linker,
                   const string& body, unsigned bits = 0, bool sign = false, unsigned shift = 0) {
   cli_fixture::Workspace workspace;
@@ -779,11 +807,12 @@ void LoadedIndexTable(const string& cli, const string& clang, const string& link
 }
 
 void RelativeTable(const string& cli, const string& clang, const string& linker, bool big,
-                   const string& section, bool available) {
+                   const string& section, bool available, bool wide = false) {
   cli_fixture::Workspace workspace;
-  std::ofstream("table.s") << ".section " << section << R"(
-.balign 2
-offsets: .hword -1, 1, -1, 2
+  const string load = wide ? "ldr x4,[x5,w3,uxtw #3]" : "ldrh w4,[x5,w3,uxtw #1]";
+  std::ofstream("table.s") << ".section " << section
+      << (wide ? "\n.balign 8\noffsets: .quad -4, 4, -4, 8" : "\n.balign 2\noffsets: .hword -1, 1, -1, 2")
+      << R"(
 .text
 .global dispatch
 .type dispatch,%function
@@ -791,9 +820,9 @@ dispatch:
   cmp w3,#1
   b.hi second
   adr x5,offsets
-  ldrh w4,[x5,w3,uxtw #1]
+  )" << load << R"(
   adr x7,anchor
-  add x7,x7,w4,sxth #2
+  )" << (wide ? "add x7,x4,x7" : "add x7,x7,w4,sxth #2") << R"(
   br x7
 done: ret
 anchor: nop
@@ -803,9 +832,9 @@ second:
   cmp w3,#3
   b.hi done
   adr x5,offsets
-  ldrh w4,[x5,w3,uxtw #1]
+  )" << load << R"(
   adr x9,anchor
-  add x9,x9,w4,sxth #2
+  )" << (wide ? "add x9,x9,x4" : "add x9,x9,w4,sxth #2") << R"(
   br x9
 tail:
   cbz x0,done
@@ -828,6 +857,8 @@ tail:
   const auto& table = manifest.at("relative_jump_tables").at(target.at("table").get<unsigned>());
   const auto start = row.at("va").get<std::uint64_t>();
   const auto& slots = table.at("initial_code_slots");
+  Require(table.at("bits") == (wide ? 64 : 16) && table.at("stride") == (wide ? 8 : 2) &&
+          table.at("signed") == true && table.at("shift") == (wide ? 0 : 2), table.dump());
   Require(!table.at("exhaustive") && table.at("index_upper_examined") == 3 &&
           slots.size() == 4 && slots[0].at("linked_target_va") == start + 28 &&
           slots[1].at("linked_target_va") == start + 36 && slots[2].at("linked_target_va") == start + 28 &&
@@ -1678,8 +1709,11 @@ int main(int argc, char** argv) try {
     LoadedIndexTable(argv[1], argv[2], argv[3], big);
     LoadedBase(argv[1], argv[2], argv[3], big);
     InitialBaseTable(argv[1], argv[2], argv[3], big);
+    EntryAddress(argv[1], argv[2], argv[3], big);
     RelativeTable(argv[1], argv[2], argv[3], big, ".rodata", true);
     RelativeTable(argv[1], argv[2], argv[3], big, ".data", false);
+    RelativeTable(argv[1], argv[2], argv[3], big, ".rodata", true, true);
+    RelativeTable(argv[1], argv[2], argv[3], big, ".data", false, true);
   }
   RelativeCoordinates(argv[1], argv[2], argv[3]);
   GuardedIndex(argv[1], argv[2], argv[3], "cmp x0,#0; cset w3,ne", 1);
@@ -1805,10 +1839,20 @@ int main(int argc, char** argv) try {
   RelativeJump(argv[1], argv[2], argv[3],
       "ldrsw x9,[x5,x3,lsl #2]; adr x6,.; add x11,x6,x9", 32, true);
   RelativeJump(argv[1], argv[2], argv[3],
+      "ldrsw x9,[x5,x3,lsl #2]; adr x6,.; add x11,x9,x6", 32, true);
+  RelativeJump(argv[1], argv[2], argv[3],
+      "ldrh w9,[x5,x3,lsl #1]; cbz x0,1f; mov x4,x9; b 2f; 1: mov x4,x9; 2: adr x6,.; add x11,x4,x6", 16);
+  RelativeJump(argv[1], argv[2], argv[3],
+      "ldr x9,[x5,x3,lsl #3]; adr x6,.; add x11,x6,x9,lsl #2", 64, true, 2);
+  RelativeJump(argv[1], argv[2], argv[3],
       "ldrb w9,[x5,x3]; cbz x0,1f; mov x4,x9; b 2f; 1: mov x4,x9; 2: adr x6,.; add x11,x6,x4", 8);
   RelativeJump(argv[1], argv[2], argv[3],
       "ldrsb w9,[x5,x3]; adr x6,.; add x11,x6,w9,sxtw #1", 8, true, 1);
   for (auto body : {"ldrb w9,[x5,x3]; add x11,x6,w9,sxtb #2",
+                    "ldrb w9,[x5,x3]; adr x6,.; add x11,x9,x6,lsl #2",
+                    "ldrb w9,[x5,x3]; adr x6,.; add x11,x9,w6,uxtw",
+                    "ldrsb w9,[x5,x3]; adr x6,.; add x11,x9,x6",
+                    "ldr x9,[x5,x3,lsl #3]; adr x6,.; add x11,x6,w9,sxtw",
                     "ldrsb w9,[x5,x3]; adr x6,.; add x11,x6,x9",
                     "ldrb w9,[x5,x3]; adr x6,.; add x11,x6,x9,lsr #2",
                     "ldrb w9,[x5,x3]; adr x6,.; cbz x0,1f; adr x6,.; 1: add x11,x6,w9,sxtb #2",

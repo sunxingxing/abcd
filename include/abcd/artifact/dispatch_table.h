@@ -108,11 +108,15 @@ struct RelativeTableKey {
   bool sign;
   auto operator<=>(const RelativeTableKey&) const = default;
 
+  static constexpr bool ElementWidth(unsigned width) {
+    return width == 8 || width == 16 || width == 32 || width == 64;
+  }
+
   static std::optional<RelativeTableKey> From(const Address& start, const RelativeTableTarget& target) {
     const auto data = DispatchTableKey::From(start, target.load);
     const auto base = LoadCoordinate::From(start, TargetLoadOperand{}, target.base);
     if (!data || !data->bias_alignment || !base || !base->bias_alignment ||
-        (target.bits != 8 && target.bits != 16 && target.bits != 32) || target.shift >= 64)
+        !ElementWidth(target.bits) || target.shift >= 64)
       return {};
     return RelativeTableKey{data->address, base->address,
                             std::max(data->bias_alignment, base->bias_alignment),
@@ -129,11 +133,11 @@ struct RelativeTableKey {
   // A file observation is useful only when the linked address is
   // representable without wrapping. Guest execution remains modular.
   std::optional<VirtualAddress> Destination(std::uint64_t element) const {
-    if ((bits != 8 && bits != 16 && bits != 32) || shift >= 64) return {};
-    const auto modulus = std::uint64_t{1} << bits;
-    if (element >= modulus) return {};
-    const bool negative = sign && element >= modulus / 2;
-    const auto magnitude = negative ? modulus - element : element;
+    if (!ElementWidth(bits) || shift >= 64) return {};
+    const auto mask = UINT64_MAX >> (64 - bits);
+    if (element > mask) return {};
+    const bool negative = sign && element > (mask >> 1);
+    const auto magnitude = negative ? (mask - element) + 1 : element;
     const auto room = negative ? destination_base : UINT64_MAX - destination_base;
     if (magnitude > (room >> shift)) return {};
     const auto delta = magnitude << shift;
