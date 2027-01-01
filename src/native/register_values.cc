@@ -3171,6 +3171,13 @@ class RegisterValues {
         const auto& source = values_[uses_[node.first_use].definition].fact;
         if (source.InputExpression()) return source;
       }
+      // Compare the entire symbolic value before the byte transfer
+      // discards it. Equal base registers alone do not prove equality.
+      if (flow_.TrackExpressions() && AlignedPartialInsert(op)) {
+        const auto& source = values_[uses_[node.first_use].definition].fact;
+        const auto& prior = values_[uses_[node.first_use + 1].definition].fact;
+        if (source.InputExpression() && source.SamePayload(prior, terms_)) return source;
+      }
       const bool lane = op.op == Op::kInsertLane || op.op == Op::kLoad;
       return TransferBits(op, input(0),
                           lane ? input(1) : Fact{0, Kind::kUnknown});

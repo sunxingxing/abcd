@@ -706,7 +706,14 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
       if (high && high == entry_origin(VectorHighId(op.right))) upper = high;
     }
   }
-  if (op.CopiesAddressWord() && op.left < 32) {
+  if (native::AlignedPartialInsert(op)) {
+    const auto source = op.left_view == native::RegisterView::kGeneral ? op.left
+                      : op.source_lane * op.element_bits >= 64 ? VectorHighId(op.left)
+                                                               : VectorLowId(op.left);
+    const bool high = op.data_view == native::RegisterView::kVectorHigh;
+    const auto prior = entry_origin(high ? VectorHighId(op.dst) : VectorLowId(op.dst));
+    if (prior && prior == entry_origin(source)) (high ? upper : copied) = prior;
+  } else if (op.CopiesAddressWord() && op.left < 32) {
     if (op.left_view == native::RegisterView::kGeneral)
       copied = entry_origin(op.left);
     else

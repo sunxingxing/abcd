@@ -34,6 +34,24 @@ inline bool ValidFixedPermutation(const Operation& op) {
 struct VectorWord {
   unsigned reg, half;
 };
+// A partial insertion preserves the destination word only if the two
+// pre-write words also have the same origin. General sources supply
+// their low bits. Vector lane numbering spans both 64-bit halves.
+inline bool AlignedPartialInsert(const Operation& op) {
+  if (op.op != Op::kInsertLane || op.immediate || op.bits != 128 ||
+      op.left >= 32 || op.dst >= 32 ||
+      (op.element_bits != 8 && op.element_bits != 16 && op.element_bits != 32))
+    return false;
+  const auto count = 64u / op.element_bits;
+  if (op.destination_lane >= 2 * count ||
+      op.data_view != (op.destination_lane < count ? RegisterView::kVectorLow : RegisterView::kVectorHigh))
+    return false;
+  if (op.left_view == RegisterView::kGeneral)
+    return op.source_bits == 32 && !op.source_lane && !(op.destination_lane % count);
+  return op.left_view == RegisterView::kVectorFull && op.source_lane < 2 * count &&
+         op.source_lane % count == op.destination_lane % count;
+}
+
 // Require one complete, aligned source word in original lane order.
 // Merely reading one half is insufficient when lanes repeat or move.
 inline std::optional<VectorWord> PermutedWord(const Operation& op, unsigned half) {

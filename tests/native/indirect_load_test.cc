@@ -80,6 +80,20 @@ void Verify(const string& cli, const string& clang, const string& linker,
 }
 
 void PhysicalTargets(const string& cli, const string& clang, const string& linker, bool big) {
+  const auto inserted = [&](const string& setup, bool same) {
+    cli_fixture::Workspace workspace;
+    const auto row = Export(cli, clang, linker,
+        "dup v0.2d,x3; " + setup + "; umov x10,v0.d[1]; br x10", big);
+    const auto& stop = row.at("entry_region").at("transfers").front();
+    Require(stop.at("target_register") == 10 && stop.contains("target_entry_register") == same &&
+            !row.contains("source"), stop.dump());
+    if (same) Require(stop.at("target_entry_register") == 3, stop.dump());
+  };
+  inserted("ins v0.b[15],v0.b[7]", true);
+  inserted("ins v0.h[4],w3", true);
+  inserted("ins v0.b[15],v0.b[6]", false);
+  inserted("ins v0.h[4],w4", false);
+  inserted("add x3,x3,#8; ins v0.s[2],w3", false);
   const auto verify = [&](const string& setup, int displacement, int element, bool stack = false) {
     cli_fixture::Workspace workspace;
     const auto row = Export(cli, clang, linker, setup + "; blr x9; ret", big);

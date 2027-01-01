@@ -42,6 +42,10 @@ struct FrameCase {
 };
 
 constexpr FrameCase accepted[]{
+    {"insert_byte", "dup v0.2d,x19\nins v0.b[7],v0.b[15]\nmov x19,x0\nfmov x19,d0"},
+    {"insert_half", "fmov d1,x20\nins v2.d[1],x20\nins v2.h[6],v1.h[2]\nmov x20,x0\numov x20,v2.d[1]"},
+    {"insert_word", "fmov d1,x21\nins v1.s[0],w21\nmov x21,x1\nfmov x21,d1"},
+    {"insert_saved", "mov v0.8b,v8.8b\nins v8.s[1],v0.s[1]"},
     {"shuffle_low", "fmov d31,x19\nzip1 v31.2d,v31.2d,v1.2d\nmov x19,x0\nfmov x19,d31"},
     {"shuffle_high", "ins v1.d[1],x20\nuzp2 v1.2d,v2.2d,v1.2d\nmov x20,x0\numov x20,v1.d[1]"},
     {"shuffle_spill", "ins v3.d[1],x21\ntrn2 v3.2d,v3.2d,v0.2d\nstr d3,[sp,#16]\n"
@@ -119,6 +123,10 @@ constexpr FrameCase accepted[]{
 
 constexpr auto modified = "preserved_register_modified";
 constexpr FrameCase unsafe_saves[]{
+    {"insert_shifted", "fmov d1,x19\nins v1.s[1],w19\nmov x19,x1\nfmov x19,d1", modified},
+    {"insert_other", "fmov d1,x19\nins v1.b[0],w20\nmov x19,x1\nfmov x19,d1", modified},
+    {"insert_wrong_half", "dup v0.2d,x20\nins v0.d[1],x1\nins v0.h[3],v0.h[7]\nmov x20,x0\nfmov x20,d0", modified},
+    {"insert_loop", "fmov d1,x21\nfmov d2,x21\n1: ins v1.s[1],v2.s[1]\nfmov d2,x0\ncbnz x1,1b\nmov x21,x1\nfmov x21,d1", modified},
     {"shuffle_split", "fmov d1,x19\next v1.16b,v1.16b,v1.16b,#7\nmov x19,x0\nfmov x19,d1", modified},
     {"shuffle_repeat", "fmov d1,x19\nzip1 v1.4s,v1.4s,v1.4s\nmov x19,x0\nfmov x19,d1", modified},
     {"shuffle_clear", "ins v1.d[1],x20\next v1.8b,v1.8b,v1.8b,#0\nmov x20,x1\numov x20,v1.d[1]", modified},
@@ -377,6 +385,7 @@ void RegisterSaves(const Tools& tools, bool big) {
     const auto host = CompareFrame(tools, big, image, R"cpp(
 #include "abcd/native/vector.h"
 #include <cstdio>
+using u32 = unsigned;
 using u64 = unsigned long long;
 struct RegisterState {
   u64 x0=0, x1=0, x2=0, x3=0, x8=0, x9=0, x19=1ull<<48, x30=0x123456789ull;
@@ -467,6 +476,14 @@ int main() {
   const auto extracted = floating_guest::Export(tools, fields, fields + "-out", 0);
   Require(extracted.size() == 1 && extracted.front().contains("source"), extracted.dump());
   compare(fields, floating_guest::Source(fields + "-out", extracted.front()));
+  const auto insertion = name + "-insertion";
+  Link(insertion, start + Function("probe",
+      "dup v0.2d,x19\nins v1.d[1],x30\nins v0.b[7],v0.b[15]\nins v1.h[4],w30\n"
+      "mov x19,#7\nmov x30,#11\nadd x0,x19,x30\nmov x1,x19\nmov x2,x30\n"
+      "fmov x19,d0\numov x30,v1.d[1]\nmov x3,x19\nret"), big);
+  const auto inserted = floating_guest::Export(tools, insertion, insertion + "-out", 0);
+  Require(inserted.size() == 1 && inserted.front().contains("source"), inserted.dump());
+  compare(insertion, floating_guest::Source(insertion + "-out", inserted.front()));
   const auto mixed = name + "-mixed";
   Link(mixed, start + Function("probe",
       "fmov x8,d8\nfmov d8,x19\nfmov d31,x30\nmov x19,#31\nmov x30,#13\n"
