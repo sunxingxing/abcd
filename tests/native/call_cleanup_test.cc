@@ -380,6 +380,16 @@ void Suite::Actions(const string& body) {
     const Json last{{"kind", "catch_all"}, {"selector", 2}};
     Require(!typed.Root().contains("unconditional_selector") &&
                 typed.Root().at("exception_actions") == Json::array({first, last}), typed.rows.dump());
+    const auto& reading = typed.Root().at("reading");
+    const auto& boundary = reading.at("exception_boundary");
+    const auto& nodes = boundary.at("actions");
+    const auto& site = reading.at("calls").at(0).at("table_exception_route");
+    Require(boundary.contains("verified_layout") && nodes.size() == 2 &&
+            site.at("action_head") == nodes.at(1).at("id") &&
+            nodes.at(1).at("next") == nodes.at(0).at("id") &&
+            nodes.at(0).at("kind") == "catch_all" && !nodes.at(0).contains("next") &&
+            nodes.at(1).at(indirect ? "slot_va" : "type_va") == typed.rows.at(1).at("va"),
+            boundary.dump());
   }
   Export("handler_no_throw", Replace(matched, "ldr x0,[x0]", "add x0,x0,#1"));
   Export("handler_abs", Action({1, 0}, {4, 4, 16, 1}, 8, 0), handler);

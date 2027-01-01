@@ -215,6 +215,10 @@ void ExceptionSpecifications(const Tools& tools, bool big) {
             path + root->dump());
     if (example.valid) {
       const auto& hint = edge.at("candidate_exception_route");
+      const auto& actions = view.at("exception_boundary").at("actions");
+      Require(actions.at(0).at("kind") == "exception_specification" &&
+              actions.at(0).contains("list_offset") && !actions.at(0).contains("selector") &&
+              !view.at("exception_boundary").contains("selection"), actions.dump());
       const auto text = cli_fixture::Read(std::filesystem::path(path + "-out") /
                                           view.at("path").get<string>());
       Require(hint.at("first_action") == (example.name == "cleanup_first"
@@ -977,6 +981,54 @@ void PersonalitySlots(const Tools& tools, bool big) {
   }
 }
 
+void SharedHandlerActions(const Tools& tools, bool big) {
+  const string stem = big ? "actions-be" : "actions-le";
+  for (const string kind : {"import", "definition", "initial", "function", "offset"}) {
+    const auto path = stem + "-" + kind;
+    auto program = SiteProgram({"indirect_last", {}, invalid});
+    program.resize(program.find(".section .gcc_except_table"));
+    if (kind == "definition" || kind == "initial")
+      program += ".type descriptor,%object\ndescriptor: .xword 0\n.size descriptor,8\n" +
+                 string(kind == "definition" ? ".global descriptor\n" : "");
+    else
+      program += kind == "function" ? ".type descriptor,%function\n" : ".type descriptor,%object\n";
+    // The ordinary call tries the type slot before the catch-all. A call
+    // on the landing path starts directly at the shared catch-all.
+    program += ".Ltype: .xword descriptor" + string(kind == "offset" ? "+8" : "") + R"asm(
+.section .gcc_except_table,"a",%progbits
+.Ltable: .byte 255,155
+.uleb128 .Lend-.Lstart
+.Lstart: .byte 1,8,4,4,16,1,16,4,16,3
+.byte 1,1,2,0
+.word 0
+.word .Ltype - .
+.Lend:
+)asm";
+    Write(path + ".S", program);
+    RunChecked({"ccache", "aarch64-linux-gnu-gcc", big ? "-mbig-endian" : "-mlittle-endian",
+                "-c", path + ".S", "-o", path + ".o"});
+    RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", path + ".o", "-o", path});
+    const auto rows = Export(tools, path, path + "-out", 3);
+    const auto& view = rows.at(0).at("reading");
+    const auto& boundary = view.at("exception_boundary");
+    const auto& actions = boundary.at("actions");
+    const auto& entry = view.at("calls").at(0).at("candidate_exception_route");
+    const auto& nested = boundary.at("candidate_handlers").at("calls").at(0).at("candidate_exception_route");
+    const auto& typed = actions.at(1);
+    Require(actions.size() == 2 && entry.at("action_head") == typed.at("id") &&
+            typed.at("kind") == "type_slot" && typed.at("selector") == 1 &&
+            typed.at("next") == nested.at("action_head") && typed.at("next") == actions.at(0).at("id") &&
+            actions.at(0).at("kind") == "catch_all" && actions.at(0).at("selector") == 2 &&
+            !actions.at(0).contains("next") && !boundary.contains("selection"), boundary.dump());
+    const auto text = cli_fixture::Read(std::filesystem::path(path + "-out") / view.at("path").get<string>());
+    Require(typed.contains("slot_import") == (kind == "import") &&
+            typed.contains("object_definition") == (kind == "definition") &&
+            typed.contains("initial_data_va") == (kind == "initial") &&
+            (text.find("descriptor") != string::npos) == (kind == "import" || kind == "definition") &&
+            text.find("next #1") != string::npos, typed.dump() + text);
+  }
+}
+
 void FrameRanges(const Tools& tools, bool big) {
   const string name = big ? "frame-be" : "frame-le";
   KeyFrames(tools, name, big);
@@ -995,6 +1047,7 @@ int main(int argc, char** argv) try {
     }
   }
   cli_fixture::Workspace workspace;
+  for (bool big : {false, true}) SharedHandlerActions(tools, big);
   for (bool big : {false, true}) PersonalitySlots(tools, big);
   for (bool big : {false, true}) FrameRanges(tools, big);
   for (bool big : {false, true}) ExceptionSites(tools, big);

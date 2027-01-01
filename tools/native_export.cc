@@ -1869,6 +1869,7 @@ void WriteReadingRoutes(std::ostream& out, const Json& transfers, const Json& ca
           << route->at("landing_offset")
           << (verified ? " (verified table, " : " (unverified table, ") << "function-relative bytes, "
           << "first action " << route->at("first_action").get_ref<const std::string&>() << ")"
+          << (route->contains("action_head") ? " starting at #" + route->at("action_head").dump() : "")
           << (route->contains("action_scope") && route->at("action_scope") == "handler_chain"
                   ? " with handler selection pending" : "")
           << (route->contains("exception_specification")
@@ -1912,7 +1913,25 @@ bool WriteLandingReading(std::ostream& out, const Json& entries, Json& reading,
   return true;
 }
 
-void WritePersonality(std::ostream& out, const Json& boundary) {
+void WriteExceptionMetadata(std::ostream& out, const Json& boundary) {
+  if (const auto actions = boundary.find("actions"); actions != boundary.end()) {
+    out << (boundary.contains("candidate_layout") ? "// Candidate actions" : "// Table actions")
+        << " in linked image coordinates. Runtime types and handler execution are unverified.\n";
+    for (const auto& node : *actions) {
+      out << "// #" << node.at("id") << " " << node.at("kind").get_ref<const std::string&>();
+      if (node.contains("list_offset")) out << " list offset " << node.at("list_offset");
+      else out << " selector " << node.at("selector");
+      if (node.contains("type_va")) out << " at " << node.at("type_va");
+      if (node.contains("slot_va")) out << " at slot " << node.at("slot_va");
+      for (const auto* key : {"slot_import", "object_definition"}) {
+        if (const auto ref = node.find(key); ref != node.end())
+          out << " " << key << " " << ref->at("name").dump(-1, ' ', true, Json::error_handler_t::replace);
+      }
+      if (node.contains("initial_data_va")) out << " initially " << node.at("initial_data_va");
+      if (node.contains("next")) out << ", next #" << node.at("next");
+      out << "\n";
+    }
+  }
   const auto layout = boundary.find("candidate_layout");
   if (layout == boundary.end()) return;
   for (const auto* key : {"slot_import", "untyped_import", "slot_definition", "initial_code_slot"}) {
@@ -1968,7 +1987,7 @@ bool WriteReading(const std::filesystem::path& directory, Json& entries, const R
   if (reading.contains("exception_boundary"))
     out << "// Partial normal paths only. Stop on a throw or fault.\n"
            "// Handler selection, cleanup and resumption are not shown.\n";
-  if (reading.contains("exception_boundary")) WritePersonality(out, reading.at("exception_boundary"));
+  if (reading.contains("exception_boundary")) WriteExceptionMetadata(out, reading.at("exception_boundary"));
   const bool verified_routes = reading.contains("exception_boundary") &&
       reading.at("exception_boundary").contains("verified_layout");
   if (verified_routes || (reading.contains("exception_boundary") &&
@@ -2030,6 +2049,30 @@ struct BaseSlotObservation {
   std::optional<std::uint64_t> object_bytes{};
 };
 
+enum class DataSlotRole { kLoadBase, kExceptionType };
+
+std::optional<BaseSlotObservation> DescribeLinkedData(
+    Json& node, artifact::LoadCoordinate base, const artifact::Backend& backend,
+    const artifact::ModuleInfo* module, DataSlotRole role) {
+  if (!module) return {};
+  const auto* write = module->FindPointerSlot({base.address});
+  if (const auto* symbol = write ? module->FindUndefined(write->symbol_index) : nullptr) {
+    if (role == DataSlotRole::kExceptionType && symbol->kind != artifact::SymbolKind::kData &&
+        symbol->kind != artifact::SymbolKind::kUntyped) return {};
+    node["slot_import"] = DescribeUndefined(*symbol);
+    node["slot_import"]["table"] = "dynamic";
+  } else if (const auto* object = module->FindObjectSlot({base.address})) {
+    node["object_definition"] = DescribeObjectSlot(*object);
+    return BaseSlotObservation{{object->definition.value, base.bias_alignment}, object->bytes};
+  } else if (!write) {
+    if (const auto initial = backend.InitialDataPointer({base.address})) {
+      node["initial_data_va"] = initial->value;
+      return BaseSlotObservation{{initial->value, base.bias_alignment}};
+    }
+  }
+  return {};
+}
+
 std::optional<BaseSlotObservation> DescribeBaseSlot(
     Json& node, const artifact::Address& start, const artifact::TargetLoadOperand& load,
     const artifact::TargetLoad::TableBase& address, const artifact::Backend& backend,
@@ -2037,21 +2080,7 @@ std::optional<BaseSlotObservation> DescribeBaseSlot(
   const auto base = LinkedLoad(start, load, address);
   if (!base) return {};
   node["linked_address"] = {{"va", base->address}, {"requires_bias_multiple_of", base->bias_alignment}};
-  if (!module) return {};
-  const auto* write = module->FindPointerSlot({base->address});
-  if (const auto* symbol = write ? module->FindUndefined(write->symbol_index) : nullptr) {
-    node["slot_import"] = DescribeUndefined(*symbol);
-    node["slot_import"]["table"] = "dynamic";
-  } else if (const auto* object = module->FindObjectSlot({base->address})) {
-    node["object_definition"] = DescribeObjectSlot(*object);
-    return BaseSlotObservation{{object->definition.value, base->bias_alignment}, object->bytes};
-  } else if (!write) {
-    if (const auto initial = backend.InitialDataPointer({base->address})) {
-      node["initial_data_va"] = initial->value;
-      return BaseSlotObservation{{initial->value, base->bias_alignment}};
-    }
-  }
-  return {};
+  return DescribeLinkedData(node, *base, backend, module, DataSlotRole::kLoadBase);
 }
 
 void DescribeBaseLoads(Json& view, std::span<const artifact::TargetBaseLoad> loads,
@@ -2353,6 +2382,15 @@ std::string_view ActionName(artifact::HandlerKind kind) {
   return "unknown";
 }
 
+Json DescribeAction(const artifact::ExceptionAction& item) {
+  using enum artifact::HandlerKind;
+  Json action{{"kind", ActionName(item.kind)}};
+  action[item.kind == kSpecification ? "list_offset" : "selector"] = item.selector;
+  if (item.kind == kDirect) action["type_va"] = item.address;
+  if (item.kind == kIndirect) action["slot_va"] = item.address;
+  return action;
+}
+
 // Serialize only the site-to-action bindings. The runtime and the engine
 // share the action interpreter, including its unknown and forced outcomes.
 struct SelectionProgram {
@@ -2421,10 +2459,7 @@ void DescribeHandler(Json& row, const artifact::ExceptionTable& table,
     for (auto id = route.action; id;) {
       const auto& item = table.actions[id - 1];
       if (item.kind == kSpecification) return;  // Reading only.
-      Json action = {{"selector", item.selector}, {"kind", ActionName(item.kind)}};
-      if (item.kind == kDirect) action["type_va"] = item.address;
-      if (item.kind == kIndirect) action["slot_va"] = item.address;
-      chain.push_back(std::move(action));
+      chain.push_back(DescribeAction(item));
       id = item.next;
     }
     auto selected =
@@ -3999,8 +4034,9 @@ Json ExceptionBoundary() {
 }
 bool DescribeReadingExceptions(Json& view, const artifact::Function& f,
                                const artifact::RecoveryEvidence& facts, const std::string& id,
-                               const MachineOutput& output, const artifact::Description& description,
+                               const MachineOutput& output, const artifact::Backend& backend,
                                artifact::ProcedureEntries& entries, ProcedurePrefixes* prefixes = nullptr) {
+  const auto description = backend.Describe();
   auto& boundary = view["exception_boundary"];
   boundary = ExceptionBoundary();
   if (const auto layout = artifact::ReadingRoutes::From(f.exceptions.get())) {
@@ -4018,6 +4054,9 @@ bool DescribeReadingExceptions(Json& view, const artifact::Function& f,
     } else {
       boundary["verified_layout"] = {{"scope", "table_only"}, {"handlers_verified", false}};
     }
+    // Keep the frontend's one-based IDs. Visit only chains reached by a
+    // projected call, sharing suffixes across normal and landing paths.
+    std::map<std::size_t, Json> actions;
     auto describe = [&](Json& edge, const artifact::ExceptionRoute* route) {
       auto& hint = edge[layout->candidate ? "candidate_exception_route" : "table_exception_route"];
       if (!route) {
@@ -4040,6 +4079,19 @@ bool DescribeReadingExceptions(Json& view, const artifact::Function& f,
       if (!route->action) {
         hint["first_action"] = "implicit_cleanup";
         return;
+      }
+      hint["action_head"] = route->action;
+      for (auto index = route->action; index;) {
+        auto [it, fresh] = actions.try_emplace(index);
+        if (!fresh) break;
+        const auto& item = layout->actions[index - 1];
+        auto& node = it->second;
+        node = DescribeAction(item);
+        node["id"] = index;
+        if (item.next) node["next"] = item.next;
+        if (item.kind == artifact::HandlerKind::kIndirect)
+          DescribeLinkedData(node, {item.address, 1}, backend, description.module, DataSlotRole::kExceptionType);
+        index = item.next;
       }
       const auto& first = layout->actions[route->action - 1];
       hint["first_action"] = ActionName(first.kind);
@@ -4072,6 +4124,7 @@ bool DescribeReadingExceptions(Json& view, const artifact::Function& f,
         describe(nested.at(index), route);
       });
     }
+    for (auto& [index, action] : actions) boundary["actions"].push_back(std::move(action));
     if (selection.sites && !selection.conflicting) {
       auto program = selection.Render(layout->actions);
       const auto path = id + ".exception-selection.inc";
@@ -4441,13 +4494,13 @@ bool ProviderSources::Recover(const artifact::Backend& provider, const std::set<
     out << "// Reading only. Effects unknown. Strict recovery refused at +" << failure.offset
         << " (" << failure.reason << ").\n";
     if (summary.reading_omits_handlers) {
-      if (!DescribeReadingExceptions(view, f, facts, stem, output, description, entries)) {
+      if (!DescribeReadingExceptions(view, f, facts, stem, output, provider, entries)) {
         valid = false;
         return;
       }
       const auto& boundary = view.at("exception_boundary");
       out << "// Stop on throw or fault. Handler execution is unverified.\n";
-      WritePersonality(out, boundary);
+      WriteExceptionMetadata(out, boundary);
       WriteReadingRoutes(out, calls, calls, boundary.contains("verified_layout"));
     }
     if (summary.reading_environment_boundary) {
@@ -5106,7 +5159,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
               else if (summary.reading_environment_boundary && summary.incomplete_continuation)
                 row["reading"]["continuation"] = "bounded_paths";
               if (summary.reading_omits_handlers) {
-                if (!DescribeReadingExceptions(row["reading"], f, facts, id, *output, description,
+                if (!DescribeReadingExceptions(row["reading"], f, facts, id, *output, backend,
                                                procedure_entries, &procedure_prefixes))
                   return fail("write_exception_selection");
               }
