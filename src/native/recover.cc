@@ -187,7 +187,7 @@ void detail::ParameterWrites::Observe(std::size_t site, const Operation& op,
                              : ir::MemoryRange::Project(op.AccessDisplacement(displacement),
                                                         op.TransferSequence());
   if (!range) return;
-  ir::IncludeRange(Ranges(base), *range);
+  Ranges(base).push_back(*range);
   inputs = previous | (1u << base);
 }
 
@@ -197,8 +197,8 @@ void detail::ParameterWrites::Forward(const StateCall& call,
   // ABI identity and SSA provenance across every reachable predecessor.
   // A missing input revokes the entire proof, even when another slot
   // maps to the same caller argument and would give the same output mask.
-  if (std::exchange(inputs, UINT32_MAX)) return;
-  std::uint32_t projected = 0;
+  auto projected = std::exchange(inputs, UINT32_MAX);
+  if (projected == UINT32_MAX || call.parameter_writes.empty()) return;
   for (const auto& group : call.parameter_writes) {
     const auto arg = std::ranges::find(arguments, group.slot, &artifact::AddressArgument::argument);
     if (arg == arguments.end() || !arg->write || arg->index.width || arg->base >= 32) return;
@@ -206,11 +206,26 @@ void detail::ParameterWrites::Forward(const StateCall& call,
     for (const auto range : group.bytes) {
       const auto translated = range.Translated(arg->displacement);
       if (!translated) return;
-      ir::IncludeRange(bytes, *translated);
+      bytes.push_back(*translated);
     }
     projected |= 1u << arg->base;
   }
   inputs = projected;
+}
+
+std::vector<ParameterWriteRanges> detail::ParameterWrites::Finish() && {
+  // Local sites and translated groups can interleave in either order.
+  // Sort once per input instead of inserting into the middle on each visit.
+  for (auto& group : groups) {
+    auto& bytes = group.bytes;
+    if (bytes.size() < 2) continue;
+    if (!std::ranges::is_sorted(bytes, {}, &ir::MemoryRange::begin))
+      std::ranges::sort(bytes, {}, &ir::MemoryRange::begin);
+    std::vector<ir::MemoryRange> merged;
+    for (const auto range : bytes) ir::IncludeRange(merged, range);
+    bytes = std::move(merged);
+  }
+  return std::move(groups);
 }
 
 void detail::CheckedReturns::Project(const Flow& flow, const RegisterFacts& reads,
@@ -230,7 +245,7 @@ void detail::CheckedReturns::Project(const Flow& flow, const RegisterFacts& read
       footprint.Observe(site, *flow.graph[site].operation, checked.available, reads.address_uses);
     }
     if (footprint.inputs && footprint.inputs != UINT32_MAX && !(footprint.inputs & ~inputs))
-      for (const auto& group : footprint.groups)
+      for (const auto& group : std::move(footprint).Finish())
         for (const auto& bytes : group.bytes)
           evidence.writes.push_back({group.slot, bytes.begin, bytes.end});
     writes.push_back(std::move(evidence));

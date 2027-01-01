@@ -346,6 +346,7 @@ struct ParameterWrites {
   void Observe(std::size_t site, const Operation& op, std::uint32_t available,
                std::span<const AddressUse> uses);
   void Forward(const StateCall& call, std::span<const artifact::AddressArgument> arguments);
+  std::vector<ParameterWriteRanges> Finish() &&;
 };
 
 // Lives only for an explicitly checked root. Ordinary solves and callees
@@ -469,6 +470,12 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
   if (!effects.cleanup && !effects.entry_region)
     effects.preserved_writes = effects.callee_preserved_writes;
   if (calls.size() > 1) std::ranges::sort(calls, {}, &StateCall::site);
+  // An unbounded child must never acquire a footprint from local writes,
+  // even when they use exactly the same parameter slots.
+  const bool bounded_tail = flow.calls.size() == 1 && calls.size() == 1 &&
+      !calls.front().parameter_writes.empty() &&
+      flow.graph[calls.front().site].operation->op == Op::kTailCall;
+  const bool track_writes = flow.calls.empty() || bounded_tail;
   if (effects.scalar_calls.size() > 1)
     std::ranges::sort(effects.scalar_calls, {}, &ScalarCall::site);
   std::uint32_t forwarded = 0, index_arguments = 0;
@@ -573,7 +580,7 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
     // after a join can revoke provenance at this site, not at other sites.
     StateCall* writer = nullptr;
     bool first_writer_visit = false;
-    if (flow.calls.empty() && op.WritesMemory() && !op.memory.stack)
+    if (track_writes && op.WritesMemory() && !op.memory.stack)
       effects.parameter_writes.Observe(i, op, state.entry_inputs, reads.address_uses);
     const auto& writers = effects.external_write_sites;
     const auto writer_site = op.op == Op::kCall && !writers.empty()
@@ -811,7 +818,7 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
   };
   auto entry = Policy::Entry(effects.cleanup && effects.cleanup->reads_stack);
   entry.entry_inputs = candidates | forwarded | index_arguments;
-  if (flow.calls.empty()) entry.entry_inputs |= flow.address_bases & Policy::scalar.inputs;
+  if (track_writes) entry.entry_inputs |= flow.address_bases & Policy::scalar.inputs;
   if (auto failure = Propagate(flow, std::move(entry), Policy::Join, transfer,
                                artifact::Stage::kCallingConvention))
     return *failure;
@@ -1030,8 +1037,7 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
     arguments = ProjectAddressArguments(flow, reads, Policy::scalar.inputs, layout, roles);
   if (effects.checked)
     effects.checked->Project(flow, reads, Policy::scalar.inputs, calls, arguments);
-  if (flow.calls.size() == 1 && calls.size() == 1 && !calls.front().parameter_writes.empty() &&
-      flow.graph[calls.front().site].operation->op == Op::kTailCall)
+  if (bounded_tail)
     effects.parameter_writes.Forward(calls.front(), arguments);
   // Resolve the operand identity before collecting field uses. Only the
   // use of the loaded bits can flow back into the enclosing layout.

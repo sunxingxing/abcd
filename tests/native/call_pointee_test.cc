@@ -704,9 +704,45 @@ void CheckRejections() {
     Argument(s, 0, 8, 12, word_reader, 3, code);
   });
 }
+void CheckWriteUnion() {
+  using native::detail::ParameterWrites;
+  const artifact::AddressArgument arguments[] = {
+      {0, 1, 3, 1, {}, false, true, false},
+      {0, 2, 3, -1, {}, false, true, false}};
+  for (int count : {200, 201, 402, 804, 1608}) {
+    ParameterWrites writes;
+    writes.inputs = 1u << 3;
+    auto& local = writes.Ranges(3);
+    native::ParameterWriteRanges child[] = {{1, {}}, {2, {}}};
+    for (int i = 0; i < count; ++i) {
+      // Reverse local order. Both child groups map to the same base,
+      // closing adjacent bytes but leaving every fourth byte untouched.
+      const int offset = 4 * (count - i - 1);
+      local.push_back({offset, offset + 1});
+      child[0].bytes.push_back({4 * i, 4 * i + 1});
+      child[1].bytes.push_back({4 * i + 3, 4 * i + 4});
+    }
+    native::StateCall call{0, {}};
+    call.parameter_writes = child;
+    auto incomplete = writes;
+    incomplete.Forward(call, {arguments, 1});
+    incomplete.Forward(call, arguments);
+    Check(incomplete.inputs == UINT32_MAX);
+    writes.Forward(call, arguments);
+    Check(writes.inputs == (1u << 3));
+    const auto groups = std::move(writes).Finish();
+    Check(groups.size() == 1 && groups.front().slot == 3 &&
+          groups.front().bytes.size() == static_cast<std::size_t>(count));
+    for (int i = 0; i < count; ++i) {
+      const auto range = groups.front().bytes[i];
+      Check(range.begin == 4 * i && range.end == 4 * i + 3);
+    }
+  }
+}
 }  // namespace
 
 int main() try {
+  CheckWriteUnion();
   CheckOperandWidths();
   CheckForwarding();
   CheckMultipleCalls();

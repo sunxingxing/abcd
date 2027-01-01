@@ -1292,7 +1292,7 @@ bool PlainTailWriter(const CallFrame& frame) {
       return false;
     }
   }
-  return writes != frame.forwards_writer;
+  return writes || frame.forwards_writer;
 }
 
 using ActiveCalls = std::unordered_map<std::size_t, std::size_t>;
@@ -3777,7 +3777,7 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
         const bool bounded = proof.Status() == Summary::kTailWriter &&
             footprint.inputs && footprint.inputs == proof.StatefulWrites();
         const auto attached = publish(frame.id, proof.WithGuarantees(frame.effects.guarantees), writer, UINT32_MAX,
-                                      bounded ? std::move(footprint.groups) : std::vector<ParameterWriteRanges>{});
+                                      bounded ? std::move(footprint).Finish() : std::vector<ParameterWriteRanges>{});
         if (!current) {
           if (evidence) entry_contract = attached.abi.Contract();
           output.emplace(std::move(result));

@@ -218,6 +218,21 @@ void AddWriterCases(std::vector<Example>& examples) {
   reject("pair_hits_link", pair_call(12), 12, artifact::Stage::kCallingConvention);
   reject("pair_crosses_end", pair_call(28), 12, artifact::Stage::kCallingConvention);
   reject("pair_external", Ordinary("mov x3,x1", "writer_pair"), 8);
+  // The same entry pointer is written locally at +16 and by the tail at +0.
+  // Keeping either mask alone would lose one of the two disjoint ranges.
+  auto mixed_call = [](unsigned link) {
+    return "sub sp,sp,#32\nstr x30,[sp,#" + std::to_string(link) +
+           "]\nmov x3,sp\nbl mixed_writer\nldr x30,[sp,#" + std::to_string(link) +
+           "]\nadd sp,sp,#32\nret";
+  };
+  examples.push_back({"mixed_gap", mixed_call(8), {}});
+  reject("mixed_local_hit", mixed_call(16), 12, artifact::Stage::kCallingConvention);
+  reject("mixed_tail_hit", mixed_call(0), 12, artifact::Stage::kCallingConvention);
+  const auto mixed = std::make_shared<const Members>(Members{
+      {0, 32, true, true, {.update = true}}, {4, 32, false, true}, {16, 64, false, true}});
+  examples.push_back({"mixed_writer", "str x1,[x3,#16]\nb writer_pair",
+                      {{3, 0, {}, mixed, true, true}}});
+  examples.back().local = {3, 64, 16, 0, 1};
   reject("tail_pair_update", "b pair_update", 0);
   reject("tail_writer_release", "b writer_release", 0);
   reject("tail_writer_writeback", "b writer_writeback", 0);
@@ -1002,9 +1017,11 @@ void Check(const Example& example, const artifact::Source& source) {
                   !field.index.width, name + ": changed local field evidence");
     Require(source.address_fields[0].displacement == 8 && source.address_fields[1].displacement == 12,
             name + ": replaced a local field with a callee observation");
-  } else if (example.local.loads) {
+  } else if (example.local.loads || example.local.stores) {
     const auto& expected = example.local;
-    Require(source.addresses.reads == (1u << expected.base) && !source.addresses.writes &&
+    const auto mask = 1u << expected.base;
+    Require(source.addresses.reads == (expected.loads ? mask : 0) &&
+                source.addresses.writes == (expected.stores ? mask : 0) &&
                 source.indexed_accesses.empty() && source.address_fields.size() <= 1,
             name + ": imported a downstream access into the local record");
     if (example.prefix || !layouts.empty() || !source.address_fields.empty()) {

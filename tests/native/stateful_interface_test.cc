@@ -298,6 +298,13 @@ constexpr Example examples[] = {
   mov x0,x8
   ret
 )", true},
+    {"swap_mixed_outer", R"(
+  b swap_mixed
+)", true},
+    {"swap_mixed", R"(
+  str x1,[x0,#16]
+  b swap_fields
+)", true},
     {"swap_stack_outer", R"(
   b swap_stack
 )", true},
@@ -838,6 +845,8 @@ struct EffectCall {
 };
 
 constexpr EffectCall effect_calls[] = {
+    {"swap_mixed_outer", "swap_mixed", 0, true},
+    {"swap_mixed", "swap_fields", 4, true},
     {"swap_stack_outer", "swap_stack", 0, true},
     {"swap_stack", "swap_fields", 8, true},
     {"swap_tail", "swap_fields", 0, true},
@@ -2441,6 +2450,7 @@ void CheckFaults(const std::vector<quality::Translation>& functions,
         fn.symbol != "packet_writer" && !fn.symbol.starts_with("load_") &&
         fn.symbol != "update_outer" && fn.symbol != "update_relay" && fn.symbol != "reset_relay" &&
         fn.symbol != "signed_update" && fn.symbol != "signed_reset" &&
+        fn.symbol != "swap_mixed_outer" && fn.symbol != "swap_mixed" &&
         fn.symbol != "swap_stack_outer" && fn.symbol != "swap_stack" &&
         fn.symbol != "swap_tail" && fn.symbol != "swap_fields" &&
         fn.symbol != "stack_w" && fn.symbol != "loop_value" &&
@@ -2596,7 +2606,8 @@ bool check_load(Procedure run, u64 guard, u64 at_store, u64 result) {
          s.x8 == result && s.x0 == result;
 }
 
-bool check_swap(Procedure run, bool stack = false) {
+enum class Preparation { none, spill, store };
+bool check_swap(Procedure run, Preparation preparation = Preparation::none) {
   RegisterState initial;
   initial.sp = 128;
   initial.x0 = 16;
@@ -2607,12 +2618,15 @@ bool check_swap(Procedure run, bool stack = false) {
   initial.write<64, false>(16, ~u64{1}, false, true);
   initial.write<64, false>(24, 13, false, true);
   initial.accesses = 0;
-  const int prefix = stack ? 2 : 0;
+  const bool stack = preparation == Preparation::spill;
+  const bool store = preparation == Preparation::store;
+  const int prefix = stack ? 2 : store ? 1 : 0;
   for (int fault = -1; fault < prefix + 4; ++fault) {
     auto s = initial;
     auto expected = initial;
     if (stack && fault != 0) expected.write<64, false>(112, initial.x1, true, true);
     if (stack && fault == 1) expected.sp = 112;
+    if (store && fault != 0) expected.write<64, false>(32, initial.x1, false, true);
     const int site = fault == -1 ? -1 : fault - prefix;
     // The pair read commits together. A fault on the second write
     // leaves the first field changed and the result unpublished.
@@ -2633,7 +2647,7 @@ bool check_swap(Procedure run, bool stack = false) {
       if (fault == -1 || error != 1) return false;
     }
     if (s.accesses != unsigned(fault == -1 ? prefix + 4 : fault + 1) ||
-        s.last_stack != (fault >= 0 && fault < prefix) || !s.last_tag_check ||
+        s.last_stack != (stack && fault >= 0 && fault < prefix) || !s.last_tag_check ||
         s.memory != expected.memory || s.x0 != expected.x0 || s.x8 != expected.x8 ||
         s.x1 != initial.x1 || s.x9 != expected.x9 || s.x30 != initial.x30 ||
         s.sp != expected.sp) return false;
@@ -3074,7 +3088,10 @@ int main() {
   if (!check_load(load_loop, 0, 27, 27)) return 19;
   if (!check_load(load_signed, 0, 0ull - 128, 0x12345 - 128)) return 34;
   if (!check_swap(swap_fields) || !check_swap(swap_tail)) return 83;
-  if (!check_swap(swap_stack, true) || !check_swap(swap_stack_outer, true)) return 84;
+  if (!check_swap(swap_stack, Preparation::spill) ||
+      !check_swap(swap_stack_outer, Preparation::spill)) return 84;
+  if (!check_swap(swap_mixed, Preparation::store) ||
+      !check_swap(swap_mixed_outer, Preparation::store)) return 85;
   for (auto run : {update_outer, update_relay})
     if (!check_signed_update(run, 0xffff8004ull)) return 37;
   if (!check_signed_update(reset_relay, 0)) return 38;
