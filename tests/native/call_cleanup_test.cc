@@ -416,6 +416,9 @@ void Suite::Actions(const string& body) {
 }
 
 void Suite::Frames() {
+  const auto extended = Replace(program, ".cfi_offset 30,-16",
+                                ".cfi_escape 5,30,2,5,72,1,6,72");
+  Execute(Export("extended_save_restore", extended), {"28", 5});
   auto framed = Replace(program, "str x30,[sp,#-16]!", "str x30,[sp,#-32]!\nstr x29,[sp,#8]\nadd x29,sp,#16");
   framed = Replace(framed, ".cfi_def_cfa_offset 16\n.cfi_offset 30,-16",
                    ".cfi_def_cfa 29,16\n.cfi_offset 30,-32\n.cfi_offset 29,-24");

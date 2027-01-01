@@ -72,6 +72,18 @@ string FrameRules(const Site& site) {
   if (name == "frame_base") rules += ".cfi_def_cfa_register 29\n";
   if (name == "frame_signed") rules += ".cfi_escape 0x2d\n";
   if (name == "frame_restore") rules += ".cfi_remember_state\n.cfi_restore 30\n.cfi_restore_state\n";
+  if (name == "frame_extended")
+    rules += ".cfi_restore 30\n.cfi_escape 5,30,2\n";
+  if (name == "frame_vector")
+    rules += ".cfi_escape 5,64,3,5,95,1,5,64,129,1\n";
+  if (name == "frame_extended_restore")
+    rules += ".cfi_escape 5,72,1,6,72\n";
+  if (name == "frame_extended_link_restore") rules += ".cfi_escape 6,30\n";
+  if (name == "frame_extended_state")
+    rules += ".cfi_escape 5,73,1,10,6,73,5,74,2,11\n";
+  if (name == "frame_bad_column") rules += ".cfi_escape 5,96,1\n";
+  if (name == "frame_bad_restore") rules += ".cfi_escape 6,128,1\n";
+  if (name == "frame_bad_factor") rules += ".cfi_escape 5,72,128,128,128,128,128,128,128,128,16\n";
   return rules;
 }
 
@@ -456,6 +468,14 @@ void ExceptionSites(const Tools& tools, bool big) {
       {"frame_late", {4, 4, 16, 0}, unverified},
       {"frame_signed", {4, 4, 16, 0}, unverified},
       {"frame_restore", {4, 4, 16, 0}, cleanup},
+      {"frame_extended", {4, 4, 16, 0}, cleanup},
+      {"frame_vector", {4, 4, 16, 0}, unverified},
+      {"frame_extended_restore", {4, 4, 16, 0}, cleanup},
+      {"frame_extended_link_restore", {4, 4, 16, 0}, unverified},
+      {"frame_extended_state", {4, 4, 16, 0}, unverified},
+      {"frame_bad_column", {4, 4, 16, 0}, unverified},
+      {"frame_bad_restore", {4, 4, 16, 0}, unverified},
+      {"frame_bad_factor", {4, 4, 16, 0}, unverified},
       {"frame_pair", {4, 4, 16, 0}, cleanup},
       {"frame_swap", {4, 4, 16, 0}, unverified},
       {"frame_join", {16, 4, 28, 0}, cleanup},
@@ -605,7 +625,19 @@ void ExceptionSites(const Tools& tools, bool big) {
                   text.find("Call +4 has candidate landing +16") != string::npos, root->dump());
         }
       }
-    } else if (site.name == "frame_signed") {
+    } else if (site.name == "frame_vector" || site.name.starts_with("frame_extended")) {
+      const auto& boundary = root->at("reading").at("exception_boundary");
+      const auto& frame = boundary.at("frame_rows").at(0);
+      Json saves = Json::array();
+      if (site.name != "frame_extended_link_restore")
+        saves.push_back({{"column", 30}, {"offset", -16}});
+      if (site.name == "frame_vector") {
+        saves.push_back({{"column", 64}, {"offset", -1032}});
+        saves.push_back({{"column", 95}, {"offset", -8}});
+      }
+      if (site.name == "frame_extended_state") saves.push_back({{"column", 73}, {"offset", -8}});
+      Require(frame.at("saves") == saves && !frame.at("state_verified"), frame.dump());
+    } else if (site.name == "frame_signed" || site.name.starts_with("frame_bad_")) {
       const auto& view = root->at("reading");
       Require(!view.at("exception_boundary").contains("frame_rows") &&
               !view.at("calls").at(0).at("table_exception_route").contains("frame_begin"), view.dump());

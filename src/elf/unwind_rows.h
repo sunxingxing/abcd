@@ -28,6 +28,9 @@ inline std::vector<artifact::FrameRow> UnwindRows(artifact::Bytes initial,
   } rules;
   std::vector<Rules> stack;
   std::vector<artifact::FrameRow> rows;
+  constexpr unsigned offset_extended = 0x05, restore_extended = 0x06;
+  constexpr unsigned offset_primary = 0x80, restore_primary = 0xc0;
+  constexpr unsigned last_vector_column = 95;  // AADWARF64 V0..V31 are columns 64..95.
   std::uint64_t pc = 0;
   auto advance = [&](std::uint64_t next) {
     if (pc < next)
@@ -50,12 +53,19 @@ inline std::vector<artifact::FrameRow> UnwindRows(artifact::Bytes initial,
       }
       if (delta > (span - pc) / 4) return {};
       advance(pc + 4 * delta);
-    } else if (code >= 128) {
-      const unsigned column = code & 63;
+    } else if (code >= offset_primary || code == offset_extended || code == restore_extended) {
+      // Extended rules differ only in how the register operand is encoded.
+      // Keep target column numbers intact, including the vector bank.
+      unsigned column = code & 63;
+      if (code < offset_primary) {
+        const auto reg = TakeUnsigned(program);
+        if (!reg || *reg > last_vector_column) return {};
+        column = static_cast<unsigned>(*reg);
+      }
       auto& saves = rules.saves;
       auto it = std::find_if(saves.begin(), saves.end(),
                              [&](auto save) { return save.column == column; });
-      if (code >= 192) {
+      if (code >= restore_primary || code == restore_extended) {
         if (it != saves.end()) saves.erase(it);
       } else {
         const auto slot = TakeUnsigned(program);
