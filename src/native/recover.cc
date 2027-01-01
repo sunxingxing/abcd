@@ -174,7 +174,7 @@ void detail::ParameterWrites::Observe(std::size_t site, const Operation& op,
   const auto dynamic = op.WritesMemory() ? op.RuntimeAccessEnvelope() : std::nullopt;
   // Observe sees the pre-transfer ABI state. AccessDisplacement excludes
   // the post-index increment. Later sites need fresh base provenance.
-  const bool advances = op.op == Op::kStore && op.PlainFieldTransfer() && ScalarPostIndex(op);
+  const bool advances = op.op == Op::kStore && PlainWriterUpdate(op);
   if (!op.PlainFieldStore() && !advances && (!dynamic || op.memory.Writeback())) return;
   auto base = op.left;
   std::uint64_t displacement = 0;
@@ -1035,6 +1035,8 @@ std::optional<Failure> detail::ExtendFlow(artifact::Bytes code, const Decoder& d
         flow.pointer_loads |= bit;
       }
     }
+    if (o.WritesMemory() && o.ReadsAddressBase() && o.left < 32)
+      flow.store_bases |= std::uint32_t{1} << o.left;
     ObserveAddress(flow, o);
     const auto path = flow.boundaries.Observe(point);
     // Cheap demand filter only. The sealed SSA transfer validates the

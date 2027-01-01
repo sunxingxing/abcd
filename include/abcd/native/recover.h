@@ -67,6 +67,9 @@ struct FlowStorage {
   // A successful pre/post-index access can define a later argument. This
   // demand alone must not force full register analysis of ordinary leaves.
   std::uint32_t address_writebacks = 0;
+  // A writer can need the updated base solely for frame exclusion.
+  // This demand does not authorize a derived parameter layout.
+  std::uint32_t store_bases = 0;
   // A low-word copy is relevant only to a consumer of an index. Do not
   // admit it as an address definition or demand SSA for unrelated W writes.
   std::uint32_t word_definitions = 0;
@@ -79,8 +82,9 @@ struct FlowStorage {
     return derives_stack && (address_bases || unwind_frame);
   }
   bool TrackInputs() const { return split_address_bases || (address_bases & address_definitions); }
+  bool TrackAddressUses() const { return TrackInputs() || (store_bases & address_writebacks); }
   bool NeedsRegisterFacts() const {
-    return stack_indices || link_modifiers || TrackBases() || TrackInputs();
+    return stack_indices || link_modifiers || TrackBases() || TrackAddressUses();
   }
   bool has_register_targets = false;
   bool materializes_address = false;

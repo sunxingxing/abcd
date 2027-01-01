@@ -442,9 +442,9 @@ int main() {
 
 void CheckVectorWriters(const string& engine, bool big, const string& emulator,
                         const string& compiler, const string& include, const fs::path& state) {
-  const auto caller = [](unsigned offset) {
+  const auto caller = [](unsigned offset, string target = "relay") {
     return "sub sp,sp,#64\nstr x30,[sp,#32]\nadd x3,sp,#" + to_string(offset) +
-           "\nbl relay\nldr x30,[sp,#32]\nadd sp,sp,#64\nret";
+           "\nbl " + target + "\nldr x30,[sp,#32]\nadd sp,sp,#64\nret";
   };
   Assemble("writers",
       Function("copy_pair", "ldr q0,[x1]\nldr q1,[x1,#16]\nstp q0,q1,[x3]\nret") +
@@ -454,18 +454,30 @@ void CheckVectorWriters(const string& engine, bool big, const string& emulator,
       Function("dynamic_store", "str d0,[x3,x2]\nret") +
       Function("dynamic_tail", "b dynamic_store") +
       Function("unknown_extent", "str x30,[sp,#-16]!\nmov x3,sp\nbl dynamic_tail\nldr x30,[sp],#16\nret") +
-      Function("ordered", "str q1,[x3]\ndmb ish\nret") + Function("ordered_tail", "b ordered"), big);
+      Function("ordered", "str q1,[x3]\ndmb ish\nret") + Function("ordered_tail", "b ordered") +
+      // Equal register numbers denote disjoint vector and general slots.
+      Function("post", "ldr q0,[x1],#16\nldr q1,[x1]\nstp q0,q1,[x3],#32\nret") +
+      Function("post_tail", "b post") + Function("post_safe", caller(0, "post_tail")) +
+      Function("post_hit", caller(16, "post_tail")) +
+      Function("pre", "ldr q0,[x1]\nldr q1,[x1,#16]\nstp q0,q1,[x3,#-32]!\nret") +
+      Function("pre_tail", "b pre") + Function("pre_safe", caller(32, "pre_tail")) +
+      Function("pre_hit", caller(48, "pre_tail")) +
+      Function("again", "str q3,[x3],#32\nstr q4,[x3]\nret") +
+      Function("again_tail", "b again") + Function("advanced_hit", caller(0, "again_tail")) +
+      Function("advanced_gap", "sub sp,sp,#64\nstr x30,[sp,#16]\nmov x3,sp\nbl again_tail\n"
+                               "ldr x30,[sp,#16]\nadd sp,sp,#64\nret"), big);
   RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-static", "-e", "forward",
               "-o", "writers.elf", "writers.o"});
   const auto rows = Export(engine, "writers.elf", "writers");
-  Require(rows.size() == 11, rows.dump());
-  for (auto id : {0, 1, 2, 3, 6, 7, 9}) Require(rows.at(id).contains("source"), rows.at(id).dump());
-  for (auto id : {4, 5, 8, 10}) {
+  Require(rows.size() == 23, rows.dump());
+  for (auto id : {0, 1, 2, 3, 6, 7, 9, 11, 12, 13, 15, 16, 17, 19, 20, 22})
+    Require(rows.at(id).contains("source"), rows.at(id).dump());
+  for (auto id : {4, 5, 8, 10, 14, 18, 21}) {
     const auto& row = rows.at(id);
     Require(!row.contains("source") && row.at("refused") == "unproven_callee" &&
             row.at("byte_offset") == (id == 10 ? 0 : id == 8 ? 8 : 12), row.dump());
   }
-  for (auto id : {1, 2, 7}) {
+  for (auto id : {1, 2, 7, 12, 16, 20}) {
     const auto& guarantees = rows.at(id).at("call_summary").at("entry_guarantees");
     Require(std::find(guarantees.begin(), guarantees.end(), "return_convention") != guarantees.end() &&
             !rows.at(id).contains("scalar_projection"), rows.at(id).dump());
@@ -473,33 +485,38 @@ void CheckVectorWriters(const string& engine, bool big, const string& emulator,
       Require(std::find(guarantees.begin(), guarantees.end(), fact) == guarantees.end(), rows.at(id).dump());
   }
 
-  Assemble("writer_guest", ".text\n.global _start\n_start:\nsub sp,sp,#32\nmov x3,sp\n"
-      "adr x1,input\nbl forward\nmov x0,#1\nmov x1,sp\nmov x2,#32\nmov x8,#64\nsvc #0\n"
+  Assemble("writer_guest", ".text\n.global _start\n_start:\nsub sp,sp,#96\nmov x3,sp\n"
+      "adr x1,input\nbl forward\nadd x3,sp,#32\nadr x1,input\nbl post_tail\n"
+      "add x3,x3,#32\nadr x1,input\nbl pre_tail\n"
+      "mov x0,#1\nmov x1,sp\nmov x2,#96\nmov x8,#64\nsvc #0\n"
       "mov x0,#0\nmov x8,#93\nsvc #0\n.balign 16\ninput:\n"
       ".rept 32\n.byte .-input+1\n.endr\n", big);
   RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-static", "-o", "writer_guest",
               "writer_guest.o", "writers.o"});
   const auto expected = RunChecked({emulator, "writer_guest"});
-  Require(expected.size() == 32, "vector output size");
+  Require(expected.size() == 96, "vector output size");
   string code = Read(state) + "\n#include \"abcd/native/vector.h\"\n";
-  for (auto id : {0, 1, 2}) code += Read(fs::path("writers") / rows.at(id).at("source").get<string>()) + "\n";
+  for (auto id : {0, 1, 2, 11, 12, 15, 16})
+    code += Read(fs::path("writers") / rows.at(id).at("source").get<string>()) + "\n";
   Write("writer.cc", code + R"cpp(
 int main() {
-  for (int fault = -1; fault < 4; ++fault) {
+  for (auto run : {function_2, function_12, function_16}) for (int fault = -1; fault < 4; ++fault) {
     RegisterState s;
     s.x1 = 0;
-    s.x3 = 64;
+    s.x3 = run == function_16 ? 96 : 64;
     for (unsigned i = 0; i < 32; ++i) s.memory[i] = i + 1;
     auto initial = s;
     s.fault = fault;
     try {
-      function_2(s);
+      run(s);
       if (fault >= 0) return 1;
       std::fwrite(s.memory.data() + 64, 1, 32, stdout);
     } catch (int) {
       if (fault < 0) return 2;
     }
     if (s.accesses != unsigned(fault < 0 ? 4 : fault + 1) || s.x30 != 30 || s.sp != 128) return 3;
+    if (s.x1 != (run == function_12 && fault != 0 ? 16u : 0u)) return 6;
+    if (s.x3 != (fault >= 0 ? initial.x3 : run == function_12 ? 96u : 64u)) return 7;
     for (unsigned i = 0; i < 2; ++i) {
       const auto expected = fault < 0 || fault > int(i)
           ? initial.read<128, )cpp" + (big ? "true" : "false") + R"cpp(>(16*i, false, true)

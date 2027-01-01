@@ -26,6 +26,14 @@ inline bool ScalarPostIndex(const Operation& op) {
          !memory.discard_result && op.left != op.dst;
 }
 
+// The writer summary and its byte ranges must agree on address updates.
+// Vector data cannot alias the general base, even for equal slot numbers.
+// The original transfer owns writeback after its last successful element.
+inline bool PlainWriterUpdate(const Operation& op) {
+  if (op.memory.stack || !op.memory.Writeback()) return false;
+  return op.PlainVectorTransfer() || (op.PlainFieldTransfer() && ScalarPostIndex(op));
+}
+
 // A physical load result is selected by its original destination. Two
 // halves of the same instruction are distinct even through later copies.
 inline std::optional<artifact::LoadPart> PointerResult(const Operation& op, unsigned reg,

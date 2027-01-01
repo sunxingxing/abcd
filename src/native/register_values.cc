@@ -6900,7 +6900,7 @@ RegisterFacts ProveRegisterReads(const Flow& flow, const RegisterRoles& roles,
   return RegisterValues({flow.graph, flow.leaders, flow.stack_indices,
                          flow.calls, flow.unwind_frame,
                          flow.TrackBases() || (address_arguments && flow.derives_stack), {},
-                         flow.TrackInputs(), flow.link_modifiers, address_arguments,
+                         flow.TrackAddressUses(), flow.link_modifiers, address_arguments,
                          calls ? FrameCallProofs{} : frame_calls,
                          environment_registers & (UINT32_MAX >> (32 - roles.size)) &
                              ~(std::uint32_t{1} << roles.zero), flow.stop_selector, entry_targets},

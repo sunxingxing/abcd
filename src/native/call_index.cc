@@ -1302,8 +1302,7 @@ bool PlainTailWriter(const CallFrame& frame) {
       }
       // The ABI has checked SP transitions and restoration. The local
       // range check above excludes transfers into the incoming frame.
-      if (op.memory.Writeback() && !op.memory.stack &&
-          (!op.GeneralData() || !detail::ScalarPostIndex(op)))
+      if (op.memory.Writeback() && !op.memory.stack && !detail::PlainWriterUpdate(op))
         return false;
       writes |= op.WritesMemory() && !op.memory.stack;
     } else if (op.AdjustsStack()) {
@@ -2811,6 +2810,7 @@ static std::optional<Failure> DecodeFragmented(const artifact::Function& fn, con
   flow.pointer_loads = sparse.pointer_loads;
   flow.split_address_bases = sparse.split_address_bases;
   flow.address_writebacks = sparse.address_writebacks;
+  flow.store_bases = sparse.store_bases;
   flow.word_definitions = sparse.word_definitions;
   flow.boundaries = sparse.boundaries;
   flow.has_exit = true;
