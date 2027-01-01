@@ -1259,11 +1259,12 @@ struct CallFrame {
 };
 
 // The ABI walk has already checked every exit. Only publish a plain
-// external writer, or a wrapper whose calls all forward such writers.
+// external writer. Each call must forward such a writer at a restored
+// tail or independently prove that all its writes are private.
 // An address layout alone says nothing about ordering or extra effects.
 bool PlainTailWriter(const CallFrame& frame) {
   if (frame.effects.table || frame.flow.derives_stack || !frame.effects.local_stack_transfers ||
-      frame.writer_tails != frame.flow.calls.size())
+      frame.writer_tails + frame.effects.private_calls != frame.flow.calls.size())
     return false;
   bool writes = false;
   for (const auto& point : frame.flow.graph) {
@@ -3363,6 +3364,7 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
       // an active component has no attached call, even on a warm traversal.
       const bool preserves = abi.Status() == Summary::kPrivate ||
                              abi.Status() == Summary::kPrivateNoAbrupt;
+      if (preserves) ++effects.private_calls;
       const auto* integers = record && record->integers ? &*record->integers : nullptr;
       if (effects.scalar_calls.size() != scalars) {
         auto& call = effects.scalar_calls.back();

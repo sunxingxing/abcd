@@ -231,6 +231,10 @@ void AddWriterCases(std::vector<Example>& examples) {
   reject("choice_first_hit", mixed_call(0, "choose_pair"), 12, artifact::Stage::kCallingConvention);
   reject("choice_second_hit", mixed_call(16, "choose_pair"), 12, artifact::Stage::kCallingConvention);
   reject("choice_unknown", mixed_call(8, "choose_index"), 12);
+  examples.push_back({"optional_gap", mixed_call(8, "optional_pair"), {}});
+  reject("optional_hit", mixed_call(0, "optional_pair"), 12, artifact::Stage::kCallingConvention);
+  examples.push_back({"local_gap", mixed_call(8, "local_then_read"), {}});
+  reject("local_hit", mixed_call(0, "local_then_read"), 12, artifact::Stage::kCallingConvention);
   examples.push_back({"mixed_gap", mixed_call(8), {}});
   reject("mixed_local_hit", mixed_call(16), 12, artifact::Stage::kCallingConvention);
   reject("mixed_tail_hit", mixed_call(0), 12, artifact::Stage::kCallingConvention);
@@ -719,7 +723,16 @@ void Assemble(const std::vector<Example>& examples) {
     out << ".global " << name << "\n.type " << name << ",%function\n" << name << ":\n"
         << "ldr w8,[x3]\nadd w0,w8,#1\n" << store << "\nret\n.size " << name << ",.-" << name << '\n';
   }
-  out << ".type choose_pair,%function\nchoose_pair:\n"
+  out << ".type optional_pair,%function\noptional_pair:\n"
+         "cbz x2,1f\nb writer_pair\n1: b read_pair\n"
+         ".size optional_pair,.-optional_pair\n"
+         ".type local_then_read,%function\nlocal_then_read:\n"
+         "str x1,[x3]\nb read_pair\n"
+         ".size local_then_read,.-local_then_read\n"
+         ".type read_pair,%function\nread_pair:\n"
+         "ldr w8,[x3]\nadd w0,w8,#1\nret\n"
+         ".size read_pair,.-read_pair\n"
+         ".type choose_pair,%function\nchoose_pair:\n"
          "cbz x2,1f\nb writer_pair\n1: add x3,x3,#16\nb writer_pair\n"
          ".size choose_pair,.-choose_pair\n"
          ".type choose_index,%function\nchoose_index:\n"
@@ -1408,7 +1421,13 @@ void Inspect(const string& image, const std::vector<Example>& examples, bool con
       CheckProjections(name, source, slots);
       CheckForest(name, source);
       using Steps = std::vector<artifact::AddressStep>;
-      if (name == "choice_gap") {
+      if (name == "optional_gap" || name == "local_gap") {
+        Require(source.stateful_calls.size() == 1 && !source.stateful_calls.front().tail &&
+                    source.stateful_calls.front().target ==
+                        slots.at(name == "optional_gap" ? "optional_pair" : "local_then_read") &&
+                    source.stateful_calls.front().offset == 12 && !source.store_bits,
+                name + ": lost writer edge or inferred a definite write");
+      } else if (name == "choice_gap") {
         Require(source.stateful_calls.size() == 1 && !source.stateful_calls.front().tail &&
                     source.stateful_calls.front().target == slots.at("choose_pair") &&
                     source.stateful_calls.front().offset == 12 && !source.store_bits,

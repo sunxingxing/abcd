@@ -402,6 +402,9 @@ struct CallEffects {
   std::span<const std::size_t> checked_dependencies{};
   std::vector<ScalarCall> scalar_calls;
   std::vector<StateCall> state_calls;
+  // Closed callees with no writes outside their own frame. This includes
+  // scalar and opaque signatures that have no StateCall entry.
+  std::size_t private_calls = 0;
   bool private_writes = true;
   // The external writer contract may include ordinary local spills, but
   // no stack operand in its caller's frame. Intersect at every visit.
@@ -473,15 +476,15 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
   if (calls.size() > 1) std::ranges::sort(calls, {}, &StateCall::site);
   // An unbounded child must never acquire a footprint from local writes,
   // even when they use exactly the same parameter slots.
-  bool track_writes = flow.calls.empty() ||
-      (!effects.cleanup && flow.calls.size() == calls.size());
+  std::size_t covered_calls = effects.private_calls;
   if (effects.scalar_calls.size() > 1)
     std::ranges::sort(effects.scalar_calls, {}, &ScalarCall::site);
   std::uint32_t forwarded = 0, index_arguments = 0;
   if (!effects.cleanup) {
     for (const auto& call : calls) {
-      track_writes = track_writes && !call.parameter_writes.empty() &&
-                     flow.graph[call.site].operation->op == Op::kTailCall;
+      if (!call.preserves_caller_frame && !call.parameter_writes.empty() &&
+          flow.graph[call.site].operation->op == Op::kTailCall)
+        ++covered_calls;
       forwarded |= call.inputs.Registers() & Policy::scalar.inputs;
       for (const auto& shape : call.parameter_layouts)
         if (shape.index.width) index_arguments |= (1u << shape.index.input) & Policy::scalar.inputs;
@@ -489,6 +492,8 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
         index_arguments |= shape.index_uses.Inputs() & Policy::scalar.inputs;
     }
   }
+  const bool track_writes = flow.calls.empty() ||
+      (!effects.cleanup && covered_calls == flow.calls.size());
   // Unmodified arguments need only the ABI transfer. Ask the existing
   // register solver for origins if an address argument can be redefined.
   auto copies = (forwarded | index_arguments) & flow.ArgumentDefinitions(index_arguments);
@@ -1040,6 +1045,7 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
     effects.checked->Project(flow, reads, Policy::scalar.inputs, calls, arguments);
   if (track_writes) {
     for (const auto& call : calls) {
+      if (call.preserves_caller_frame) continue;
       const auto offset = flow.graph[call.site].Word(call.site) * 4;
       effects.parameter_writes.Forward(call, offset, arguments);
       if (effects.parameter_writes.inputs == UINT32_MAX) break;

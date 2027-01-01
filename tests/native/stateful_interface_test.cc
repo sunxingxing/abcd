@@ -298,6 +298,31 @@ constexpr Example examples[] = {
   mov x0,x8
   ret
 )", true},
+    {"optional_link_outer", R"(
+  b optional_link
+)", true},
+    {"optional_link", R"(
+  str x1,[x0]
+  str x2,[x0,#16]
+  str x30,[sp,#-16]!
+  bl private_spill
+  ldr x30,[sp],#16
+  ret
+)", true},
+    {"optional_outer", R"(
+  b optional_scatter
+)", true},
+    {"optional_scatter", R"(
+  cbz x2,1f
+  b scatter
+1:
+  b private_spill
+)", true},
+    {"private_spill", R"(
+  str x1,[sp,#-16]!
+  ldr x1,[sp],#16
+  ret
+)", true},
     {"select_outer", R"(
   b select_stores
 )", true},
@@ -842,6 +867,20 @@ constexpr Example volatile_read{"volatile_read", R"(
 // Recovery-only controls. A saved link does not authorize an external
 // write through BL, and a release store cannot use the plain writer proof.
 constexpr Example writer_controls[] = {
+    {"optional_dirty_link", R"(
+  mov x30,x1
+  b optional_scatter
+)", true},
+    {"optional_dirty_saved", R"(
+  mov x19,x2
+  b optional_scatter
+)", true},
+    {"call_optional", R"(
+  str x30,[sp,#-16]!
+  bl optional_outer
+  ldr x30,[sp],#16
+  ret
+)", true},
     {"call_scatter", R"(
   str x30,[sp,#-16]!
   bl scatter_outer
@@ -1370,10 +1409,12 @@ void CheckInterface(const string& symbol, const artifact::Source& source,
     }
     return;
   }
-  if (symbol == "select_outer" || symbol == "select_stores") {
+  if (symbol == "select_outer" || symbol == "select_stores" ||
+      symbol.starts_with("optional_") || symbol == "private_spill") {
     Require(!entry.result_bits && source.stateful_calls.empty() && !source.store_bits &&
-                source.forwarded_results.empty() && source.text.find("s.x30 =") == string::npos,
-            symbol + ": invented a typed return or link write");
+                source.forwarded_results.empty() &&
+                (source.text.find("s.x30 =") != string::npos) == (symbol == "optional_link"),
+            symbol + ": invented a typed return or changed link writes");
     return;
   }
   if (symbol == "fill_cursor" || symbol == "fill_tail" || symbol == "fill_outer") {
@@ -1908,8 +1949,16 @@ std::map<string, Code> Inspect(const string& image, std::vector<quality::Transla
       const auto* refusal = std::get_if<artifact::Failure>(&active_frame);
       Require(refusal && refusal->reason == "unbalanced_stack" && refusal->offset == 4,
               "tail call did not validate the outgoing frame");
+      for (const auto& [name, reason] : {std::pair{"optional_dirty_link", "link_register_modified"},
+                                         std::pair{"optional_dirty_saved", "preserved_register_modified"}}) {
+        const auto dirty = recover(name);
+        const auto* failure = std::get_if<artifact::Failure>(&dirty);
+        Require(failure && failure->reason == reason,
+                string(name) + ": expected " + reason + ", got " +
+                    (failure ? string(failure->reason) : "source"));
+      }
       for (const auto name : {"call_update_outer", "tail_release", "call_fill", "call_fill_frame",
-                              "call_scatter"}) {
+                              "call_scatter", "call_optional"}) {
         auto rejected = recover(name);
         const auto* failure = std::get_if<artifact::Failure>(&rejected);
         Require(failure && failure->reason == "unproven_callee",
@@ -1921,7 +1970,8 @@ std::map<string, Code> Inspect(const string& image, std::vector<quality::Transla
                   scatter->checked_writes.size() == 1 && scatter->checked_writes.front().through_call &&
                   scatter->checked_writes.front().writes.empty(),
               "state-only tail chain lost its external write barrier");
-      for (const auto name : {"scatter", "scatter_tail", "scatter_outer"}) {
+      for (const auto name : {"scatter", "scatter_tail", "scatter_outer", "optional_scatter",
+                              "optional_outer", "optional_link", "optional_link_outer"}) {
         artifact::RecoveryEvidence evidence;
         const auto result = backend.Recover(slot(name), nullptr, &evidence);
         const auto facts = evidence.summary.entry_guarantees;
@@ -1964,7 +2014,8 @@ std::map<string, Code> Inspect(const string& image, std::vector<quality::Transla
         auto& source = std::get<artifact::Source>(result);
         CheckInterface(symbol, source, backend.Functions());
         CheckEffect(symbol, source, backend);
-        if (symbol.starts_with("scatter") || EffectFor(symbol) || ReaderFor(symbol) ||
+        if (symbol.starts_with("scatter") || symbol.starts_with("optional_") ||
+            EffectFor(symbol) || ReaderFor(symbol) ||
             DynamicTail(symbol) || CopyIndex(symbol) ||
             symbol == "reload_pair" || symbol.starts_with("result_") ||
             symbol == "independent_pair" || symbol == "saved_pair" || symbol.starts_with("field_") ||
@@ -3391,6 +3442,7 @@ std::vector<quality::Trial> Inputs() {
         trial.symbol = item.symbol;
         trial.pointer = item.pointer;
         trial.pointer_result = trial.symbol.starts_with("scatter") ||
+                               trial.symbol.starts_with("optional_") || trial.symbol == "private_spill" ||
                                trial.symbol == "select_outer" || trial.symbol == "select_stores" ||
                                trial.symbol == "advance_cursor" || trial.symbol == "advance_tail";
         trial.arguments = {item.pointer ? 0ull : 0x12345678fffffff0ull, value, guard};
