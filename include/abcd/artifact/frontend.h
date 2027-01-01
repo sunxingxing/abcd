@@ -694,6 +694,9 @@ struct RegisterDestination {
   std::optional<unsigned> entry_register{};
   std::optional<TargetLoad> load{};
   std::optional<RelativeTableTarget> relative_target{};
+  // At this stop on every normal entry path, before any transfer.
+  // No implication about the address, mapping or callable identity.
+  bool proven_nonzero = false;
 };
 struct SupervisorDestination {
   std::uint64_t immediate;

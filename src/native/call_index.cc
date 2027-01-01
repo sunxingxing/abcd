@@ -1891,11 +1891,60 @@ static artifact::TargetLoadOperand TargetOperand(const Point& point, std::size_t
   return load;
 }
 
+// A register predicate describes the value reaching the stop, independently
+// of the load or input that supplied it. Replays must retract a prior proof
+// when a new predecessor reaches the same block without the guard.
+static void ProveNonzeroTargets(const Flow& flow, const RegisterRoles& roles,
+                                std::span<artifact::EntryStop> stops) {
+  using Mask = std::uint32_t;
+  const auto bit = [&](unsigned reg) -> Mask {
+    return reg < roles.size && reg < 32 && reg != roles.zero ? Mask{1} << reg : 0;
+  };
+  const auto join = [](Mask& old, Mask incoming) {
+    const auto before = old;
+    old &= incoming;
+    return JoinResult{old != before};
+  };
+  const auto transfer = [&](std::size_t i, const Operation& op, Mask& known) -> std::string_view {
+    if (op.op == Op::kRegionExit && op.register_target) {
+      const auto offset = flow.graph[i].Word(i) * 4;
+      const auto it = std::ranges::lower_bound(stops, offset, {}, &artifact::EntryStop::offset);
+      if (it != stops.end() && it->offset == offset) {
+        auto* reg = std::get_if<artifact::RegisterDestination>(&it->destination);
+        if (reg && !reg->authenticated && reg->number == op.left)
+          reg->proven_nonzero = (known & bit(op.left)) != 0;
+      }
+    } else if (known && !Branch(op.op) && !op.PreservesRegisterFile()) {
+      if (op.PlainIntegerTransfer() || op.PlainVectorDataTransfer()) {
+        detail::VisitTransferWrites(op, [&](unsigned reg, detail::TransferWrite) { known &= ~bit(reg); });
+      } else if (op.op == Op::kRelativeAddress || detail::ScalarTransfer::Describe(op, roles)) {
+        const bool copy = op.bits == 64 && op.RegisterMove(roles.zero) && (known & bit(op.right));
+        known &= ~bit(op.dst);
+        if (copy) known |= bit(op.dst);
+      } else {
+        known = 0;
+      }
+    }
+    return {};
+  };
+  const auto edge = [&](const Operation& op, ir::FlowEdgeKind kind, Mask& known) {
+    // A nonzero low word or a single set bit implies a nonzero full word.
+    // The converse does not hold, so a clear bit supplies no new fact.
+    const bool taken = kind == ir::FlowEdgeKind::kTaken;
+    if ((op.op == Op::kZero && !taken) || (op.op == Op::kNonzero && taken) ||
+        (op.op == Op::kBitClear && !taken) || (op.op == Op::kBitSet && taken))
+      known |= bit(op.left);
+  };
+  // Neither transfer nor intersection can fail.
+  (void)detail::Propagate(flow, Mask{}, join, transfer, artifact::Stage::kControl, nullptr, edge);
+}
+
 std::optional<artifact::EntryRegion> CallIndex::SolveEntry(
     Flow& flow, std::vector<artifact::EntryStop> stops, std::uint32_t target_registers) const {
   detail::CallEffects effects;
   effects.entry_region = true;
   effects.entry_stops = stops;
+  if (target_registers && flow.leaders > 1) ProveNonzeroTargets(flow, target_.roles, stops);
   artifact::EntryRegion::StopStatement statement;
   if (stops.size() == 1 && stops.front().kind == artifact::EntryStop::Kind::kSupervisor &&
       flow.boundaries.return_site && std::ranges::all_of(flow.graph, [](const auto& point) {

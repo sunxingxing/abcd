@@ -465,6 +465,68 @@ void ImportedPointerLoads(const Tools& tools, bool big) {
   }
 }
 
+void GuardedRegisterStops(const Tools& tools, bool big) {
+  const string name = big ? "guard-be" : "guard-le";
+  string source;
+  std::map<string, std::vector<bool>> expected;
+  const auto add = [&](const string& symbol, const string& body, std::vector<bool> proofs) {
+    source += floating_guest::Function(symbol, body);
+    expected.emplace(symbol, std::move(proofs));
+  };
+  add("guard_jump", "cbz x9,1f\nbr x9\n1: ret", {true});
+  add("guard_call", "cbz x9,1f\nblr x9\n1: ret", {true});
+  add("guard_copy", "cbnz w5,1f\nret\n1: mov x9,x5\nbr x9", {true});
+  add("guard_high", "tbnz x9,#51,1f\nret\n1: br x9", {true});
+  add("guard_low", "tbz w9,#2,1f\nbr x9\n1: ret", {true});
+  add("guard_split", "cbz x9,1f\nbr x9\n1: br x9", {true, false});
+  add("guard_empty", "br x9", {});
+  add("guard_none", "mov x9,x8\nbr x9", {false});
+  add("guard_zero", "cbnz x9,1f\nbr x9\n1: ret", {false});
+  add("guard_other", "cbz x8,1f\nbr x9\n1: ret", {false});
+  add("guard_narrow", "cbz x9,1f\nmov w9,w9\nbr x9\n1: ret", {false});
+  add("guard_reload", "cbz x9,1f\nldp x0,x9,[x1]\nbr x9\n1: ret", {false});
+  add("guard_base", "cbz x9,1f\nldr x0,[x9],#8\nbr x9\n1: ret", {false});
+  add("guard_vector", "cbz x5,1f\nldr d5,[x1]\nbr x5\n1: ret", {true});
+  add("guard_saved_vector", "cbz x9,1f\nldr d9,[x1]\nbr x9\n1: ret", {});
+  add("guard_same", "cbz x9,1f\n1: br x9", {false});
+  add("guard_join", "cbnz x9,2f\nnop\nb 2f\n2: br x9", {false});
+  add("guard_loop", "cbz x9,3f\n1: cbz x2,2f\nmov x9,x1\nb 1b\n2: br x9\n3: ret", {false});
+  add("guard_keep", "cbz x9,3f\n1: cbz x2,2f\nmov x1,x9\nb 1b\n2: br x9\n3: ret", {true});
+  for (const int count : {200, 201, 400, 800}) {
+    string body;
+    for (int i = 0; i < count; ++i) body += "cbz x9,1f\n";
+    add("guard_chain_" + std::to_string(count), body + "br x9\n1: ret", {true});
+  }
+  Write(name + ".S", source);
+  RunChecked({"ccache", "aarch64-linux-gnu-gcc", big ? "-mbig-endian" : "-mlittle-endian",
+              "-c", name + ".S", "-o", name + ".o"});
+  RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", name + ".o", "-o", name});
+  const auto rows = Export(tools, name, name + "-out", 3);
+  Require(rows.size() == expected.size(), name);
+  for (const auto& row : rows) {
+    const auto symbol = row.at("symbol").get<string>();
+    const auto& proofs = expected.at(symbol);
+    if (proofs.empty()) {
+      Require(row.at("refused") == "unproven_register_target" &&
+              !row.contains("source") && !row.contains("entry_region"), row.dump());
+      if (symbol == "guard_saved_vector")
+        Require(row.at("semantic_verification").at("jump_prefix").at("vector_access_sites") == 1, row.dump());
+      continue;
+    }
+    Require(!row.contains("source") && row.contains("entry_region"), row.dump());
+    const auto& region = row.at("entry_region");
+    const auto& transfers = region.at("transfers");
+    Require(transfers.size() == proofs.size(), row.dump());
+    for (std::size_t i = 0; i < proofs.size(); ++i) {
+      const auto& stop = transfers.at(i);
+      Require(stop.contains("target_nonzero") == proofs[i] &&
+              stop.value("target_nonzero", false) == proofs[i] && !stop.contains("target_va"), row.dump());
+    }
+    const auto text = Read(std::filesystem::path(name + "-out") / region.at("path").get<string>());
+    Require((text.find("Target validity unknown.") != string::npos) == proofs.front(), text);
+  }
+}
+
 void EntryMemoryJumps(const Tools& tools, bool big) {
   const string name = big ? "entry-memory-be" : "entry-memory-le";
   Write(name + ".S",
@@ -3358,6 +3420,7 @@ int main(int argc, char** argv) try {
     CalledRanges(tools, big);
     SymbolicLookup(tools, big);
     UnsizedProcedures(tools, big);
+    GuardedRegisterStops(tools, big);
     EntryMemoryJumps(tools, big);
     ImportedPointerLoads(tools, big);
     VersionedSymbols(tools, big);

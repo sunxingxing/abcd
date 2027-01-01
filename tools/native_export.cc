@@ -2979,6 +2979,12 @@ void DescribeRegisterStop(Json& item, std::string& header, const artifact::Entry
                           ProviderLinks::Site site = {}) {
   const bool call = stop.kind == artifact::EntryStop::Kind::kCall;
   item["target_register"] = reg.number;
+  if (reg.proven_nonzero) {
+    item["target_nonzero"] = true;
+    if (!window)
+      header += "// Entry paths reaching +" + std::to_string(stop.offset) + " require reg" +
+                std::to_string(reg.number) + " != 0. Target validity unknown.\n";
+  }
   if (reg.entry_register) item["target_entry_register"] = *reg.entry_register;
   item["requires_authentication"] = reg.authenticated;
   if (!call && !window && reg.frame != artifact::ExitFrame::kUnchecked)
