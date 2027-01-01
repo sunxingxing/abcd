@@ -481,9 +481,7 @@ StatefulPlan PlanStatefulInterface(const Flow& flow, ControlLayout& layout,
       effect = true;
     } else if (op.op == Op::kLoad || op.op == Op::kStore) {
       const auto& memory = op.memory;
-      const bool update = !memory.stack && memory.mode == AddressMode::kPostIndex &&
-                          !memory.pair && !memory.Indexed() && op.left != roles.zero &&
-                          op.left != op.dst;
+      const bool update = detail::ScalarPostIndex(op) && op.left != roles.zero;
       if (!op.GeneralData() || memory.Authenticated() || memory.exclusive ||
           memory.order != MemoryOrder::kPlain || memory.unprivileged_request ||
           memory.register_post_index || memory.discard_result ||

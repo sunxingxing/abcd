@@ -235,7 +235,20 @@ void AddWriterCases(std::vector<Example>& examples) {
   examples.back().local = {3, 64, 16, 0, 1};
   reject("tail_pair_update", "b pair_update", 0);
   reject("tail_writer_release", "b writer_release", 0);
-  reject("tail_writer_writeback", "b writer_writeback", 0);
+  const auto cursor = std::make_shared<const Members>(Members{{0, 32, true, true, {.update = true}}});
+  examples.push_back({"tail_writer_writeback", "b writer_writeback", {{3, 0, {}, cursor, true}}});
+  reject("tail_writer_preindex", "b writer_preindex", 0);
+  // The four-byte post-index store accesses the old address. Only the
+  // updated cursor reaches the link in the first call and leaves it in the second.
+  examples.push_back({"cursor_after", "sub sp,sp,#32\nstr x30,[sp,#8]\nadd x3,sp,#4\n"
+                                      "bl tail_writer_writeback\nldr x30,[sp,#8]\nadd sp,sp,#32\nret", {}});
+  reject("cursor_before", "sub sp,sp,#32\nstr x30,[sp,#8]\nadd x3,sp,#12\n"
+                          "bl tail_writer_writeback\nldr x30,[sp,#8]\nadd sp,sp,#32\nret",
+         12, artifact::Stage::kCallingConvention);
+  // A second store through an unknown index must revoke the whole
+  // footprint, even though the first store uses the same base register.
+  reject("cursor_unknown", "sub sp,sp,#32\nstr x30,[sp,#8]\nmov x3,sp\n"
+                           "bl cursor_index\nldr x30,[sp,#8]\nadd sp,sp,#32\nret", 12);
 }
 
 std::vector<Example> Examples() {
@@ -695,10 +708,14 @@ void Assemble(const std::vector<Example>& examples) {
   for (const auto& [name, store] : std::initializer_list<std::pair<string, string>>{
            {"writer_pair", "stp w0,w8,[x3]"}, {"pair_update", "stp w0,w8,[x3],#8"},
            {"writer_release", "stlr w0,[x3]"},
+           {"writer_preindex", "str w0,[x3,#4]!"},
            {"writer_writeback", "str w0,[x3],#4"}}) {
     out << ".global " << name << "\n.type " << name << ",%function\n" << name << ":\n"
         << "ldr w8,[x3]\nadd w0,w8,#1\n" << store << "\nret\n.size " << name << ",.-" << name << '\n';
   }
+  out << ".type cursor_index,%function\ncursor_index:\n"
+         "str w1,[x3],#8\nstr w1,[x3,x2]\nmov x0,x1\nret\n"
+         ".size cursor_index,.-cursor_index\n";
   out << ".type incoming_stack_writer,%function\nincoming_stack_writer:\n"
          "str x1,[sp,#-16]!\nldr x1,[sp],#16\nldr x9,[sp]\n"
          "ldr w8,[x3]\nadd w0,w8,#1\nstr w0,[x3]\nret\n"

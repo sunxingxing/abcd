@@ -1711,9 +1711,16 @@ class CallIndex {
              (shape == offset_store_shape || (shape & store_shape_mask) == computed_offset);
     }
 
-    static Published From(Summary status, const Source& source) {
+    static Published From(Summary status, const Source& source, std::uint32_t write_origins = 0) {
       auto addresses = source.addresses;
       addresses.Include(source.forwarded_addresses, UINT8_MAX);
+      // A later use of an advanced pointer may preclude naming the base
+      // throughout the body. A complete footprint still identifies the
+      // entry arguments written. Do not infer field or read identities.
+      if (status == Summary::kTailWriter && write_origins &&
+          !(write_origins & ~(source.stateful.wide_inputs & UINT8_MAX)) &&
+          !(write_origins & source.stateful_references))
+        addresses.writes |= write_origins;
       // A translated parameter is a pointer role, never a local access,
       // identity forwarding, or a proof of an ABI-safe store.
       const bool local = status == Summary::kPrivate || status == Summary::kPrivateNoAbrupt;

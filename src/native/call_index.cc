@@ -1282,7 +1282,8 @@ bool PlainTailWriter(const CallFrame& frame) {
       }
       // The ABI has checked SP transitions and restoration. The local
       // range check above excludes transfers into the incoming frame.
-      if (op.memory.Writeback() && !op.memory.stack) return false;
+      if (op.memory.Writeback() && !op.memory.stack && !detail::ScalarPostIndex(op))
+        return false;
       writes |= op.WritesMemory() && !op.memory.stack;
     } else if (op.AdjustsStack()) {
       if (op.op != Op::kAdjustStack || op.StackRegisterOffset()) return false;
@@ -3771,7 +3772,7 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
       else if (writer->store_bits && (frame.flow.calls.empty() || frame.flow.BareDirectTail()))
         proof = Published::From(Summary::kSingleStore, *writer);
       else if (writer->stateful.result_bits && PlainTailWriter(frame))
-        proof = Published::From(Summary::kTailWriter, *writer);
+        proof = Published::From(Summary::kTailWriter, *writer, frame.effects.parameter_writes.inputs);
       if (proof.Status() != Summary::kUnproven) {
         auto& footprint = frame.effects.parameter_writes;
         const bool bounded = proof.Status() == Summary::kTailWriter &&

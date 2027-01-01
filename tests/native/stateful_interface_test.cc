@@ -298,6 +298,14 @@ constexpr Example examples[] = {
   mov x0,x8
   ret
 )", true},
+    {"advance_tail", R"(
+  b advance_cursor
+)", true},
+    {"advance_cursor", R"(
+  str x1,[x0],#8
+  ldr x8,[x0]
+  ret
+)", true},
     {"swap_mixed_outer", R"(
   b swap_mixed
 )", true},
@@ -845,6 +853,7 @@ struct EffectCall {
 };
 
 constexpr EffectCall effect_calls[] = {
+    {"advance_tail", "advance_cursor", 0, true},
     {"swap_mixed_outer", "swap_mixed", 0, true},
     {"swap_mixed", "swap_fields", 4, true},
     {"swap_stack_outer", "swap_stack", 0, true},
@@ -2450,6 +2459,7 @@ void CheckFaults(const std::vector<quality::Translation>& functions,
         fn.symbol != "packet_writer" && !fn.symbol.starts_with("load_") &&
         fn.symbol != "update_outer" && fn.symbol != "update_relay" && fn.symbol != "reset_relay" &&
         fn.symbol != "signed_update" && fn.symbol != "signed_reset" &&
+        fn.symbol != "advance_tail" && fn.symbol != "advance_cursor" &&
         fn.symbol != "swap_mixed_outer" && fn.symbol != "swap_mixed" &&
         fn.symbol != "swap_stack_outer" && fn.symbol != "swap_stack" &&
         fn.symbol != "swap_tail" && fn.symbol != "swap_fields" &&
@@ -2604,6 +2614,36 @@ bool check_load(Procedure run, u64 guard, u64 at_store, u64 result) {
   else expected.write<64, false>(24, initial.x1, false, true);
   return s.accesses == initial.accesses + 2 && s.memory == expected.memory &&
          s.x8 == result && s.x0 == result;
+}
+
+bool check_cursor(Procedure run) {
+  RegisterState initial;
+  initial.x0 = 16;
+  initial.x1 = 7;
+  initial.x8 = 91;
+  initial.x30 = 0x123456789abcull;
+  initial.write<64, false>(24, 13, false, true);
+  initial.accesses = 0;
+  for (int fault : {0, 1, -1}) {
+    auto s = initial;
+    auto expected = initial;
+    if (fault != 0) {
+      expected.write<64, false>(16, initial.x1, false, true);
+      expected.x0 = 24;
+    }
+    if (fault == -1) expected.x8 = 13;
+    s.fault = fault;
+    try {
+      run(s);
+      if (fault != -1) return false;
+    } catch (int error) {
+      if (fault == -1 || error != 1) return false;
+    }
+    if (s.accesses != (fault == 0 ? 1u : 2u) || s.last_stack || !s.last_tag_check ||
+        s.memory != expected.memory || s.x0 != expected.x0 || s.x8 != expected.x8 ||
+        s.x1 != initial.x1 || s.x30 != initial.x30 || s.sp != initial.sp) return false;
+  }
+  return true;
 }
 
 enum class Preparation { none, spill, store };
@@ -3088,6 +3128,7 @@ int main() {
   if (!check_load(load_loop, 0, 27, 27)) return 19;
   if (!check_load(load_signed, 0, 0ull - 128, 0x12345 - 128)) return 34;
   if (!check_swap(swap_fields) || !check_swap(swap_tail)) return 83;
+  if (!check_cursor(advance_cursor) || !check_cursor(advance_tail)) return 86;
   if (!check_swap(swap_stack, Preparation::spill) ||
       !check_swap(swap_stack_outer, Preparation::spill)) return 84;
   if (!check_swap(swap_mixed, Preparation::store) ||
@@ -3165,6 +3206,7 @@ std::vector<quality::Trial> Inputs() {
         quality::Trial trial;
         trial.symbol = item.symbol;
         trial.pointer = item.pointer;
+        trial.pointer_result = trial.symbol == "advance_cursor" || trial.symbol == "advance_tail";
         trial.arguments = {item.pointer ? 0ull : 0x12345678fffffff0ull, value, guard};
         // Each indexed load must fit wholly inside the 64-byte buffer.
         if (trial.symbol == "reload_pair" || CopyIndex(trial.symbol))

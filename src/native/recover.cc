@@ -10,6 +10,7 @@
 #include "abcd/graph/value_dependents.h"
 #include "condition_values.h"
 #include "discovery.h"
+#include "scalar_transfer.h"
 
 namespace abcd::native {
 void detail::ProveMappingReturns(const Flow& flow, const RegisterRoles& roles, unsigned status_register,
@@ -171,7 +172,10 @@ void detail::ParameterWrites::Observe(std::size_t site, const Operation& op,
   if (inputs == UINT32_MAX) return;
   const auto previous = std::exchange(inputs, UINT32_MAX);
   const auto dynamic = op.WritesMemory() ? op.RuntimeAccessEnvelope() : std::nullopt;
-  if (!op.PlainFieldStore() && (!dynamic || op.memory.Writeback())) return;
+  // Observe sees the pre-transfer ABI state. AccessDisplacement excludes
+  // the post-index increment. Later sites need fresh base provenance.
+  const bool advances = op.op == Op::kStore && op.PlainFieldTransfer() && ScalarPostIndex(op);
+  if (!op.PlainFieldStore() && !advances && (!dynamic || op.memory.Writeback())) return;
   auto base = op.left;
   std::uint64_t displacement = 0;
   if (base >= 32 || !(available & (1u << base)) || op.memory.Indexed()) {

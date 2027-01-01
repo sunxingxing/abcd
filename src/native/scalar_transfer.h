@@ -17,6 +17,15 @@
 #include "condition_values.h"
 
 namespace abcd::native::detail {
+// The access uses the old base. Only successful completion publishes
+// the updated pointer, independently of the transferred register.
+inline bool ScalarPostIndex(const Operation& op) {
+  const auto& memory = op.memory;
+  return !memory.stack && memory.mode == AddressMode::kPostIndex &&
+         !memory.pair && !memory.Indexed() && !memory.register_post_index &&
+         !memory.discard_result && op.left != op.dst;
+}
+
 // A physical load result is selected by its original destination. Two
 // halves of the same instruction are distinct even through later copies.
 inline std::optional<artifact::LoadPart> PointerResult(const Operation& op, unsigned reg,
