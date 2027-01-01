@@ -637,44 +637,57 @@ void CheckTransferWriters(const string& engine, bool big, const string& emulator
       Function("lane", "ld1r {v3.4s},[x1]\nst1 {v3.s}[3],[x3],#4\nret") +
       Function("lane_tail", "b lane") + Function("lane_safe", caller(28, "lane_tail")) +
       Function("lane_hit", caller(32, "lane_tail")) +
-      Function("ordered_call", caller(0, "ordered_tail")), big);
+      Function("ordered_call", caller(0, "ordered_tail")) +
+      Function("incoming_tail", "b incoming") +
+      Function("incoming", "ldr x4,[sp]\nldr x5,[sp,#8]\nstp x4,x5,[x3]\nret") +
+      Function("incoming_safe", caller(16, "incoming_tail")) +
+      Function("incoming_hit", caller(24, "incoming_tail")) +
+      Function("incoming_release", "sub sp,sp,#16\nldr x4,[sp,#24]\nadd sp,sp,#16\nstlr x4,[x3]\nret") +
+      Function("incoming_release_tail", "b incoming_release") +
+      Function("crossing", "sub sp,sp,#16\nstp x4,x5,[sp,#8]\nadd sp,sp,#16\nstr x2,[x3]\nret") +
+      Function("crossing_tail", "b crossing"), big);
   RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-static", "-e", "forward",
               "-o", "writers.elf", "writers.o"});
   const auto rows = Export(engine, "writers.elf", "writers");
-  Require(rows.size() == 42, rows.dump());
+  Require(rows.size() == 50, rows.dump());
   for (auto id : {0, 1, 2, 3, 6, 7, 9, 10, 11, 12, 13, 15, 16, 17, 19, 20, 22, 23, 24, 25, 26, 27,
-                  29, 30, 31, 34, 35, 37, 38, 39})
+                  29, 30, 31, 34, 35, 37, 38, 39, 42, 43, 44, 46, 47, 48})
     Require(rows.at(id).contains("source"), rows.at(id).dump());
-  for (auto id : {4, 5, 8, 14, 18, 21, 28, 32, 33, 36, 40, 41}) {
+  for (auto id : {4, 5, 8, 14, 18, 21, 28, 32, 33, 36, 40, 41, 45, 49}) {
     const auto& row = rows.at(id);
     Require(!row.contains("source") && row.at("refused") == "unproven_callee" &&
-            row.at("byte_offset") == (id == 8 ? 8 : 12), row.dump());
+            row.at("byte_offset") == (id == 8 ? 8 : id == 49 ? 0 : 12), row.dump());
   }
-  for (auto id : {1, 2, 7, 10, 12, 16, 20, 24, 26, 30, 35, 38}) {
+  for (auto id : {1, 2, 7, 10, 12, 16, 20, 24, 26, 30, 35, 38, 42, 47}) {
     const auto& guarantees = rows.at(id).at("call_summary").at("entry_guarantees");
+    if (id == 42 || id == 47)
+      Require(std::find(guarantees.begin(), guarantees.end(), "no_memory_read") == guarantees.end(),
+              rows.at(id).dump());
     Require(std::find(guarantees.begin(), guarantees.end(), "return_convention") != guarantees.end() &&
             !rows.at(id).contains("scalar_projection"), rows.at(id).dump());
     for (auto fact : {"preserves_caller_frame", "no_memory_write", "no_fault"})
       Require(std::find(guarantees.begin(), guarantees.end(), fact) == guarantees.end(), rows.at(id).dump());
   }
 
-  Assemble("writer_guest", ".text\n.global _start\n_start:\nsub sp,sp,#160\nmov x3,sp\n"
+  Assemble("writer_guest", ".text\n.global _start\n_start:\nsub sp,sp,#176\nmov x3,sp\n"
       "adr x1,input\nbl forward\nadd x3,sp,#32\nadr x1,input\nbl post_tail\n"
       "add x3,x3,#32\nadr x1,input\nbl pre_tail\n"
       "add x3,sp,#96\nadr x1,input+16\nbl integer_post_tail\n"
       "add x3,x3,#16\nbl integer_pre_tail\n"
       "add x3,sp,#128\nadr x1,input\nmov x2,#27\nbl scatter_tail\n"
       "add x3,sp,#144\nadr x1,input\nldr q1,[x1]\nbl ordered_tail\n"
-      "mov x0,#1\nmov x1,sp\nmov x2,#160\nmov x8,#64\nsvc #0\n"
+      "add x3,sp,#160\nbl incoming_tail\n"
+      "mov x0,#1\nmov x1,sp\nmov x2,#176\nmov x8,#64\nsvc #0\n"
       "mov x0,#0\nmov x8,#93\nsvc #0\n.balign 16\ninput:\n"
       ".rept 32\n.byte .-input+1\n.endr\n", big);
   RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-static", "-o", "writer_guest",
               "writer_guest.o", "writers.o"});
   const auto expected = RunChecked({emulator, "writer_guest"});
-  Require(expected.size() == 160, "writer output size");
+  Require(expected.size() == 176, "writer output size");
   string code = "#define ABCD_TEST_BARRIER_TRACE\n" + Read(state) + "\n#include \"abcd/native/vector.h\"\n";
-  for (auto id : {0, 1, 2, 9, 10, 11, 12, 15, 16, 23, 24, 25, 26, 29, 30})
+  for (auto id : {0, 1, 2, 9, 10, 11, 12, 15, 16, 23, 24, 25, 26, 29, 30, 43, 42, 44})
     code += Read(fs::path("writers") / rows.at(id).at("source").get<string>()) + "\n";
+  code += "constexpr u64 incoming_link = " + rows.at(44).at("va").dump() + "ull + 16;\n";
   Write("writer.cc", code + R"cpp(
 int main() {
   for (auto run : {function_2, function_12, function_16}) for (int fault = -1; fault < 4; ++fault) {
@@ -770,6 +783,40 @@ int main() {
     if (s.barriers != (fault < 0 ? 1u : 0u)) return 24;
     if (s.barriers && (s.accesses_before_barrier != 1 || s.domain != BarrierDomain::InnerShareable ||
                        s.scope != BarrierAccess::All)) return 25;
+  }
+  for (int fault = -1; fault < 4; ++fault) {
+    RegisterState s;
+    s.sp = 32;
+    s.x3 = 64;
+    for (unsigned i = 0; i < 16; ++i) s.memory[32+i] = i + 1;
+    s.fault = fault;
+    try {
+      function_42(s);
+      if (fault >= 0) return 26;
+      std::fwrite(s.memory.data() + 64, 1, 16, stdout);
+    } catch (int) {
+      if (fault < 0) return 27;
+    }
+    if (s.sp != 32 || s.x30 != 30 || s.accesses != unsigned(fault < 0 ? 4 : fault + 1)) return 28;
+    const unsigned committed = fault < 0 ? 16 : fault == 3 ? 8 : 0;
+    for (unsigned i = 0; i < 16; ++i)
+      if (s.memory[32+i] != i+1 || s.memory[64+i] != (i < committed ? i+1 : 0)) return 29;
+  }
+  for (int fault = -1; fault < 6; ++fault) {
+    RegisterState s;
+    for (unsigned i = 0; i < 16; ++i) s.memory[64+i] = 23 + i;
+    s.fault = fault;
+    try {
+      function_44(s);
+      if (fault >= 0) return 30;
+    } catch (int) {
+      if (fault < 0) return 31;
+    }
+    if (s.accesses != unsigned(fault < 0 ? 6 : fault + 1) || s.sp != (fault < 0 ? 128u : 64u) ||
+        s.x30 != (fault <= 0 ? 30u : incoming_link)) return 32;
+    const unsigned committed = fault < 0 || fault == 5 ? 16 : fault == 4 ? 8 : 0;
+    for (unsigned i = 0; i < 16; ++i)
+      if (s.memory[64+i] != 23+i || s.memory[80+i] != (i < committed ? 23+i : 0)) return 33;
   }
 }
 )cpp");

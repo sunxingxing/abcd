@@ -187,7 +187,10 @@ void AddWriterCases(std::vector<Example>& examples) {
                       {{3, 0, {}, members, true}}});
   examples.push_back({"stack_leaf", "stp x1,x2,[sp,#-16]!\nldp x1,x2,[sp],#16\n" + body,
                       {{3, 0, {}, members, false}}});
-  reject("incoming_stack_tail", "b incoming_stack_writer", 0);
+  const auto incoming = std::make_shared<const Members>(Members{{0, 32, true, true, {.update = true}}});
+  examples.push_back({"incoming_stack_tail", "b incoming_stack_writer", {{3, 0, {}, incoming, true}}});
+  reject("incoming_stack_call", Ordinary("mov x3,x1", "incoming_stack_writer"), 8);
+  reject("call_elements_read_write", Ordinary("mov x1,x3", "elements_read_write"), 8);
   const FieldEvidence evidence{{{3, 16, 6, 1, 1}, {3, 64, 8, 1, 0}},
                                {{0, 16, 32, true}}, {{0, 8}}};
   Example leaf{"writer_leaf", body, {{3, 0, {}, members, false}}};
@@ -1433,13 +1436,6 @@ void Inspect(const string& image, const std::vector<Example>& examples, bool con
                                " stage " + std::to_string(static_cast<int>(refusal->stage)) : "source"));
         return string(refusal->reason);
       }
-      if (example.symbol == "elements_read_write") {
-        const auto* refusal = std::get_if<artifact::Failure>(&result);
-        Require(refusal && refusal->reason == "unproven_callee" && !refusal->offset &&
-                    refusal->stage == artifact::Stage::kControl,
-                "an element layout cannot certify external writes");
-        return string(refusal->reason);
-      }
       if (const auto* failure = std::get_if<artifact::Failure>(&result))
         throw std::runtime_error(example.symbol + ": " + string(failure->reason));
       auto& source = std::get<artifact::Source>(result);
@@ -1449,7 +1445,12 @@ void Inspect(const string& image, const std::vector<Example>& examples, bool con
       CheckProjections(name, source, slots);
       CheckForest(name, source);
       using Steps = std::vector<artifact::AddressStep>;
-      if (name == "tail_pair_update" || name == "tail_writer_preindex" || name == "tail_writer_release") {
+      if (name == "elements_read_write") {
+        Require(source.stateful_calls.empty() && !source.store_bits && !source.stateful.result_bits &&
+                source.text.find("return function_" + std::to_string(slots.at("element_update")) +
+                                 "(s);") != string::npos,
+                "mixed read/write paths must transfer state without inferring a write layout");
+      } else if (name == "tail_pair_update" || name == "tail_writer_preindex" || name == "tail_writer_release") {
         const auto target = slots.at(name.substr(5));
         Require(source.stateful_calls.empty() && !source.store_bits && !source.stateful.result_bits &&
                     source.text.find("return function_" + std::to_string(target) + "(s);") != string::npos,

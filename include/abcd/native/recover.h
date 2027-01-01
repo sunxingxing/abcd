@@ -419,9 +419,9 @@ struct CallEffects {
   // scalar and opaque signatures that have no StateCall entry.
   std::size_t private_calls = 0;
   bool private_writes = true;
-  // The external writer contract may include ordinary local spills, but
-  // no stack operand in its caller's frame. Intersect at every visit.
-  bool local_stack_transfers = true;
+  // Reads may consume incoming arguments. Stack writes must stay below
+  // the entry SP or the parameter write set would omit caller storage.
+  bool local_stack_writes = true;
   bool has_return_path = false;
   bool local_abi_verified = false;
   // The meet starts at the empty prefix, not at an unknown callee.
@@ -819,8 +819,8 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
       return apply();
     ir::MemoryRange range{};
     auto failure = apply(&range);
-    if (op.memory.stack)
-      effects.local_stack_transfers &= range.begin < range.end && range.end <= 0;
+    if (op.memory.stack && op.WritesMemory())
+      effects.local_stack_writes &= range.begin < range.end && range.end <= 0;
     if (range.begin < 0) {
       // Sealed address facts and equal SP at joins make the footprint stable.
       // Recheck the ABI on replay, but record each memory site only once.

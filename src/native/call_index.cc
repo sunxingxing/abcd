@@ -1282,7 +1282,7 @@ struct CallFrame {
 // tail or independently prove that all its writes are private.
 // An address layout alone says nothing about ordering or extra effects.
 bool PlainTailWriter(const CallFrame& frame) {
-  if (frame.effects.table || frame.flow.derives_stack || !frame.effects.local_stack_transfers ||
+  if (frame.effects.table || frame.flow.derives_stack || !frame.effects.local_stack_writes ||
       frame.writer_tails + frame.effects.private_calls != frame.flow.calls.size())
     return false;
   // A single-transfer signature describes the leaf's own operand.
@@ -1306,7 +1306,7 @@ bool PlainTailWriter(const CallFrame& frame) {
         if (op.WritesMemory() && (!inputs || inputs == UINT32_MAX)) return false;
       }
       // The ABI has checked SP transitions and restoration. The local
-      // range check above excludes transfers into the incoming frame.
+      // range check above excludes writes into the incoming frame.
       if (!structure && op.memory.Writeback() && !op.memory.stack && !detail::PlainWriterUpdate(op))
         return false;
       writes |= op.WritesMemory() && !op.memory.stack;
@@ -3892,10 +3892,9 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
       // Keep the whole state adapter even for ordered or opaque effects.
       // Never infer the wrapper's write bases from its own stores alone.
       if (proof.Status() == Summary::kUnproven && frame.effects.local_abi_verified &&
-          !frame.flow.boundaries.environment_transfer && frame.effects.local_stack_transfers &&
-          !frame.effects.table && (frame.flow.calls.empty() ||
-              (frame.opaque_writer_tails && frame.opaque_writer_tails + frame.writer_tails +
-                  frame.effects.private_calls == frame.flow.calls.size()))) {
+          !frame.flow.boundaries.environment_transfer && frame.effects.local_stack_writes &&
+          !frame.effects.table && frame.opaque_writer_tails + frame.writer_tails +
+              frame.effects.private_calls == frame.flow.calls.size()) {
         proof = Published::StateWriter(frame.flow.calls.empty()
             ? frame.effects.parameter_writes.inputs : UINT32_MAX);
       }
