@@ -1779,6 +1779,24 @@ int main(){
   computed("joined", "mov x10,#8\ncbz x0,1f\nmov x10,#4\nlsl x10,x10,#1\n"
                      "1: adr x9,.Ltarget+8\nsub x9,x9,x10", true);
   computed("difference", "adr x9,.Ltarget+8\nadr x10,.Ltarget\nsub x11,x9,x10\nsub x9,x9,x11", true);
+  computed("product-offset", "adr x9,.Ltarget+12\nmov x10,#3\nmov x11,#4\nmsub x9,x10,x11,x9", true);
+  computed("product-signed", "adr x9,.Ltarget+8\nmov w10,#-2\nmov w11,#4\nsmaddl x9,w10,w11,x9", true);
+  computed("product-unit", "adr x10,.Ltarget-4\nmov x9,#1\nmov x11,#4\nmadd x9,x9,x10,x11", true);
+  computed("product-negative", "adr x10,.Ltarget\nmov x9,#-1\nmsub x9,x10,x9,xzr", true);
+  computed("product-cancel", "adr x9,.Ltarget-4\nadr x10,.Ltarget\nmov x11,#1\n"
+                            "msub x10,x9,x11,x10\nadd x9,x9,x10", true);
+  computed("product-local", "adr x9,1f-4\nmov x10,#2\nmadd x9,x10,x10,x9\nbr x9\n1: adr x9,.Ltarget", true);
+  computed("product-dead", "adr x9,.Ltarget\nmov x10,#0x100000000\numaddl x9,w0,w10,x9", true);
+  computed("product-local-dead", "adr x9,1f\nmov x10,#0\nmsub x9,x10,x0,x9\nbr x9\n1: adr x9,.Ltarget", true);
+  computed("product-live", "adr x9,.Ltarget\nmov x10,#0x100000000\nmadd x9,x0,x10,x9", false);
+  computed("product-unknown-sum", "adr x9,.Ltarget\nmov x10,#0\nmadd x9,x9,x10,x0", false);
+  computed("product-revoke", "mov x10,#1\n1: adr x9,.Ltarget\nmul x9,x9,x10\nmov x10,#2\ncbnz x0,1b", false);
+  computed("product-index", "adr x9,.Ltarget\nmadd x9,x0,x1,x9", false);
+  computed("product-truncated", "adr x9,.Ltarget\nmov x10,#1\numull x9,w9,w10", false);
+  computed("product-word", "adr x9,.Ltarget\nmov x10,#1\nmul w9,w9,w10", false);
+  computed("product-square", "adr x9,.Ltarget\nmul x9,x9,x9", false);
+  computed("product-doubled", "adr x9,.Ltarget\nmov x10,#1\nmadd x9,x9,x10,x9", false);
+  computed("product-raw", "adr x9,.Ltarget\nmov x10,#1\nmsub x9,x9,x10,x9", false);
   computed("cancel", "sub x10,x0,x0\nadr x9,.Ltarget\nadd x9,x9,x10", true);
   computed("cancel-flags", "subs x10,x0,x0\nadr x9,.Ltarget\nadd x9,x9,x10", true);
   computed("complement", "eon w10,w1,w1\nadr x9,.Ltarget+1\nadd x9,x9,w10,sxtw", true);
@@ -1862,6 +1880,8 @@ int main(){
     RunChecked({"./" + nested});
   };
   replay("-derived", indirect);
+  replay("-product", "str x30,[sp,#-16]!\nadr x9,.Ltarget-16\nmov x10,#4\n"
+                     "umaddl x9,w10,w10,x9\nmov x10,x9\nblr x9\nldr x30,[sp],#16\nret");
   replay("-absorbed", "str x30,[sp,#-16]!\nmov x10,#4\nmov x9,#0\nmadd x10,x0,x9,x10\n"
                       "adr x9,.Ltarget-4\nadd x9,x9,x10\nmov x10,x9\nblr x9\nldr x30,[sp],#16\nret");
   replay("-edge", "str x30,[sp,#-16]!\nadr x10,.Ltarget\ncmp x0,#512,lsl #12\n"

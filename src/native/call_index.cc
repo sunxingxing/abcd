@@ -1105,10 +1105,10 @@ std::optional<Failure> detail::ProveRegisterTargets(FlowStorage<Graph>& flow,
       // A relative input can participate in a proven translation, or
       // disappear from the result. Its link-time bits are never a constant.
       auto translation = ScalarTransfer::Translation::kUnknown;
-      if (bases && !missing) {
-        translation = ScalarTransfer::PreservesBase(op, roles)
+      if (bases) {
+        translation = !missing && ScalarTransfer::PreservesBase(op, roles)
             ? ScalarTransfer::Translation::kRelative
-            : ScalarTransfer::RegisterSum(op, bases & 1u, bases & 2u);
+            : ScalarTransfer::RegisterArithmetic(op, bases, missing, operands);
       }
       if (translation != ScalarTransfer::Translation::kUnknown) {
         integer = translation == ScalarTransfer::Translation::kInteger;

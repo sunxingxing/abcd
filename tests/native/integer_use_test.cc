@@ -417,6 +417,45 @@ void CheckArithmetic() {
   }
 }
 
+void CheckProductTranslation() {
+  using enum ScalarTransfer::Translation;
+  using Word = std::uint64_t;
+  constexpr std::array<Word, 5> factors{0, 1, UINT64_MAX, 2, Word{1} << 32};
+  for (Op kind : {Op::kMultiplyAdd, Op::kMultiplySub}) {
+    Operation op{kind, 64};
+    for (unsigned mode : {0u, 1u, 2u}) {
+      op.left_extension = op.right_extension = {static_cast<std::uint8_t>(mode ? 32 : 0), mode == 2};
+      const auto extend = [mode](Word value) -> Word {
+        if (mode == 0) return value;
+        const Word low = value & UINT32_MAX;
+        return mode == 2 && (low >> 31) ? low | (UINT64_MAX << 32) : low;
+      };
+      for (Word left : factors) for (Word right : factors) {
+        const std::array<Word, 3> input{left, right, UINT64_MAX - 7};
+        for (unsigned bases = 1; bases < 8; ++bases) for (unsigned missing = 0; missing < 8; ++missing) {
+          if (bases & missing) continue;
+          const auto translation = ScalarTransfer::RegisterArithmetic(op, bases, missing, input);
+          if (translation == kUnknown) continue;
+          const auto evaluate = [&](Word bias, Word replacement) {
+            const auto read = [&](unsigned i) {
+              if (missing & (1u << i)) return replacement + i;
+              return input[i] + ((bases & (1u << i)) ? bias : 0);
+            };
+            const Word product = extend(read(0)) * extend(read(1));
+            return kind == Op::kMultiplyAdd ? read(2) + product : read(2) - product;
+          };
+          for (Word bias : std::array<Word, 4>{4, 0x180000000, UINT64_MAX - 3, 0x7ffffffc})
+            Check(evaluate(bias, 37) == evaluate(0, 0) + (translation == kRelative ? bias : 0));
+        }
+      }
+      Check(ScalarTransfer::RegisterArithmetic(op, 4, 1, {0, 0, 8}) == kRelative);
+      Check(ScalarTransfer::RegisterArithmetic(op, 4, 1, {0, 1, 8}) == kUnknown);
+      Check(ScalarTransfer::RegisterArithmetic(op, 3, 0, {0, 0, 8}) == kUnknown);
+      Check(ScalarTransfer::RegisterArithmetic(op, 1, 4, {0, 0, 0}) == kUnknown);
+    }
+  }
+}
+
 void CheckPredicates() {
   Operation op{};
   op.left = 1;
@@ -461,5 +500,6 @@ int main() {
   CheckRotateDemand();
   CheckShiftedPrefixes();
   CheckArithmetic();
+  CheckProductTranslation();
   CheckPredicates();
 }

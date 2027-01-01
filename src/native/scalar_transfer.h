@@ -521,12 +521,34 @@ struct ScalarTransfer {
     return op.bits == 64 && op.RegisterMove(roles.zero);
   }
 
-  // Both relative operands have the same unknown translation B. Only
+  // All relative operands have the same unknown translation B. Only
   // coefficients 0 and 1 are representable after modular word arithmetic.
   // Extension and scaling may transform the integer, never the base.
   enum class Translation { kInteger, kRelative, kUnknown };
-  static Translation RegisterSum(const Operation& op, bool left_base, bool right_base) {
-    if (op.bits != 64 || op.immediate || (op.op != Op::kAdd && op.op != Op::kSub) ||
+  static Translation RegisterArithmetic(const Operation& op, unsigned bases, unsigned missing,
+                                        const std::array<std::uint64_t, max_inputs>& operands) {
+    if (op.bits != 64 || op.immediate) return Translation::kUnknown;
+    const bool left_base = bases & 1u, right_base = bases & 2u;
+    if (op.op == Op::kMultiplyAdd || op.op == Op::kMultiplySub) {
+      // A zero factor eliminates the other factor even if unavailable or
+      // truncated. Never test the link-time bits of a translated operand.
+      const auto unknown = bases | missing;
+      if (!(missing & 4u) &&
+          ((!(unknown & 1u) && !RightOperand(op, operands[0])) ||
+           (!(unknown & 2u) && !RightOperand(op, operands[1]))))
+        return bases & 4u ? Translation::kRelative : Translation::kInteger;
+      // Two translated factors introduce B squared. Long forms truncate
+      // the factors before extension, but leave the accumulator intact.
+      if (missing || (left_base && right_base) ||
+          ((left_base || right_base) && (op.left_extension.width || op.right_extension.width)))
+        return Translation::kUnknown;
+      const auto factor = left_base ? operands[1] : right_base ? operands[0] : 0;
+      const std::uint64_t accumulator = (bases & 4u) != 0;
+      const auto coefficient = op.op == Op::kMultiplyAdd ? accumulator + factor : accumulator - factor;
+      return coefficient == 1 ? Translation::kRelative :
+             coefficient == 0 ? Translation::kInteger : Translation::kUnknown;
+    }
+    if (missing || (op.op != Op::kAdd && op.op != Op::kSub) ||
         (left_base && op.left_extension.width && op.left_extension.width != 64) ||
         (right_base && (op.distance || (op.right_extension.width && op.right_extension.width != 64))))
       return Translation::kUnknown;

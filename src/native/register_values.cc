@@ -2598,7 +2598,8 @@ class RegisterValues {
         const auto sum = node.input_count == 3
                              ? values_[uses_[node.first_use + 2].definition].fact
                              : Fact{0, Kind::kExact};
-        if (a.InputExpression() || b.InputExpression() || sum.InputExpression())
+        if (a.kind != Kind::kRelative && b.kind != Kind::kRelative && sum.kind != Kind::kRelative &&
+            (a.InputExpression() || b.InputExpression() || sum.InputExpression()))
           return ProductAddress(op, a, b, sum);
       }
     }
@@ -2632,19 +2633,25 @@ class RegisterValues {
       const auto& b = values_[uses_[node.first_use + 1].definition].fact;
       cancel = op.left == op.right || (a.SymbolicAddress() && a.SamePayload(b, terms_));
     }
-    if (!cancel && !node.vector && !node.flag_set && node.input_count == 2 &&
-        (op.op == Op::kAdd || op.op == Op::kSub) && !op.immediate) {
+    if (!cancel && !node.vector && !node.flag_set && node.input_count >= 2 &&
+        (op.op == Op::kAdd || op.op == Op::kSub || op.op == Op::kMultiplyAdd ||
+         op.op == Op::kMultiplySub) && !op.immediate) {
       const auto& a = values_[uses_[node.first_use].definition].fact;
       const auto& b = values_[uses_[node.first_use + 1].definition].fact;
-      if (a.kind == Kind::kRelative || b.kind == Kind::kRelative) {
-        if (a.kind == Kind::kPending || b.kind == Kind::kPending) return {};
-        if ((a.kind != Kind::kRelative && a.Bytes() != 0xff) ||
-            (b.kind != Kind::kRelative && b.Bytes() != 0xff)) return {0, Kind::kUnknown};
-        const auto result = ScalarTransfer::RegisterSum(op, a.kind == Kind::kRelative,
-                                                       b.kind == Kind::kRelative);
-        if (result == ScalarTransfer::Translation::kUnknown) return {0, Kind::kUnknown};
-        return {ScalarTransfer::Evaluate(op, a.bits, b.bits),
-                result == ScalarTransfer::Translation::kRelative ? Kind::kRelative : Kind::kExact};
+      const Fact zero{0, Kind::kExact};
+      const auto& c = node.input_count == 3 ? values_[uses_[node.first_use + 2].definition].fact : zero;
+      const unsigned bases = (a.kind == Kind::kRelative) | ((b.kind == Kind::kRelative) << 1) |
+                             ((c.kind == Kind::kRelative) << 2);
+      if (bases) {
+        if (a.kind == Kind::kPending || b.kind == Kind::kPending || c.kind == Kind::kPending) return {};
+        const unsigned missing = ~bases & ((a.Bytes() != 0xff) | ((b.Bytes() != 0xff) << 1) |
+                                           ((c.Bytes() != 0xff) << 2));
+        const auto result = ScalarTransfer::RegisterArithmetic(op, bases, missing, {a.bits, b.bits, c.bits});
+        if (result != ScalarTransfer::Translation::kUnknown)
+          return {ScalarTransfer::Evaluate(op, a.bits, b.bits, c.bits),
+                  result == ScalarTransfer::Translation::kRelative ? Kind::kRelative : Kind::kExact};
+        // Keep ordinary dead-operand reasoning for narrow products.
+        if (op.op == Op::kAdd || op.op == Op::kSub) return {0, Kind::kUnknown};
       }
     }
     if (!cancel && flow_.TrackExpressions() && !node.flag_set && op.bits == 64 &&
