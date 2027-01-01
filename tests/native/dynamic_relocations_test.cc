@@ -138,22 +138,31 @@ struct SharedObject {
 void CheckInitialTable() {
   TargetLoad load{{0, 0, 5, 3, 32, 8}};
   const LoadCoordinate start{UINT64_MAX - 15, 4096};
-  CHECK(!DispatchTableKey::FromInitialData(start, load));
+  CHECK(!DispatchTableObservation::From(start, load));
+  for (auto bytes : {0u, 7u, 17u})
+    CHECK(!DispatchTableObservation::From(start, load, bytes));
+  const auto object = DispatchTableObservation::From(start, load, 15);
+  CHECK(object && object->upper == 0 && !load.index_upper);
+  for (U64 count : {200u, 201u, 400u, 800u}) {
+    const auto observed = DispatchTableObservation::From({8, 1}, load, count * 8 + 7);
+    CHECK(observed && observed->upper == count - 1);
+  }
   load.index_upper = 1;
-  const auto key = DispatchTableKey::FromInitialData(start, load);
-  CHECK(key && key->address == start.address && key->bias_alignment == 4096 && key->stride == 8);
+  const auto view = DispatchTableObservation::From(start, load);
+  CHECK(view && view->key.address == start.address && view->key.bias_alignment == 4096 &&
+        view->key.stride == 8 && view->upper == 1);
   CHECK(!DispatchTableKey::From(VirtualAddress{0}, load));
-  CHECK(!DispatchTableKey::FromInitialData({8, 0}, load));
-  CHECK(!DispatchTableKey::FromInitialData({9, 1}, load));
+  CHECK(!DispatchTableObservation::From({8, 0}, load));
+  CHECK(!DispatchTableObservation::From({9, 1}, load));
   load.index_upper = 2;
-  CHECK(!DispatchTableKey::FromInitialData(start, load));
+  CHECK(!DispatchTableObservation::From(start, load));
   load.index_upper = 0;
-  CHECK(DispatchTableKey::FromInitialData(start, load));
+  CHECK(DispatchTableObservation::From(start, load));
   load.scale = 4;
-  CHECK(!DispatchTableKey::FromInitialData(start, load));
+  CHECK(!DispatchTableObservation::From(start, load));
   load.scale = 8;
   load.table_base.emplace();
-  CHECK(!DispatchTableKey::FromInitialData(start, load));
+  CHECK(!DispatchTableObservation::From(start, load));
 }
 
 void CheckSparseDeclarations() {

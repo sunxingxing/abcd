@@ -529,8 +529,9 @@ void GuardedIndex(const string& cli, const string& clang, const string& linker,
 }
 
 void InitialBaseTable(const string& cli, const string& clang, const string& linker, bool big) {
-  enum class Slot { kData, kIndexed, kCode, kImport, kObject };
-  for (auto kind : {Slot::kData, Slot::kIndexed, Slot::kCode, Slot::kImport, Slot::kObject}) {
+  enum class Slot { kData, kIndexed, kCode, kImport, kObject, kUnguarded, kShort };
+  for (auto kind : {Slot::kData, Slot::kIndexed, Slot::kCode, Slot::kImport, Slot::kObject,
+                    Slot::kUnguarded, Slot::kShort}) {
     cli_fixture::Workspace workspace;
     string setup = ".pushsection .data\n.balign 8\nslots: .quad 0,";
     switch (kind) {
@@ -539,28 +540,41 @@ void InitialBaseTable(const string& cli, const string& clang, const string& link
       case Slot::kCode: setup += ".text"; break;
       case Slot::kImport: setup += "external_table\n.type external_table,%object"; break;
       case Slot::kObject: setup += "table\n.global table\n.type table,%object\n.size table,24"; break;
+      case Slot::kUnguarded:
+      case Slot::kShort: setup += "table\n.weak table\n.type table,%object\n.size table,17"; break;
     }
     setup += "\ntable: .quad first,second,first\n.popsection\nadr x5,slots\n";
     setup += kind == Slot::kIndexed ? "ldr x9,[x5,x2,lsl #3]\n" : "ldp x8,x9,[x5]\n";
+    if (kind == Slot::kUnguarded) setup += "nop; nop; ";
+    else setup += kind == Slot::kShort ? "cmp w3,#8; b.hi second; " : "cmp w3,#1; b.hi second; ";
     const auto row = Export(cli, clang, linker, setup +
-        "cmp w3,#1; b.hi second; ldr x7,[x9,w3,uxtw #3]; br x7\n"
+        "ldr x7,[x9,w3,uxtw #3]; br x7\n"
         "first: add x0,x0,#1\nsecond: ret", big);
     const auto& stop = row.at("entry_region").at("transfers").at(0);
     const auto& load = stop.at("target_load");
     const auto& base = load.at("base_load");
+    const bool object = kind == Slot::kObject || kind == Slot::kUnguarded || kind == Slot::kShort;
     Require(!base.at("value_known") && base.contains("linked_address") == (kind != Slot::kIndexed) &&
             base.contains("initial_data_va") == (kind == Slot::kData) &&
             base.contains("slot_import") == (kind == Slot::kImport) &&
-            base.contains("object_definition") == (kind == Slot::kObject) &&
+            base.contains("object_definition") == object && load.contains("object_dispatch_table") == object &&
             load.contains("initial_dispatch_table") == (kind == Slot::kData) &&
             !load.contains("dispatch_table") && !load.contains("slot_import") &&
             !stop.contains("target_va") && !row.contains("source"), row.dump());
-    if (kind != Slot::kData) continue;
+    if (!object && kind != Slot::kData) continue;
+    if (object) {
+      const auto& index = load.at("index");
+      Require(load.at("object_index_upper_examined") == 1 &&
+              index.contains("upper_inclusive") == (kind != Slot::kUnguarded) &&
+              (kind != Slot::kShort || index.at("upper_inclusive") == 8), row.dump());
+    }
     const auto manifest = Json::parse(Read("out/manifest.json"));
-    const auto& table = manifest.at("dispatch_tables").at(load.at("initial_dispatch_table").get<unsigned>());
+    const auto id = load.at(object ? "object_dispatch_table" : "initial_dispatch_table").get<unsigned>();
+    const auto& table = manifest.at("dispatch_tables").at(id);
     const auto& slots = table.at("initial_code_slots");
     const auto start = row.at("va").get<std::uint64_t>();
-    Require(table.at("linked_base_va") == base.at("initial_data_va") &&
+    const auto& address = object ? base.at("object_definition").at("definition_va") : base.at("initial_data_va");
+    Require(table.at("linked_base_va") == address &&
             table.at("index_upper_examined") == 1 && slots.size() == 2 &&
             slots[0].at("linked_target_va") == start + 24 && slots[1].at("linked_target_va") == start + 28 &&
             !table.contains("entry_handoff") && !table.at("jump_lookup").at("executes_transfer"), table.dump());

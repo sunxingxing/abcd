@@ -514,7 +514,8 @@ class JumpLandings {
     if (owners.empty()) return {};
     table["jump_landings"] = std::move(owners);
     return "// Physical location only. Use the target register at the jump, the image load bias\n"
-           "// and this site's upper_inclusive. On a miss keep the original unresolved jump.\n"
+           "// and this site's object_index_upper_examined if present, otherwise upper_inclusive.\n"
+           "// On a miss keep the original unresolved jump.\n"
            "struct " + name + "_location { bool known; unsigned long long function, byte_offset; };\n"
            "inline " + name + "_location " + name + "(unsigned long long loaded_target,\n"
            "    unsigned long long bias, unsigned long long upper) {\n"
@@ -1910,9 +1911,13 @@ Json DescribeObjectSlot(const artifact::ObjectDefinition& object) {
           {"definition_va", object.definition.value}, {"bytes", object.bytes}, {"value_known", false}};
 }
 
-// Only a relocation to local data provides an initial table coordinate.
-// A dynamic declaration alone cannot identify the loaded object.
-std::optional<artifact::LoadCoordinate> DescribeBaseSlot(
+struct BaseSlotObservation {
+  artifact::LoadCoordinate coordinate;
+  // Present only for a named object, including zero-sized declarations.
+  std::optional<std::uint64_t> object_bytes{};
+};
+
+std::optional<BaseSlotObservation> DescribeBaseSlot(
     Json& node, const artifact::Address& start, const artifact::TargetLoadOperand& load,
     const artifact::TargetLoad::TableBase& address, const artifact::Backend& backend,
     const artifact::ModuleInfo* module) {
@@ -1926,10 +1931,11 @@ std::optional<artifact::LoadCoordinate> DescribeBaseSlot(
     node["slot_import"]["table"] = "dynamic";
   } else if (const auto* object = module->FindObjectSlot({base->address})) {
     node["object_definition"] = DescribeObjectSlot(*object);
+    return BaseSlotObservation{{object->definition.value, base->bias_alignment}, object->bytes};
   } else if (!write) {
     if (const auto initial = backend.InitialDataPointer({base->address})) {
       node["initial_data_va"] = initial->value;
-      return artifact::LoadCoordinate{initial->value, base->bias_alignment};
+      return BaseSlotObservation{{initial->value, base->bias_alignment}};
     }
   }
   return {};
@@ -3714,7 +3720,7 @@ Json EnvironmentBoundary() {
 
 // Describe the physical stop in its own image. Dispatch tables and call
 // binding belong to the enclosing export, never to a borrowed fragment.
-std::optional<artifact::LoadCoordinate> DescribeRegisterStop(
+std::optional<BaseSlotObservation> DescribeRegisterStop(
     const artifact::Backend& backend, Json& item, std::string& header, const artifact::EntryStop& stop,
     const artifact::RegisterDestination& reg, const artifact::Address& start,
     const artifact::Description& description, artifact::ProcedureEntries& entries, bool window,
@@ -3732,7 +3738,7 @@ std::optional<artifact::LoadCoordinate> DescribeRegisterStop(
   if (!call && !window && reg.frame != artifact::ExitFrame::kUnchecked)
     item["exit_frame"] = DescribeFrame(reg.frame);
   if (window) header += " via register " + std::to_string(reg.number);
-  std::optional<artifact::LoadCoordinate> initial;
+  std::optional<BaseSlotObservation> observation;
   const auto describe = [&](Json& origin, const artifact::TargetLoad& load) {
     DescribeLoad(origin, header, load);
     if (!reg.base_load) return;
@@ -3743,7 +3749,7 @@ std::optional<artifact::LoadCoordinate> DescribeRegisterStop(
     DescribeLoad(read, header, base);
     read["value_known"] = false;
     if (base.table_base) {
-      initial = DescribeBaseSlot(read, start, base, *base.table_base, backend, description.module);
+      observation = DescribeBaseSlot(read, start, base, *base.table_base, backend, description.module);
       std::ostringstream note;
       WriteBaseSlot(note, read);
       header += note.str();
@@ -3785,7 +3791,7 @@ std::optional<artifact::LoadCoordinate> DescribeRegisterStop(
       }
     }
   }
-  return initial;
+  return observation;
 }
 
 // Collect physical sites before decoding so every observed destination
@@ -4818,7 +4824,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                     // stops, not evidence that a callee will be entered.
                     const ProviderLinks::Site site{call || window ? nullptr : &links, entries.size(),
                                                    stop.offset, ProviderLinks::Transfer::kJump};
-                    const auto initial = DescribeRegisterStop(
+                    const auto base_slot = DescribeRegisterStop(
                         backend, item, header, stop, reg, f.start, description, procedure_entries, window, site);
                     if (reg.relative_target) {
                       const auto& target = *reg.relative_target;
@@ -4844,18 +4850,24 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                           row.at("call_summary").at("calls").at(call_index)["entry_transfer"] = transfers.size();
                       }
                       auto key = artifact::DispatchTableKey::From(f.start, load);
-                      if (!key && initial && !window)
-                        key = artifact::DispatchTableKey::FromInitialData(*initial, load);
+                      auto examined = load.index_upper;
+                      if (!key && base_slot && !window) {
+                        if (auto view = artifact::DispatchTableObservation::From(
+                                base_slot->coordinate, load, base_slot->object_bytes)) {
+                          key = view->key;
+                          examined = view->upper;
+                        }
+                      }
                       if (key) {
                         const bool candidate = !load.table_base;
                         const auto [it, fresh] = dispatch_ids.try_emplace(
                             *key, TableGroup{dispatch_tables.size(), {}, {}, {}});
                         auto& [group, upper, jump_upper, restored] = it->second;
-                        if (key->bias_alignment && load.index_upper && !window &&
-                            *load.index_upper <= (UINT64_MAX - key->address) / key->stride) {
-                          upper = std::max(upper, load.index_upper);
+                        if (key->bias_alignment && examined && !window &&
+                            *examined <= (UINT64_MAX - key->address) / key->stride) {
+                          upper = std::max(upper, examined);
                           if (!call && !reg.authenticated) {
-                            jump_upper = std::max(jump_upper, load.index_upper);
+                            jump_upper = std::max(jump_upper, examined);
                             if (!candidate && reg.frame == artifact::ExitFrame::kRestored && !f.exceptions)
                               restored.push_back({entries.size(), stop.offset, reg.number, *load.index_upper,
                                                    region->stops_or_faults_only});
@@ -4882,8 +4894,15 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                             (tail || (call && artifact::IsOpenTableCall(summary, stop))))
                           table_calls.push_back({entries.size(), group, {stop.offset, reg.number, tail},
                                                  key->address, load.index_upper});
-                        origin[candidate ? "initial_dispatch_table" : "dispatch_table"] = group;
-                        header += candidate ? ", candidate from initial data, dispatch table #" : ", dispatch table #";
+                        if (candidate && base_slot->object_bytes) {
+                          origin["object_dispatch_table"] = group;
+                          origin["object_index_upper_examined"] = *examined;
+                          header += ", local object candidate through index " + std::to_string(*examined);
+                        } else {
+                          origin[candidate ? "initial_dispatch_table" : "dispatch_table"] = group;
+                          if (candidate) header += ", candidate from initial data";
+                        }
+                        header += ", dispatch table #";
                         header += std::to_string(group);
                       }
                       if (!window) header += "\n";

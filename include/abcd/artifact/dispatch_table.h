@@ -77,14 +77,26 @@ struct DispatchTableKey {
     if (!base) return {};
     return DispatchTableKey{base->address, base->bias_alignment, load.scale};
   }
+};
 
-  // Conditional file observation only. Do not install this coordinate as
-  // a proven table_base or use it to bind transfers.
-  static std::optional<DispatchTableKey> FromInitialData(LoadCoordinate initial, const TargetLoad& load) {
-    if (!initial.bias_alignment || load.table_base || !load.index_width || !load.index_upper ||
-        load.scale != 8 || load.displacement || initial.address % 8 ||
-        *load.index_upper > (UINT64_MAX - initial.address) / load.scale) return {};
-    return DispatchTableKey{initial.address, initial.bias_alignment, load.scale};
+// Conditional file observation only. Neither the address nor the extent
+// proves a runtime register value. A local definition may be interposed.
+struct DispatchTableObservation {
+  DispatchTableKey key;
+  std::uint64_t upper;
+
+  static std::optional<DispatchTableObservation> From(LoadCoordinate base, const TargetLoad& load,
+                                                       std::optional<std::uint64_t> object_bytes = {}) {
+    if (!base.bias_alignment || load.table_base || !load.index_width ||
+        load.scale != 8 || load.displacement || base.address % 8) return {};
+    auto upper = load.index_upper;
+    if (object_bytes) {
+      const auto count = *object_bytes / load.scale;
+      if (!count || *object_bytes - 1 > UINT64_MAX - base.address) return {};
+      upper = std::min(upper.value_or(UINT64_MAX), count - 1);
+    }
+    if (!upper || *upper > (UINT64_MAX - base.address) / load.scale) return {};
+    return DispatchTableObservation{{base.address, base.bias_alignment, load.scale}, *upper};
   }
 };
 
