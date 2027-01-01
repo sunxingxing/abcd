@@ -242,8 +242,11 @@ std::vector<Probe> IntegerProbes() {
   // high halves, and distinguish signed overflow from the sign bit.
   constexpr const char* conditions[]{"eq", "ne", "hs", "lo", "mi", "pl", "vs", "vc",
                                      "hi", "ls", "ge", "lt", "gt", "le"};
-  constexpr const char* tests[]{" == ", " != ", " >= ", " < ", "(s.n)", "(!s.n)", "(s.v)", "(!s.v)",
+  constexpr const char* tests[]{" == ", " != ", " >= ", " < ", " < 0", " >= 0", "(s.v)", "(!s.v)",
                                 " > ", " <= ", " >= ", " < ", " > ", " <= "};
+  constexpr const char* logical[]{" == 0", " != 0", "(false)", "(true)", " < 0", " >= 0",
+                                  "(false)", "(true)", "(false)", "(true)", " >= 0", " < 0",
+                                  " > 0", " <= 0"};
   for (const string reg : {"w", "x"}) {
     const string add = "cmn " + reg + "0," + reg + "1\n";
     const string width = reg == "w" ? "0u" : "0ull";
@@ -333,10 +336,21 @@ std::vector<Probe> IntegerProbes() {
     for (unsigned i = 0; i < std::size(conditions); ++i) {
       Probe probe{"cmp " + reg + "0," + reg + "1\ncsel x0,x0,x1," + conditions[i],
                   {"sub_flags(", tests[i], " ? "}, {}};
-      if (i >= 10) probe.required.push_back(reg == "w" ? "int(" : "static_cast<long long>(");
-      if (i < 4 || i >= 8) probe.excluded = {"s.c", "s.z", "s.v", "s.n"};
+      if (i >= 10 || i == 4 || i == 5)
+        probe.required.push_back(reg == "w" ? "int(" : "static_cast<long long>(");
+      if (i != 6 && i != 7) probe.excluded = {"s.c", "s.z", "s.v", "s.n"};
       result.push_back(std::move(probe));
+      const string select = string("\ncsel x0,x0,x1,") + conditions[i];
+      for (const string mask : {"tst " + reg + "0," + reg + "1",
+                                "bics " + reg + "9," + reg + "0," + reg + "1,ror #3"})
+        result.push_back({mask + select, {"logical_flags(s,", logical[i], " ? "},
+                          {"s.c", "s.z", "s.v", "s.n"}});
+      if (i == 4 || i == 5)
+        result.push_back({"cmn " + reg + "0," + reg + "1,lsl #1" + select,
+                          {"add_flags(s,", " + ", tests[i]}, {"s.n", "s.v"}});
     }
+    result.push_back({"cbz x1,1f\ntst " + reg + "0," + reg + "1\n1: csel x0,x0,x1,vs",
+                      {"logical_flags(s,", "(s.v)"}, {"(false)"}, false});
   }
   // Reusing X0 does not change the original immutable comparison.
   result.push_back({"cmp x0,x1\nadc x0,x0,x1\nsbc x0,x0,x1\ncsel x0,x0,x1,hs",

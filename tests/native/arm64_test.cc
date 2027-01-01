@@ -11258,6 +11258,20 @@ void TestReadingComparison() {
     if (second) CHECK(warm.state_inputs == 258 && warm.state_inputs == cold.state_inputs);
   };
   check(true, true);
+  // The producer's destination can be live. Replaying the old inputs
+  // still requires both physical words to survive, even on cache hits.
+  for (auto op : {Op::kAnd, Op::kAndNot}) {
+    cmp.op = op;
+    cmp.dst = 7;
+    check(true, true);
+    reader.dst = 1;
+    check(true, false);
+    reader.dst = 9;
+    cmp.dst = 8;
+    check(false, false);
+  }
+  cmp.op = Op::kSub;
+  cmp.dst = arm64::kRegisters.zero;
   // Unprojected executable bodies use the same surviving register reads.
   layout.reading_calls = {};
   check(true, true);

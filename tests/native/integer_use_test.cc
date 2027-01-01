@@ -529,20 +529,30 @@ void CheckExtendedPredicates() {
   op.right_extension = {16, true};
   for (unsigned distance : {0u, 4u}) {
     op.distance = distance;
-    Check(HasPredicateOperands(op, zero, true));
-    Check(!HasPredicateOperands(op, zero, false));
+    Check(HasPredicateOperands(op, true));
+    Check(!HasPredicateOperands(op, false));
     op.immediate = true;
-    Check(!HasPredicateOperands(op, zero, true));
+    Check(!HasPredicateOperands(op, true));
     op.immediate = false;
   }
   op.left_stack = true;
-  Check(!HasPredicateOperands(op, zero, true));
+  Check(!HasPredicateOperands(op, true));
   op.left_stack = false;
   op.right_extension.width = 64;
-  Check(!HasPredicateOperands(op, zero, true));
+  Check(!HasPredicateOperands(op, true));
   op.right_extension.width = 16;
   op.op = Op::kAnd;
-  Check(!HasPredicateOperands(op, zero, true));
+  Check(!HasPredicateOperands(op, true));
+  op.right_extension = {};
+  for (auto code : {Op::kAnd, Op::kAndNot}) {
+    op.op = code;
+    for (auto destination : {zero, 1u, 2u}) {
+      op.dst = destination;
+      // Physical overlap is checked later against actual input bindings.
+      Check(HasPredicateOperands(op, true));
+      Check(!HasPredicateOperands(op, false));
+    }
+  }
 }
 }  // namespace
 

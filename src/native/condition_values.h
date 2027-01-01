@@ -51,11 +51,11 @@ inline FlagSet LogicalFlags(unsigned bits, std::uint64_t required,
 // Eligibility only. The reader must still prove the reaching flag writer,
 // operand stability and visibility. Only state expressions replay transforms.
 // The scalar interval proof requires a plain, unshifted input.
-inline bool HasPredicateOperands(const Operation& op, unsigned zero, bool state) {
+inline bool HasPredicateOperands(const Operation& op, bool state) {
   if (!op.flags || !op.GeneralData() || (op.bits != 32 && op.bits != 64) ||
       op.left_stack || op.right_stack || op.left_extension.width) return false;
   const bool arithmetic = op.op == Op::kAdd || op.op == Op::kSub;
-  if (!arithmetic && !(state && (op.op == Op::kAnd || op.op == Op::kAndNot) && op.dst == zero))
+  if (!arithmetic && !(state && (op.op == Op::kAnd || op.op == Op::kAndNot)))
     return false;
   const auto width = op.right_extension.width;
   if (!width && !op.distance) return true;

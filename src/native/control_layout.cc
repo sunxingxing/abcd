@@ -1787,7 +1787,7 @@ PredicateProof::FlagInputs PredicateProof::Resolve(std::size_t site, bool branch
       return input.destination == name && !input.reuse_name && visible(name) &&
              !overwritten(i, name);
     };
-    if (detail::HasPredicateOperands(op, roles.zero, state) &&
+    if (detail::HasPredicateOperands(op, state) &&
         stable(op.left, producer.left) && (op.immediate || stable(op.right, producer.right)))
       result.arithmetic_site = static_cast<std::uint32_t>(i + 1);
     if (!branch || crossed_reader || consumer.condition > 1 ||

@@ -1261,17 +1261,17 @@ enum class PredicateContext { kDirect, kLeaf };
 string ProvenPredicate(native::PredicateCursor& predicates, std::size_t site,
                        unsigned condition, PredicateContext context) {
   const auto& function = predicates.function;
-  // MI/PL and VS/VC still observe individual flags, including signed overflow.
-  constexpr const char* relations[] = {" == ", " != ", " >= ", " < ", nullptr, nullptr,
+  // MI/PL compare the signed *result* with zero, not the two inputs.
+  constexpr const char* relations[] = {" == ", " != ", " >= ", " < ", " < ", " >= ",
                                        nullptr, nullptr, " > ", " <= ", " >= ", " < ", " > ", " <= "};
-  if (condition < std::size(relations) && relations[condition]) {
+  if (condition < std::size(relations)) {
     const auto inputs = predicates.Inputs(site);
     auto group = [&](string test) {
       return context == PredicateContext::kLeaf ? "(" + test + ")" : std::move(test);
     };
-    if (inputs.zero_result)
+    if (condition <= 1 && inputs.zero_result)
       return group(LocalName(function, inputs.zero_result) + relations[condition] + "0");
-    if (inputs.state_zero_site) {
+    if (condition <= 1 && inputs.state_zero_site) {
       const auto& result = *function.graph[inputs.state_zero_site - 1].operation;
       return group(Reg(result.dst, result.bits) + relations[condition] + "0");
     }
@@ -1279,7 +1279,15 @@ string ProvenPredicate(native::PredicateCursor& predicates, std::size_t site,
       const auto index = inputs.arithmetic_site - 1;
       const auto& producer = *function.graph[index].operation;
       const auto bits = producer.bits;
-      if (producer.op == Op::kAdd && condition > 3) return {};
+      const bool logical = producer.op == Op::kAnd || producer.op == Op::kAndNot;
+      if (logical) {
+        // C and V are clear, so HS, VS and HI are false, and their
+        // complements are true. GE/LT reduce to PL/MI respectively.
+        if (condition == 2 || condition == 6 || condition == 8) return group("false");
+        if (condition == 3 || condition == 7 || condition == 9) return group("true");
+      } else if (!relations[condition] || (producer.op == Op::kAdd && condition > 5)) {
+        return {};
+      }
       const auto& bindings = function.layout.scalars.bindings;
       const auto binding = bindings.empty() ? native::ScalarBinding{} : bindings[index];
       auto operand = [&](unsigned reg, std::uint32_t name) {
@@ -1293,10 +1301,16 @@ string ProvenPredicate(native::PredicateCursor& predicates, std::size_t site,
       auto right = producer.immediate ? Constant(producer.value, bits)
           : ShiftOperand(producer, ExtendOperand(bits, producer.right_extension,
                                                 operand(producer.right, binding.right)));
-      if (producer.op == Op::kAnd || producer.op == Op::kAndNot) {
-        if (condition > 1) return {};
+      if (logical) {
         if (producer.op == Op::kAndNot) right = "~" + right;
-        return group("(" + left + " & " + right + ")" + relations[condition] + "0");
+        auto result = "(" + left + " & " + right + ")";
+        if (condition > 1) result = SignedView(bits, result);
+        return group(result + relations[condition] + "0");
+      }
+      if (condition == 4 || condition == 5) {
+        // Wrap in the original unsigned word before observing its sign.
+        const auto result = left + (producer.op == Op::kAdd ? " + " : " - ") + right;
+        return group(SignedView(bits, result) + relations[condition] + "0");
       }
       if (producer.op == Op::kAdd) {
         // For N-bit unsigned addition, Z iff a == -b (mod 2^N) and

@@ -1837,7 +1837,7 @@ class RegisterValues {
     const auto& node = values_[writer];
     if (!node.flag_set || node.site == SIZE_MAX || !node.input_count) return {};
     const auto& cmp = *flow_.graph[node.site].operation;
-    if (!detail::HasPredicateOperands(cmp, roles_.zero, false)) return {};
+    if (!detail::HasPredicateOperands(cmp, false)) return {};
     // The integer result and flags have separate definitions. Only an
     // index produced by this very operation can use its result interval.
     if (IndexScalar(values_[value]) == &cmp) {
@@ -4857,7 +4857,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       // when SUBS overwrites only one operand, or CMP has no destination.
       // Do not guess a consumer here. PredicateProof verifies the actual
       // reader, intervening writes and visibility after storage placement.
-      if (origins && !layout->open_call_base && detail::HasPredicateOperands(op, roles_.zero, true)) {
+      if (origins && !layout->open_call_base && detail::HasPredicateOperands(op, true)) {
         for (const Id input : {binding.left, binding.right}) {
           if (input > zero && direct_definition(input) &&
               flow_.graph[info[input].first].operation->ScalarOffsetRead() && can_initialize())
