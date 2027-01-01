@@ -2362,6 +2362,17 @@ class LoadedDispatch {
   enum class Scope { kBody, kPrefix, kLeaf };
   explicit LoadedDispatch(Scope scope) : scope_(scope) {}
 
+  // Only an exact entry of this export. The host still has to check
+  // the actual PC and mapping before using the named table.
+  std::optional<Json> Handoff(std::uint64_t address) const {
+    const auto it = entries_.find(address);
+    if (it == entries_.end()) return {};
+    const auto& entry = it->second;
+    return Json{{"table", scope_ == Scope::kPrefix ? "loaded_prefixes" :
+                          scope_ == Scope::kLeaf ? "loaded_leaves" : "loaded_dispatch"},
+                {"maximum_bias", entry.maximum_bias}, {"bias_alignment", entry.alignment}};
+  }
+
   bool Include(const artifact::RecoveryEvidence::OpenRelation& relation,
                const artifact::OpenImageBinding& binding, const std::string& path) {
     const bool body = relation.modular || relation.state_leaf;
@@ -3187,26 +3198,52 @@ void DescribeRegisterStop(Json& item, std::string& header, const artifact::Entry
 class CalledPrefixes {
  public:
   void Observe(const artifact::ReadingCall& call, std::size_t function, std::size_t position) {
-    if (!call.address || call.tail || call.target_register || call.requires_preservation ||
+    if (!call.address || call.target_register || call.requires_preservation ||
         call.function || call.preemptible || call.imported || call.procedure_definition || call.procedure_resolver ||
         call.relocation || call.section_target) return;
-    sites_[call.address->value].emplace_back(function, position);
+    sites_[call.address->value].calls.emplace_back(function, position);
+  }
+
+  void ObserveEnd(const artifact::OpenImageBinding& binding, std::size_t function) {
+    sites_[binding.entry + binding.bytes].ends.push_back(function);
   }
 
   bool Publish(const artifact::Backend& backend, const std::filesystem::path& directory,
                Json& manifest, Json& entries, artifact::ProcedureEntries& procedures,
-               ProcedurePrefixes& stubs) const {
+               ProcedurePrefixes& stubs, const LoadedDispatch& bodies,
+               const LoadedDispatch& prefixes, const LoadedDispatch& leaves) const {
     if (sites_.empty()) return true;
     std::vector<artifact::VirtualAddress> targets;
     targets.reserve(sites_.size());
-    for (const auto& [address, _] : sites_) targets.push_back({address});
+    const auto describe_end = [&](std::uint64_t address, const auto& sites, Json destination) {
+      destination["linked_destination"] = address;
+      destination["automatic"] = false;
+      destination["binding_verified"] = false;
+      destination["requires"] = {"host_confirmed_extent_handoff", "exact_runtime_pc",
+                                 "same_loaded_instance_and_valid_bias"};
+      for (auto function : sites.ends)
+        entries.at(function)["extent_handoff"] = destination;
+    };
+    for (const auto& [address, sites] : sites_) {
+      if (!sites.ends.empty()) {
+        auto target = bodies.Handoff(address);
+        if (!target) target = prefixes.Handoff(address);
+        if (!target) target = leaves.Handoff(address);
+        if (target) {
+          describe_end(address, sites, std::move(*target));
+          continue;
+        }
+      }
+      targets.push_back({address});
+    }
     bool ok = true;
     const auto description = backend.Describe();
     backend.RecoverCalledPrefixes(targets, [&](artifact::CalledPrefix&& prefix) {
       if (!ok) return;
       const auto& binding = prefix.binding;
       const auto& paths = prefix.paths;
-      const auto name = "called_" + std::to_string(binding.entry);
+      const auto& sites = sites_.at(binding.entry);
+      const auto name = (sites.calls.empty() ? "extent_" : "called_") + std::to_string(binding.entry);
       const auto file = name + ".prefix.inc";
       Json proof{{"path", file}, {"scope", "until_first_abrupt_completion_or_handoff"},
                  {"linked_entry", binding.entry}, {"extent_bytes", binding.bytes},
@@ -3217,6 +3254,14 @@ class CalledPrefixes {
                  {"requires", {"equal_entry_state", "faithful_local_primitives", "same_dynamic_replies_and_effects",
                                "stop_before_local_unwind", "stable_executable_bytes"}}};
       if (paths.returns) proof["requires"].push_back("return_to");
+      if (paths.CoversLoadedLeaf()) {
+        proof["scope"] = "leaf_machine_state";
+        proof["requires"].push_back("same_ordered_memory_replies");
+        proof["requires"].push_back("synchronous_fault_before_step_commit");
+        proof["requires"].push_back("nonmutating_observer");
+        if (paths.fragmented_instructions) proof["fragmented_instructions"] = paths.fragmented_instructions;
+        if (paths.vector_access_sites) proof["vector_access_sites"] = paths.vector_access_sites;
+      }
       if (!prefix.stops.empty()) proof["requires"].push_back("stop_before_register_jump");
       if (paths.tails) proof["requires"].push_back("tail_handoff");
       if (paths.requests > paths.tails) {
@@ -3241,7 +3286,7 @@ class CalledPrefixes {
       }
       DescribeAccessSites(proof, paths);
       DescribeAccessRequirements(proof, paths);
-      std::string header = "// Partial direct destination. No callable contract. Hand off at external transfers.\n";
+      std::string header = "// Physical destination only. No callable contract. Hand off at external transfers.\n";
       if (paths.requests > paths.tails)
         header += "// Requires call_with_resume and redirect. Only the exact link resumes locally.\n";
       if (paths.range_bytes)
@@ -3256,15 +3301,24 @@ class CalledPrefixes {
       }
       ok = Write(directory / file, header + prefix.body);
       if (!ok) return;
-      manifest["called_prefixes"][name] = std::move(proof);
-      for (const auto& [caller, position] : sites_.at(binding.entry))
+      const auto group = sites.calls.empty() ? "extent_prefixes" : "called_prefixes";
+      manifest[group][name] = std::move(proof);
+      if (!sites.ends.empty() && prefix.maximum_bias)
+        describe_end(binding.entry, sites, {{"table", group}, {"prefix", name},
+                                          {"maximum_bias", *prefix.maximum_bias},
+                                          {"bias_alignment", binding.stride}});
+      for (const auto& [caller, position] : sites.calls)
         entries.at(caller).at("call_summary").at("calls").at(position)["called_prefix"] = name;
     });
     return ok;
   }
 
  private:
-  std::map<std::uint64_t, std::vector<std::pair<std::size_t, std::size_t>>> sites_;
+  struct Sites {
+    std::vector<std::pair<std::size_t, std::size_t>> calls;
+    std::vector<std::size_t> ends;
+  };
+  std::map<std::uint64_t, Sites> sites_;
 };
 
 // A call-free reading can be identical to the already solved entry
@@ -3701,6 +3755,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
               const auto& binding = *facts.verification.open_binding;
               auto& table = open.state_leaf ? loaded_dispatch : loaded_prefixes;
               if (!table.Include(open, binding, path)) return fail("invalid_loaded_entry");
+              if (open.range_prefix) called_prefixes.ObserveEnd(binding, entries.size());
               prefix["binding"] = {{"linked_entry", binding.entry}, {"extent_bytes", binding.bytes},
                                    {"bias_alignment", binding.stride}, {"maximum_bias", *open.maximum_bias}};
               prefix["requires"].push_back("same_loaded_instance_and_valid_bias");
@@ -4992,7 +5047,8 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
         if (!provider_sources.empty()) manifest["provider_links"] = std::move(links).Release();
         for (auto& sources : provider_sources)
           manifest["provider_sources"].push_back(std::move(sources.manifest));
-        if (!called_prefixes.Publish(backend, *output, manifest, entries, procedure_entries, procedure_prefixes))
+        if (!called_prefixes.Publish(backend, *output, manifest, entries, procedure_entries, procedure_prefixes,
+                                     loaded_dispatch, loaded_prefixes, loaded_leaves))
           return fail("write_called_prefixes");
         if (!procedure_prefixes.Publish(*output, manifest)) return fail("write_procedure_prefixes");
         for (bool local : {false, true}) {

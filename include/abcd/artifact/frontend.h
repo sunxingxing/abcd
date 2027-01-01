@@ -1498,7 +1498,7 @@ struct JumpRegion {
   std::vector<TargetState> target_states{};
 };
 
-// A physical direct destination with no verified function extent. Offsets
+// A physical destination or range end with no verified function extent. Offsets
 // belong to this prefix alone, never to the enclosing caller's index.
 struct CalledPrefix {
   std::string body;

@@ -658,13 +658,29 @@ void CallIndex::RecoverCalledPrefixes(std::span<const artifact::CodeWindow> wind
     // leave this window. The isolated lowering must witness it again.
     ReadingLimits limits;
     if (detail::ExtendFlow(bytes, target_.decode, flow, base, 0, nullptr, &limits) ||
-        flow.instructions != flow.graph.extent() || flow.boundaries.environment_transfer ||
-        (!flow.has_register_jumps && flow.calls.empty())) continue;
-    const artifact::Function prefix{targets[i], artifact::Evidence::kDirectCall, {},
-                                    bytes.first(flow.instructions * 4), {}};
+        flow.boundaries.environment_transfer || !flow.instructions) continue;
+    const bool leaf = !flow.has_register_jumps && flow.calls.empty();
+    const auto words = flow.graph.extent();
+    if (words != flow.instructions && !leaf) continue;
+    // The host may enter at an observed range end as well as a direct
+    // destination. The isolated root carries no caller provenance.
+    artifact::Function prefix{targets[i], artifact::Evidence::kEntry, {},
+                              bytes.first(words * 4), {}};
+    if (words != flow.instructions) prefix.fragmented_instructions = flow.instructions;
     // Never insert inferred stops into the address index or publish a
     // callee contract. The open lowering uses the linked PC, not index 0.
     CallIndex isolated({&prefix, 1}, model_, target_, solve_, reading_);
+    if (leaf) {
+      if (model_ != AddressModel::kRebased) continue;
+      // Only the physical entry is known. A verified machine return does
+      // not prove the calling convention or create a new function range.
+      auto machine = isolated.RecoverOpenLeaf(0);
+      if (!machine || !machine->binding || machine->requires_supervisor ||
+          machine->paths.reachable != flow.instructions || !machine->paths.CoversLoadedLeaf()) continue;
+      const auto& binding = *machine->binding;
+      visit({std::move(machine->body), binding, {}, {}, machine->paths, binding.ExtentBiasLimit()});
+      continue;
+    }
     artifact::RecoveryEvidence evidence;
     isolated.Recover(0, nullptr, reading_.inputs, {}, &evidence);
     const auto relation = evidence.VisitCalls([](const auto&) {});

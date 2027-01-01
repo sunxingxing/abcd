@@ -1274,6 +1274,95 @@ void SymbolicLookup(const Tools& tools, bool big) {
           edge.at("link_symbol").at("name") == "external", edge.dump());
 }
 
+void ExtentHandoffs(const Tools& tools, bool big) {
+  using floating_guest::Function;
+  const string name = big ? "extent-be" : "extent-le";
+  const auto dir = name + "-out";
+  floating_guest::Assemble(name,
+      Function("to_prefix", "blr x1") + Function("to_leaf", "blr x2") +
+      Function("known_leaf", "add x0,x0,#5\nret") +
+      Function("to_body", "blr x1") + Function("state", "mov x19,x0\nret") +
+      Function("to_gap", "blr x1") + ".Lgap:\nb 1f\n.rept 201\n.inst 0xffffffff\n.endr\n"
+      "1: ldr x0,[x2]\nret\n" +
+      Function("to_invalid", "blr x1") + ".inst 0xffffffff\n" +
+      Function("tail", "b .Lshared") + Function("to_shared", "blr x1") +
+      ".Lshared:\nadd x0,x0,#7\nret\n" + Function("to_trap", "blr x1") +
+      "udf #17\n" + Function("to_missing", "blr x1") + "add x0,x0,#9\n", big);
+  RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", "-s", name + ".o", "-o", name});
+  const auto rows = Export(tools, name, dir, 3);
+  const auto manifest = Json::parse(Read(dir + "/manifest.json"));
+  std::map<string, Json> entries;
+  for (const auto& row : rows) entries.emplace(row.at("symbol"), row);
+  Require(entries.size() == 11 && manifest.at("extent_prefixes").size() == 2, manifest.dump());
+  const auto handoff = [&](const string& from, const string& table) -> const Json& {
+    const auto& row = entries.at(from);
+    const auto& edge = row.at("extent_handoff");
+    Require(!row.contains("source") && row.at("refused") == "fallthrough_outside" &&
+            edge.at("linked_destination") == row.at("va").get<uint64_t>() + 4 &&
+            edge.at("table") == table && !edge.at("automatic") && !edge.at("binding_verified") &&
+            edge.at("bias_alignment") == 4, row.dump());
+    return edge;
+  };
+  handoff("to_prefix", "loaded_prefixes");
+  handoff("to_leaf", "loaded_leaves");
+  handoff("to_body", "loaded_dispatch");
+  for (auto key : {"to_missing", "to_invalid", "known_leaf", "state", "tail"})
+    Require(!entries.at(key).contains("extent_handoff"), entries.at(key).dump());
+  const auto& shared = handoff("to_shared", "called_prefixes");
+  const auto& tail = entries.at("tail").at("call_summary").at("calls").at(0);
+  Require(tail.at("tail") && !tail.contains("function") && tail.at("called_prefix") == shared.at("prefix"),
+          tail.dump());
+  const auto& gap = handoff("to_gap", "extent_prefixes");
+  const auto& proof = manifest.at("extent_prefixes").at(gap.at("prefix").get<string>());
+  const auto& trap = handoff("to_trap", "extent_prefixes");
+  const auto& stopped = manifest.at("extent_prefixes").at(trap.at("prefix").get<string>());
+  Require(proof.at("scope") == "leaf_machine_state" && proof.at("fragmented_instructions") == 3 &&
+          proof.at("steps") == 3 && proof.at("extent_bytes") == 204*4 &&
+          proof.at("ordered_memory_steps") == 1 && proof.at("return_sites") == 1 &&
+          proof.at("maximum_bias") == gap.at("maximum_bias") && !proof.at("global_dispatch") &&
+          stopped.at("terminal_traps") == 1 && stopped.at("return_sites") == 0, manifest.dump());
+  Write("extent.cc", "using u64=unsigned long long;\nconstexpr u64 end_pc=" +
+      trap.at("linked_destination").dump() + "ull;\n" + R"cpp(
+struct Fault {};
+struct RegisterState {
+  u64 x0=1,x2=33,x30=87;
+  bool fault=false;
+  template<unsigned Bits> u64 load_)cpp" + (big ? "be" : "le") + R"cpp((u64 at,bool,bool){
+    if(Bits!=64||at!=33)throw 1;
+    if(fault)throw Fault{};
+    return 42;
+  }
+  [[noreturn]] void synchronous_trap_at(u64 pc,unsigned word){
+    if(pc!=end_pc+0x200000||word!=17)throw 2;
+    throw Fault{};
+  }
+};
+struct Env {
+  unsigned returns=0;
+  u64 image_load_bias(){return 0x200000;}
+  void return_to(RegisterState&,u64 dest){if(dest!=87)throw 3;++returns;}
+};
+void gap(RegisterState& s,Env& env){
+)cpp" + Read(dir + "/" + proof.at("path").get<string>()) + "\n}\nvoid trap(RegisterState& s,Env& env){\n" +
+      Read(dir + "/" + stopped.at("path").get<string>()) + R"cpp(
+}
+int main(){
+  RegisterState s;
+  Env env;
+  s.fault=true;
+  try{gap(s,env);return 1;}catch(Fault){}
+  if(s.x0!=1||env.returns)return 2;
+  s.fault=false;
+  gap(s,env);
+  try{trap(s,env);return 3;}catch(Fault){}
+  return s.x0!=42||env.returns!=1;
+}
+)cpp");
+  RunChecked({"ccache", tools.compiler, "-std=c++20", "-c", "extent.cc", "-o", "extent.o"});
+  RunChecked({tools.compiler, "extent.o", "-o", "extent"});
+  RunChecked({"./extent"});
+}
+
 void CalledPrefixReplies(const Tools& tools, bool big) {
   using floating_guest::Function;
   const string name = big ? "prefix-reply-be" : "prefix-reply-le";
@@ -4157,6 +4246,7 @@ int main(int argc, char** argv) try {
     StrictTrapLeaves(tools, big);
     if (!big) FixedProcedureLookup(tools);
     CalledPrefixReplies(tools, big);
+    ExtentHandoffs(tools, big);
     CalledRanges(tools, big);
     SymbolicLookup(tools, big);
     UnsizedProcedures(tools, big);
