@@ -120,6 +120,15 @@ Examples Mixed() {
        unproven, {}, "single_index", 8},
       {"local_before", save_link + "add x3,sp,#8\nstr w1,[x3]\nbl writer\n" + restore_link},
       {"writer", "ldr w8,[x3]\nadd w0,w8,#1\nstr w0,[x3]\nret"},
+      {"checked_local", save_link + "str w1,[x2]\nadd x3,sp,#8\nbl writer\n" + restore_link,
+       link_modified, {30}, "writer", 12},
+      {"checked_local_join", save_link + "str w1,[x2]\nadd x3,sp,#8\ncbz x1,1f\n"
+                             "add x3,sp,#12\n1: adr x9,writer\nblr x9\n" + restore_link,
+       link_modified, {30}, "writer", 24, 9},
+      {"checked_local_overlap", save_link + "str w1,[x2]\nadd x3,sp,#7\nbl writer\n" + restore_link,
+       link_modified, {}, "writer", 12},
+      {"checked_local_partial", gap + "str w1,[x2]\nmov x3,sp\nbl two_origins\n" + restore_gap,
+       link_modified, {}, "two_origins", 16},
       {"local_after", save_link + "add x3,sp,#12\nstr w1,[x3]\nbl writer\n" + restore_link},
       // The resolved target still reads X9. Only its frame footprint is
       // shared with BL, including at joins and across several call sites.
@@ -280,6 +289,12 @@ using Rows = std::map<string, Json>;
 void CheckObservations(const Example& test, const Json& row) {
   const auto& facts = row.at("checked_return").at("observations");
   Require(facts.is_object() && facts.at("diagnostic_only") == true, row.dump());
+  if (test.name.starts_with("checked_local")) {
+    const auto& aliases = facts.at("stack_aliases");
+    Require(aliases.size() == 1 && aliases.at(0).at("offset") == 4 &&
+            aliases.at(0).at("through_call") == false &&
+            aliases.at(0).at("writes").at(0).at("input") == 2, aliases.dump());
+  }
   if (test.name.starts_with("single_")) {
     const auto& alias = facts.at("stack_aliases").at(0);
     Require(alias.at("through_call") == true && alias.at("offset") == test.stop_offset &&
@@ -518,6 +533,7 @@ struct Fault {};
 struct RegisterState {
   static constexpr u64 link = 0x12345678abcdull;
   u64 sp = 96, x30 = link, x1 = 17, x2 = 23, x3 = 16;
+  u64 x0 = 0, x8 = 0;
   std::array<u64, 2> vectors[32]{};
   unsigned char bytes[128]{};
   bool fault = false;
@@ -539,9 +555,9 @@ struct RegisterState {
   }
 };
 )cpp";
-  for (const auto* name : {"single", "single_index"})
+  for (const auto* name : {"single", "single_index", "writer"})
     source << Read(directory / rows.at(name).at("source").get<string>()) << '\n';
-  for (const auto* name : {"single_call", "single_register", "single_dynamic",
+  for (const auto* name : {"checked_local", "single_call", "single_register", "single_dynamic",
                            "pair_store", "wide_pair", "pair_update", "pair_guard", "vector_save", "vector_writer",
                            "vector_index", "vector_signed", "structure_list", "structure_interleave",
                            "structure_lane"}) {
@@ -551,6 +567,16 @@ struct RegisterState {
   }
   source << R"cpp(
 int main() {
+  for (u64 address : {40, 80, 88}) {
+    RegisterState s;
+    s.x2 = address;
+    s.bytes[88] = 6;
+    const bool ok = checked_local(s);
+    const auto result = address == 88 ? 18 : 7;
+    if (ok != (address != 80) || s.sp != 96 || s.loads != 2 ||
+        s.x0 != result || s.bytes[88] != result ||
+        s.x30 != (address == 80 ? ((s.link >> 32) << 32 | 17) : s.link)) return 22;
+  }
   for (auto run : {single_call, single_register, single_dynamic}) {
     RegisterState s;
     s.x2 = 1;

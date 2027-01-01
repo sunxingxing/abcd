@@ -637,11 +637,12 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
         if ((call->store_bits || !call->parameter_writes.empty()) && op.op == Op::kCall) writer = &*call;
         if (effects.return_checks && op.op == Op::kCall && !call->preserves_caller_frame &&
             (call->normal.bits || call->store_bits) && call->inputs.writes) {
-          // Keep frame-derived addresses on the definite store path.
+          // A checked return elsewhere does not weaken the frame proof.
+          // If any base may be local, validate all ranges at every visit.
           bool frame_base = false;
           for (auto mask = call->inputs.writes; mask; mask &= mask - 1)
             frame_base |= reads.MayPassFrame(i, std::countr_zero(mask));
-          if ((frame_base && !call->store_bits) ||
+          if ((frame_base && !writer) ||
               (call->store_bits && call->index_width && reads.MayPassFrame(i, call->index_input)))
             return std::string_view{"unproven_callee"};
           if (!frame_base) {
