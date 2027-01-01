@@ -34,6 +34,7 @@ struct Object {
     if (module) {
       module->procedure_slots.clear();
       module->pointer_definitions.clear();
+      module->object_slots.clear();
     }
     procedure_definitions.clear();
     resolver_slots.clear();

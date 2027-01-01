@@ -504,6 +504,12 @@ struct Parser {
     bool unversioned = true;
   };
   std::vector<DynamicFunction> dynamic_functions{};
+  struct DynamicObject {
+    U64 index, value, size;
+    std::string_view name;
+    bool weak;
+  };
+  std::vector<DynamicObject> dynamic_objects{};
   std::set<U64> detached_symbols;
   const Section* detached_relocations = nullptr;
   bool verified_detached_table = false;
@@ -1044,6 +1050,14 @@ struct Parser {
         const bool pointer = !procedure && (fixup == DynamicFixup::kGlobalData || fixup == DynamicFixup::kAbsolute) &&
                              !(at % 8) && !addend;
         if (!slot && !pointer) return true;
+        if (pointer) {
+          const auto object = std::ranges::lower_bound(dynamic_objects, index, {}, &DynamicObject::index);
+          if (object != dynamic_objects.end() && object->index == index) {
+            out.module->object_slots.push_back(
+                {index, {at}, {object->value}, object->size, object->name, object->weak});
+            return true;
+          }
+        }
         // MatchedSymbols admits one loader-selected table. ReadSymbols
         // retained its named global and weak functions in symbol-index order.
         const auto it = std::ranges::lower_bound(dynamic_functions, index, {}, &DynamicFunction::index);
@@ -1236,6 +1250,9 @@ struct Parser {
     std::erase_if(relative_writes, [&](const auto& write) { return ambiguous(write.address); });
     std::ranges::sort(relative_writes, {}, &Object::RelativeWrite::address);
     out.relative_writes = std::move(relative_writes);
+    auto& objects = out.module->object_slots;
+    std::erase_if(objects, [&](const auto& d) { return ambiguous(d.destination.value); });
+    std::ranges::sort(objects, {}, [](const auto& d) { return d.destination.value; });
     auto& procedures = out.module->procedure_slots;
     std::erase_if(procedures, [&](auto id) { return ambiguous(slot(id)); });
     std::ranges::sort(procedures, {}, slot);
@@ -1460,6 +1477,23 @@ struct Parser {
       ReadSymbols(s.file, s.size, str.file, str.size, s.info, s.type == 11);
     }
   }
+  // Validate a declaration against a single readable non-code mapping.
+  // Zero-filled storage has no file bytes. Its extent still has to fit.
+  bool MappedObject(U32 index, U64 value, U64 size) const {
+    if (!size || size > UINT64_MAX - value) return false;
+    auto it = loads.upper_bound(value);
+    if (it == loads.begin()) return false;
+    const auto& [base, segment] = *--it;
+    if ((segment.flags & 5) != 4 || !Contains(segment.memsz, value - base, size)) return false;
+    if (sections.empty()) return true;
+    if (index >= sections.size()) return false;
+    const auto& section = sections[index];
+    if ((section.flags & (2 | 4 | 0x400 | 0x800)) != 2 || value < section.addr ||
+        !Contains(section.size, value - section.addr, size)) return false;
+    if (section.type == 8) return value - base >= segment.filesz;
+    return section.type == 1 && Contains(segment.filesz, value - base, size) &&
+           segment.file + (value - base) == section.file + (value - section.addr);
+  }
   void ReadSymbols(U64 file, U64 size, U64 strings, U64 strings_size,
                    std::optional<U32> local_count, bool dynamic) {
     for (U64 off = 0; off < size; off += 24) {
@@ -1500,6 +1534,14 @@ struct Parser {
       }
       if (index == 0 || (index >= 0xff00 && index != 0xffff)) continue;
       Require(index != 0xffff, "symbol_section");
+      if (off && dynamic && dynamic_header && !Relative() && (info & 15) == 1 &&
+          ((info >> 4) == 1 || (info >> 4) == 2)) {
+        const auto value = r.Get(p + 8, 8), bytes = r.Get(p + 16, 8);
+        const auto pos = r.Word(p);
+        if (pos < strings_size && r.Get(strings + pos, 1) && MappedObject(index, value, bytes))
+          dynamic_objects.push_back({off / 24, value, bytes,
+              reinterpret_cast<const char*>(r.bytes.data() + strings + pos), (info >> 4) == 2});
+      }
       if (sections.empty()) {
         index = 0;  // Linked VA domain without section identity.
       } else {

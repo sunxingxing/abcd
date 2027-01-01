@@ -274,6 +274,12 @@ void WriteBaseLoads(std::ostream& out, const Json& view) {
           out << ", declared " << (slot->at("weak").get<bool>() ? "weak " : "")
               << slot->at("kind").get_ref<const std::string&>() << " import "
               << slot->at("name").dump(-1, ' ', true, Json::error_handler_t::replace);
+        } else if (const auto object = load.find("object_definition"); object != load.end()) {
+          out << ", declared " << (object->at("weak").get<bool>() ? "weak " : "")
+              << "object definition "
+              << object->at("name").dump(-1, ' ', true, Json::error_handler_t::replace)
+              << " at linked address " << object->at("definition_va")
+              << " (" << object->at("bytes") << " bytes)";
         }
       }
       if (const auto fields = load.find("pointee_accesses"); fields != load.end()) {
@@ -1892,6 +1898,12 @@ std::optional<artifact::LoadCoordinate> LinkedLoad(const artifact::Address& star
   return base;
 }
 
+Json DescribeObjectSlot(const artifact::ObjectDefinition& object) {
+  return {{"table", "dynamic"}, {"index", object.symbol_index}, {"name", object.name},
+          {"weak", object.weak}, {"slot_va", object.destination.value},
+          {"definition_va", object.definition.value}, {"bytes", object.bytes}, {"value_known", false}};
+}
+
 void DescribeBaseLoads(Json& view, std::span<const artifact::TargetBaseLoad> loads,
                        const artifact::Address& start, const artifact::ModuleInfo* module) {
   if (loads.empty()) return;
@@ -1912,6 +1924,8 @@ void DescribeBaseLoads(Json& view, std::span<const artifact::TargetBaseLoad> loa
           if (const auto* symbol = write ? module->FindUndefined(write->symbol_index) : nullptr) {
             node["slot_import"] = DescribeUndefined(*symbol);
             node["slot_import"]["table"] = "dynamic";
+          } else if (const auto* object = module ? module->FindObjectSlot({base->address}) : nullptr) {
+            node["object_definition"] = DescribeObjectSlot(*object);
           }
         }
       }
@@ -2156,6 +2170,8 @@ Json DescribeModule(const artifact::ModuleInfo& module, artifact::ProcedureEntri
                         {"bytes", write.bytes},
                         {"addend", write.addend}});
     result["import_writes"] = std::move(writes);
+    for (const auto& object : module.object_slots)
+      result["object_slots"].push_back(DescribeObjectSlot(object));
     for (const auto& definition : module.pointer_definitions) {
       auto slot = DescribeSlotDefinition(definition, entries);
       slot["value_known"] = false;

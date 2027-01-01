@@ -263,6 +263,15 @@ struct ProcedureDefinition {
   std::string_view name;
   bool weak = false;
 };
+// A non-callable object declaration. The loader may select a different
+// definition, and a subsequent store may replace the pointer again.
+struct ObjectDefinition {
+  std::uint64_t symbol_index;
+  VirtualAddress destination, definition;
+  std::uint64_t bytes;
+  std::string_view name;
+  bool weak;
+};
 // The loader stores the resolver's result, never an inferred direct callee.
 struct ProcedureResolver {
   VirtualAddress destination, resolver;
@@ -321,6 +330,13 @@ struct ModuleInfo {
   std::vector<UnversionedFunction> unversioned_functions{};
   // Non-PLT pointer writes naming a definition, sorted by destination.
   std::vector<ProcedureDefinition> pointer_definitions{};
+  std::vector<ObjectDefinition> object_slots{};
+
+  const ObjectDefinition* FindObjectSlot(VirtualAddress address) const {
+    const auto it = std::ranges::lower_bound(object_slots, address.value, {},
+        [](const auto& d) { return d.destination.value; });
+    return it != object_slots.end() && it->destination.value == address.value ? &*it : nullptr;
+  }
 
   const ProcedureDefinition* FindPointerDefinition(VirtualAddress address) const {
     const auto it = std::ranges::lower_bound(pointer_definitions, address.value, {},

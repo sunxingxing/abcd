@@ -333,6 +333,68 @@ slots:
   }
 }
 
+void ObjectPointerLoads(const Tools& tools, bool big) {
+  for (bool weak : {false, true}) {
+    const string name = string(big ? "object-be" : "object-le") + (weak ? "-weak" : "-global");
+    const string base = weak ? "adrp x9,:got:state\nldr x9,[x9,:got_lo12:state]\n"
+                             : "adrp x9,ptr\nldr x9,[x9,:lo12:ptr]\n";
+    floating_guest::Assemble(name,
+        floating_guest::Function("nested", "blr x1\n" + base + "ldr x10,[x9,#16]\nblr x10\nret") +
+        floating_guest::Function("direct", base + "br x9") +
+        (weak ? ".bss\n.weak state\n" : ".data\n.balign 8\nptr: .quad state\n.global state\n") +
+        ".balign 8\n.type state,%object\nstate: .zero 24\n.size state,.-state\n", big);
+    RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", name + ".o", "-o", name});
+    const Image raw{Read(name), big};
+    const auto tags = raw.TagValues(true);
+    const auto rel = raw.Offset(raw.Get(tags.at(DT_RELA)));
+    const auto index = raw.Get(rel + 8) >> 32;
+    const auto symbol = raw.Offset(raw.Get(tags.at(DT_SYMTAB))) + index * 24;
+    Require(raw.Get(tags.at(DT_RELASZ)) == 24 && index &&
+            (raw.Get(rel + 8) & UINT32_MAX) == (weak ? R_AARCH64_GLOB_DAT : R_AARCH64_ABS64), name);
+    enum class Case { kValid, kAddend, kZeroSize, kOverflow, kUntyped, kThreadLocal };
+    for (bool bare : {false, true}) {
+      for (auto mode : {Case::kValid, Case::kAddend, Case::kZeroSize, Case::kOverflow,
+                        Case::kUntyped, Case::kThreadLocal}) {
+        auto image = raw;
+        if (bare) image.RemoveSections();
+        if (mode == Case::kAddend) image.Set(rel + 16, 8);
+        if (mode == Case::kZeroSize) image.Set(symbol + 16, 0);
+        if (mode == Case::kOverflow) image.Set(symbol + 16, UINT64_MAX);
+        if (mode == Case::kUntyped || mode == Case::kThreadLocal)
+          image.Set(symbol + 4, (raw.Get(symbol + 4, 1) & 0xf0) |
+                    (mode == Case::kUntyped ? STT_NOTYPE : STT_TLS), 1);
+        const auto path = name + (bare ? "-bare" : "-full") + std::to_string(int(mode));
+        Write(path, image.bytes);
+        const auto rows = Export(tools, path, path + "-out", 3);
+        const auto module = Json::parse(Read(path + "-out/manifest.json")).at("module");
+        const bool valid = mode == Case::kValid;
+        Require(rows.size() == 2 && module.contains("object_slots") == valid &&
+                !module.contains("pointer_definitions"), path + module.dump());
+        const auto& row = rows.at(0);
+        const auto& summary = row.at("call_summary");
+        const auto& node = summary.at("target_base_loads").at(0);
+        const auto& call = summary.at("calls").back();
+        Require(node.contains("object_definition") == valid && !node.contains("slot_import") &&
+                !node.at("value_known") && !row.contains("source") && call.at("implementation") == "unknown" &&
+                !call.contains("function") && !call.contains("target_va") &&
+                !call.at("target_load").contains("object_definition"), row.dump());
+        const auto& direct = rows.at(1).at("entry_region").at("transfers").front().at("target_load");
+        Require(!direct.contains("slot_definition") && !direct.contains("initial_code_slot") &&
+                !direct.contains("object_definition"), direct.dump());
+        const auto body = Read(std::filesystem::path(path + "-out") / row.at("reading").at("path").get<string>());
+        Require((body.find("object definition \"state\"") != string::npos) == valid &&
+                body.find("Loaded value unknown") != string::npos, body);
+        if (!valid) continue;
+        const auto& slot = node.at("object_definition");
+        Require(module.at("object_slots").size() == 1 && module.at("object_slots").front() == slot &&
+                slot.at("index") == index && slot.at("name") == "state" && slot.at("weak") == weak &&
+                slot.at("slot_va") == raw.Get(rel) && slot.at("definition_va") == raw.Get(symbol + 8) &&
+                slot.at("bytes") == 24 && !slot.at("value_known"), slot.dump());
+      }
+    }
+  }
+}
+
 void InitialPointerLoads(const Tools& tools, bool big) {
   const string name = big ? "initial-be" : "initial-le";
   const string base = "adrp x8,slots\nadd x8,x8,:lo12:slots\n";
@@ -3914,6 +3976,7 @@ int main(int argc, char** argv) try {
     IndexedJumps(tools, big);
     SymbolicTableSlots(tools, big);
     InitialPointerLoads(tools, big);
+    ObjectPointerLoads(tools, big);
   }
   return 0;
 } catch (const std::exception& error) {
