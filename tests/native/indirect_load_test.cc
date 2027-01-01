@@ -2531,6 +2531,27 @@ int main(int argc, char** argv) try {
   BaseSource(argv[1], argv[2], argv[3], "mov x8,#0x4000; ",
              {{"kind", "constant"}, {"byte_offset", 0}, {"absolute", 16384}}, "constant 16384 at +0");
   for (bool big : {false, true}) {
+    const auto stack_base = [&](const string& setup, unsigned site, int delta) {
+      Json stack{{"kind", "stack_pointer"}, {"byte_offset", site}};
+      auto text = "sp at +" + std::to_string(site);
+      if (delta) {
+        stack["addend"] = delta;
+        text += (delta > 0 ? " + " : " ") + std::to_string(delta);
+      }
+      BaseSource(argv[1], argv[2], argv[3], setup, stack, text, big);
+    };
+    stack_base("mov x8,sp; ", 0, 0);
+    stack_base("sub sp,sp,#64; add x8,sp,#24; add sp,sp,#16; ", 4, 24);
+    stack_base("sub x7,sp,#32; mov x8,x7; add x8,x8,#8; ", 0, -24);
+    stack_base("mov x7,sp; mov x8,x7; cbz x1,1f; mov x8,x7; 1: ", 0, 0);
+    BaseSource(argv[1], argv[2], argv[3], "add x8,sp,#32; sub x8,x8,w3,sxtw #3; mov x3,x0; ",
+               {{"kind", "stack_pointer"}, {"byte_offset", 0}, {"addend", 32},
+                {"computed_index", ComputedIndex(3, 4, 32, true, 8, true)}},
+               "sp at +0 + 32 - i32(reg3) * 8 (index at +4)", big);
+    for (auto setup : {"mov w8,wsp; ", "mov x8,sp; mov w8,w8; ",
+                       "mov x8,sp; cbz x1,1f; mov x8,sp; 1: ",
+                       "mov x8,sp; blr x1; "})
+      BaseSource(argv[1], argv[2], argv[3], setup, nullptr, {}, big);
     const auto constant = [&](const string& setup, unsigned offset, std::uint64_t value) {
       BaseSource(argv[1], argv[2], argv[3], setup,
                  {{"kind", "constant"}, {"byte_offset", offset}, {"absolute", value}},

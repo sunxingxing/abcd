@@ -4312,7 +4312,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
             if (UnaryStep(value.first) ||
                 detail::LocalIndex(*point.operation, roles) ||
                 AddressSelection(*point.operation, roles) ||
-                detail::StaticPointerBase(*point.operation, point.Word(value.first) * 4))
+                detail::DirectBaseSource(*point.operation, point.Word(value.first) * 4))
               return {source};
           }
         }
@@ -4402,7 +4402,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
             break;
           }
           if (!bases.UnaryStep(value.first) && !detail::LocalIndex(op, roles_)) {
-            base = detail::StaticPointerBase(op, point.Word(value.first) * 4);
+            base = detail::DirectBaseSource(op, point.Word(value.first) * 4);
             if (base && base->kind == Source::Kind::kPcRelative) result.producer = value.first;
             break;
           }

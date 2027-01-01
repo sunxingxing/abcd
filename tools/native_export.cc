@@ -276,6 +276,11 @@ Json DescribeBaseOrigin(const artifact::ReadingCall::BaseSource& base) {
         return {{"kind", "constant_term"}, {"byte_offset", base.offset}, {"value", base.value}};
       return {{"kind", "constant"}, {"byte_offset", base.offset}, {"absolute", base.value}};
     case kEntry: return DescribeEntryAddress({base.reg, std::bit_cast<std::int64_t>(base.value)});
+    case kStackPointer: {
+      Json node{{"kind", "stack_pointer"}, {"byte_offset", base.offset}};
+      if (base.value) node["addend"] = std::bit_cast<std::int64_t>(base.value);
+      return node;
+    }
     case kLanding: return {{"kind", "landing"}, {"register", base.reg}};
     case kLatestResponse: return {{"kind", "latest_normal_return"}, {"register", base.reg}};
     case kLandingOrResponse: return {{"kind", "landing_or_normal_return"}, {"register", base.reg}};
@@ -348,6 +353,10 @@ void WriteEntryAddress(std::ostream& out, const Json& base) {
 void WriteBaseSource(std::ostream& out, const Json& base, std::string_view role = "base") {
   out << ", " << role << " from ";
   if (base.at("kind") == "entry") WriteEntryAddress(out, base);
+  else if (base.at("kind") == "stack_pointer") {
+    out << "sp at +" << base.at("byte_offset");
+    WriteAddressAddend(out, base);
+  }
   else if (base.at("kind") == "selection") {
     const auto& action = base.at("false_action");
     out << "selection at +" << base.at("byte_offset") << " (NZCV mask " << base.at("nzcv_mask") << " ? ";

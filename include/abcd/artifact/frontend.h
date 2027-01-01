@@ -861,7 +861,7 @@ struct ReadingCall {
   struct BaseSource {
     enum class Kind : std::uint8_t {
       kEntry, kLoad, kNormalResponse, kPcRelative, kConstant, kLanding, kLatestResponse, kLandingOrResponse,
-      kSelection
+      kSelection, kStackPointer  // SP sampled at offset, before any later adjustments.
     };
     // Bit i selects the first operand for the pre-write NZCV tuple i.
     // An absent operand denotes the architectural zero, never an unknown.
@@ -875,7 +875,7 @@ struct ReadingCall {
     Kind kind;
     std::uint8_t reg = 0;  // observed register for entry or response
     std::uint8_t alignment_shift = 0;  // align the producer PC before adding value
-    std::uint64_t value = 0;  // absolute constant or modular addend to PC, entry, load or normal response
+    std::uint64_t value = 0;  // Absolute constant or modular addend to the sampled base.
     LoadPart part = LoadPart::kSingle;  // kLoad only
     std::optional<EvaluatedIndex> computed_index{};
     std::optional<Selection> selection{};  // kSelection only, sampled at offset

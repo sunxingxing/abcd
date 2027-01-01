@@ -1975,7 +1975,7 @@ static std::vector<LocalArgument> JumpProducers(std::span<const Point> points,
     if (prior == site) return {};
     const auto& op = *points[prior].operation;
     const auto offset = points[prior].Word(prior) * 4;
-    if (auto source = detail::StaticPointerBase(op, offset)) return source;
+    if (auto source = detail::DirectBaseSource(op, offset)) return source;
     const auto part = detail::PointerResult(op, origin->reg, roles);
     if (!part) return {};
     auto& queued = states[prior].base_load[*part == artifact::LoadPart::kSecond];

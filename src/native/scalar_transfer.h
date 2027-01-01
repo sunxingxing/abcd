@@ -64,9 +64,14 @@ inline bool PlainPointerRead(const Operation& op, const RegisterRoles& roles) {
          PointerResult(op, op.dst, roles) == artifact::LoadPart::kSingle;
 }
 
-inline std::optional<artifact::ReadingCall::BaseSource> StaticPointerBase(
+inline std::optional<artifact::ReadingCall::BaseSource> DirectBaseSource(
     const Operation& op, std::size_t offset) {
   using Source = artifact::ReadingCall::BaseSource;
+  // Preserve the historical SP, not the entry SP or the SP at the load.
+  if (op.DerivesFrameAddress() && op.immediate && !op.StackRegisterOffset() &&
+      !op.AdjustsStack() && op.GeneralData())
+    return Source{offset, Source::Kind::kStackPointer, 0, 0,
+                  static_cast<std::uint64_t>(op.displacement)};
   if (op.op == Op::kRelativeAddress && op.symbolic_pc && op.bits == 64 && op.distance < 64)
     return Source{offset, Source::Kind::kPcRelative, 0, static_cast<std::uint8_t>(op.distance),
                   static_cast<std::uint64_t>(op.displacement)};
