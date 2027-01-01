@@ -237,6 +237,13 @@ struct UndefinedSymbol {
   SymbolKind kind;
   bool weak;
   std::optional<RequiredVersion> version{};
+  bool external_lookup = true;
+};
+struct UnversionedFunction {
+  VirtualAddress entry;
+  std::uint64_t index;
+  std::string_view name;
+  bool weak;
 };
 // A loader declaration, not the contents of the destination. The numeric
 // relocation type belongs to the file format and target architecture.
@@ -300,8 +307,11 @@ struct ModuleInfo {
   // Verified local-first lookup for references originating in this module.
   // Does not identify the contents of any runtime slot.
   bool symbolic_lookup = false;
-  // Complete versioned dynamic declarations of a shared library.
-  bool versioned_provider = false;
+  // Exact loader table and complete version information of a shared library.
+  bool function_provider = false;
+  // Visible global declarations without a named version. Resolve the address
+  // against the final code index before assigning a function number.
+  std::vector<UnversionedFunction> unversioned_functions{};
 
   const ImportWrite* FindFunctionSlot(VirtualAddress address) const {
     return FindSlot(function_slots, address);

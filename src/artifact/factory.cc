@@ -19,61 +19,91 @@
 #include "abcd/native/recover.h"
 
 namespace abcd::artifact {
-VersionedImports::VersionedImports(const Backend& consumer) : consumer_(consumer.Describe()) {
+FunctionImports::FunctionImports(const Backend& consumer) : consumer_(consumer.Describe()) {
   const auto* module = consumer_.module;
   if (!module || module->incomplete || module->incomplete_versions || !module->import_writes) return;
-  const std::set<std::string_view> needed(module->needed.begin(), module->needed.end());
+  needed_.insert(module->needed.begin(), module->needed.end());
   for (const auto& symbol : module->undefined_symbols) {
-    if (symbol.kind != SymbolKind::kFunction || !symbol.version ||
-        !needed.contains(symbol.version->dependency)) continue;
+    if (symbol.kind != SymbolKind::kFunction || !symbol.external_lookup) continue;
+    if (!symbol.version) {
+      unversioned_[symbol.name].push_back(symbol.index);
+      continue;
+    }
+    if (!needed_.contains(symbol.version->dependency)) continue;
     requests_[{symbol.version->dependency, symbol.name, symbol.version->name}].push_back(symbol.index);
   }
 }
 
-const ModuleInfo* VersionedImports::CompatibleModule(const Backend& provider) const {
+const ModuleInfo* FunctionImports::CompatibleModule(const Backend& provider, Requirement requirement) const {
   const auto description = provider.Describe();
   const auto* module = description.module;
-  if (!module || !module->versioned_provider || description.format != consumer_.format ||
+  if (!module || !module->function_provider || description.format != consumer_.format ||
       description.bits != consumer_.bits || description.order != consumer_.order ||
       description.machine != consumer_.machine) return {};
+  if (requirement == Requirement::kUnversioned)
+    return !unversioned_.empty() && needed_.contains(module->name) ? module : nullptr;
   const auto first = requests_.lower_bound({module->name, {}, {}});
   return first == requests_.end() || std::get<0>(first->first) != module->name ? nullptr : module;
 }
 
-std::span<const std::uint64_t> VersionedImports::Find(
-    const ModuleInfo& module, const VersionedSymbol& symbol) const {
-  if (!symbol.externally_visible || !symbol.version) return {};
+std::span<const std::uint64_t> FunctionImports::Unversioned(std::string_view name) const {
+  const auto found = unversioned_.find(name);
+  if (found == unversioned_.end()) return {};
+  return found->second;
+}
+
+std::span<const std::uint64_t> FunctionImports::Find(
+    const ModuleInfo& module, const VersionedSymbol& symbol, Requirement requirement) const {
+  if (!symbol.externally_visible) return {};
+  if (requirement == Requirement::kUnversioned)
+    return symbol.non_default ? std::span<const std::uint64_t>{} : Unversioned(symbol.name);
+  if (!symbol.version) return {};
   const auto found = requests_.find({module.name, symbol.name, *symbol.version});
   if (found == requests_.end()) return {};
   return found->second;
 }
 
-std::vector<VersionedImports::ResolverDeclaration> VersionedImports::MatchResolvers(
-    const Backend& provider) const {
-  const auto* module = CompatibleModule(provider);
+static std::optional<std::size_t> ProviderEntry(const Backend& provider, VirtualAddress address) {
+  const auto location = provider.LocateCode(address);
+  const auto functions = provider.Functions();
+  if (!location || location->offset || location->function >= functions.size()) return {};
+  const auto& fn = functions[location->function];
+  if (!fn.refusal.empty() || fn.code.empty()) return {};
+  return location->function;
+}
+
+std::vector<FunctionImports::ResolverDeclaration> FunctionImports::MatchResolvers(
+    const Backend& provider, Requirement requirement) const {
+  const auto* module = CompatibleModule(provider, requirement);
   if (!module) return {};
   std::vector<ResolverDeclaration> result;
-  const auto functions = provider.Functions();
   for (const auto& resolver : module->resolvers) {
     const auto* symbol = std::get_if<VersionedSymbol>(&resolver.origin);
     if (!symbol) continue;
-    const auto imports = Find(*module, *symbol);
+    const auto imports = Find(*module, *symbol, requirement);
     if (imports.empty()) continue;
-    std::optional<std::size_t> entry;
-    if (auto location = provider.LocateCode(resolver.entry); location && !location->offset) {
-      const auto& fn = functions[location->function];
-      if (fn.refusal.empty() && !fn.code.empty()) entry = location->function;
-    }
+    const auto entry = ProviderEntry(provider, resolver.entry);
     for (auto index : imports)
       result.push_back({index, symbol->index, resolver.entry, entry, symbol->weak, symbol->non_default});
   }
   return result;
 }
 
-std::vector<VersionedImports::Reference> VersionedImports::Match(const Backend& provider) const {
-  const auto* module = CompatibleModule(provider);
+std::vector<FunctionImports::Reference> FunctionImports::Match(
+    const Backend& provider, Requirement requirement) const {
+  const auto* module = CompatibleModule(provider, requirement);
   if (!module) return {};
   std::vector<Reference> result;
+  if (requirement == Requirement::kUnversioned) {
+    for (const auto& symbol : module->unversioned_functions) {
+      const auto imports = Unversioned(symbol.name);
+      if (imports.empty()) continue;
+      const auto entry = ProviderEntry(provider, symbol.entry);
+      if (!entry) continue;
+      for (auto index : imports)
+        result.push_back({index, symbol.index, *entry, symbol.entry, symbol.weak, false});
+    }
+  }
   const auto functions = provider.Functions();
   for (std::size_t i = 0; i < functions.size(); ++i) {
     const auto& fn = functions[i];
@@ -81,11 +111,10 @@ std::vector<VersionedImports::Reference> VersionedImports::Match(const Backend& 
     if (!address || !fn.refusal.empty() || fn.code.empty()) continue;
     bool located = false;
     for (const auto& symbol : fn.versioned_symbols) {
-      const auto imports = Find(*module, symbol);
+      const auto imports = Find(*module, symbol, requirement);
       if (imports.empty()) continue;
       if (!located) {
-        const auto location = provider.LocateCode(*address);
-        if (!location || location->offset || location->function != i) break;
+        if (ProviderEntry(provider, *address) != i) break;
         located = true;
       }
       for (auto index : imports)

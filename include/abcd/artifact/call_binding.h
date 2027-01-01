@@ -6,6 +6,7 @@
 #include <functional>
 #include <map>
 #include <optional>
+#include <set>
 #include <span>
 #include <tuple>
 
@@ -14,8 +15,9 @@
 namespace abcd::artifact {
 // The index borrows one consumer visit. Each lookup borrows a provider
 // only while scanning it. Results carry coordinates, never a binding.
-class VersionedImports {
+class FunctionImports {
  public:
+  enum class Requirement { kVersioned, kUnversioned };
   struct Reference {
     std::uint64_t import_index, definition_index;
     std::size_t function;
@@ -29,15 +31,19 @@ class VersionedImports {
     std::optional<std::size_t> resolver_function;
     bool weak, non_default;
   };
-  explicit VersionedImports(const Backend& consumer);
-  std::vector<Reference> Match(const Backend& provider) const;
-  std::vector<ResolverDeclaration> MatchResolvers(const Backend& provider) const;
+  explicit FunctionImports(const Backend& consumer);
+  std::vector<Reference> Match(const Backend& provider, Requirement requirement) const;
+  std::vector<ResolverDeclaration> MatchResolvers(const Backend& provider, Requirement requirement) const;
 
  private:
-  const ModuleInfo* CompatibleModule(const Backend& provider) const;
-  std::span<const std::uint64_t> Find(const ModuleInfo& module, const VersionedSymbol& symbol) const;
+  const ModuleInfo* CompatibleModule(const Backend& provider, Requirement requirement) const;
+  std::span<const std::uint64_t> Find(const ModuleInfo& module, const VersionedSymbol& symbol,
+                                      Requirement requirement) const;
+  std::span<const std::uint64_t> Unversioned(std::string_view name) const;
   using Key = std::tuple<std::string_view, std::string_view, std::string_view>;
   Description consumer_;
+  std::set<std::string_view> needed_;
+  std::map<std::string_view, std::vector<std::uint64_t>> unversioned_;
   std::map<Key, std::vector<std::uint64_t>> requests_;
 };
 

@@ -592,6 +592,22 @@ ret
     Require(refs.at(i).at("resolver_declarations") == Json::array({expected}), refs.dump());
   for (unsigned i : {2u, 3u})
     Require(refs.at(i).at("resolver_declarations").empty(), refs.dump());
+  auto plain = Image{Read(client), big};
+  const auto indices = plain.Offset(plain.Get(plain.TagValues(true).at(DT_VERSYM)));
+  const auto ordinal = link.at("index").get<uint64_t>();
+  for (unsigned raw : {1u, 0u, 0x8001u}) {
+    plain.Set(indices + ordinal * 2, raw, 2);
+    Write(client + "-plain", plain.bytes);
+    const auto candidates = Json::parse(RunChecked({tools.engine, "i", client + "-plain", "--json",
+        "--elf-provider", name + "-valid", "--elf-provider", name + "-hidden"})).at("provider_references");
+    for (unsigned i : {0u, 1u}) {
+      const auto& item = candidates.at(i);
+      Require(item.at("matches").empty() && item.at("unversioned_matches").empty() &&
+              item.at("resolver_declarations").empty() &&
+              item.at("unversioned_resolver_declarations") ==
+                  (raw == 1 && !i ? Json::array({expected}) : Json::array()), item.dump());
+    }
+  }
   expected.erase("resolver_function");
   Require(refs.at(4).at("resolver_declarations") == Json::array({expected}), refs.dump());
 }
@@ -2391,6 +2407,51 @@ void VersionedSymbols(const Tools& tools, bool big) {
                                                  "--elf-provider", stem + "-missing"});
   Require(missing.status == 1 && !std::filesystem::exists(stem + "-absent") &&
           Json::parse(missing.output).at("error") == "provider_open_failed", missing.output);
+
+  // An unversioned reference can name a default definition in any direct
+  // dependency. Two libraries and an alias must retain distinct identities.
+  const auto plain = stem + "-plain";
+  assemble(plain, floating_guest::Function("primary", "ret") +
+                 ".weak shared_value\n.type shared_value,%function\n.set shared_value,primary\n");
+  for (const auto& library : {dependency, string("another.abi")})
+    RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", "-soname", library,
+                plain + ".o", "-o", plain + library});
+  const auto client = plain + "-client";
+  assemble(client, floating_guest::Function("invoke", "b shared_value"));
+  RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", "--no-as-needed",
+              client + ".o", plain + dependency, plain + "another.abi", "-o", client});
+  const auto baseline = Export(tools, client, client + "-out", 3);
+  const auto& link = baseline.at(0).at("call_summary").at("calls").at(0).at("link_symbol");
+  auto library = Image{Read(plain + dependency), big};
+  library.RemoveSections();
+  Write(plain + "-bare", library.bytes);
+  const auto default_index = matches.at(1).at("definition_index").get<uint64_t>();
+  auto local = provider;
+  local.Set(provider.Offset(provider.Get(declarations.at(DT_VERSYM))) + 2 * default_index, 0, 2);
+  Write(plain + "-local", local.bytes);
+  const auto report = Json::parse(RunChecked({tools.engine, "d", client, "--json", "-o", client + "-refs",
+      "--elf-provider", plain + dependency, "--elf-provider", plain + "-bare",
+      "--elf-provider", plain + "another.abi", "--elf-provider", stem + ".so",
+      "--elf-provider", stem + "-other", "--elf-provider", plain + "-local",
+      "--elf-provider", stem + "-defs-definition-hash"}, 3));
+  const auto& candidates = report.at("provider_references");
+  const auto plain_manifest = Json::parse(Read(client + "-refs/manifest.json"));
+  Require(candidates.size() == 7 && plain_manifest.at("entries") == baseline &&
+          plain_manifest.at("provider_references") == candidates, report.dump());
+  for (unsigned i = 0; i < candidates.size(); ++i) {
+    const auto& item = candidates.at(i);
+    const auto& list = item.at("unversioned_matches");
+    Require(item.at("matches").empty() && !item.at("binding_verified").get<bool>() &&
+            list.size() == (i < 4 ? 1u : 0u), item.dump());
+    if (list.empty()) continue;
+    const auto& entry = list.at(0);
+    Require(entry.at("import_index") == link.at("index") && entry.at("non_default") == false &&
+            entry.at("weak") == (i < 3) && entry.at("provider_function") == (i == 3 ? 1 : 0),
+            item.dump());
+    if (i == 3) Require(entry.at("definition_index") == default_index, item.dump());
+  }
+  Require(candidates.at(0).at("unversioned_matches") == candidates.at(1).at("unversioned_matches"),
+          candidates.dump());
 }
 
 void PackedImages(const Tools& tools, bool big) {

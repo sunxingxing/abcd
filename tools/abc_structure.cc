@@ -1168,7 +1168,7 @@ void PrintHelp(std::ostream& out, Command command) {
     out << "usage: abcd inspect [--json] [--target-profile <name>] [--] <input.abc|input.elf>\n\n"
            "Alias: abcd i\n"
            "Report ABC metadata or ARM64 ELF function ranges.\n"
-           "  --elf-provider <file>  Compare versioned declarations (repeatable)\n"
+           "  --elf-provider <file>  Compare function declarations (repeatable)\n"
            "  --json      Print a machine-readable result\n"
            "  -h, --help  Show this help\n";
     return;
@@ -1186,7 +1186,7 @@ void PrintHelp(std::ostream& out, Command command) {
          "      --cpu-policy <mode>  auto (default), performance, efficiency, balanced\n"
          "                       Auto uses system scheduling. Other modes request compute placement only.\n"
          "      --json          Print a machine-readable result\n"
-         "      --elf-provider <file>    Compare versioned declarations (repeatable)\n"
+         "      --elf-provider <file>    Compare function declarations (repeatable)\n"
          "      --target-profile <name>  ELF profile arm64[+crc][+rdm][+dotprod][+i8mm][+fp16][+frintts][+fprcvt][+hbc][+sb][+lse|+lse128][+lsui][+lsfe][+lut][+faminmax][+fp8][+fp8dot2][+fp8dot4][+fp8fma][+f8f16mm][+f8f32mm][+bf16][+cssc][+flagm|+flagm2][+lor][+rcpc|+rcpc2|+rcpc3][+sve]\n"
          "      --require-complete  Exit 3 if source recovery is incomplete or empty\n"
          "                         ARM64 also accepts +bti and +pauth. Explicit profiles disable ISA inference.\n"

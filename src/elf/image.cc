@@ -500,6 +500,7 @@ struct Parser {
     bool weak;
     U64 value;
     bool externally_visible;
+    bool unversioned = true;
   };
   std::vector<DynamicFunction> dynamic_functions{};
   std::set<U64> detached_symbols;
@@ -733,20 +734,23 @@ struct Parser {
       if (id > 1 && !exports.contains(id)) return false;
     }
     for (auto& symbol : module.undefined_symbols) {
-      const auto id = version(symbol) & mask;
+      const auto raw = version(symbol), id = raw & mask;
+      if (id < 2 && raw != 1) symbol.external_lookup = false;
       if (id < 2) continue;
       symbol.version = imports.at(id);
     }
     auto describe = [&](artifact::VersionedSymbol& symbol) {
       const auto raw = version(symbol), id = raw & mask;
+      if (!id) symbol.externally_visible = false;
       // The base definition at index one names the file, never this symbol.
       if (id > 1) symbol.version = exports.at(id);
       symbol.non_default = id && (raw & 0x8000);
     };
-    for (const auto& symbol : dynamic_functions) {
+    for (auto& symbol : dynamic_functions) {
       artifact::VersionedSymbol item{symbol.index, symbol.name, {}, false, symbol.weak,
                                      symbol.externally_visible};
       describe(item);
+      symbol.unversioned = item.externally_visible && !item.version && !item.non_default;
       if (item.version || item.non_default) symbol.owner->versions.push_back(item);
     }
     for (auto& ref : resolvers) describe(std::get<artifact::VersionedSymbol>(ref.origin));
@@ -1170,7 +1174,7 @@ struct Parser {
     out.bti_plt = tags.contains(kBtiPlt);
     out.module->signed_procedure_slots = tags.contains(kPacPlt);
     if (verified_symbols) {
-      out.module->versioned_provider = out.kind == Kind::kShared &&
+      out.module->function_provider = out.kind == Kind::kShared &&
           !(tags.contains(kFlags1) && (tags.at(kFlags1) & pie)) &&
           symbols_match->exact && !out.module->incomplete_versions && !out.module->name.empty();
       out.module->symbolic_lookup = out.kind == Kind::kShared && symbols_match->exact && !ambiguous_lookup &&
@@ -1437,6 +1441,8 @@ struct Parser {
       const auto p = file + off;
       const auto info = r.Get(p + 4, 1);
       const bool local = (info >> 4) == 0;
+      const auto visibility = r.Get(p + 5, 1) & 3;
+      constexpr U64 default_visibility = 0, protected_visibility = 3;
       // sh_info partitions all entries, including undefined and data symbols.
       // A sectionless dynamic table supplies no such boundary.
       if (local_count && local != (off / 24 < *local_count)) {
@@ -1464,7 +1470,7 @@ struct Parser {
         module.undefined_symbols.push_back(
             {off / 24,
              reinterpret_cast<const char*>(r.bytes.data() + strings + pos),
-             kind, binding == 2});
+             kind, binding == 2, {}, visibility == default_visibility});
       }
       if (index == 0 || (index >= 0xff00 && index != 0xffff)) continue;
       Require(index != 0xffff, "symbol_section");
@@ -1531,8 +1537,6 @@ struct Parser {
       // body. Never enter it into dynamic_functions or bind a PLT to it.
       constexpr unsigned gnu_ifunc = 10;
       const auto binding = info >> 4;
-      const auto visibility = r.Get(p + 5, 1) & 3;
-      constexpr U64 default_visibility = 0, protected_visibility = 3;
       const bool visible = visibility == default_visibility || visibility == protected_visibility;
       if (type == gnu_ifunc && dynamic && dynamic_header && !sections.empty() &&
           (binding == 1 || binding == 2) && !name.empty() &&
@@ -2476,9 +2480,15 @@ static std::variant<Object, Error> ParseImage(artifact::Bytes bytes, const Direc
     if (directory) {
       parser.out.module->incomplete = true;
       parser.out.module->symbolic_lookup = false;
-      parser.out.module->versioned_provider = false;
+      parser.out.module->function_provider = false;
     }
     const bool stable = code_stable && !parser.linkage_conflict && !directory;
+    if (stable && parser.out.module && parser.out.module->function_provider) {
+      for (const auto& symbol : parser.dynamic_functions)
+        if (symbol.externally_visible && symbol.unversioned)
+          parser.out.module->unversioned_functions.push_back(
+              {{symbol.value}, symbol.index, symbol.name, symbol.weak});
+    }
     if (stable && parser.out.module && parser.out.module->symbolic_lookup) {
       // Only loader-confirmed, named function definitions at their actual
       // coordinates. An ambiguous alias keeps the whole entry conservative.

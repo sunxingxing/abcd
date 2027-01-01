@@ -49,9 +49,11 @@
 ./abcd d client.so --elf-provider libexample.so --elf-provider libother.so -o client-output --json
 ```
 
-在检查结果或 `manifest.json` 中查看 `provider_references`。按参数顺序从零编号，每份文件记录 SHA-256 摘要。在调用的 `link_symbol.index` 与候选记录的 `import_index` 相同时，可到对应库的 `provider_va` 查看该版本的函数。仅匹配依赖名、函数名和版本一致的声明。候选保留 `binding_verified: false`，不影响严格恢复结果。
+在检查结果或 `manifest.json` 中查看 `provider_references`。按参数顺序从零编号，每份文件记录 SHA-256 摘要。在调用的 `link_symbol.index` 与候选记录的 `import_index` 相同时，可到对应库的 `provider_va` 查看相应函数。带版本需求的导入在 `matches` 中按依赖名、函数名和版本匹配。候选保留 `binding_verified: false`，不影响严格恢复结果。
 
 GNU 间接函数（IFUNC）的版本声明单列在每个候选库的 `resolver_declarations`。其中 `resolver_va` 指向运行时选择实现的解析器，能确认独立函数入口时还会给出 `resolver_function`。最终被调用的实现仍然未知。
+
+无版本要求的函数导入单列在 `unversioned_matches` 和 `unversioned_resolver_declarations` 中。只查找显式提供的直接依赖，保留同名的可见无版本定义和默认版本。不同库可能同时匹配，参数顺序不决定运行时选择。
 
 默认保护平台寄存器 X18。若已确认目标程序及其调用边界允许把 X18 用作易失临时寄存器，可指定 `--target-profile arm64+x18-scratch`。该后缀放在指令扩展之后，例如 `linux-arm64+cssc+x18-scratch`。显式配置需列出所需的指令扩展。单凭 Linux 或 ELF 标记无法确定 X18 的用途。
 
