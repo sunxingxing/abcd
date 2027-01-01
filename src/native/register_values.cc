@@ -1543,6 +1543,12 @@ class RegisterValues {
     if (slot == absent) {
       slot = create();
       phis_.push_back({block, reg, slot});
+    } else if (slot == unknown && flow_.entry_targets && tracked_.Has(flags) && reg < roles_.size) {
+      // A guard may compare an opaque result before it is used as a table
+      // index. Give that version an identity on first read. A later write
+      // replaces the slot, even for a reload from the same address. Keep
+      // the value unknown and the producer absent for address projections.
+      slot = Define({0, Kind::kUnknown});
     }
     return slot;
   }

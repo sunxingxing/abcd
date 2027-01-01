@@ -528,6 +528,28 @@ void GuardedIndex(const string& cli, const string& clang, const string& linker,
           (!expected || index.at("upper_inclusive") == *expected), row.dump());
 }
 
+void LoadedIndexTable(const string& cli, const string& clang, const string& linker, bool big) {
+  for (bool reload : {false, true}) {
+    cli_fixture::Workspace workspace;
+    const string setup = ".pushsection .rodata\n.balign 2\nslots: .hword 0,2,0\n.popsection\n"
+                         "ldr w8,[x0]\ncmp w8,#2\n";
+    const auto row = Export(cli, clang, linker, setup + (reload ? "ldr w8,[x0]" : "mov x9,x8") +
+        "\nb.hi done\nadr x5,slots\nldrh w6,[x5," + (reload ? "w8" : "w9") +
+        ",uxtw #1]\nadr x7,first\nadd x7,x7,w6,uxtw #2\nbr x7\n"
+        "first: add x0,x0,#1\nret\nsub x0,x0,#1\ndone: ret", big);
+    const auto& stop = row.at("entry_region").at("transfers").at(0);
+    const auto& target = stop.at("relative_target");
+    Require(!row.contains("source") && !stop.contains("target_va") &&
+            target.contains("table") == !reload && row.contains("relative_continuation") == !reload &&
+            target.at("load").at("index").contains("upper_inclusive") == !reload, row.dump());
+    if (reload) continue;
+    const auto& region = row.at("relative_continuation");
+    Require(target.at("load").at("index").at("upper_inclusive") == 2 &&
+            region.at("offsets") == Json::array({36, 44}) && region.at("instructions") == 4 &&
+            !region.at("exhaustive"), row.dump());
+  }
+}
+
 void RelativeTable(const string& cli, const string& clang, const string& linker, bool big,
                    const string& section, bool available) {
   cli_fixture::Workspace workspace;
@@ -1410,11 +1432,22 @@ int main(int argc, char** argv) try {
     JumpBindings(argv[1], argv[2], argv[3], big);
     JumpInputs(argv[1], argv[2], argv[3], big);
     JumpState(argv[1], argv[2], argv[3], big);
+    LoadedIndexTable(argv[1], argv[2], argv[3], big);
     RelativeTable(argv[1], argv[2], argv[3], big, ".rodata", true);
     RelativeTable(argv[1], argv[2], argv[3], big, ".data", false);
   }
   RelativeCoordinates(argv[1], argv[2], argv[3]);
   GuardedIndex(argv[1], argv[2], argv[3], "cmp w3,#86; b.hi 3f", 86);
+  GuardedIndex(argv[1], argv[2], argv[3], "ldr w3,[x0]; cmp w3,#15; b.hi 3f", 15);
+  GuardedIndex(argv[1], argv[2], argv[3], "ldp w2,w3,[x0]; cmp w3,#11; b.hi 3f; cbz x1,3f", 11);
+  GuardedIndex(argv[1], argv[2], argv[3], "ldr w2,[x0]; mov x3,x2; cmp w2,#9; b.hi 3f", 9);
+  GuardedIndex(argv[1], argv[2], argv[3], "ldr w3,[x0]; cmp w3,#6; ldr w1,[x0]; b.hi 3f", 6);
+  for (const auto* guard : {"ldr w3,[x0]; cmp w3,#7; ldr w3,[x0]; b.hi 3f",
+                            "ldp w2,w3,[x0]; cmp w2,#7; b.hi 3f",
+                            "ldr w2,[x0]; ldr w3,[x0]; cmp w2,#7; b.hi 3f",
+                            "ldr w3,[x0]; cmp w3,#7; b.hi 3f; ldr w3,[x0]; b 2f",
+                            "ldr w3,[x0]; cmp w3,#7; b.hi 3f; 1: cbz w0,2f; ldr w3,[x0]; b 1b"})
+    GuardedIndex(argv[1], argv[2], argv[3], guard, std::nullopt);
   GuardedIndex(argv[1], argv[2], argv[3], "cmp w3,#8; b.hi 3f; cbz x0,3f", std::nullopt, true);
   GuardedIndex(argv[1], argv[2], argv[3], "cmp x3,#25; b.hi 3f; cmp w3,#8; b.hi 3f", 8, true);
   GuardedIndex(argv[1], argv[2], argv[3], "cmp w3,#8; b.hi 3f; cmp x3,#25; b.hi 3f", 8, true);
