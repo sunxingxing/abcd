@@ -1723,12 +1723,27 @@ void ItaniumDeclarations(const Tools& tools, bool big) {
       "str x30,[sp,#-16]!\nbl _ZN2io5writeEPKcm\nldr x30,[sp],#16\nret") +
       Function("_Z3badP", "ret") + Function("plain", "b _Z3badP") +
       Function("_ZN2io3BoxC1ERKS0_", "b _Z4sendPKcS0_") +
-      Function("_ZThn8_NK3BoxclB2v2Ei", "b _Znam"), big);
+      Function("_ZThn8_NK3BoxclB2v2Ei", "b _Znam") +
+      Function("_ZN3BoxIiE4pushERKS0_", "b _Z4takeSt6vectorIiSaIiEE"), big);
   RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", "-s", name + ".o", "-o", name});
   const auto rows = Export(tools, name, folder, 3);
-  Require(rows.size() == 5, rows.dump());
-  bool found = false, repeated = false, thunk = false;
+  Require(rows.size() == 6, rows.dump());
+  bool found = false, repeated = false, thunk = false, instance = false;
   for (const auto& row : rows) {
+    if (row.at("symbol") == "_ZN3BoxIiE4pushERKS0_") {
+      instance = true;
+      const auto& edge = row.at("call_summary").at("calls").at(0);
+      const auto& link = edge.at("link_symbol");
+      Require(row.at("itanium_spelling") == "Box<int>::push(Box<int> const&)" &&
+              link.at("name") == "_Z4takeSt6vectorIiSaIiEE" &&
+              link.at("itanium_spelling") == "take(std::vector<int, std::allocator<int> >)" &&
+              edge.at("tail") && !edge.contains("function") && edge.at("implementation") == "unknown" &&
+              !row.contains("source"), row.dump());
+      const auto body = Read(std::filesystem::path(folder) / row.at("reading").at("path").get<string>());
+      Require(body.find("take(std::vector<int, std::allocator<int> >)") != string::npos &&
+              body.find("tail_transfer(") != string::npos, body);
+      continue;
+    }
     if (row.at("symbol") == "_ZThn8_NK3BoxclB2v2Ei") {
       thunk = true;
       const auto& edge = row.at("call_summary").at("calls").at(0);
@@ -1770,7 +1785,7 @@ void ItaniumDeclarations(const Tools& tools, bool big) {
     Require(body.find(R"note(declared import "_ZN2io5writeEPKcm" (Itanium "io::write(char const*, unsigned long)") (runtime implementation unknown))note")
                 != string::npos && body.find("normal_return_of(image_address(") != string::npos, body);
   }
-  Require(found && repeated && thunk, rows.dump());
+  Require(found && repeated && thunk && instance, rows.dump());
 }
 
 void CalledInstructionStops(const Tools& tools, bool big) {

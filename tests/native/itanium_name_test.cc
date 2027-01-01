@@ -16,6 +16,26 @@ void Check(std::string_view input, std::string_view expected = {}) {
 
 int main() try {
   Check("_Z4walkv", "walk()");
+  Check("_ZN3BoxIiEC1Ev", "Box<int>::Box()");
+  Check("_ZN3BoxIiED1Ev", "Box<int>::~Box()");
+  Check("_ZN3BoxIiE4pushERKS0_", "Box<int>::push(Box<int> const&)");
+  Check("_Z4takeSt6vectorIiSaIiEE", "take(std::vector<int, std::allocator<int> >)");
+  Check("_Z4take3BoxIS_IiEE", "take(Box<Box<int> >)");
+  Check("_Z1f3BoxIiES_IdES0_S1_", "f(Box<int>, Box<double>, Box<int>, Box<double>)");
+  Check("_ZN2io3BoxIiE3fooENS_4ViewIKcEE", "io::Box<int>::foo(io::View<char const>)");
+  Check("_Z1fSbIcSt11char_traitsIcESaIcEE", "f(std::basic_string<char, std::char_traits<char>, std::allocator<char> >)");
+  Check("_Z1f3BoxIivE", "f(Box<int, void>)");
+  Check("_ZNSaIcEC1Ev", "std::allocator<char>::allocator()");
+  Check("_ZNSs4sizeEv", "std::string::size()");
+  Check("_Z1f3BoxILin3ELj42ELm7ELb1ELx6ELy9EE", "f(Box<-3, 42u, 7ul, true, 6ll, 9ull>)");
+  Check("_Z1f3BoxIiLb0EES0_", "f(Box<int, false>, Box<int, false>)");
+  for (auto name : {"_Z1f3BoxILb2EE", "_Z1f3BoxILin0EE", "_Z1f3BoxILm01EE", "_Z1f3BoxILjn2EE",
+                    "_Z1f3BoxILiEE", "_Z1f3BoxILi1E", "_Z1fLi2E", "_ZNSaD1Ev"})
+    Check(name);
+  for (auto name : {"_Z1f3BoxIE", "_Z1f3BoxIi", "_Z1f3BoxIiES_", "_Z1fSa", "_Z1fSbIE",
+                    "_Z1fSaIRvE", "_Z1f3BoxIS0_E", "_Z1f3BoxIiES0_IdE", "_Z1f3BoxIivEE",
+                    "_ZN3BoxIiEEv", "_ZN3BoxIiE4readIiEEiv", "_Z1f3BoxIKiES0_"})
+    Check(name);
   Check("_Z1fDuDsDiDn", "f(char8_t, char16_t, char32_t, decltype(nullptr))");
   Check("_Z1fPKDsS0_", "f(char16_t const*, char16_t const*)");
   Check("_Z1fSsSiSoSd", "f(std::string, std::istream, std::ostream, std::iostream)");
@@ -75,6 +95,19 @@ int main() try {
                     "_Z1aIiEvi", "_Z3a\nbv", "_Z3a/bv", "_Z3a\"bv", "_ZN2io3Boxv"})
     Check(name);
   for (auto n : {200, 201, 402, 804, 65536}) {
+    std::string nested = "_Z1f1AI", spelling = "f(A<";
+    for (int i = 1; i < n; ++i) {
+      nested += "S_I";
+      spelling += "A<";
+    }
+    nested += 'i';
+    spelling += "int>";
+    for (int i = 1; i < n; ++i) {
+      nested += 'E';
+      spelling += " >";
+    }
+    Check(nested);
+    Check(nested + "E", spelling + ")");
     const std::string prefix(n, 'P');
     Check("_Z1a" + prefix + "i", "a(int" + std::string(n, '*') + ")");
     Check("_Z1a" + prefix);

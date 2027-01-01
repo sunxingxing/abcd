@@ -34,11 +34,14 @@ static_assert([] {
   return true;
 }());
 
-// Itanium C++ ABI §5.1. A component refers only to an earlier prefix.
+// Itanium C++ ABI §5.1. A component refers only to earlier components.
 // Keep the substitution order separate from the unnumbered components.
 struct Encoding {
   std::string_view rest;
-  enum class Kind { kName, kBuiltin, kFunction, kDestructor, kLiteral, kStandard, kQualified, kPointer, kReference };
+  enum class Kind {
+    kName, kBuiltin, kFunction, kDestructor, kLiteral, kStandard, kQualified, kPointer, kReference,
+    kTemplate, kStandardTemplate, kArgument, kInstance, kValue
+  };
   using Id = std::size_t;
   static constexpr Id none = std::string_view::npos;
   struct Part {
@@ -46,6 +49,7 @@ struct Encoding {
     Kind kind;
     std::string_view text;
     std::string_view tags;
+    Id child;
     auto operator<=>(const Part&) const = default;
   };
   std::vector<Part> parts;
@@ -53,12 +57,13 @@ struct Encoding {
   std::vector<Id> substitutions;
   Id conversion = none;
 
-  Id Add(Id parent, Kind kind, std::string_view text, std::string_view tags = {}) {
-    const Part part{parent, kind, text, tags};
+  Id Add(Id parent, Kind kind, std::string_view text, std::string_view tags = {}, Id child = none) {
+    const Part part{parent, kind, text, tags, child};
     const auto [it, added] = identities.try_emplace(part, parts.size());
     if (added) {
       parts.push_back(part);
-      if (kind == Kind::kName || kind == Kind::kQualified || kind == Kind::kPointer || kind == Kind::kReference)
+      if (kind == Kind::kName || kind == Kind::kQualified || kind == Kind::kPointer ||
+          kind == Kind::kReference || kind == Kind::kTemplate || kind == Kind::kInstance)
         substitutions.push_back(it->second);
     }
     return it->second;
@@ -80,13 +85,39 @@ struct Encoding {
     return substitutions[index + 1];
   }
 
-  void Append(std::string& out, Id id, std::vector<Id>& path) const {
+  struct Visit {
+    Id id;
+    bool after_parent;
+  };
+
+  void Append(std::string& out, Id id, std::vector<Visit>& path) const {
     path.clear();
-    for (; id != none; id = parts[id].parent) path.push_back(id);
+    path.push_back({id, false});
     while (!path.empty()) {
-      const auto& part = parts[path.back()];
+      const auto [current, after_parent] = path.back();
+      path.pop_back();
+      if (current == none) {
+        if (out.back() == '>') out += ' ';
+        out += '>';
+        continue;
+      }
+      const auto& part = parts[current];
+      if (!after_parent && part.parent != none) {
+        path.push_back({current, true});
+        path.push_back({part.parent, false});
+        continue;
+      }
+      if (part.kind == Kind::kInstance || part.kind == Kind::kArgument) {
+        if (part.kind == Kind::kInstance) {
+          out += '<';
+          path.push_back({none, false});
+        } else if (part.parent != none) out += ", ";
+        path.push_back({part.child, false});
+        continue;
+      }
       if (part.parent != none && (part.kind == Kind::kName || part.kind == Kind::kFunction ||
-                                  part.kind == Kind::kDestructor || part.kind == Kind::kLiteral)) out += "::";
+                                  part.kind == Kind::kDestructor || part.kind == Kind::kLiteral ||
+                                  part.kind == Kind::kTemplate || part.kind == Kind::kStandardTemplate)) out += "::";
       if (part.kind == Kind::kDestructor) out += '~';
       if (part.kind == Kind::kLiteral) out += "operator\"\" ";
       out += part.text;
@@ -98,7 +129,6 @@ struct Encoding {
           out += ']';
         }
       }
-      path.pop_back();
     }
   }
 
@@ -138,20 +168,46 @@ struct Encoding {
     return name;
   }
 
-  Id Name(bool nested, bool function, bool qualified = false) {
-    Id scope = none;
-    if (Take("St")) {
-      scope = Add(none, Kind::kStandard, "std");
-    } else if (nested && rest.starts_with('S')) {
-      scope = Substitution();
-      if (scope == none || parts[scope].kind != Kind::kName) return none;
+  bool TemplatePrefix(Id id) const {
+    return parts[id].kind == Kind::kTemplate || parts[id].kind == Kind::kStandardTemplate;
+  }
+
+  Id TemplateUse(Id id) {
+    if (id == none || !TemplatePrefix(id)) return id;
+    return Take("I") ? id : none;
+  }
+
+  // An abbreviation can introduce a complete class, or just its primary
+  // template. Neither consumes a numbered slot on its own.
+  Id SubstitutedType() {
+    if (Take("Sa")) return TemplateUse(Add(Add(none, Kind::kStandard, "std"), Kind::kStandardTemplate, "allocator"));
+    if (Take("Sb")) return TemplateUse(Add(Add(none, Kind::kStandard, "std"), Kind::kStandardTemplate, "basic_string"));
+    if (Take("Ss")) return Add(none, Kind::kStandard, "std::string");
+    if (Take("Si")) return Add(none, Kind::kStandard, "std::istream");
+    if (Take("So")) return Add(none, Kind::kStandard, "std::ostream");
+    if (Take("Sd")) return Add(none, Kind::kStandard, "std::iostream");
+    return TemplateUse(Substitution());
+  }
+
+  Id Name(bool nested, bool function, bool qualified, Id scope = none) {
+    if (scope == none) {
+      if (Take("St")) {
+        scope = Add(none, Kind::kStandard, "std");
+      } else if (nested && rest.starts_with('S')) {
+        scope = SubstitutedType();
+        if (scope == none || TemplatePrefix(scope)) return scope;
+        if (parts[scope].kind != Kind::kName && parts[scope].kind != Kind::kInstance &&
+            parts[scope].kind != Kind::kStandard) return none;
+      }
     }
     for (;;) {
       if (nested && scope != none && function && !qualified) {
         const bool destructor = Take("D0") || Take("D1") || Take("D2");
         if (destructor || Take("C1") || Take("C2") || Take("C3")) {
-          if (parts[scope].kind != Kind::kName || !Take("E") || (destructor && rest != "v")) return none;
-          return Add(scope, destructor ? Kind::kDestructor : Kind::kFunction, parts[scope].text);
+          const auto owner = parts[scope].kind == Kind::kInstance ? parts[scope].parent : scope;
+          if ((parts[owner].kind != Kind::kName && !TemplatePrefix(owner)) ||
+              !Take("E") || (destructor && rest != "v")) return none;
+          return Add(scope, destructor ? Kind::kDestructor : Kind::kFunction, parts[owner].text);
         }
       }
       auto name = Identifier();
@@ -164,7 +220,7 @@ struct Encoding {
         // Only a function component may introduce a conversion, so type
         // names cannot recurse back into this case.
         if (nested && scope != none && Take("cv")) {
-          conversion = Parameter();
+          conversion = Parse({});
           if (conversion == none || !Take("E") || rest != "v") return none;
           return Add(scope, Kind::kFunction, "operator ");
         }
@@ -178,6 +234,10 @@ struct Encoding {
       while (Take("B"))
         if (Identifier().empty()) return none;
       const auto tags = start.substr(0, start.size() - rest.size());
+      if (!special && Take("I")) {
+        if (!nested && function) return none;
+        return Add(scope, Kind::kTemplate, name, tags);
+      }
       const bool final = !nested || Take("E");
       if ((final && nested && scope == none) || (special && !final)) return none;
       const auto kind = literal ? Kind::kLiteral : final && function ? Kind::kFunction : Kind::kName;
@@ -218,15 +278,47 @@ struct Encoding {
     if (Take("Di")) return Add(none, Kind::kBuiltin, "char32_t");
     if (Take("Du")) return Add(none, Kind::kBuiltin, "char8_t");
     if (Take("Dn")) return Add(none, Kind::kBuiltin, "decltype(nullptr)");
-    if (Take("Ss")) return Add(none, Kind::kStandard, "std::string");
-    if (Take("Si")) return Add(none, Kind::kStandard, "std::istream");
-    if (Take("So")) return Add(none, Kind::kStandard, "std::ostream");
-    if (Take("Sd")) return Add(none, Kind::kStandard, "std::iostream");
     return none;
   }
 
-  Id Parameter() {
-    const auto reference = Take("R") ? "&" : Take("O") ? "&&" : "";
+  Id IntegralArgument() {
+    if (Take("b0E")) return Add(none, Kind::kValue, "false");
+    if (Take("b1E")) return Add(none, Kind::kValue, "true");
+    if (rest.empty()) return none;
+    std::string_view suffix;
+    switch (rest.front()) {
+      case 'i': break;
+      case 'j': suffix = "u"; break;
+      case 'l': suffix = "l"; break;
+      case 'm': suffix = "ul"; break;
+      case 'x': suffix = "ll"; break;
+      case 'y': suffix = "ull"; break;
+      default: return none;
+    }
+    rest.remove_prefix(1);
+    const bool negative = Take("n");
+    if (negative && suffix.starts_with('u')) return none;
+    const auto length = rest.find_first_not_of("0123456789");
+    if (!length || length == rest.npos || rest[length] != 'E' ||
+        (rest.front() == '0' && (negative || length != 1))) return none;
+    const auto digits = rest.substr(0, length);
+    rest.remove_prefix(length + 1);
+    const auto number = Add(negative ? Add(none, Kind::kValue, "-") : none, Kind::kValue, digits);
+    return suffix.empty() ? number : Add(number, Kind::kValue, suffix);
+  }
+
+  struct Frame {
+    bool function = false;
+    bool nested = false;
+    bool qualified = false;
+    std::string_view reference{};
+    std::string_view prefix{};
+    Id primary = none;
+    Id arguments = none;
+  };
+
+  Id StartType(Frame& frame, bool argument) {
+    frame.reference = Take("R") ? "&" : Take("O") ? "&&" : "";
     const auto start = rest;
     // Qualifiers belong to the type immediately to their right. Traverse
     // the consumed prefix backwards to print pointer levels in source order.
@@ -234,31 +326,36 @@ struct Encoding {
     for (;;) {
       const bool is_volatile = Take("V");
       const bool is_const = Take("K");
-      if (!pointer && !*reference && (is_const || is_volatile)) return none;
+      if (!argument && !pointer && frame.reference.empty() && (is_const || is_volatile)) return none;
       if (!Take("P")) break;
       pointer = true;
     }
-    if (rest.empty() || (rest.front() == 'v' && !pointer)) return none;
-    const auto prefix = start.substr(0, start.size() - rest.size());
-    Id type;
+    if (rest.empty() || (rest.front() == 'v' && !pointer && (!argument || !frame.reference.empty()))) return none;
+    frame.prefix = start.substr(0, start.size() - rest.size());
     if (const auto builtin = Builtin(rest.front()); !builtin.empty()) {
-      type = Add(none, Kind::kBuiltin, builtin);
       rest.remove_prefix(1);
-    } else if (const auto abbreviated = ShortType(); abbreviated != none) {
-      type = abbreviated;
-    } else if (rest.starts_with('S') && !rest.starts_with("St")) {
-      type = Substitution();
-      if (type == none) return none;
-      if (parts[type].kind == Kind::kReference && (pointer || *reference)) return none;
-      if (parts[type].kind == Kind::kQualified) {
-        if ((!pointer && !*reference) || (!prefix.empty() && prefix.back() != 'P')) return none;
-        const auto& base = parts[parts[type].parent];
-        if (!pointer && base.kind == Kind::kBuiltin && base.text == "void") return none;
-      }
-    } else {
-      type = Name(Take("N"), false);
-      if (type == none) return none;
+      return Add(none, Kind::kBuiltin, builtin);
     }
+    if (const auto abbreviated = ShortType(); abbreviated != none) return abbreviated;
+    if (rest.starts_with('S') && !rest.starts_with("St")) {
+      const auto type = SubstitutedType();
+      if (type == none) return none;
+      if (parts[type].kind == Kind::kReference && (pointer || !frame.reference.empty() || !frame.prefix.empty()))
+        return none;
+      if (parts[type].kind == Kind::kQualified) {
+        if ((!argument && !pointer && frame.reference.empty()) ||
+            (!frame.prefix.empty() && frame.prefix.back() != 'P')) return none;
+        const auto& base = parts[parts[type].parent];
+        if (!pointer && !frame.reference.empty() && base.kind == Kind::kBuiltin && base.text == "void") return none;
+      }
+      return type;
+    }
+    frame.nested = Take("N");
+    return Name(frame.nested, false, false);
+  }
+
+  Id FinishType(const Frame& frame, Id type) {
+    const auto prefix = frame.prefix;
     // A complete cv group forms one substitution, not one per qualifier.
     for (auto n = prefix.size(); n;) {
       const char code = prefix[--n];
@@ -268,7 +365,44 @@ struct Encoding {
         type = Add(type, Kind::kQualified, " const volatile");
       } else type = Add(type, Kind::kQualified, code == 'K' ? " const" : " volatile");
     }
-    return *reference ? Add(type, Kind::kReference, reference) : type;
+    return frame.reference.empty() ? type : Add(type, Kind::kReference, frame.reference);
+  }
+
+  // Suspend the containing name at a template prefix. Each completed
+  // argument links to the preceding list without copying it. Only the
+  // completed class type gets a new substitution number.
+  Id Parse(Frame frame) {
+    std::vector<Frame> pending;
+    auto type = frame.function ? Name(frame.nested, true, frame.qualified) : StartType(frame, false);
+    while (type != none) {
+      if (TemplatePrefix(type)) {
+        frame.primary = type;
+        frame.arguments = none;
+        pending.push_back(frame);
+      } else {
+        type = FinishType(frame, type);
+        if (pending.empty()) return type;
+        auto& outer = pending.back();
+        outer.arguments = Add(outer.arguments, Kind::kArgument, {}, {}, type);
+        if (Take("E")) {
+          frame = outer;
+          pending.pop_back();
+          type = Add(frame.primary, Kind::kInstance, {}, {}, frame.arguments);
+          if (frame.nested) {
+            if (Take("E")) {
+              // A final function template has a different signature grammar.
+              if (frame.function || parts[frame.primary].parent == none) return none;
+            } else {
+              type = Name(true, frame.function, frame.qualified, type);
+            }
+          }
+          continue;
+        }
+      }
+      frame = {};
+      type = Take("L") ? IntegralArgument() : StartType(frame, true);
+    }
+    return none;
   }
 };
 }  // namespace
@@ -287,7 +421,7 @@ std::optional<std::string> ItaniumFunctionSpelling(std::string_view symbol) {
   const bool is_volatile = nested && input.Take("V");
   const bool is_const = nested && input.Take("K");
   const auto reference = nested && input.Take("R") ? " &" : nested && input.Take("O") ? " &&" : "";
-  const auto name = input.Name(nested, true, is_const || is_volatile || *reference);
+  const auto name = input.Parse({true, nested, is_const || is_volatile || *reference});
   if (name == Encoding::none || input.rest.empty()) return {};
   std::vector<Encoding::Id> parameters;
   if (input.rest != "v") {
@@ -297,14 +431,14 @@ std::optional<std::string> ItaniumFunctionSpelling(std::string_view symbol) {
         parameters.push_back(input.Add(Encoding::none, Encoding::Kind::kBuiltin, "..."));
         break;
       }
-      const auto type = input.Parameter();
+      const auto type = input.Parse({});
       if (type == Encoding::none) return {};
       parameters.push_back(type);
       if (input.rest.empty()) break;
     }
   }
   std::string out(thunk);
-  std::vector<Encoding::Id> path;
+  std::vector<Encoding::Visit> path;
   input.Append(out, name, path);
   if (input.conversion != Encoding::none) input.Append(out, input.conversion, path);
   out += '(';
