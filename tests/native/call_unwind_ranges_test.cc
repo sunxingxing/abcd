@@ -911,6 +911,72 @@ ret
   }
 }
 
+void PersonalitySlots(const Tools& tools, bool big) {
+  const string stem = big ? "personality-be" : "personality-le";
+  const string library = stem + ".so";
+  const auto link = [&](const string& path, const string& program, bool consumer) {
+    Write(path + ".S", program);
+    RunChecked({"ccache", "aarch64-linux-gnu-gcc", big ? "-mbig-endian" : "-mlittle-endian",
+                "-c", path + ".S", "-o", path + ".o"});
+    std::vector<string> args{"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", "-soname",
+                             path, path + ".o", "-o", path};
+    if (consumer) args.push_back(library);
+    RunChecked(args);
+  };
+  for (const string kind : {"function", "untyped", "object", "offset", "local", "exported"}) {
+    auto program = SiteProgram({"indirect_slot", {4, 4, 16, 0}, invalid});
+    if (kind == "exported") {
+      program += ".global __gxx_personality_v0\n";
+    } else if (kind != "local") {
+      const string declaration = kind == "untyped" ? "" : kind == "object" ?
+          ".type routine,%object\n" : ".type routine,%function\n";
+      const string pointer = ".xword __gxx_personality_v0";
+      program.replace(program.find(pointer), pointer.size(), ".weak routine\n" + declaration +
+                      ".xword routine" + (kind == "offset" ? "+8" : ""));
+    }
+    link(library, program, false);
+    if (kind == "function")
+      link(stem, ".text\n.global invoke\n.type invoke,%function\ninvoke: b _start\n.size invoke,.-invoke\n", true);
+    const auto out = stem + "-" + kind;
+    const auto rows = Export(tools, library, out, 3);
+    const auto& reading = rows.at(0).at("reading");
+    const auto& boundary = reading.at("exception_boundary");
+    const auto& layout = boundary.at("candidate_layout");
+    Require(!layout.at("verified") && !boundary.contains("selection") &&
+            layout.contains("personality_slot_va"), layout.dump());
+    const auto text = cli_fixture::Read(std::filesystem::path(out) / reading.at("path").get<string>());
+    if (kind == "offset" || kind == "object") {
+      Require(!layout.contains("slot_import") && !layout.contains("untyped_import") &&
+              !layout.contains("slot_definition") && !layout.contains("initial_code_slot") &&
+              text.find("routine") == string::npos, layout.dump());
+    } else {
+      const auto& slot = layout.at(kind == "local" ? "initial_code_slot" :
+                                  kind == "exported" ? "slot_definition" :
+                                  kind == "untyped" ? "untyped_import" : "slot_import");
+      Require(slot.at("slot_va") == layout.at("personality_slot_va") && !slot.at("value_known") &&
+              text.find("Personality") != string::npos, text);
+      if (kind == "local") {
+        Require(slot.at("linked_target_va") == rows.at(2).at("va"), slot.dump());
+      } else if (kind == "exported") {
+        Require(slot.at("definition_va") == rows.at(2).at("va") &&
+                slot.at("name") == "__gxx_personality_v0", slot.dump());
+      } else {
+        Require(slot.at("weak") && slot.at("name") == "routine" &&
+                text.find("routine") != string::npos, slot.dump());
+      }
+    }
+    if (kind == "function") {
+      const auto dir = out + "-provider";
+      RunChecked({tools.engine, "d", stem, "--json", "-o", dir, "--elf-provider", library}, 3);
+      const auto manifest = Json::parse(cli_fixture::Read(dir + "/manifest.json"));
+      const auto& view = manifest.at("provider_sources").at(0).at("readings").at(0);
+      Require(view.at("exception_boundary").at("candidate_layout") == layout &&
+              cli_fixture::Read(dir + "/" + view.at("path").get<string>()).find("routine") != string::npos,
+              view.dump());
+    }
+  }
+}
+
 void FrameRanges(const Tools& tools, bool big) {
   const string name = big ? "frame-be" : "frame-le";
   KeyFrames(tools, name, big);
@@ -929,6 +995,7 @@ int main(int argc, char** argv) try {
     }
   }
   cli_fixture::Workspace workspace;
+  for (bool big : {false, true}) PersonalitySlots(tools, big);
   for (bool big : {false, true}) FrameRanges(tools, big);
   for (bool big : {false, true}) ExceptionSites(tools, big);
   return 0;

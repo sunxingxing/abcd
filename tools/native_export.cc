@@ -1912,6 +1912,17 @@ bool WriteLandingReading(std::ostream& out, const Json& entries, Json& reading,
   return true;
 }
 
+void WritePersonality(std::ostream& out, const Json& boundary) {
+  const auto layout = boundary.find("candidate_layout");
+  if (layout == boundary.end()) return;
+  for (const auto* key : {"slot_import", "untyped_import", "slot_definition", "initial_code_slot"}) {
+    if (const auto slot = layout->find(key); slot != layout->end()) {
+      out << "// Personality pointer, " << SlotNote(*slot) << ".\n";
+      return;
+    }
+  }
+}
+
 bool WriteReading(const std::filesystem::path& directory, Json& entries, const ReadingBody& body,
                   const artifact::MappingEffects& mappings) {
   auto& caller = entries.at(body.caller);
@@ -1957,6 +1968,7 @@ bool WriteReading(const std::filesystem::path& directory, Json& entries, const R
   if (reading.contains("exception_boundary"))
     out << "// Partial normal paths only. Stop on a throw or fault.\n"
            "// Handler selection, cleanup and resumption are not shown.\n";
+  if (reading.contains("exception_boundary")) WritePersonality(out, reading.at("exception_boundary"));
   const bool verified_routes = reading.contains("exception_boundary") &&
       reading.at("exception_boundary").contains("verified_layout");
   if (verified_routes || (reading.contains("exception_boundary") &&
@@ -2145,23 +2157,19 @@ struct TargetSlot {
   }
 };
 
-std::optional<TargetSlot> DescribeTargetSlot(const artifact::ModuleInfo& module, const artifact::Address& start,
-                                             const artifact::TargetLoadOperand& load,
-                                             const artifact::TargetLoad::TableBase& address,
+std::optional<TargetSlot> DescribeLinkedSlot(const artifact::ModuleInfo* module, artifact::LoadCoordinate base,
                                              artifact::ProcedureEntries& entries, ProviderLinks::Site site) {
-  const auto base = LinkedLoad(start, load, address);
-  if (!base) return {};
-  if (const auto* definition = module.FindPointerDefinition({base->address})) {
+  if (const auto* definition = module ? module->FindPointerDefinition({base.address}) : nullptr) {
     auto slot = DescribeSlotDefinition(*definition, entries);
-    slot["requires_bias_multiple_of"] = base->bias_alignment;
+    slot["requires_bias_multiple_of"] = base.bias_alignment;
     slot["value_known"] = false;
     return TargetSlot{TargetSlot::Kind::kDefinition, std::move(slot)};
   }
-  const auto* write = module.FindPointerSlot({base->address});
+  const auto* write = module ? module->FindPointerSlot({base.address}) : nullptr;
   if (!write) {
-    const auto initial = entries.FindInitialPointer({base->address});
+    const auto initial = entries.FindInitialPointer({base.address});
     if (!initial) return {};
-    Json slot{{"slot_va", base->address}, {"requires_bias_multiple_of", base->bias_alignment},
+    Json slot{{"slot_va", base.address}, {"requires_bias_multiple_of", base.bias_alignment},
               {"linked_target_va", initial->target.value}, {"value_known", false}};
     if (const auto& location = initial->location) {
       slot["image_range"] = "function_" + std::to_string(location->function);
@@ -2169,22 +2177,29 @@ std::optional<TargetSlot> DescribeTargetSlot(const artifact::ModuleInfo& module,
     }
     return TargetSlot{TargetSlot::Kind::kInitial, std::move(slot)};
   }
-  const auto* declaration = module.FindUndefined(write->symbol_index);
+  const auto* declaration = module->FindUndefined(write->symbol_index);
   using enum artifact::SymbolKind;
   if (!declaration || (declaration->kind != kFunction && declaration->kind != kUntyped)) return {};
   // This read cannot create a provider candidate. An untyped declaration
   // can join an existing group only through an independent procedure slot.
-  site.Observe(*write, base->bias_alignment);
+  site.Observe(*write, base.bias_alignment);
   Json slot{{"table", "dynamic"}, {"index", write->symbol_index}, {"name", declaration->name},
-            {"slot_va", base->address}, {"requires_bias_multiple_of", base->bias_alignment}};
-  if (declaration->kind == kUntyped) {
-    slot["untyped"] = true;
-    slot["weak"] = declaration->weak;
-    slot["value_known"] = false;
-  }
+            {"slot_va", base.address}, {"requires_bias_multiple_of", base.bias_alignment}};
+  slot["weak"] = declaration->weak;
+  slot["value_known"] = false;
+  if (declaration->kind == kUntyped) slot["untyped"] = true;
   DescribeVersion(slot, *declaration);
   return TargetSlot{declaration->kind == kUntyped ? TargetSlot::Kind::kUntyped : TargetSlot::Kind::kImport,
                     std::move(slot)};
+}
+
+std::optional<TargetSlot> DescribeTargetSlot(const artifact::ModuleInfo& module, const artifact::Address& start,
+                                             const artifact::TargetLoadOperand& load,
+                                             const artifact::TargetLoad::TableBase& address,
+                                             artifact::ProcedureEntries& entries, ProviderLinks::Site site) {
+  const auto base = LinkedLoad(start, load, address);
+  if (!base) return {};
+  return DescribeLinkedSlot(&module, *base, entries, site);
 }
 
 Json DescribeSymbol(const artifact::VersionedSymbol& symbol) {
@@ -3994,6 +4009,12 @@ bool DescribeReadingExceptions(Json& view, const artifact::Function& f,
           {"verified", false},
           {candidate->indirect ? "personality_slot_va" : "personality_va",
            candidate->personality_address}};
+      // The unwind encoding already gives a linked slot, independent of PC
+      // page rounding. Metadata is not a call site or a binding proof.
+      if (candidate->indirect) {
+        if (auto slot = DescribeLinkedSlot(description.module, {candidate->personality_address, 1}, entries, {}))
+          boundary["candidate_layout"][slot->Key()] = std::move(slot->declaration);
+      }
     } else {
       boundary["verified_layout"] = {{"scope", "table_only"}, {"handlers_verified", false}};
     }
@@ -4426,6 +4447,7 @@ bool ProviderSources::Recover(const artifact::Backend& provider, const std::set<
       }
       const auto& boundary = view.at("exception_boundary");
       out << "// Stop on throw or fault. Handler execution is unverified.\n";
+      WritePersonality(out, boundary);
       WriteReadingRoutes(out, calls, calls, boundary.contains("verified_layout"));
     }
     if (summary.reading_environment_boundary) {
