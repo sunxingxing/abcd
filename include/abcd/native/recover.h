@@ -784,11 +784,16 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
         return std::string_view{"unproven_callee"};
       const auto failure = apply();
       if (!failure.empty()) return failure;
-      const bool definite = writer->parameter_writes.empty();
+      const bool single_store = writer->parameter_writes.empty();
+      bool definite = false;
       auto check = [&](unsigned slot, std::span<const ir::MemoryRange> ranges) {
         auto origin = reads.At(i, Purpose::kFrameArgument, slot);
         auto last = origin;
-        if (!origin && !definite) {
+        // A single instruction can still select different frame addresses.
+        // Its envelope excludes live saves but cannot initialize a slot or
+        // authorize the exact-store adapter. Keep the runtime address.
+        definite = single_store && origin.has_value();
+        if (!origin) {
           origin = reads.At(i, Purpose::kFrameMinimum, slot);
           last = reads.At(i, Purpose::kFrameMaximum, slot);
         }
@@ -808,7 +813,7 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
         }
         return true;
       };
-      if (definite) {
+      if (single_store) {
         const auto single = writer->FixedStoreRange();
         if (!single || !check(std::countr_zero(writer->inputs.writes), {&*single, 1}))
           return std::string_view{"unproven_callee"};

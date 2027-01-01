@@ -105,8 +105,19 @@ Examples Mixed() {
       {"reload_call", save_link + "str x3,[sp,#8]\nstrb w1,[x3,#4]\nldr x3,[sp,#8]\n"
                                   "bl reader\n" + restore_link, link_modified, {30}, "reader", 16},
       {"write_call", save_link + "bl writer\n" + restore_link, unproven, {30}, "writer", 4},
-      {"single_call", save_link + "bl single\n" + restore_link, unproven, {30}, "single", 4},
+      {"choice", gap + "add x3,sp,#12\ncbz x2,1f\nadd x3,sp,#20\n1: bl single\n" + restore_gap},
       {"single", "str w1,[x3,#4]\nret"},
+      {"single_call", save_link + "bl single\n" + restore_link, unproven, {30}, "single", 4},
+      {"choice_select", gap + "add x3,sp,#12\nadd x8,sp,#20\ncmp x2,#0\ncsel x3,x3,x8,eq\n"
+                              "bl single\n" + restore_gap},
+      {"choice_register", gap + "add x3,sp,#12\ncbz x2,1f\nadd x3,sp,#20\n"
+                                "1: adr x30,single\nblr x30\n" + restore_gap},
+      {"choice_overlap", gap + "add x3,sp,#11\ncbz x2,1f\nadd x3,sp,#20\n1: bl single\n" + restore_gap,
+       unproven, {}, "single", 20},
+      {"choice_escape", gap + "add x3,sp,#12\ncbz x2,1f\nadd x3,sp,#25\n1: bl single\n" + restore_gap,
+       unproven, {}, "single", 20},
+      {"choice_external", gap + "cbz x2,1f\nadd x3,sp,#20\n1: bl single\n" + restore_gap,
+       unproven, {}, "single", 16},
       {"single_register", save_link + "adr x30,single\nblr x30\n" + restore_link,
        unproven, {30}, "single", 8, 30},
       {"single_alias", save_link + "mov x3,sp\nbl single\n" + restore_link,
@@ -539,8 +550,10 @@ struct RegisterState {
   std::array<u64, 2> vectors[32]{};
   unsigned char bytes[128]{};
   bool fault = false;
+  bool fault_choice = false;
   unsigned loads = 0;
   template<int Bits> void store_le(u64 p, u64 v, bool, bool) {
+    if (fault_choice && (p == 80 || p == 88)) throw Fault{};
     if (fault && p == 40) throw Fault{};
     for (int i = 0; i < Bits / 8; ++i) bytes[p+i] = v >> (8*i);
   }
@@ -559,6 +572,12 @@ struct RegisterState {
 )cpp";
   for (const auto* name : {"single", "single_index", "writer", "reader"})
     source << Read(directory / rows.at(name).at("source").get<string>()) << '\n';
+  for (const auto* name : {"choice", "choice_register"}) {
+    const auto& row = rows.at(name);
+    Require(row.contains("source"), row.dump());
+    source << Read(directory / row.at("source").get<string>()) << '\n'
+           << "constexpr auto " << name << " = &" << row.at("id").get<string>() << ";\n";
+  }
   for (const auto* name : {"checked_local", "single_call", "single_register", "single_dynamic",
                            "pair_store", "wide_pair", "pair_update", "pair_guard", "vector_save", "vector_writer",
                            "vector_index", "vector_signed", "structure_list", "structure_interleave",
@@ -569,6 +588,25 @@ struct RegisterState {
   }
   source << R"cpp(
 int main() {
+  for (auto run : {choice, choice_register}) {
+    for (auto select : {0, 1}) {
+      RegisterState s;
+      s.x2 = select;
+      s.bytes[80] = 3;
+      s.bytes[88] = 5;
+      run(s);
+      if (s.sp != 96 || s.x30 != s.link || s.x3 != (select ? 84 : 76) ||
+          s.bytes[80] != (select ? 3 : 17) || s.bytes[88] != (select ? 17 : 5)) return 23;
+      s.fault_choice = true;
+      s.bytes[80] = s.bytes[88] = 9;
+      try {
+        run(s);
+        return 24;
+      } catch (const Fault&) {
+        if (s.sp != 64 || s.x30 == s.link || s.loads != 1 || s.bytes[80] != 9 || s.bytes[88] != 9) return 25;
+      }
+    }
+  }
   for (auto run : {tail_exit, tail_bypass}) {
     RegisterState clean;
     if (!run(clean) || clean.loads != 2 || clean.x0 != 17 || clean.sp != 96 ||
