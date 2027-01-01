@@ -1491,7 +1491,10 @@ void WriteCallbackObservation(std::ostream& out, const Json& group, bool forward
 }
 
 std::string SlotNote(const Json& slot) {
-  return "declared slot import " + slot.at("name").dump(-1, ' ', true, Json::error_handler_t::replace) +
+  const auto label = slot.contains("untyped")
+      ? (slot.at("weak").get<bool>() ? "weak untyped pointer import " : "untyped pointer import ")
+      : "declared slot import ";
+  return label + slot.at("name").dump(-1, ' ', true, Json::error_handler_t::replace) +
          " if load bias is a multiple of " + slot.at("requires_bias_multiple_of").dump() +
          " (runtime value unknown)";
 }
@@ -1508,6 +1511,8 @@ void WriteTargetLoad(std::ostream& out, const Json& edge, const Json& load) {
   }
   if (const auto slot = edge.find("target_slot_import"); slot != edge.end())
     out << ", " << SlotNote(*slot);
+  else if (const auto pointer = load.find("untyped_import"); pointer != load.end())
+    out << ", " << SlotNote(*pointer);
 }
 
 enum class DeclarationKind { kNone, kUnnamedImport, kImport, kDefinition, kPreemptible };
@@ -1766,9 +1771,12 @@ bool WriteReading(const std::filesystem::path& directory, Json& entries, const R
   if (const auto region = caller.find("entry_region"); region != caller.end()) {
     for (const auto& stop : region->at("transfers")) {
       const auto load = stop.find("target_load");
-      if (load == stop.end() || !load->contains("slot_import")) continue;
+      if (load == stop.end()) continue;
+      auto slot = load->find("slot_import");
+      if (slot == load->end()) slot = load->find("untyped_import");
+      if (slot == load->end()) continue;
       out << "// Entry path before any call, +" << stop.at("byte_offset")
-          << " via load at +" << load->at("byte_offset") << ", " << SlotNote(load->at("slot_import")) << '\n';
+          << " via load at +" << load->at("byte_offset") << ", " << SlotNote(*slot) << '\n';
     }
   }
   if (reading.contains("entry_window")) {
@@ -1939,21 +1947,34 @@ class ProviderLinks {
   std::map<std::uint64_t, Json> groups_;
 };
 
-std::optional<Json> DescribeSlotImport(const artifact::ModuleInfo& module, const artifact::Address& start,
-                                       const artifact::TargetLoadOperand& load,
-                                       const artifact::TargetLoad::TableBase& address,
-                                       ProviderLinks::Site site) {
+struct TargetImport {
+  artifact::SymbolKind kind;
+  Json declaration;
+};
+
+std::optional<TargetImport> DescribeSlotImport(const artifact::ModuleInfo& module, const artifact::Address& start,
+                                               const artifact::TargetLoadOperand& load,
+                                               const artifact::TargetLoad::TableBase& address,
+                                               ProviderLinks::Site site) {
   const auto base = LinkedLoad(start, load, address);
   if (!base) return {};
-  const auto* write = module.FindFunctionSlot({base->address});
+  const auto* write = module.FindPointerSlot({base->address});
   if (!write) return {};
   const auto* declaration = module.FindUndefined(write->symbol_index);
-  if (!declaration) return {};
+  using enum artifact::SymbolKind;
+  if (!declaration || (declaration->kind != kFunction && declaration->kind != kUntyped)) return {};
+  // This read cannot create a provider candidate. An untyped declaration
+  // can join an existing group only through an independent procedure slot.
   site.Observe(*write, base->bias_alignment);
   Json slot{{"table", "dynamic"}, {"index", write->symbol_index}, {"name", declaration->name},
             {"slot_va", base->address}, {"requires_bias_multiple_of", base->bias_alignment}};
+  if (declaration->kind == kUntyped) {
+    slot["untyped"] = true;
+    slot["weak"] = declaration->weak;
+    slot["value_known"] = false;
+  }
   DescribeVersion(slot, *declaration);
-  return slot;
+  return TargetImport{declaration->kind, std::move(slot)};
 }
 
 Json DescribeSymbol(const artifact::VersionedSymbol& symbol) {
@@ -2911,8 +2932,12 @@ Json DescribeTransfer(const artifact::Function& f, const artifact::ReadingCall& 
       // Keep loader metadata separate from transfer binding.
       if (base->kind == Kind::kPcRelative && description.module) {
         const artifact::TargetLoad::TableBase address{base->value, base->offset, base->alignment_shift};
-        if (auto slot = DescribeSlotImport(*description.module, f.start, *call.target_load, address, site))
-          edge["target_slot_import"] = std::move(*slot);
+        if (auto slot = DescribeSlotImport(*description.module, f.start, *call.target_load, address, site)) {
+          if (slot->kind == artifact::SymbolKind::kUntyped)
+            load["untyped_import"] = std::move(slot->declaration);
+          else
+            edge["target_slot_import"] = std::move(slot->declaration);
+        }
       }
     }
   }
@@ -2989,8 +3014,9 @@ void DescribeRegisterStop(Json& item, std::string& header, const artifact::Entry
     DescribeLoad(origin, header, load);
     if (description.module && load.table_base) {
       if (auto slot = DescribeSlotImport(*description.module, f.start, load, *load.table_base, site)) {
-        header += ", " + SlotNote(*slot);
-        origin["slot_import"] = std::move(*slot);
+        header += ", " + SlotNote(slot->declaration);
+        const auto key = slot->kind == artifact::SymbolKind::kUntyped ? "untyped_import" : "slot_import";
+        origin[key] = std::move(slot->declaration);
       }
     }
   }

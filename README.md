@@ -59,7 +59,7 @@ GNU 间接函数（IFUNC）的版本声明单列在每个候选库的 `resolver_
 
 对显式提供且不在直接依赖列表中的共享库，`other_named_functions` 和 `other_named_resolvers` 分别列出与无版本导入同名的可见函数和解析器。它们仅供对照，无法据此确定该库是否在运行时查找范围内。
 
-未声明类型的导入符号（`STT_NOTYPE`）只有在加载器为它声明了可核验的跳转槽时才参与函数匹配。此类候选标有 `via_procedure_slot: true`，导入声明仍显示为 `unknown`。普通数据引用无法单独提供该证据。
+未声明类型的导入符号（`STT_NOTYPE`）只有在加载器为它声明了可核验的跳转槽时才参与函数匹配。此类候选标有 `via_procedure_slot: true`，导入声明仍显示为 `unknown`。普通数据引用无法单独提供该证据。若间接调用或入口跳转使用的指针来自这类导入的已验证写入，查看 `target_load.untyped_import` 可找到符号名、弱绑定属性、槽地址和装载偏移对齐条件。运行时值仍未知。
 
 反编译命令还会为候选库导出严格恢复的正文。在 `manifest.json` 的 `provider_sources` 中按 `provider_index` 找到对应库，再用 `provider_function` 或 `resolver_function` 查找 `definitions[].function`。例如，首个候选库的第 3 号函数写入 `provider_0/function_3.pseudo.c`。`targets` 列出该库内依赖的函数编号。`unavailable` 列出无法完整恢复的候选入口。对其中有可读正文的入口，按函数编号查找同库的 `readings[].path`，例如 `provider_0/function_3.reading.txt`。阅读文件标明拒绝原因和已知边界，不可执行，调用效果未知。`scope=entry_region` 表示只恢复了入口片段，`jump_boundaries` 列出未执行的跳转。各库的函数编号和机器状态独立，解析器正文只描述选择过程。检查命令不写文件，主映像的恢复计数和退出状态不受候选恢复失败影响。
 

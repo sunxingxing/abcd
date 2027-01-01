@@ -323,6 +323,19 @@ void ImportedPointerLoads(const Tools& tools, bool big) {
     Write(path, image.bytes);
     const auto rows = Export(tools, path, path + "-out", 3);
     Require(rows.size() == 10, rows.dump());
+    const auto check_pointer = [&](const Json& operand, const string& text, bool direct) {
+      const bool present = direct && object == ObjectSlot::kWeakUnknown;
+      Require(operand.contains("untyped_import") == present &&
+              (text.find("weak untyped pointer import \"object\"") != string::npos) == present,
+              operand.dump() + text);
+      if (!present) return;
+      const auto& pointer = operand.at("untyped_import");
+      Require(pointer.at("weak") == true && pointer.at("untyped") == true &&
+              pointer.at("value_known") == false && pointer.at("name") == "object" &&
+              pointer.at("table") == "dynamic" && pointer.at("index") == (raw.Get(other + 8) >> 32) &&
+              pointer.at("slot_va") == raw.Get(other) && pointer.at("requires_bias_multiple_of") == 4096 &&
+              text.find("runtime value unknown") != string::npos, pointer.dump());
+    };
     for (const auto& row : rows) {
       if (row.at("symbol") == "nested") {
         const auto& summary = row.at("call_summary");
@@ -340,6 +353,7 @@ void ImportedPointerLoads(const Tools& tools, bool big) {
         const auto text = Read(std::filesystem::path(path + "-out") / row.at("reading").at("path").get<string>());
         Require((text.find("import \"object\"") != string::npos) == declared &&
                 text.find("Loaded value unknown") != string::npos, text);
+        check_pointer(edge.at("target_load"), text, false);
         if (declared) {
           const auto& slot = node.at("slot_import");
           const bool weak = object == ObjectSlot::kWeakUnknown;
@@ -362,6 +376,7 @@ void ImportedPointerLoads(const Tools& tools, bool big) {
                 edge.contains("target_slot_import") == declared, row.dump());
         const auto body = Read(std::filesystem::path(path + "-out") / row.at("reading").at("path").get<string>());
         Require((body.find("declared slot import \"request\"") != string::npos) == declared, body);
+        check_pointer(edge.at("target_load"), body, row.at("symbol") == "data_call");
         if (declared) {
           const auto& slot = edge.at("target_slot_import");
           Require(slot.at("name") == "request" && slot.at("slot_va") == raw.Get(code) &&
@@ -393,6 +408,7 @@ void ImportedPointerLoads(const Tools& tools, bool big) {
       Require(origin.contains("address_base") == (linked || row.at("symbol") == "data"), row.dump());
       const auto text = Read(std::filesystem::path(path + "-out") / region.at("path").get<string>());
       Require((text.find("declared slot import") != string::npos) == (linked && valid), text);
+      check_pointer(origin, text, row.at("symbol") == "data");
       // Without a distinct local definition this path needs only the entry
       // fragment. No declaration may survive the conflicting base join.
       if (row.at("symbol") == "prefix") {
@@ -402,6 +418,7 @@ void ImportedPointerLoads(const Tools& tools, bool big) {
       Require(row.contains("reading"), row.dump());
       const auto body = Read(std::filesystem::path(path + "-out") / row.at("reading").at("path").get<string>());
       Require((body.find("declared slot import \"request\"") != string::npos) == (linked && valid), body);
+      check_pointer(origin, body, row.at("symbol") == "data");
       if (!linked || !valid) continue;
       const auto& slot = origin.at("slot_import");
       Require(slot.at("name") == "request" && slot.at("slot_va") == raw.Get(code) &&
@@ -434,6 +451,12 @@ void ImportedPointerLoads(const Tools& tools, bool big) {
     auto weak = image;
     weak.Set(symbols + (raw.Get(other + 8) >> 32) * 24 + 4, ELF64_ST_INFO(STB_WEAK, STT_NOTYPE), 1);
     check(weak, suffix + "-weak-unknown", true, ObjectSlot::kWeakUnknown);
+    auto invalid_pointer = weak;
+    invalid_pointer.Set(other + 16, 8);
+    check(invalid_pointer, suffix + "-weak-addend", true, ObjectSlot::kAbsent);
+    invalid_pointer = weak;
+    invalid_pointer.Set(other, weak.Get(code));
+    check(invalid_pointer, suffix + "-weak-overlap", false, ObjectSlot::kAbsent);
     auto overlap = image;
     overlap.Set(code, raw.Get(other));
     check(overlap, suffix + "-object-overlap", false, ObjectSlot::kAbsent);
@@ -2631,6 +2654,30 @@ void VersionedSymbols(const Tools& tools, bool big) {
   Require(untyped.Get(jump + 8) == ((ordinal << 32) | R_AARCH64_JUMP_SLOT) &&
           untyped.Get(data + 8) == ((ordinal << 32) | R_AARCH64_ABS64), client);
   untyped.Set(info, ELF64_ST_INFO(STB_GLOBAL, STT_NOTYPE), 1);
+  for (bool procedure : {false, true}) {
+    auto input = untyped;
+    if (!procedure) input.Set(jump + 16, 4);
+    const auto path = client + (procedure ? "-with-procedure" : "-without-procedure");
+    Write(path, input.bytes);
+    const auto dir = path + "-out";
+    RunChecked({tools.engine, "d", path, "-o", dir, "--elf-provider", plain + dependency}, 3);
+    const auto output = Json::parse(Read(dir + "/manifest.json"));
+    const auto& entry = output.at("entries").at(1);
+    const auto& call = entry.at("call_summary").at("calls").front();
+    const auto& pointer_import = call.at("target_load").at("untyped_import");
+    Require(pointer_import.at("index") == ordinal && pointer_import.at("weak") == false &&
+            pointer_import.at("slot_va") == input.Get(data) && !call.contains("target_slot_import") &&
+            !call.contains("link_symbol") && call.at("implementation") == "unknown" &&
+            pointer_import == entry.at("entry_region").at("transfers").front().at("target_load").at("untyped_import"),
+            entry.dump());
+    const auto& groups = output.at("provider_links");
+    Require(groups.size() == unsigned(procedure), groups.dump());
+    if (procedure)
+      Require(groups.front().at("sites").size() == 4 &&
+              groups.front().at("sites").at(1).at("slot_va") == input.Get(data) &&
+              output.at("provider_references").front().at("unversioned_matches").front().at("via_procedure_slot"),
+              groups.dump());
+  }
   auto expected = candidates.at(0).at("unversioned_matches").at(0);
   Require(!expected.contains("via_procedure_slot"), expected.dump());
   expected["via_procedure_slot"] = true;
