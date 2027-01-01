@@ -620,11 +620,13 @@ struct Operation {
            op == Op::kStoreScalableVector;
   }
   constexpr bool AccessesMemory() const { return ReadsMemory() || WritesMemory(); }
-  bool OrdinaryAccessAttributes() const {
-    return memory.order == MemoryOrder::kPlain &&
-           memory.write_check == ir::WriteCheck::kNone &&
+  bool SimpleAccessExceptOrder() const {
+    return memory.write_check == ir::WriteCheck::kNone &&
            !memory.combined_pair && !memory.exclusive && !memory.Authenticated() &&
            !memory.non_temporal && !memory.unprivileged_request;
+  }
+  bool OrdinaryAccessAttributes() const {
+    return memory.order == MemoryOrder::kPlain && SimpleAccessExceptOrder();
   }
   bool PlainTransferAttributes() const {
     return memory.layout == StructureLayout::kNone && OrdinaryAccessAttributes();
@@ -640,10 +642,11 @@ struct Operation {
            !memory.pair && !memory.register_post_index && !memory.discard_result &&
            PlainTransferAttributes();
   }
-  bool PlainIntegerTransfer() const {
-    return GeneralData() && PlainDataTransfer() &&
+  bool IntegerTransferWidth() const {
+    return GeneralData() &&
            (memory.bits == 8 || memory.bits == 16 || memory.bits == 32 || memory.bits == 64);
   }
+  bool PlainIntegerTransfer() const { return IntegerTransferWidth() && PlainDataTransfer(); }
   bool PlainScalarTransfer() const { return !memory.pair && PlainIntegerTransfer(); }
   bool ScalarOffsetRead() const {
     return op == Op::kLoad && memory.mode == AddressMode::kOffset &&
@@ -702,6 +705,12 @@ struct Operation {
   bool CheckableFieldStore() const {
     if (memory.layout != StructureLayout::kNone)
       return op == Op::kStore && PlainStructureTransfer();
+    // The memory callback retains release ordering. Only the effect on
+    // saved registers can be deferred to the actual reloads at return.
+    if (memory.order == MemoryOrder::kRelease || memory.order == MemoryOrder::kLimitedRelease)
+      return op == Op::kStore && IntegerTransferWidth() && SimpleAccessExceptOrder() &&
+             memory.mode == AddressMode::kOffset && !memory.stack && !memory.pair &&
+             !memory.register_post_index && !memory.discard_result;
     // A checked exit compares actual reloads, even for a dynamic vector
     // address. Keep that address out of fixed field and footprint proofs.
     if (op == Op::kStore && !memory.stack && !memory.pair &&

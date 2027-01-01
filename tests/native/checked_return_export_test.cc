@@ -258,7 +258,12 @@ Examples Mixed() {
       {"vector_known_alias", save_link + "mov x9,sp\nmov x10,#0\nstr d0,[x9,x10]\n" + restore_link,
        link_modified},
       {"vector_partial", "str d8,[sp,#-16]!\nstr w1,[x3]\nldr s8,[sp],#16\nret", saved_modified},
-      {"release_store", save_link + "stlr w1,[x3]\n" + restore_link, link_modified},
+      {"release_store", save_link + "stlr w1,[x3]\n" + restore_link, link_modified, {30}},
+      {"release_wide", save_link + "stlr x1,[x3]\n" + restore_link, link_modified, {30}},
+      {"release_offset", save_link + "stlurh w1,[x3,#-2]\n" + restore_link, link_modified, {30}},
+      {"limited_half", save_link + "stllrh w1,[x3]\n" + restore_link, link_modified, {30}},
+      {"release_known", save_link + "mov x3,sp\nstlr w1,[x3]\n" + restore_link, link_modified},
+      {"exclusive_store", save_link + "stlxr w4,w1,[x3]\n" + restore_link, link_modified},
       {"pair_store", save_link + "stp w1,w2,[x3]\n" + restore_link, link_modified, {30}},
       {"wide_pair", save_link + "stp x1,x2,[x3,#-8]\n" + restore_link, link_modified, {30}},
       {"pair_update", save_link + "stp x1,x2,[x3],#16\n" + restore_link, link_modified, {30}},
@@ -291,7 +296,7 @@ void Assemble(const string& image, const Examples& examples) {
     out << ".global " << test.name << "\n.type " << test.name << ",%function\n"
         << test.name << ":\n" << test.body << "\n.size " << test.name << ",.-" << test.name << '\n';
   out.close();
-  RunChecked({"ccache", "clang", "--target=aarch64-linux-gnu", "-march=armv8.3-a",
+  RunChecked({"ccache", "clang", "--target=aarch64-linux-gnu", "-march=armv8.4-a",
               "-c", image + ".S", "-o", image + ".o"});
   RunChecked({"aarch64-linux-gnu-ld", "-static", "-Ttext=0x400000", "-e", examples.front().name,
               "-o", image, image + ".o"});
@@ -497,6 +502,12 @@ void CheckBody(const Example& test, const Json& row, const Rows& rows, const fs:
             test.name + ": missing register " + std::to_string(reg));
   Require(text.find("s.load_") != string::npos && text.find("s.store_") != string::npos,
           test.name + ": lost physical frame transfers");
+  if (test.name == "limited_half")
+    Require(text.find("s.store_limited_release_le<16>") != string::npos, text);
+  if (test.name == "release_wide")
+    Require(text.find("s.store_release_le<64>") != string::npos, text);
+  if (test.name == "release_offset")
+    Require(text.find("s.store_release_le<16>") != string::npos, text);
   if (!test.stop_target.empty()) {
     const auto target = rows.at(test.stop_target).at("id").get<string>();
     const auto suffix = target.substr(string("function_").size());
@@ -552,6 +563,13 @@ struct RegisterState {
   bool fault = false;
   bool fault_choice = false;
   unsigned loads = 0;
+  unsigned releases = 0;
+  template<int Bits> void store_release_le(u64 p, u64 v, bool stack, bool tagged) {
+    static_assert(Bits == 32);
+    if (stack || !tagged || p != x3 || sp != 80 || bytes[80] != (link & 255) || loads) throw 1;
+    ++releases;
+    store_le<Bits>(p, v, stack, tagged);
+  }
   template<int Bits> void store_le(u64 p, u64 v, bool, bool) {
     if (fault_choice && (p == 80 || p == 88)) throw Fault{};
     if (fault && p == 40) throw Fault{};
@@ -578,7 +596,7 @@ struct RegisterState {
     source << Read(directory / row.at("source").get<string>()) << '\n'
            << "constexpr auto " << name << " = &" << row.at("id").get<string>() << ";\n";
   }
-  for (const auto* name : {"checked_local", "single_call", "single_register", "single_dynamic",
+  for (const auto* name : {"release_store", "checked_local", "single_call", "single_register", "single_dynamic",
                            "pair_store", "wide_pair", "pair_update", "pair_guard", "vector_save", "vector_writer",
                            "vector_index", "vector_signed", "structure_list", "structure_interleave",
                            "structure_lane", "tail_exit", "tail_bypass"}) {
@@ -619,6 +637,20 @@ int main() {
   RegisterState bypassed;
   bypassed.x2 = 0;
   if (!tail_bypass(bypassed) || bypassed.loads != 1 || bypassed.x0) return 33;
+  for (u64 address : {16, 40, 80}) {
+    RegisterState s;
+    s.x3 = address;
+    s.fault = address == 40;
+    try {
+      const bool ok = release_store(s);
+      if (s.fault || ok != (address != 80) || s.releases != 1 || s.loads != 1 ||
+          s.bytes[address] != 17 || s.sp != 96 ||
+          s.x30 != (address == 80 ? ((s.link >> 32) << 32 | 17) : s.link)) return 51;
+    } catch (Fault&) {
+      if (!s.fault || s.releases != 1 || s.loads || s.bytes[address] || s.sp != 80 ||
+          s.x30 != s.link) return 52;
+    }
+  }
   for (u64 address : {40, 80, 88}) {
     RegisterState s;
     s.x2 = address;
@@ -752,7 +784,7 @@ Files Export(const string& cli, const string& image, const Examples& examples, b
   }
   const auto directory = image + (strict ? "-strict" : "-normal");
   std::vector<string> args{cli, "d", "--json", image, "-o", directory,
-                           "--target-profile", "arm64+pauth"};
+                           "--target-profile", "arm64+pauth+lor+rcpc2"};
   if (strict) args.push_back("--require-complete");
   const int code = !written || (strict && written != examples.size()) ? 3 : 0;
   const auto report = Json::parse(RunChecked(args, code));

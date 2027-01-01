@@ -758,7 +758,13 @@ void Recover(const string& image, std::ostream& out, Bodies& bodies, bool strict
             vector->checked_vector_low64 == (1u << 8) &&
             std::holds_alternative<artifact::Failure>(backend.Recover(vector_id)),
             "conditional low-lane preservation must not become a strict proof");
-    for (const auto name : {"known_overlap", "ordered_write", "tail_writer",
+    const auto ordered_id = slots.at("ordered_write");
+    const auto ordered = backend.RecoverChecked(ordered_id);
+    Require(ordered && ordered->checked_registers == ((1u << 19) | (1u << 30)) &&
+            ordered->body.text.find("store_release_le<8>") != string::npos &&
+            std::holds_alternative<artifact::Failure>(backend.Recover(ordered_id)),
+            "release store must preserve ordering and require a checked return");
+    for (const auto name : {"known_overlap", "tail_writer",
                             "recursive_call"})
       Require(!backend.RecoverChecked(slots.at(name)), string(name) + ": unsafe checked recovery");
 
