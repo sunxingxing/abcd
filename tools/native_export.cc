@@ -392,6 +392,29 @@ class JumpLandings {
   }
   bool Empty() const { return first_.empty(); }
 
+  // A source excludes only its own entry. The two lowest indices for
+  // distinct entry owners therefore suffice for every site's domain.
+  // Keep source order for the generated binary search.
+  void FilterHandoffs(std::vector<JumpSource>& sites) const {
+    if (sites.empty()) return;
+    using Entry = std::pair<std::uint64_t, std::size_t>;
+    std::optional<Entry> first, second;
+    for (const auto& [address, landing] : first_) {
+      if (!landing.location || landing.location->offset) continue;
+      const Entry entry{landing.first, landing.location->function};
+      if (!first || entry < *first) {
+        if (first && first->second != entry.second) second = first;
+        first = entry;
+      } else if (entry.second != first->second && (!second || entry < *second)) {
+        second = entry;
+      }
+    }
+    std::erase_if(sites, [&](const JumpSource& site) {
+      const auto& target = first && first->second == site.function ? second : first;
+      return !target || target->first > site.upper;
+    });
+  }
+
   void CollectLocal(std::size_t table, std::span<const JumpSource> sites,
                     std::map<std::size_t, LocalJumps>& local) const {
     std::map<std::size_t, std::uint64_t> upper;
@@ -4868,8 +4891,8 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                           upper = std::max(upper, examined);
                           if (!call && !reg.authenticated) {
                             jump_upper = std::max(jump_upper, examined);
-                            if (!candidate && reg.frame == artifact::ExitFrame::kRestored && !f.exceptions)
-                              restored.push_back({entries.size(), stop.offset, reg.number, *load.index_upper,
+                            if (reg.frame == artifact::ExitFrame::kRestored && !f.exceptions)
+                              restored.push_back({entries.size(), stop.offset, reg.number, *examined,
                                                    region->stops_or_faults_only});
                           }
                         }
@@ -5183,16 +5206,21 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
         }
         // Function IDs are now available. Reuse callback observations,
         // including negative lookups. Never publish them as proven calls.
-        for (const auto& [key, demand] : dispatch_ids) {
+        for (auto& [key, demand] : dispatch_ids) {
           const auto group = demand.id;
           if (key.bias_alignment) {
             if (!demand.upper) continue;
             auto& table = dispatch_tables[group];
+            JumpLandings landings;
             if (const auto* module = description.module) {
               using Declaration = artifact::DispatchTableKey::Declaration;
               key.VisitDeclarations(*module, *demand.upper, [&](std::uint64_t index, Declaration kind, std::size_t id) {
                 if (kind == Declaration::kDefinition) {
                   table["definition_slots"].push_back({{"index", index}, {"pointer_definition", id}});
+                  // A local definition is a candidate physical location.
+                  // Interposition prevents treating it as initial contents.
+                  if (demand.jump_upper && index <= *demand.jump_upper)
+                    landings.Include(backend, {index, module->pointer_definitions[id].definition});
                 } else {
                   table["import_slots"].push_back({{"index", index}, {"import_write", id}});
                 }
@@ -5201,19 +5229,20 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
             const auto slots = backend.InitialCodeSlots({key.address}, key.stride, *demand.upper);
             if (slots.empty() && !table.contains("definition_slots") && !table.contains("import_slots")) continue;
             table["index_upper_examined"] = *demand.upper;
-            if (slots.empty()) continue;
-            auto& observations = table["initial_code_slots"];
-            JumpLandings landings;
-            for (const auto& slot : slots) {
-              observations.push_back({{"index", slot.index}, {"linked_target_va", slot.target.value}});
-              if (demand.jump_upper && slot.index <= *demand.jump_upper)
-                landings.Include(backend, slot);
+            if (!slots.empty()) {
+              auto& observations = table["initial_code_slots"];
+              for (const auto& slot : slots) {
+                observations.push_back({{"index", slot.index}, {"linked_target_va", slot.target.value}});
+                if (demand.jump_upper && slot.index <= *demand.jump_upper)
+                  landings.Include(backend, slot);
+              }
             }
             if (!landings.Empty()) {
               const auto path = "jump_table_" + std::to_string(group) + ".inc";
               auto source = landings.Render("jump_table_" + std::to_string(group),
                                             key.bias_alignment, table);
               if (!source.empty()) {
+                landings.FilterHandoffs(demand.restored);
                 if (!demand.restored.empty()) {
                   source += JumpLandings::Handoff(group, demand.restored);
                   table["entry_handoff"] = {{"sources", demand.restored.size()},

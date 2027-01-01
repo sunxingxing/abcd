@@ -116,14 +116,31 @@ void IndexedJumps(const Tools& tools, bool big) {
       floating_guest::Function("mixed_return", "cbz x0,1f\nadrp x8,slots\nadd x8,x8,:lo12:slots\n"
                                                "and x1,x1,#7\nldr x9,[x8,x1,lsl #3]\nbr x9\n1: ret") +
       floating_guest::Function("mixed_fault", "cbz x0,1f\nadrp x8,slots\nadd x8,x8,:lo12:slots\n"
-                                              "and x1,x1,#7\nldr x9,[x8,x1,lsl #3]\nbr x9\n1: brk #5") + R"(
+                                              "and x1,x1,#7\nldr x9,[x8,x1,lsl #3]\nbr x9\n1: brk #5") +
+      floating_guest::Function("initial_base", "adrp x8,base_slot\nldr x8,[x8,:lo12:base_slot]\n"
+                                               "and x1,x1,#7\nldr x9,[x8,x1,lsl #3]\nbr x9") +
+      floating_guest::Function("object_base", "adrp x8,object_slot\nldr x8,[x8,:lo12:object_slot]\n"
+                                              "ldr x9,[x8,x1,lsl #3]\nbr x9") +
+      floating_guest::Function("dirty_base", "sub sp,sp,#16\nadrp x8,object_slot\n"
+                                             "ldr x8,[x8,:lo12:object_slot]\nldr x9,[x8,x1,lsl #3]\nbr x9") +
+      floating_guest::Function("self_first", "adrp x8,self_slot\nldr x8,[x8,:lo12:self_slot]\n"
+                                             "cbz x0,1f\nand x1,x1,#1\nldr x9,[x8,x1,lsl #3]\nbr x9\n"
+                                             "1: and x1,x1,#3\nldr x9,[x8,x1,lsl #3]\nbr x9") + R"(
 .data
 .balign 8
 .rept 4095
 .quad .text
 .endr
+.weak observed
+.type observed,%object
+.size observed,16
+observed:
 slots:
 .quad .text,.text+8,.text+4,.text+1,slots,.text+28,0,.text,.text
+base_slot: .quad slots
+object_slot: .quad observed
+self_slot: .quad self_table
+self_table: .quad self_first,self_first,leaf,leaf
 )");
   RunChecked({"ccache", "aarch64-linux-gnu-gcc", big ? "-mbig-endian" : "-mlittle-endian",
               "-c", name + ".S", "-o", name + ".o"});
@@ -132,7 +149,7 @@ slots:
   const auto rows = Export(tools, name, name + "-out", 3);
   const auto manifest = Json::parse(Read(name + "-out/manifest.json"));
   const auto& tables = manifest.at("dispatch_tables");
-  Require(tables.size() == 1 && rows.size() == 10, tables.dump());
+  Require(tables.size() == 2 && rows.size() == 14, tables.dump());
   const auto& group = tables.at(0);
   // Index zero is bit 63 of the 65th bitmap (after the first direct
   // relocation). Verify the fixture exercises this restart boundary.
@@ -150,12 +167,27 @@ slots:
                                 Json{{"index", 5}, {"linked_target_va", leaf + 28}},
                                 Json{{"index", 7}, {"linked_target_va", leaf}}}), group.dump());
   const auto& lookup = group.at("jump_lookup");
+  for (unsigned i : {10, 11, 12}) {
+    const auto& row = rows.at(i);
+    const auto& transfer = row.at("entry_region").at("transfers").at(0);
+    const auto& load = transfer.at("target_load");
+    Require(load.at(i == 10 ? "initial_dispatch_table" : "object_dispatch_table") == 0 &&
+            !load.contains("dispatch_table") && !transfer.contains("target_va") &&
+            !row.contains("source") && !row.contains("guarded_dispatch"), row.dump());
+    if (i != 10) Require(load.at("object_index_upper_examined") == 1 &&
+                         !load.at("index").contains("upper_inclusive"), load.dump());
+  }
   const auto& landings = group.at("jump_landings");
   Require(!lookup.at("executes_transfer") && lookup.at("miss") == "unknown" &&
           landings.size() == 4 && landings[0].at("function") == rows.at(0).at("id") &&
           landings[0].at("byte_offset") == 0 && landings[0].at("first_index") == 0 &&
           landings[1].at("byte_offset") == 4 && landings[1].at("first_index") == 2, group.dump());
-  const auto code = Read(std::filesystem::path(name + "-out") / lookup.at("path").get<string>());
+  const auto& self = tables.at(1);
+  Require(!self.contains("initial_code_slots") && self.at("definition_slots").size() == 4 &&
+          self.at("jump_landings").size() == 2 && self.at("entry_handoff").at("sources") == 1,
+          self.dump());
+  const auto code = Read(std::filesystem::path(name + "-out") / lookup.at("path").get<string>()) +
+      Read(std::filesystem::path(name + "-out") / self.at("jump_lookup").at("path").get<string>());
   const auto cases = Read(std::filesystem::path(name + "-out") /
                           group.at("entry_follow").at("prefix_cases").get<string>());
   Require(cases.find("function_8.entry.inc") == string::npos &&
@@ -207,6 +239,20 @@ int main() {
   if (!hit.known || hit.function || hit.byte_offset || reads != 1) return 3;
   if (jump_table_0_handoff(1, 12, bias, read).known ||
       jump_table_0_handoff(3, 20, bias, read).known || reads != 1) return 4;
+  unsigned observed = 0;
+  u64 actual = leaf + bias + 28;
+  auto loaded = [&](unsigned reg) { ++observed; return reg == 9 ? actual : 0ull; };
+  if (!jump_table_0_handoff(10, 16, bias, loaded).known ||
+      jump_table_0_handoff(11, 12, bias, loaded).known || observed != 2) return 15;
+  actual = leaf + bias + 8;
+  auto from_object = jump_table_0_handoff(11, 12, bias, loaded);
+  if (!from_object.known || from_object.function != 1 ||
+      jump_table_0_handoff(12, 16, bias, loaded).known || observed != 3) return 16;
+  actual = leaf + bias + 12;
+  if (jump_table_0_handoff(10, 16, bias, loaded).known || observed != 4) return 17;
+  actual = leaf + bias;
+  if (jump_table_1_handoff(13, 20, bias, loaded).known || observed != 4 ||
+      !jump_table_1_handoff(13, 32, bias, loaded).known || observed != 5) return 18;
   if (jump_table_0_handoff(1, 16, bias, [&](unsigned) { return leaf + bias + 8; }).known ||
       jump_table_0_handoff(1, 16, bias, [&](unsigned) { return leaf + bias + 4; }).known ||
       jump_table_0_handoff(2, 16, bias, [&](unsigned) { return leaf + bias + 28; }).known) return 5;
@@ -263,7 +309,7 @@ int main() {
   RunChecked({"ccache", tools.compiler, "-std=c++20", "-c", name + ".cc", "-o", name + "-host.o"});
   RunChecked({tools.compiler, name + "-host.o", "-o", name + "-host"});
   RunChecked({"./" + name + "-host"});
-  Require(group.at("entry_handoff").at("sources") == 4 &&
+  Require(group.at("entry_handoff").at("sources") == 6 &&
           !group.at("entry_handoff").at("executes_transfer"), group.dump());
   const auto frame = [&](unsigned i, const char* result, unsigned stop = 0) {
     const auto& row = rows.at(i);
