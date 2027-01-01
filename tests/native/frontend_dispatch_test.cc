@@ -1921,6 +1921,75 @@ int main(){
   RunChecked({"./" + name + "-host"});
 }
 
+void ProfileMachineBodies(const string& cli, const string& compiler, bool big) {
+  const string name = big ? "body_be" : "body_le";
+  Assemble(name, Function("invoke", "add x0,x0,#1\nbti c\nblr x3\nret") +
+                 Function("partial", "add x0,x0,#2\nbti c\nblr x4\n.word 0xffffffff\nret"),
+           big, "armv8.5-a");
+  RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", name + ".o", "-o", name + ".so"});
+  const auto dir = name + "-out";
+  const auto rows = Export(cli, name + ".so", dir, 3);
+  const auto manifest = Json::parse(Read(dir + "/manifest.json"));
+  const string profile = "arm64+bti";
+  const auto& table = manifest.at("loaded_profile_bodies").at(profile);
+  const auto& proof = rows.at(0).at("semantic_verification");
+  const auto& body = proof.at("profile_body");
+  Require(proof.contains("instruction_prefix") && rows.at(0).at("refused") == "requires_bti" &&
+          !rows.at(0).contains("source") && !manifest.contains("loaded_dispatch") &&
+          !rows.at(1).at("semantic_verification").contains("profile_body") &&
+          table.at("entries") == 1 && table.at("requires_explicit_resume") &&
+          !table.at("global_dispatch").get<bool>() && body.at("target_profile") == profile, manifest.dump());
+  const auto exact = Export(cli, name + ".so", name + "-exact", 3, profile);
+  Require(Read(fs::path(dir) / body.at("open_adapter").at("path").get<string>()) ==
+              Read(fs::path(name + "-exact") / exact.at(0).at("open_adapter").at("path").get<string>()) &&
+          body.at("semantic_verification").at("call_boundary") ==
+              exact.at(0).at("semantic_verification").at("call_boundary"), body.dump());
+  Export(cli, name + ".so", name + "-limited", 3, "arm64");
+  Require(!Json::parse(Read(name + "-limited/manifest.json")).contains("loaded_profile_bodies"), name);
+  Write(name + ".cc", "#include <string_view>\nusing u64=unsigned long long;\nconstexpr u64 entry=" +
+      rows.at(0).at("va").dump() + R"cpp(ull;
+struct RegisterState {
+  u64 x0=4,x3=91,x30=72,landing=0;
+  void branch_target_identification_at(u64 pc,unsigned option) {
+    if(option!=1 || landing)throw 1;
+    landing=pc;
+  }
+};
+struct Host {
+  u64 base=0,returned=0,redirected=0;
+  bool enabled=false,redirect_reply=false;
+  explicit Host(u64 bias):base(bias){}
+  u64 image_load_bias() const {return base;}
+  bool supports_target_profile(std::string_view profile) const {return enabled && profile=="arm64+bti";}
+  struct Reply {bool resumed; u64 destination;};
+  Reply call_with_resume(RegisterState& s,u64 pc,u64 target){
+    if(pc!=base+entry+8 || target!=91 || s.x0!=5 || s.x30!=pc+4)throw 2;
+    s.x0=6;
+    return {true,redirect_reply?37:pc+4};
+  }
+  void redirect(RegisterState&,u64,u64 target){redirected=target;}
+  void return_to(RegisterState&,u64 target){returned=target;}
+};
+)cpp" + "#include \"" + dir + "/" + table.at("path").get<string>() + "\"\nusing Image=" +
+      table.at("type").get<string>() + R"cpp(<Host>;
+int main(){
+  for(u64 base:{0ull,0x30000ull})for(bool redirect:{false,true}){
+    Image image(base);
+    RegisterState s;
+    if(image.try_entry(s,base+entry))return 1;
+    image.enabled=true;
+    if(image.try_entry(s,base+entry+4) || s.x0!=4 || s.x30!=72 || s.landing)return 2;
+    image.redirect_reply=redirect;
+    if(!image.try_entry(s,base+entry) || s.x0!=6 || s.landing!=base+entry+4)return 3;
+    if(image.returned!=(redirect?0:base+entry+12) || image.redirected!=(redirect?37:0))return 4;
+  }
+}
+)cpp");
+  RunChecked({"ccache", compiler, "-std=c++20", "-c", name + ".cc", "-o", name + "-host.o"});
+  RunChecked({compiler, name + "-host.o", "-o", name + "-host"});
+  RunChecked({"./" + name + "-host"});
+}
+
 void Profile(const string& cli, const string& compiler) {
   Assemble("probe", Function("probe", "cnt x0,x1\nret"), false, "armv8-a+cssc");
   fs::rename("probe.o", "probe.abc");
@@ -8324,6 +8393,7 @@ int main(int argc, char** argv) try {
   cli_fixture::Workspace workspace;
   Profile(cli, argv[2]);
   for (bool big : {false, true}) ProfileMachineLeaves(cli, argv[2], big);
+  for (bool big : {false, true}) ProfileMachineBodies(cli, argv[2], big);
   LandingPolicy(cli, argv[2]);
   WaitEvents(cli, argv[2]);
   ScalableCounts(cli, argv[2], argv[3]);

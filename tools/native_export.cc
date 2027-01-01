@@ -2438,8 +2438,9 @@ class LoadedDispatch {
     const bool prefix = scope_ == Scope::kPrefix;
     const bool leaf = scope_ == Scope::kLeaf;
     const bool handoff = scope_ == Scope::kHandoff;
-    if (!profile.empty() && !leaf) return false;
-    const std::string type = !profile.empty() ? "LoadedProfileLeaves" + std::to_string(ordinal) :
+    if (!profile.empty() && !leaf && scope_ != Scope::kBody) return false;
+    const std::string type = !profile.empty() ?
+                             (leaf ? "LoadedProfileLeaves" : "LoadedProfileBodies") + std::to_string(ordinal) :
                              handoff ? "LoadedExtentHandoffs" :
                              leaf ? "LoadedLeaves" : prefix ? "LoadedPrefixes" : "LoadedInstance";
     const auto method = handoff ? "try_handoff" : leaf ? "try_leaf" : prefix ? "try_prefix" : "try_entry";
@@ -2484,23 +2485,25 @@ template<class Enter>
       if (!Host::confirm_extent_handoff(static_cast<const RegisterState&>(s), pc, destination)) return false;
 )cpp";
     source << entry_lookup_invoke << "};\n";
-    const std::string file = !profile.empty() ? "loaded-profile-leaves-" + std::to_string(ordinal) + ".inc" :
+    const std::string file = !profile.empty() ?
+                             (leaf ? "loaded-profile-leaves-" : "loaded-profile-bodies-") +
+                                 std::to_string(ordinal) + ".inc" :
                              handoff ? "loaded-extent-handoffs.inc" :
                              leaf ? "loaded-leaves.inc" : prefix ? "loaded-prefixes.inc" : "loaded-dispatch.inc";
     if (!Write(directory / file, std::move(source).str())) return false;
-    auto& table = !profile.empty() ? manifest["loaded_profile_leaves"][profile] :
+    auto& table = !profile.empty() ? manifest[leaf ? "loaded_profile_leaves" : "loaded_profile_bodies"][profile] :
                   manifest[handoff ? "loaded_extent_handoffs" :
                            leaf ? "loaded_leaves" : prefix ? "loaded_prefixes" : "loaded_dispatch"];
     table = {{"path", file}, {"entries", entries_.size()},
         {"type", type}, {"method", method}, {"scope", "one_loaded_image"},
         {"global_dispatch", false}, {"binding_verified", false},
         {"miss", "unchanged_state"}, {"requires_explicit_resume", ordinary_}};
+    if (!profile.empty()) {
+      table["target_profile"] = profile;
+      table["requires"] = {"supports_target_profile"};
+    }
     if (leaf) {
       table["hit"] = "one_verified_leaf_state";
-      if (!profile.empty()) {
-        table["target_profile"] = profile;
-        table["requires"] = {"supports_target_profile"};
-      }
     } else if (handoff) {
       table["hit"] = "one_confirmed_destination";
       table["automatic"] = false;
@@ -2594,6 +2597,256 @@ using ProcedureLeafRelay = ProcedureRelay<ProcedureLeafHost<Host>>;
                     "unchanged_state_on_decline", "explicit_resume_after_return"}}};
   return true;
 }
+
+const char* WriteOpenAdapter(const std::filesystem::path& directory, const std::string& path,
+                             const artifact::RecoveryEvidence& facts,
+                             const artifact::RecoveryEvidence::OpenRelation& open,
+                             LoadedDispatch& loaded_dispatch, Json& row) {
+  const auto& summary = facts.summary;
+  const bool rebased = facts.verification.open_image_relative;
+  const auto image_contract = rebased ? "same_image_and_valid_load_bias" : "fixed_image";
+  if (!Write(directory / path,
+             "// Body for void adapter(RegisterState& s, Environment& env).\n"
+             "// call resumes only at PC+4 on true. All state is shared by reference.\n"
+             "// Optional call_with_resume(s, pc, target) returns {bool resumed, u64 destination}.\n"
+             "// A different destination invokes env.redirect(s, pc, destination) and exits this adapter.\n"
+             "// tail and return_to are terminal. No ABI or normal return assumed.\n"
+             "// env.check_vector_access(const state, pc) returns void or throws before use. Absent means always enabled.\n"
+             "// s.synchronous_trap_at(pc, word) must propagate a terminal trap without returning.\n"
+             "// BTI requires s.branch_target_identification_at(pc, option) on every visit or propagates a fault.\n"
+             "// Optional env.observe_memory_site(pc, count) observes memory requests without changing state.\n" +
+             facts.open_body)) return "write_open_body";
+  row["open_adapter"] = {{"path", path}, {"state", "shared_machine_state"},
+                         {"resume", "normal_pc_plus_4"}, {"address_model", rebased ? "rebased" : "fixed"}};
+  if (rebased) {
+    row["open_adapter"]["binding"] = "env.image_load_bias_once_at_entry";
+    row["open_adapter"]["requires"] = {"matching_loaded_image", "stable_executable_bytes",
+                                       "valid_aligned_mapping", "nonmutating_bias_query"};
+  }
+  const bool has_ordinary_call = open.ordinary;
+  if (has_ordinary_call)
+    row["open_adapter"]["resume_protocol"] = {
+        {"call", "assumed_link_on_true"}, {"call_with_resume", "check_destination_each_visit"},
+        {"mismatch", "redirect_and_exit"}};
+  const auto& prefix = facts.verification.open_entry;
+  const auto& paths = facts.verification.open_paths;
+  if (paths.supervisor_sites)
+    row["open_adapter"]["supervisor_protocol"] = {
+        {"method", "supervisor_with_resume"}, {"sites", paths.supervisor_sites},
+        {"link", "unchanged_by_request"}, {"mismatch", "redirect_and_exit"},
+        {"global_dispatch", false}};
+  const bool related = open.normal;
+  row["semantic_verification"]["call_boundary"] = {
+      {"normal_paths", {{"reachable_steps", paths.reachable}, {"matched_steps", paths.matched},
+                        {"requests", paths.requests},
+                        {"tail_requests", paths.tails}, {"return_sites", paths.returns},
+                        {"memory_steps", paths.memory_steps},
+                        {"requires", "equal_entry_and_matching_normal_completions"}}},
+      {"entry_prefix", {{"bytes", prefix.words * 4}, {"requests", prefix.requests},
+                        {"terminal", prefix.terminal},
+                        {"requires", "equal_entry_and_matching_normal_completions"}}},
+      {"sites", summary.calls.size()}, {"site_coverage", "one_per_static_transfer"},
+      {"request_relation", facts.verification.open_requests_verified
+                               ? "verified_transfer_from_equal_state" : "unverified"},
+      {"control_relation", facts.verification.open_control_verified
+                               ? "verified_normal_edges" : "unverified"},
+      {"environment", "same_dynamic_events_and_completions"},
+      {"resume_proof", open.resume != artifact::OpenResumeProof::kUnverified
+          ? (has_ordinary_call ? "explicit_destination" : "tail_only") : "unverified"},
+      {"completion_relation", related
+          ? "conditional_shared_state_no_local_handlers" : "unverified"},
+      {"equivalence", "unverified"}};
+  if (related) {
+    auto& boundary = row["semantic_verification"]["call_boundary"];
+    boundary["local_exits"] = {{"ordered_fault_steps", paths.ordered_fault_steps},
+                               {"vector_access_sites", paths.vector_access_sites},
+                               {"nonempty_store_prefixes", paths.store_prefixes},
+                               {"unresolved_instructions", paths.unresolved_local_exits}};
+    DescribeAccessSites(boundary["local_exits"], paths);
+    if (open.terminal_faults) {
+      // Conditional on the same dynamic environment and ordered
+      // memory primitives. No successful-access premise here.
+      const auto trace = [&](const char* kind, const char* resume) {
+        Json relation = {
+          {"scope", "open_adapter_only"}, {"kind", kind},
+          {"requires", {"equal_entry_state", image_contract, "faithful_local_primitives",
+                        "same_dynamic_replies_and_effects", resume,
+                        "same_ordered_memory_replies", "synchronous_fault_before_step_commit",
+                        "nonmutating_observer", "no_local_handlers"}},
+          {"observes", {"ordered_requests", "shared_state", "return_target", "tail_transfer",
+                        "propagated_completion", "fault_pc_and_ordinal", "completed_store_prefix"}}};
+        DescribeAccessRequirements(relation, paths);
+        if (paths.supervisor_sites) {
+          relation["requires"].push_back("explicit_supervisor_destination_on_each_resume");
+          relation["requires"].push_back("faithful_supervisor_redirect_handoff");
+          relation["observes"].push_back("supervisor_pc_immediate_and_shared_state");
+          relation["observes"].push_back("supervisor_redirect_destination");
+        }
+        if (paths.vector_access_sites)
+          relation["observes"].push_back("vector_denial_before_effects");
+        if (paths.floating_sites)
+          relation["observes"].push_back("fpsr_and_fp_trap_before_destination_or_flags");
+        if (paths.landing_checks)
+          relation["observes"].push_back("landing_pc_option_and_denial_before_successor");
+        if (paths.wait_sites)
+          relation["observes"].push_back("wait_pc_word_and_completion_before_successor");
+        if (paths.scalable_count_sites)
+          relation["observes"].push_back("scalable_count_pc_word_and_access_before_destination");
+        if (paths.scalable_vector_sites)
+          relation["observes"].push_back("scalable_vector_pc_word_and_access_before_effects");
+        if (paths.system_register_sites)
+          relation["observes"].push_back("system_register_pc_selector_rt_and_fault_before_commit");
+        if (paths.system_instruction_sites)
+          relation["observes"].push_back("system_instruction_pc_selector_rt_and_effects_before_successor");
+        if (paths.atomic_updates)
+          relation["observes"].push_back("atomic_address_action_input_and_old_value_before_register_commit");
+        if (paths.monitor_steps)
+          relation["observes"].push_back("monitor_effects_and_conditional_store_status");
+        if (paths.prefetch_sites)
+          relation["observes"].push_back("ordered_prefetch_address_hint_and_range_metadata");
+        if (paths.pointer_operations)
+          relation["observes"].push_back("pointer_pc_word_inputs_and_completion_before_commit");
+        if (paths.link_operations)
+          relation["observes"].push_back("link_pc_word_lr_sp_and_completion_before_commit");
+        if (paths.terminal_traps)
+          relation["observes"].push_back("trap_pc_word_and_shared_state");
+        return relation;
+      };
+      boundary["terminal_fault_relation"] =
+          trace("conditional_trace_with_terminal_faults", "normal_resume_at_link");
+      if (open.resume == artifact::OpenResumeProof::kExplicitDestination) {
+        // This is a property of the destination-aware request
+        // program. It cannot be used as a callee effect summary.
+        boundary["reply_relation"] = {
+            {"scope", "call_with_resume_only"},
+            {"sites", paths.requests - paths.tails},
+            {"normal", "read_status_and_destination_once"},
+            {"elsewhere", "redirect_once_and_exit"},
+            {"host_stop", "read_status_only_and_exit"},
+            {"throw_fault_or_no_return", "no_reply_read"}};
+        // Same local obligations, but an explicit reply determines
+        // whether the trace resumes or ends at the handoff.
+        auto& prefix_relation = boundary["redirect_prefix_relation"];
+        prefix_relation = trace("conditional_trace_to_redirect", "explicit_destination_on_each_resume");
+        prefix_relation["requires"].push_back("faithful_redirect_handoff");
+        prefix_relation["observes"].push_back("redirect_pc_destination_and_shared_state");
+        prefix_relation["ends_before"] = "execution_at_redirect_destination";
+      }
+      if (open.modular) {
+        // Refer to the existing primitive obligations instead of
+        // duplicating their potentially large per-function lists.
+        boundary["modular_relation"] = {
+            {"kind", "conditional_open_trace_equivalence"},
+            {"scope", open.maximum_bias ? "loaded_instance_adapter_until_handoff"
+                                        : "fixed_image_adapter_until_handoff"},
+            {"environment", "shared_history_dependent_transition_relation"},
+            {"coupling", "fresh_choice_per_equal_request_and_state"},
+            {"coverage", "all_finite_prefixes"},
+            {"steps", paths.matched}, {"requests", paths.requests},
+            {"premises_and_observations", open.ordinary ? "redirect_prefix_relation"
+                                                        : "terminal_fault_relation"}};
+        if (paths.supervisor_sites) {
+          boundary["modular_relation"]["supervisor_sites"] = paths.supervisor_sites;
+          boundary["modular_relation"]["global_dispatch"] = false;
+        }
+        if (open.maximum_bias) {
+          const auto& binding = *facts.verification.open_binding;
+          if (!loaded_dispatch.Include(open, binding, path)) return "invalid_loaded_entry";
+          boundary["modular_relation"]["binding"] = {
+              {"linked_entry", binding.entry}, {"extent_bytes", binding.bytes},
+              {"bias_alignment", binding.stride}, {"maximum_bias", *open.maximum_bias},
+              {"requires", {"open_adapter.binding", "open_adapter.requires",
+                            "same_loaded_instance_until_handoff",
+                            "entry_pc_equals_linked_entry_plus_bias"}},
+              {"global_dispatch", false}};
+        }
+      }
+    }
+    if (open.ordered_memory) {
+      row["semantic_verification"]["call_boundary"]["local_fault_relation"] = {
+          {"scope", "open_adapter_only"}, {"kind", "conditional_memory_prefix"},
+          {"fault_points", paths.memory_steps},
+          {"requires", {"equal_pre_access_state", "same_ordered_memory_primitive",
+                        "same_fault_ordinal_and_effects", "terminal_fault_no_local_handler"}},
+          {"observes", {"instruction_pc", "access_ordinal", "completed_store_prefix",
+                        "no_load_commit", "no_base_update"}}};
+      DescribeMemoryRequirements(boundary["local_fault_relation"], paths);
+      if (paths.monitor_steps)
+        boundary["local_fault_relation"]["observes"].push_back("no_faulting_status_commit");
+    }
+    auto& normal = boundary["adapter_relation"];
+    normal = {
+        {"scope", "open_adapter_only"}, {"kind", "conditional_trace_equivalence"},
+        {"requires", {"equal_entry_state", image_contract, "faithful_local_primitives",
+                      "successful_local_memory", "same_dynamic_replies_and_effects",
+                      "normal_resume_at_link", "no_local_handlers"}},
+        {"observes", {"ordered_requests", "shared_state", "return_target",
+                      "tail_transfer", "propagated_completion"}}};
+    DescribeAccessRequirements(normal, paths);
+    if (paths.unresolved_local_exits)
+      normal["requires"].push_back("no_unresolved_local_exit_taken");
+  }
+  return nullptr;
+}
+
+// Group by profile to pay for discovery and the new call index once per
+// configuration. Discovery may reorder ranges, so join on physical entries.
+class ProfileBodies {
+ public:
+  void Observe(const artifact::RecoveryEvidence::OpenRelation& open,
+               const artifact::RecoveryEvidence::ConditionalBody& view,
+               const artifact::Function& function, std::size_t index) {
+    if (!open.instruction_prefix || !open.maximum_bias || !view.suggested_profile ||
+        view.profile_machine_leaf) return;
+    if (const auto* address = std::get_if<artifact::VirtualAddress>(&function.start))
+      candidates_[*view.suggested_profile].emplace(address->value, index);
+  }
+
+  const char* Publish(const artifact::FrontendFactory& factory, artifact::Bytes bytes,
+                      std::span<const artifact::Function> original, const std::filesystem::path& directory,
+                      Json& entries, Json& manifest) const {
+    std::size_t ordinal = 0;
+    for (const auto& [profile, candidates] : candidates_) {
+      LoadedDispatch table(LoadedDispatch::Scope::kBody);
+      const char* error = nullptr;
+      // A failed optional profile parse leaves the selected prefix intact.
+      factory.Visit(bytes, [&](const artifact::Backend& exact) {
+        const auto description = exact.Describe();
+        if (description.profile_origin != "explicit" || description.profile != profile) return 0;
+        const auto functions = exact.Functions();
+        for (std::size_t i = 0; i < functions.size(); ++i) {
+          const auto& function = functions[i];
+          const auto* address = std::get_if<artifact::VirtualAddress>(&function.start);
+          if (!address) continue;
+          const auto it = candidates.find(address->value);
+          if (it == candidates.end()) continue;
+          const auto index = it->second;
+          if (!std::ranges::equal(function.code, original[index].code)) continue;
+          artifact::RecoveryEvidence facts;
+          exact.Recover(i, nullptr, &facts);
+          const auto open = facts.VisitCalls([](const auto&) {});
+          if (!open.modular || !open.maximum_bias || facts.open_body.empty()) continue;
+          const auto& binding = *facts.verification.open_binding;
+          if (binding.entry != address->value || binding.bytes != function.code.size()) continue;
+          const auto path = "function_" + std::to_string(index) + ".profile-open.inc";
+          auto& result = entries.at(index)["semantic_verification"]["profile_body"];
+          error = WriteOpenAdapter(directory, path, facts, open, table, result);
+          if (error) return 1;
+          result["target_profile"] = profile;
+          result["global_dispatch"] = false;
+          result["open_adapter"]["requires"].push_back("supports_target_profile");
+        }
+        return 0;
+      }, profile);
+      if (error) return error;
+      if (!table.Publish(directory, manifest, profile, ordinal++)) return "write_profile_bodies";
+    }
+    return nullptr;
+  }
+
+ private:
+  std::map<std::string, std::map<std::uint64_t, std::size_t>> candidates_;
+};
 
 // One fixed image per export. A hit executes a single adapter, never a
 // recursive chain. The environment owns any subsequent transfer.
@@ -3661,6 +3914,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
         LoadedDispatch loaded_leaves(LoadedDispatch::Scope::kLeaf);
         LoadedEntryCounts strict_entries, refused_entries;
         std::map<std::string, LoadedDispatch> profile_leaves;
+        ProfileBodies profile_bodies;
         std::set<std::size_t> tail_destinations;
         CalledPrefixes called_prefixes;
         ProcedurePrefixes procedure_prefixes(backend);
@@ -3825,39 +4079,9 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                      !summary.incomplete_continuation && !facts.verification.open_paths.register_exits &&
                      !facts.verification.open_paths.instruction_exits && !facts.verification.open_paths.taken_exits) {
             const auto path = id + ".open.inc";
-            const bool rebased = facts.verification.open_image_relative;
-            const auto image_contract = rebased ? "same_image_and_valid_load_bias" : "fixed_image";
-            if (!Write(*output / path,
-                       "// Body for void adapter(RegisterState& s, Environment& env).\n"
-                       "// call resumes only at PC+4 on true. All state is shared by reference.\n"
-                       "// Optional call_with_resume(s, pc, target) returns {bool resumed, u64 destination}.\n"
-                       "// A different destination invokes env.redirect(s, pc, destination) and exits this adapter.\n"
-                       "// tail and return_to are terminal. No ABI or normal return assumed.\n"
-                       "// env.check_vector_access(const state, pc) returns void or throws before use. Absent means always enabled.\n"
-                       "// s.synchronous_trap_at(pc, word) must propagate a terminal trap without returning.\n"
-                       "// BTI requires s.branch_target_identification_at(pc, option) on every visit or propagates a fault.\n"
-                       "// Optional env.observe_memory_site(pc, count) observes memory requests without changing state.\n" +
-                       facts.open_body)) return fail("write_open_body");
-            row["open_adapter"] = {{"path", path}, {"state", "shared_machine_state"},
-                                   {"resume", "normal_pc_plus_4"}, {"address_model", rebased ? "rebased" : "fixed"}};
-            if (rebased) {
-              row["open_adapter"]["binding"] = "env.image_load_bias_once_at_entry";
-              row["open_adapter"]["requires"] = {"matching_loaded_image", "stable_executable_bytes",
-                                                 "valid_aligned_mapping", "nonmutating_bias_query"};
-            }
-            const bool has_ordinary_call = open.ordinary;
-            if (has_ordinary_call)
-              row["open_adapter"]["resume_protocol"] = {
-                  {"call", "assumed_link_on_true"}, {"call_with_resume", "check_destination_each_visit"},
-                  {"mismatch", "redirect_and_exit"}};
-            const auto& prefix = facts.verification.open_entry;
-            const auto& paths = facts.verification.open_paths;
-            if (paths.supervisor_sites)
-              row["open_adapter"]["supervisor_protocol"] = {
-                  {"method", "supervisor_with_resume"}, {"sites", paths.supervisor_sites},
-                  {"link", "unchanged_by_request"}, {"mismatch", "redirect_and_exit"},
-                  {"global_dispatch", false}};
-            const bool related = open.normal;
+            if (auto error = WriteOpenAdapter(*output, path, facts, open, loaded_dispatch, row))
+              return fail(error);
+            if (open.modular && open.maximum_bias) loaded_entry = LoadedEntry::kBody;
             open_dispatch.Include(open, f, path, summary.calls.size());
             if (open.CanChain() && facts.verification.open_paths.tails)
               for (const auto& call : summary.calls)
@@ -3865,157 +4089,6 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                 // dynamic transfer still dispatches on the actual address.
                 if (call.tail && call.function)
                   tail_destinations.insert(*call.function);
-            row["semantic_verification"]["call_boundary"] = {
-                {"normal_paths", {{"reachable_steps", paths.reachable}, {"matched_steps", paths.matched},
-                                  {"requests", paths.requests},
-                                  {"tail_requests", paths.tails}, {"return_sites", paths.returns},
-                                  {"memory_steps", paths.memory_steps},
-                                  {"requires", "equal_entry_and_matching_normal_completions"}}},
-                {"entry_prefix", {{"bytes", prefix.words * 4}, {"requests", prefix.requests},
-                                  {"terminal", prefix.terminal},
-                                  {"requires", "equal_entry_and_matching_normal_completions"}}},
-                {"sites", summary.calls.size()}, {"site_coverage", "one_per_static_transfer"},
-                {"request_relation", facts.verification.open_requests_verified
-                                         ? "verified_transfer_from_equal_state" : "unverified"},
-                {"control_relation", facts.verification.open_control_verified
-                                         ? "verified_normal_edges" : "unverified"},
-                {"environment", "same_dynamic_events_and_completions"},
-                {"resume_proof", open.resume != artifact::OpenResumeProof::kUnverified
-                    ? (has_ordinary_call ? "explicit_destination" : "tail_only") : "unverified"},
-                {"completion_relation", related
-                    ? "conditional_shared_state_no_local_handlers" : "unverified"},
-                {"equivalence", "unverified"}};
-            if (related) {
-              auto& boundary = row["semantic_verification"]["call_boundary"];
-              boundary["local_exits"] = {{"ordered_fault_steps", paths.ordered_fault_steps},
-                                         {"vector_access_sites", paths.vector_access_sites},
-                                         {"nonempty_store_prefixes", paths.store_prefixes},
-                                         {"unresolved_instructions", paths.unresolved_local_exits}};
-              DescribeAccessSites(boundary["local_exits"], paths);
-              if (open.terminal_faults) {
-                // Conditional on the same dynamic environment and ordered
-                // memory primitives. No successful-access premise here.
-                const auto trace = [&](const char* kind, const char* resume) {
-                  Json relation = {
-                    {"scope", "open_adapter_only"}, {"kind", kind},
-                    {"requires", {"equal_entry_state", image_contract, "faithful_local_primitives",
-                                  "same_dynamic_replies_and_effects", resume,
-                                  "same_ordered_memory_replies", "synchronous_fault_before_step_commit",
-                                  "nonmutating_observer", "no_local_handlers"}},
-                    {"observes", {"ordered_requests", "shared_state", "return_target", "tail_transfer",
-                                  "propagated_completion", "fault_pc_and_ordinal", "completed_store_prefix"}}};
-                  DescribeAccessRequirements(relation, paths);
-                  if (paths.supervisor_sites) {
-                    relation["requires"].push_back("explicit_supervisor_destination_on_each_resume");
-                    relation["requires"].push_back("faithful_supervisor_redirect_handoff");
-                    relation["observes"].push_back("supervisor_pc_immediate_and_shared_state");
-                    relation["observes"].push_back("supervisor_redirect_destination");
-                  }
-                  if (paths.vector_access_sites)
-                    relation["observes"].push_back("vector_denial_before_effects");
-                  if (paths.floating_sites)
-                    relation["observes"].push_back("fpsr_and_fp_trap_before_destination_or_flags");
-                  if (paths.landing_checks)
-                    relation["observes"].push_back("landing_pc_option_and_denial_before_successor");
-                  if (paths.wait_sites)
-                    relation["observes"].push_back("wait_pc_word_and_completion_before_successor");
-                  if (paths.scalable_count_sites)
-                    relation["observes"].push_back("scalable_count_pc_word_and_access_before_destination");
-                  if (paths.scalable_vector_sites)
-                    relation["observes"].push_back("scalable_vector_pc_word_and_access_before_effects");
-                  if (paths.system_register_sites)
-                    relation["observes"].push_back("system_register_pc_selector_rt_and_fault_before_commit");
-                  if (paths.system_instruction_sites)
-                    relation["observes"].push_back("system_instruction_pc_selector_rt_and_effects_before_successor");
-                  if (paths.atomic_updates)
-                    relation["observes"].push_back("atomic_address_action_input_and_old_value_before_register_commit");
-                  if (paths.monitor_steps)
-                    relation["observes"].push_back("monitor_effects_and_conditional_store_status");
-                  if (paths.prefetch_sites)
-                    relation["observes"].push_back("ordered_prefetch_address_hint_and_range_metadata");
-                  if (paths.pointer_operations)
-                    relation["observes"].push_back("pointer_pc_word_inputs_and_completion_before_commit");
-                  if (paths.link_operations)
-                    relation["observes"].push_back("link_pc_word_lr_sp_and_completion_before_commit");
-                  if (paths.terminal_traps)
-                    relation["observes"].push_back("trap_pc_word_and_shared_state");
-                  return relation;
-                };
-                boundary["terminal_fault_relation"] =
-                    trace("conditional_trace_with_terminal_faults", "normal_resume_at_link");
-                if (open.resume == artifact::OpenResumeProof::kExplicitDestination) {
-                  // This is a property of the destination-aware request
-                  // program. It cannot be used as a callee effect summary.
-                  boundary["reply_relation"] = {
-                      {"scope", "call_with_resume_only"},
-                      {"sites", paths.requests - paths.tails},
-                      {"normal", "read_status_and_destination_once"},
-                      {"elsewhere", "redirect_once_and_exit"},
-                      {"host_stop", "read_status_only_and_exit"},
-                      {"throw_fault_or_no_return", "no_reply_read"}};
-                  // Same local obligations, but an explicit reply determines
-                  // whether the trace resumes or ends at the handoff.
-                  auto& prefix_relation = boundary["redirect_prefix_relation"];
-                  prefix_relation = trace("conditional_trace_to_redirect", "explicit_destination_on_each_resume");
-                  prefix_relation["requires"].push_back("faithful_redirect_handoff");
-                  prefix_relation["observes"].push_back("redirect_pc_destination_and_shared_state");
-                  prefix_relation["ends_before"] = "execution_at_redirect_destination";
-                }
-                if (open.modular) {
-                  // Refer to the existing primitive obligations instead of
-                  // duplicating their potentially large per-function lists.
-                  boundary["modular_relation"] = {
-                      {"kind", "conditional_open_trace_equivalence"},
-                      {"scope", open.maximum_bias ? "loaded_instance_adapter_until_handoff"
-                                                  : "fixed_image_adapter_until_handoff"},
-                      {"environment", "shared_history_dependent_transition_relation"},
-                      {"coupling", "fresh_choice_per_equal_request_and_state"},
-                      {"coverage", "all_finite_prefixes"},
-                      {"steps", paths.matched}, {"requests", paths.requests},
-                      {"premises_and_observations", open.ordinary ? "redirect_prefix_relation"
-                                                                  : "terminal_fault_relation"}};
-                  if (paths.supervisor_sites) {
-                    boundary["modular_relation"]["supervisor_sites"] = paths.supervisor_sites;
-                    boundary["modular_relation"]["global_dispatch"] = false;
-                  }
-                  if (open.maximum_bias) {
-                    const auto& binding = *facts.verification.open_binding;
-                    if (!loaded_dispatch.Include(open, binding, path)) return fail("invalid_loaded_entry");
-                    loaded_entry = LoadedEntry::kBody;
-                    boundary["modular_relation"]["binding"] = {
-                        {"linked_entry", binding.entry}, {"extent_bytes", binding.bytes},
-                        {"bias_alignment", binding.stride}, {"maximum_bias", *open.maximum_bias},
-                        {"requires", {"open_adapter.binding", "open_adapter.requires",
-                                      "same_loaded_instance_until_handoff",
-                                      "entry_pc_equals_linked_entry_plus_bias"}},
-                        {"global_dispatch", false}};
-                  }
-                }
-              }
-              if (open.ordered_memory) {
-                row["semantic_verification"]["call_boundary"]["local_fault_relation"] = {
-                    {"scope", "open_adapter_only"}, {"kind", "conditional_memory_prefix"},
-                    {"fault_points", paths.memory_steps},
-                    {"requires", {"equal_pre_access_state", "same_ordered_memory_primitive",
-                                  "same_fault_ordinal_and_effects", "terminal_fault_no_local_handler"}},
-                    {"observes", {"instruction_pc", "access_ordinal", "completed_store_prefix",
-                                  "no_load_commit", "no_base_update"}}};
-                DescribeMemoryRequirements(boundary["local_fault_relation"], paths);
-                if (paths.monitor_steps)
-                  boundary["local_fault_relation"]["observes"].push_back("no_faulting_status_commit");
-              }
-              auto& normal = boundary["adapter_relation"];
-              normal = {
-                  {"scope", "open_adapter_only"}, {"kind", "conditional_trace_equivalence"},
-                  {"requires", {"equal_entry_state", image_contract, "faithful_local_primitives",
-                                "successful_local_memory", "same_dynamic_replies_and_effects",
-                                "normal_resume_at_link", "no_local_handlers"}},
-                  {"observes", {"ordered_requests", "shared_state", "return_target",
-                                "tail_transfer", "propagated_completion"}}};
-              DescribeAccessRequirements(normal, paths);
-              if (paths.unresolved_local_exits)
-                normal["requires"].push_back("no_unresolved_local_exit_taken");
-            }
           }
           if (const auto* source = std::get_if<artifact::Source>(&recovered)) {
             return_uses.Observe(entries.size(), *source);
@@ -4279,6 +4352,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
               if (!body->extensions.empty()) {
                 view["observed_extensions"] = body->extensions;
                 if (body->suggested_profile) view["suggested_target_profile"] = *body->suggested_profile;
+                profile_bodies.Observe(open, *body, f, entries.size());
                 view["profile_origin"] = "reachable_instructions";
               }
               DescribeAddressInputs(view, "entry_bases", body->addresses.bases, &body->addresses);
@@ -5147,6 +5221,8 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
         if (!loaded_prefixes.Publish(*output, manifest)) return fail("write_loaded_prefixes");
         if (!loaded_leaves.Publish(*output, manifest)) return fail("write_loaded_leaves");
         if (!PublishProcedureLeaves(*output, manifest)) return fail("write_procedure_leaf_relay");
+        if (auto error = profile_bodies.Publish(*factory, bytes, functions, *output, entries, manifest))
+          return fail(error);
         std::size_t profile_ordinal = 0;
         for (const auto& [profile, table] : profile_leaves)
           if (!table.Publish(*output, manifest, profile, profile_ordinal++)) return fail("write_profile_leaves");
