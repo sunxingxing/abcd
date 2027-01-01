@@ -153,6 +153,30 @@ bool Aapcs64::VerifyUnwind(const State& state,
 }
 
 namespace {
+// A known low word suffices only when corresponding lanes stay together.
+// For equal integer lanes x, both floor((2*x)/2) and floor((2*x+1)/2)
+// give x, including negative signed inputs. Halving uses a widened sum.
+bool PreservesEqualLanes(const native::Operation& op) {
+  if (op.lane_pattern != native::LanePattern::kIndependent || op.input_element_bits ||
+      op.upper_half || op.indexed_right || op.immediate)
+    return false;
+  switch (op.op) {
+    case Op::kAnd:
+    case Op::kOr:
+    case Op::kBitSelect:
+      return op.element_bits == 8;
+    case Op::kMinSigned:
+    case Op::kMaxSigned:
+    case Op::kMinUnsigned:
+    case Op::kMaxUnsigned:
+    case Op::kHalvingAdd:
+    case Op::kRoundedHalvingAdd:
+      return op.element_bits == 8 || op.element_bits == 16 || op.element_bits == 32;
+    default:
+      return false;
+  }
+}
+
 // Transfer a full-word identity, not the instruction's effects. The lookup
 // returns either the exception-object predicate or a saved entry origin.
 template<class Lookup>
@@ -628,14 +652,12 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
   // Capture the source before killing the destination. Signed links require
   // their own modifier proof and remain confined to the stack-save path.
   auto copied = CopiedOrigin(op, roles, entry_origin);
-  // AND, OR and bit selection preserve equal input bits for any mask.
   // Only the low word has an origin. Upper halves may differ, including
   // when a destructive select takes one input from the old destination.
   if (op.data_view == native::RegisterView::kVectorFull &&
-      op.left_view == native::RegisterView::kVectorFull && !op.immediate &&
-      (op.bits == 64 || op.bits == 128) && op.element_bits == 8 &&
-      op.left < 32 && op.right < 32 &&
-      (op.op == Op::kOr || op.op == Op::kAnd || op.op == Op::kBitSelect)) {
+      op.left_view == native::RegisterView::kVectorFull &&
+      (op.bits == 64 || op.bits == 128) && op.left < 32 && op.right < 32 &&
+      PreservesEqualLanes(op)) {
     const auto left = entry_origin(vector_id(op.left));
     if (left && left == entry_origin(vector_id(op.right))) copied = left;
   }

@@ -122,6 +122,8 @@ constexpr FrameCase unsafe_saves[]{
     {"vector_immediate", "mov v1.8b,v9.8b\norr v9.2s,#1", "unrestored_register"},
     {"vector_upper_copy", "fmov d7,x19\nins v3.d[0],v7.d[1]\nmov x19,x1\numov x19,v3.d[0]", "unrestored_register"},
     {"vector_loop", "fmov d2,x19\n1: mov x19,x1\nfmov x19,d2\nfmov d2,x1\ncbnz x0,1b", modified},
+    {"vector_lane_loop", "fmov d2,x19\nfmov d3,x19\n1: umax v2.8b,v2.8b,v3.8b\n"
+                         "fmov d3,x20\ncbnz x0,1b\nmov x19,x0\nfmov x19,d2", modified},
     {"vector_pair", "fmov d0,x20\nldp d31,d0,[sp]\nmov x20,x1\nfmov x20,d0", modified},
     {"register_partial", "cbz x0,1f\nmov x8,x19\n1: mov x19,x0\nmov x19,x8", modified},
     {"register_conflict", "mov x8,x19\ncbz x0,1f\nmov x8,x20\n1: mov x19,x0\nmov x19,x8", modified},
@@ -353,6 +355,36 @@ int main() {
   const auto masked_rows = floating_guest::Export(tools, masked, masked + "-out", 0);
   Require(masked_rows.size() == 1 && masked_rows.front().contains("source"), masked_rows.dump());
   compare(masked, floating_guest::Source(masked + "-out", masked_rows.front()), 15);
+  const auto lanes = name + "-lanes";
+  Link(lanes, start + Function("probe",
+      "fmov d0,x19\nfmov d1,x19\nfmov d2,x30\nfmov d3,x30\n"
+      "mov x19,#7\nmov x30,#11\nins v0.d[1],x19\nins v1.d[1],x30\n"
+      "smax v4.16b,v0.16b,v1.16b\numin v5.8h,v4.8h,v0.8h\n"
+      "umax v5.2s,v5.2s,v1.2s\nsmin v5.8b,v5.8b,v4.8b\n"
+      "shadd v6.4s,v2.4s,v3.4s\nurhadd v6.4h,v6.4h,v3.4h\n"
+      "add x0,x19,x30\numov x1,v4.d[1]\nmov x2,x30\n"
+      "fmov x19,d5\nfmov x30,d6\nmov x3,x19\nret"), big);
+  const auto lane_rows = floating_guest::Export(tools, lanes, lanes + "-out", 0);
+  Require(lane_rows.size() == 1 && lane_rows.front().contains("source"), lane_rows.dump());
+  compare(lanes, floating_guest::Source(lanes + "-out", lane_rows.front()), 11);
+  const auto changed = name + "-changed";
+  const auto restore_lane = [](const string& operation) {
+    return "fmov d0,x19\nfmov d1,x19\n" + operation + "\nfmov x19,d0\nret";
+  };
+  Link(changed, Function("pairs", restore_lane("smaxp v0.8b,v0.8b,v1.8b")) +
+                Function("across", restore_lane("uminv b0,v1.8b")) +
+                Function("subtract", restore_lane("uhsub v0.2s,v0.2s,v1.2s")) +
+                Function("different", restore_lane("fmov d1,x20\nsmin v0.4h,v0.4h,v1.4h")) +
+                Function("overwritten", restore_lane("ins v1.b[3],w0\nsrhadd v0.8b,v0.8b,v1.8b")), big);
+  const auto rejected = floating_guest::Export(tools, changed, changed + "-out", 3);
+  Require(rejected.size() == 5, rejected.dump());
+  // The first three still have an unused save in D1 at the return.
+  // The last two destroy that save before overwriting X19.
+  for (std::size_t i = 0; i < rejected.size(); ++i) {
+    const auto& row = rejected.at(i);
+    Require(row.at("refused") == (i < 3 ? "unrestored_register" : "preserved_register_modified") &&
+            !row.contains("source"), row.dump());
+  }
   const auto identity = name + "-identity";
   Link(identity, start + Function("probe",
       "add x8,x19,#0\neor x9,xzr,x30\nmov x19,#7\nmov x30,#11\n"
