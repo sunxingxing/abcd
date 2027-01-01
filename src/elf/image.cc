@@ -1234,7 +1234,10 @@ struct Parser {
     auto& others = out.module->other_pointer_slots;
     for (std::size_t id = 0; id < writes.size(); ++id) {
       const auto& write = writes[id];
-      if (write.relocation_type != static_cast<U32>(DynamicFixup::kGlobalData) ||
+      // Both loader writes describe S + A. Only a zero addend names the
+      // declaration itself. A procedure jump slot has a separate contract.
+      const auto fixup = static_cast<DynamicFixup>(write.relocation_type);
+      if ((fixup != DynamicFixup::kGlobalData && fixup != DynamicFixup::kAbsolute) ||
           write.bytes != 8 || write.addend || slot(id) % 8 || ambiguous(slot(id))) continue;
       const auto* symbol = out.module->FindUndefined(write.symbol_index);
       if (!symbol || symbol->name.empty() || symbol->kind == artifact::SymbolKind::kThreadLocal) continue;

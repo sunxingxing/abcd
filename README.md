@@ -51,6 +51,8 @@
 
 在检查结果或 `manifest.json` 中查看 `provider_references`。按参数顺序从零编号，每份文件记录 SHA-256 摘要。在调用的 `link_symbol.index` 与候选记录的 `import_index` 相同时，可到对应库的 `provider_va` 查看相应函数。带版本需求的导入在 `matches` 中按依赖名、函数名和版本匹配。候选保留 `binding_verified: false`，不影响严格恢复结果。
 
+反编译时可直接在 `manifest.json` 的 `provider_links` 查找有候选的转移位置。每组按消费方的 `import_index` 关联两份列表。`sites` 给出消费方函数编号、函数内字节偏移、转移种类和槽地址。`references` 的每一项可按 `provider_references[provider_index][group][index]` 定位候选记录。`jump` 仅标记入口片段停止前遇到的间接跳转。指针加载保留装载偏移的对齐条件，不能据此断定运行时槽值。
+
 GNU 间接函数（IFUNC）的版本声明单列在每个候选库的 `resolver_declarations`。其中 `resolver_va` 指向运行时选择实现的解析器，能确认独立函数入口时还会给出 `resolver_function`。最终被调用的实现仍然未知。
 
 无版本要求的函数导入单列在 `unversioned_matches` 和 `unversioned_resolver_declarations` 中。这两组只包含显式提供的直接依赖中同名的可见无版本定义和默认版本。不同库可能同时匹配，参数顺序不决定运行时选择。

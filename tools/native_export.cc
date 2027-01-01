@@ -1897,15 +1897,59 @@ void DescribeBaseLoads(Json& view, std::span<const artifact::TargetBaseLoad> loa
   }
 }
 
+// Keep the two sides of a many-to-many relation separate. Reference
+// coordinates point into provider_references, never into another image's
+// function table. Only the consumer's primary projection contributes sites.
+class ProviderLinks {
+ public:
+  enum class Transfer { kCall, kTail, kJump };
+  struct Site {
+    ProviderLinks* links;
+    std::size_t function, offset;
+    Transfer transfer;
+
+    void Observe(const artifact::ImportWrite& write, std::optional<std::uint64_t> alignment = {}) const {
+      if (!links) return;
+      const auto it = links->groups_.find(write.symbol_index);
+      if (it == links->groups_.end()) return;
+      Json site{{"function", function}, {"byte_offset", offset}, {"slot_va", write.destination.value},
+                {"kind", transfer == Transfer::kJump ? "jump" : transfer == Transfer::kTail ? "tail" : "call"},
+                {"evidence", alignment ? "pointer_load" : "procedure_linkage_table"}};
+      if (alignment) site["requires_bias_multiple_of"] = *alignment;
+      it->second["sites"].push_back(std::move(site));
+    }
+  };
+
+  void Reference(std::uint64_t symbol, std::size_t provider, const char* group, std::size_t index) {
+    groups_[symbol]["references"].push_back({{"provider_index", provider}, {"group", group}, {"index", index}});
+  }
+
+  Json Release() && {
+    auto rows = Json::array();
+    for (auto& [symbol, group] : groups_) {
+      if (!group.contains("sites")) continue;
+      group["import_index"] = symbol;
+      group["binding_verified"] = false;
+      rows.push_back(std::move(group));
+    }
+    return rows;
+  }
+
+ private:
+  std::map<std::uint64_t, Json> groups_;
+};
+
 std::optional<Json> DescribeSlotImport(const artifact::ModuleInfo& module, const artifact::Address& start,
                                        const artifact::TargetLoadOperand& load,
-                                       const artifact::TargetLoad::TableBase& address) {
+                                       const artifact::TargetLoad::TableBase& address,
+                                       ProviderLinks::Site site) {
   const auto base = LinkedLoad(start, load, address);
   if (!base) return {};
   const auto* write = module.FindFunctionSlot({base->address});
   if (!write) return {};
   const auto* declaration = module.FindUndefined(write->symbol_index);
   if (!declaration) return {};
+  site.Observe(*write, base->bias_alignment);
   Json slot{{"table", "dynamic"}, {"index", write->symbol_index}, {"name", declaration->name},
             {"slot_va", base->address}, {"requires_bias_multiple_of", base->bias_alignment}};
   DescribeVersion(slot, *declaration);
@@ -1959,7 +2003,8 @@ struct ProviderSources {
 
 std::string_view DescribeProvider(const artifact::FunctionImports& requests,
                                   const std::filesystem::path& path, Json& item,
-                                  std::string_view profile, ProviderSources* sources) {
+                                  std::string_view profile, ProviderSources* sources,
+                                  ProviderLinks& links, std::size_t provider_index) {
   auto opened = corpus::AbcFile::Open(path);
   auto* file = std::get_if<std::unique_ptr<corpus::AbcFile>>(&opened);
   if (!file) return "provider_open_failed";
@@ -1975,7 +2020,10 @@ std::string_view DescribeProvider(const artifact::FunctionImports& requests,
     const auto describe = [&](Requirement requirement, const char* functions, const char* indirect) {
       auto& matches = item[functions] = Json::array();
       for (const auto& ref : requests.Match(provider, requirement)) {
-        if (sources) roots.insert(ref.function);
+        if (sources) {
+          roots.insert(ref.function);
+          links.Reference(ref.import_index, provider_index, functions, matches.size());
+        }
         Json row{{"import_index", ref.import_index}, {"definition_index", ref.definition_index},
                  {"provider_function", ref.function}, {"provider_va", ref.address.value},
                  {"weak", ref.weak}, {"non_default", ref.non_default}};
@@ -1984,7 +2032,10 @@ std::string_view DescribeProvider(const artifact::FunctionImports& requests,
       }
       auto& resolvers = item[indirect] = Json::array();
       for (const auto& ref : requests.MatchResolvers(provider, requirement)) {
-        if (sources && ref.resolver_function) roots.insert(*ref.resolver_function);
+        if (sources) {
+          if (ref.resolver_function) roots.insert(*ref.resolver_function);
+          links.Reference(ref.import_index, provider_index, indirect, resolvers.size());
+        }
         Json row{{"import_index", ref.import_index}, {"definition_index", ref.definition_index},
                  {"resolver_va", ref.resolver.value}, {"weak", ref.weak}, {"non_default", ref.non_default}};
         if (ref.resolver_function) row["resolver_function"] = *ref.resolver_function;
@@ -2793,7 +2844,7 @@ struct ProcedureRelay : Host {
 
 Json DescribeTransfer(const artifact::Function& f, const artifact::ReadingCall& call,
                       const artifact::Description& description, artifact::ProcedureEntries& procedure_entries,
-                      ProcedurePrefixes* prefixes = nullptr) {
+                      ProcedurePrefixes* prefixes = nullptr, ProviderLinks::Site site = {}) {
   const auto describe_definition = [&](const artifact::ProcedureDefinition& definition) {
     Json declaration{{"table", "dynamic"}, {"index", definition.symbol_index},
                      {"slot_va", definition.destination.value}, {"name", definition.name},
@@ -2827,6 +2878,7 @@ Json DescribeTransfer(const artifact::Function& f, const artifact::ReadingCall& 
   if (call.procedure_definition)
     edge["procedure_definition"] = describe_definition(*call.procedure_definition);
   if (call.imported) {
+    site.Observe(*call.imported);
     edge["link_symbol"] = {{"table", "dynamic"}, {"index", call.imported->symbol_index},
                            {"slot_va", call.imported->destination.value},
                            {"linkage", binding.linkage}, {"evidence", "procedure_linkage_table"}};
@@ -2859,7 +2911,7 @@ Json DescribeTransfer(const artifact::Function& f, const artifact::ReadingCall& 
       // Keep loader metadata separate from transfer binding.
       if (base->kind == Kind::kPcRelative && description.module) {
         const artifact::TargetLoad::TableBase address{base->value, base->offset, base->alignment_shift};
-        if (auto slot = DescribeSlotImport(*description.module, f.start, *call.target_load, address))
+        if (auto slot = DescribeSlotImport(*description.module, f.start, *call.target_load, address, site))
           edge["target_slot_import"] = std::move(*slot);
       }
     }
@@ -2898,7 +2950,8 @@ Json EnvironmentBoundary() {
 // binding belong to the enclosing export, never to a borrowed fragment.
 void DescribeRegisterStop(Json& item, std::string& header, const artifact::EntryStop& stop,
                           const artifact::RegisterDestination& reg, const artifact::Function& f,
-                          const artifact::Description& description, bool window) {
+                          const artifact::Description& description, bool window,
+                          ProviderLinks::Site site = {}) {
   const bool call = stop.kind == artifact::EntryStop::Kind::kCall;
   item["target_register"] = reg.number;
   if (reg.entry_register) item["target_entry_register"] = *reg.entry_register;
@@ -2935,7 +2988,7 @@ void DescribeRegisterStop(Json& item, std::string& header, const artifact::Entry
               " from " + LoadAddressText(origin);
     DescribeLoad(origin, header, load);
     if (description.module && load.table_base) {
-      if (auto slot = DescribeSlotImport(*description.module, f.start, load, *load.table_base)) {
+      if (auto slot = DescribeSlotImport(*description.module, f.start, load, *load.table_base, site)) {
         header += ", " + SlotNote(*slot);
         origin["slot_import"] = std::move(*slot);
       }
@@ -3106,13 +3159,15 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
           report["module"] = DescribeModule(*description.module);
         std::size_t references = 0, resolver_declarations = 0, outside = 0;
         std::vector<ProviderSources> provider_sources;
+        ProviderLinks links;
         if (!providers.empty()) {
           const artifact::FunctionImports requests(backend);
           auto& items = report["provider_references"] = Json::array();
           for (const auto& path : providers) {
             Json item{{"provider_index", items.size()}, {"binding_verified", false}};
             auto* sources = output ? &provider_sources.emplace_back() : nullptr;
-            if (auto error = DescribeProvider(requests, path, item, profile, sources); !error.empty())
+            if (auto error = DescribeProvider(requests, path, item, profile, sources, links, items.size());
+                !error.empty())
               return fail(error);
             references += item.at("matches").size() + item.at("unversioned_matches").size();
             resolver_declarations += item.at("resolver_declarations").size() +
@@ -3270,7 +3325,9 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
           if (summary.decoded) {
             Json calls = Json::array();
             open = facts.VisitCalls([&](const artifact::ReadingCall& call) {
-              calls.push_back(describe_call(f, call));
+              using enum ProviderLinks::Transfer;
+              const ProviderLinks::Site site{&links, entries.size(), call.offset, call.tail ? kTail : kCall};
+              calls.push_back(DescribeTransfer(f, call, description, procedure_entries, &procedure_prefixes, site));
             });
             row["call_summary"] = {{"entry_guarantees", DescribeGuarantees(summary.entry_guarantees)},
                                    {"local_read", summary.reads_memory},
@@ -4041,7 +4098,11 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                     }
                   } else {
                     const auto& reg = std::get<artifact::RegisterDestination>(stop.destination);
-                    DescribeRegisterStop(item, header, stop, reg, f, description, window);
+                    // A call already owns its summary site. Entry jumps are
+                    // stops, not evidence that a callee will be entered.
+                    const ProviderLinks::Site site{call || window ? nullptr : &links, entries.size(),
+                                                   stop.offset, ProviderLinks::Transfer::kJump};
+                    DescribeRegisterStop(item, header, stop, reg, f, description, window, site);
                     if (reg.relative_target) {
                       const auto& target = *reg.relative_target;
                       auto& relative = item.at("relative_target");
@@ -4643,6 +4704,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
         if (file.CheckUnchanged()) return fail("input_changed");
         const auto summary_text = json ? Dump(report) : std::string{};
         auto manifest = std::move(report);
+        if (!provider_sources.empty()) manifest["provider_links"] = std::move(links).Release();
         for (auto& sources : provider_sources)
           manifest["provider_sources"].push_back(std::move(sources.manifest));
         if (!procedure_prefixes.Publish(*output, manifest)) return fail("write_procedure_prefixes");

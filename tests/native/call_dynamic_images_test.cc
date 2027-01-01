@@ -415,6 +415,16 @@ void ImportedPointerLoads(const Tools& tools, bool big) {
     if (bare) image.RemoveSections();
     const string suffix = bare ? "-bare" : "-full";
     check(image, suffix, true);
+    auto absolute = image;
+    absolute.Set(code + 8, (raw.Get(code + 8) & ~uint64_t{0xffffffff}) | R_AARCH64_ABS64);
+    absolute.Set(other + 8, (raw.Get(other + 8) & ~uint64_t{0xffffffff}) | R_AARCH64_ABS64);
+    check(absolute, suffix + "-absolute", true);
+    auto shifted = absolute;
+    shifted.Set(code + 16, 4);
+    check(shifted, suffix + "-absolute-addend", false);
+    auto collision = absolute;
+    collision.Set(other, collision.Get(code));
+    check(collision, suffix + "-absolute-overlap", false, ObjectSlot::kAbsent);
     auto added = image;
     added.Set(code + 16, 8);
     check(added, suffix + "-addend", false);
@@ -580,6 +590,13 @@ ret
       "--elf-provider", name + "-bounded", "--elf-provider", name + "-shared"}, 3));
   const auto& refs = report.at("provider_references");
   const auto manifest = Json::parse(Read(client + "-refs/manifest.json"));
+  const auto& resolver_links = manifest.at("provider_links");
+  Require(resolver_links.size() == 1 && resolver_links.front().at("sites").size() == 1 &&
+          resolver_links.front().at("references").size() == 4, resolver_links.dump());
+  for (const auto& ref : resolver_links.front().at("references"))
+    Require(ref.at("group") == "resolver_declarations" && ref.at("index") == 0 &&
+            refs.at(ref.at("provider_index").get<unsigned>()).at("resolver_declarations").front().at("import_index")
+                == resolver_links.front().at("import_index"), ref.dump());
   Require(manifest.at("entries") == baseline && refs.size() == 6 &&
           manifest.at("provider_references") == refs, report.dump());
   const auto& sources = manifest.at("provider_sources");
@@ -2418,6 +2435,22 @@ void VersionedSymbols(const Tools& tools, bool big) {
           refs.at(2).at("matches") == Json::array({matches.at(1)}) &&
           refs.at(3).at("matches").empty() && refs.at(4).at("matches").empty() &&
           refs.at(5).at("matches") == matches && refs.at(6).at("matches").empty(), refs.dump());
+  const auto& version_links = manifest.at("provider_links");
+  Require(version_links.size() == 2 && !caller.contains("provider_links"), version_links.dump());
+  for (const auto& group : version_links) {
+    const auto& sites = group.at("sites");
+    const auto& references = group.at("references");
+    const auto index = group.at("import_index") == matches.at(0).at("import_index") ? 0u : 1u;
+    Require(sites.size() == 1 && sites.front().at("function") == 0 &&
+            sites.front().at("byte_offset") == calls.at(index).at("byte_offset") &&
+            references.size() == 3 + index, group.dump());
+    for (const auto& ref : references) {
+      const auto& provider_ref = refs.at(ref.at("provider_index").get<unsigned>());
+      Require(ref.at("group") == "matches" &&
+              provider_ref.at("matches").at(ref.at("index").get<unsigned>()) == matches.at(index),
+              group.dump());
+    }
+  }
   for (unsigned i = 0; i < 2; ++i) {
     const auto& endpoint = endpoints.at(i);
     const auto& link = calls.at(i).at("link_symbol");
@@ -2445,8 +2478,13 @@ void VersionedSymbols(const Tools& tools, bool big) {
     RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", "-soname", library,
                 plain + ".o", "-o", plain + library});
   const auto client = plain + "-client";
+  const string pointer = "adrp x10,.Lpointer\nldr x9,[x10,:lo12:.Lpointer]\n";
   assemble(client, floating_guest::Function("invoke", "b shared_value") +
-                   ".data\n.balign 8\n.quad shared_value\n");
+                   floating_guest::Function("indirect", pointer + "blr x9\nret") +
+                   floating_guest::Function("jump_pointer", pointer + "br x9") +
+                   floating_guest::Function("after_call", "blr x1\n" + pointer + "blr x9\nret") +
+                   floating_guest::Function("overwritten", pointer + "mov x9,x2\nbr x9") +
+                   ".data\n.balign 8\n.Lpointer: .quad shared_value\n");
   RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", "--no-as-needed",
               client + ".o", plain + dependency, plain + "another.abi", "-o", client});
   const auto baseline = Export(tools, client, client + "-out", 3);
@@ -2465,6 +2503,27 @@ void VersionedSymbols(const Tools& tools, bool big) {
       "--elf-provider", stem + "-defs-definition-hash"}, 3));
   const auto& candidates = report.at("provider_references");
   const auto plain_manifest = Json::parse(Read(client + "-refs/manifest.json"));
+  const auto& links = plain_manifest.at("provider_links");
+  Require(links.size() == 1 && links.front().at("binding_verified") == false &&
+          links.front().at("import_index") == link.at("index") &&
+          links.front().at("references").size() == 5 && !report.contains("provider_links"), links.dump());
+  const auto& sites = links.front().at("sites");
+  Require(sites.size() == 4 && sites[0].at("kind") == "tail" &&
+          sites[0].at("evidence") == "procedure_linkage_table" && sites[0].at("slot_va") == link.at("slot_va") &&
+          sites[1].at("kind") == "call" && sites[2].at("kind") == "jump" && sites[3].at("kind") == "call",
+          sites.dump());
+  for (unsigned i = 1; i < 4; ++i) {
+    const auto& site = sites.at(i);
+    Require(site.at("function") == i && site.at("byte_offset") == (i == 3 ? 12 : 8) &&
+            site.at("evidence") == "pointer_load" && site.at("requires_bias_multiple_of") == 4096 &&
+            site.at("slot_va") == sites[1].at("slot_va") && site.at("slot_va") != link.at("slot_va") &&
+            !baseline.at(i).contains("source"), sites.dump());
+  }
+  for (unsigned i = 0; i < 5; ++i) {
+    const auto& ref = links.front().at("references").at(i);
+    Require(ref.at("provider_index") == i && ref.at("index") == 0 &&
+            ref.at("group") == (i == 4 ? "other_named_functions" : "unversioned_matches"), ref.dump());
+  }
   Require(candidates.size() == 7 && plain_manifest.at("entries") == baseline &&
           plain_manifest.at("provider_references") == candidates, report.dump());
   for (unsigned i = 0; i < candidates.size(); ++i) {
