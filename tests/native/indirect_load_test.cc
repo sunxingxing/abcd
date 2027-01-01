@@ -614,15 +614,16 @@ void LoadedBase(const string& cli, const string& clang, const string& linker, bo
 }
 
 void LoadedIndexTable(const string& cli, const string& clang, const string& linker, bool big) {
-  enum class Transfer { kFull, kWord, kReload };
-  for (auto transfer : {Transfer::kFull, Transfer::kWord, Transfer::kReload}) {
+  enum class Transfer { kFull, kWord, kReload, kWrapped };
+  for (auto transfer : {Transfer::kFull, Transfer::kWord, Transfer::kReload, Transfer::kWrapped}) {
     const bool reload = transfer == Transfer::kReload;
+    const bool wrapped = transfer == Transfer::kWrapped;
     cli_fixture::Workspace workspace;
     const string setup = ".pushsection .rodata\n.balign 2\nslots: .hword 0,2,0\n.popsection\n"
-                         "ldr w8,[x0]\ncmp w8,#2\n";
+                         "ldr w8,[x0]\n" + string(wrapped ? "adds w8,w8,#3\n" : "cmp w8,#2\n");
     const auto move = transfer == Transfer::kWord ? "mov w9,w8" : "mov x9,x8";
     const auto row = Export(cli, clang, linker, setup + (reload ? "ldr w8,[x0]" : move) +
-        "\nb.hi done\nadr x5,slots\nldrh w6,[x5," + (reload ? "w8" : "w9") +
+        (wrapped ? "\nb.lo done\n" : "\nb.hi done\n") + "adr x5,slots\nldrh w6,[x5," + (reload ? "w8" : "w9") +
         ",uxtw #1]\nadr x7,first\nadd x7,x7,w6,uxtw #2\nbr x7\n"
         "first: add x0,x0,#1\nret\nsub x0,x0,#1\ndone: ret", big);
     const auto& stop = row.at("entry_region").at("transfers").at(0);
@@ -1528,6 +1529,21 @@ int main(int argc, char** argv) try {
   }
   RelativeCoordinates(argv[1], argv[2], argv[3]);
   GuardedIndex(argv[1], argv[2], argv[3], "cmp w3,#86; b.hi 3f", 86);
+  GuardedIndex(argv[1], argv[2], argv[3], "adds w3,w1,#15; b.lo 3f", 14);
+  GuardedIndex(argv[1], argv[2], argv[3], "adds x3,x3,#1; b.hs 2f; ret", 0, true);
+  GuardedIndex(argv[1], argv[2], argv[3], "mov w2,#13; adds w3,w2,w1; b.ls 3f", 12);
+  GuardedIndex(argv[1], argv[2], argv[3], "mov x2,#-17; subs x3,x1,x2; b.lo 3f", 16, true);
+  GuardedIndex(argv[1], argv[2], argv[3], "mov w2,#21; subs w3,w2,w1; b.lo 3f", 21);
+  GuardedIndex(argv[1], argv[2], argv[3], "adds w2,w1,#8; mov w3,w2; b.lo 3f", 7);
+  GuardedIndex(argv[1], argv[2], argv[3], "subs w3,w1,#11; b.ne 3f", 0);
+  GuardedIndex(argv[1], argv[2], argv[3], "adds w3,w1,#5; b.vc 3f", 0x80000004u);
+  GuardedIndex(argv[1], argv[2], argv[3], "subs w3,w1,#5; b.vc 3f", 0x7fffffffu);
+  GuardedIndex(argv[1], argv[2], argv[3], "adds w3,w1,#13; b.mi 3f", 0x7fffffffu);
+  for (const auto* guard : {"adds w3,w1,#7; b.hs 3f", "adds w3,w1,#8; mov w3,w2; b.lo 3f",
+                            "adds w3,w1,#5; cmp w2,#5; b.lo 3f", "adds w3,w1,w2; b.lo 3f",
+                            "cbz x0,2f; adds w3,w1,#9; b.lo 3f",
+                            "adds w3,w1,#6; b.lo 3f; 1: cbz x0,2f; mov w3,w4; b 1b"})
+    GuardedIndex(argv[1], argv[2], argv[3], guard, std::nullopt);
   GuardedIndex(argv[1], argv[2], argv[3], "mov w3,w1; cmp w1,#18; b.hi 3f", 18);
   GuardedIndex(argv[1], argv[2], argv[3], "mov w1,w3; cmp w1,#17; b.hi 3f", 17);
   GuardedIndex(argv[1], argv[2], argv[3], "cmp w1,#8; mov w3,w1; b.hs 3f", 7);

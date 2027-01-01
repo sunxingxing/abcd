@@ -186,13 +186,28 @@ constexpr FlagSet UnconstrainedSumFlags(bool carry) {
 // For x + known + carry, the input sign changes at sign, the output
 // sign at zero and sign, and carry at the wrap to zero. Overflow depends
 // only on the signs. Also include the successor of zero to distinguish Z.
-// Evaluate the start of each interval modulo the operation width.
-inline FlagSet VariableSumFlags(unsigned width, std::uint64_t known, bool carry) {
+// Interval starts modulo the operation width. Order is immaterial.
+inline std::array<std::uint64_t, 5> VariableSumStarts(unsigned width, std::uint64_t known, bool carry) {
   const auto sign = std::uint64_t{1} << (width - 1);
   const auto zero = std::uint64_t{0} - known - carry;
+  return {0, sign, zero, zero + 1, zero + sign};
+}
+inline FlagSet VariableSumFlags(unsigned width, std::uint64_t known, bool carry) {
   FlagSet result = 0;
-  for (auto x : std::array<std::uint64_t, 5>{0, sign, zero, zero + 1, zero + sign})
+  for (auto x : VariableSumStarts(width, known, carry))
     result |= AddWithFlags(width, x, known, carry).flags;
   return result;
+}
+
+// Within each flag interval the result increases without wrapping.
+// The predecessor of each start is therefore a candidate maximum.
+inline std::optional<std::uint64_t> VariableSumUpper(unsigned width, std::uint64_t known,
+                                                     bool carry, FlagSet selected) {
+  std::optional<std::uint64_t> upper;
+  for (auto start : VariableSumStarts(width, known, carry)) {
+    const auto sum = AddWithFlags(width, start - 1, known, carry);
+    if ((sum.flags & selected) && (!upper || sum.result > *upper)) upper = sum.result;
+  }
+  return upper;
 }
 }  // namespace abcd::native::detail

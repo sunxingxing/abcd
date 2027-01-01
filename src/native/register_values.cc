@@ -1615,7 +1615,29 @@ class RegisterValues {
     const auto& node = values_[writer];
     if (!node.flag_set || node.site == SIZE_MAX || !node.input_count) return {};
     const auto& cmp = *flow_.graph[node.site].operation;
-    if (cmp.op != Op::kSub || !detail::HasPredicateOperands(cmp, roles_.zero, false)) return {};
+    if (!detail::HasPredicateOperands(cmp, roles_.zero, false)) return {};
+    const auto selected = detail::BranchFlags(flow_.graph[test].operation->condition, edge.ordinal == 0);
+    // The integer result and flags have separate definitions. Only an
+    // index produced by this very operation can use its result interval.
+    if (IndexScalar(values_[value]) == &cmp) {
+      const bool sub = cmp.op == Op::kSub;
+      const auto operand = [&](unsigned i) -> std::optional<std::uint64_t> {
+        if (i >= node.input_count) return {};
+        const auto& fact = values_[uses_[node.first_use + i].definition].fact;
+        if (fact.Bytes() != 0xff) return {};
+        return fact.bits;
+      };
+      // a - b = a + ~b + 1. Either summand may be the variable.
+      auto known = cmp.immediate ? std::optional{cmp.value} : operand(1);
+      if (known && sub) *known = ~*known;
+      if (!known) known = operand(0);
+      if (known) {
+        if (auto upper = detail::VariableSumUpper(cmp.bits, *known, sub, selected))
+          return {cmp.bits, *upper};
+      }
+      return {};
+    }
+    if (cmp.op != Op::kSub) return {};
     const auto matches = [&](unsigned input) {
       return identities.Root(uses_[node.first_use + input].definition) == identities.Root(value);
     };
@@ -1628,7 +1650,6 @@ class RegisterValues {
       limit = other.bits;
     } else if (reversed) return {};
     limit &= UINT64_MAX >> (64 - cmp.bits);
-    const auto selected = detail::BranchFlags(flow_.graph[test].operation->condition, edge.ordinal == 0);
     // Subtraction produces C && !Z precisely for unsigned greater-than.
     // Equal operands always produce N=0, Z=1, C=1, V=0.
     constexpr auto greater = detail::conditions[8];
