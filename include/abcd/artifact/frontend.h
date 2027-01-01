@@ -724,11 +724,15 @@ struct TargetSources {
   struct Input { unsigned reg; };
   struct Read { std::size_t prior_load; };
   struct Merge { std::vector<std::uint32_t> inputs; };
-  // Ordered operands, full-width unsigned arithmetic modulo 2^64.
+  // Extend the low operand bits before computing modulo 2^bits.
+  // A word result is zero-extended before its next use.
   struct Binary {
-    enum class Kind { kAdd, kSubtract, kAnd, kOr, kXor };
+    enum class Kind { kAdd, kSubtract, kAnd, kOr, kXor, kMultiply };
+    struct Extension { unsigned width; bool sign; };
     Kind kind;
     std::uint32_t left, right;
+    unsigned bits;
+    Extension left_extension, right_extension;
   };
   using Node = std::variant<Input, Read, TargetLoad::TableBase, Merge, Binary>;
   std::vector<Node> nodes;

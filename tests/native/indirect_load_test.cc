@@ -527,7 +527,52 @@ void ComputedTargets(const string& cli, const string& clang, const string& linke
             nodes[1].at("alternatives") == Json::array({2, 3}) && region.at("prior_loads").size() == 2,
             row.dump());
   }
-  for (const string code : {"add w5,w5,w6", "sub x5,x5,w6,sxtw", "eor x5,x5,x6,lsr #3",
+  for (const string code : {"add w5,w5,w6", "sub x5,x5,w6,sxtw"}) {
+    cli_fixture::Workspace workspace;
+    const auto row = Export(cli, clang, linker, "ldr x5,[x0]; ldr x6,[x1]; " + code + "; br x5", big);
+    const auto& region = row.at("entry_region");
+    const auto& root = region.at("target_sources").at(0);
+    const bool word = code.starts_with("add");
+    Require(root.at("bits") == (word ? 32 : 64) && root.at("operator") == (word ? "+" : "-") &&
+            !root.contains("left_extension") && root.contains("right_extension") == !word &&
+            (word || root.at("right_extension") == Json{{"bits", 32}, {"signed", true}}) &&
+            region.at("prior_loads").size() == 2 && !region.at("transfers").at(0).contains("target_load"),
+            code + row.dump());
+  }
+  for (bool sign : {false, true}) {
+    cli_fixture::Workspace workspace;
+    const auto row = Export(cli, clang, linker,
+        string("sub w7,w0,#17; mov w8,#12; ") + (sign ? "smull" : "umull") +
+        " x9,w7,w8; adr x10,.; add x11,x10,x9; br x11", big);
+    const auto& region = row.at("entry_region");
+    const auto& nodes = region.at("target_sources");
+    const auto& product = nodes.at(2);
+    const auto& delta = nodes.at(3);
+    const Json extension{{"bits", 32}, {"signed", sign}};
+    Require(nodes.size() == 7 && nodes[0].at("operator") == "+" && nodes[0].at("right") == 2 &&
+            nodes[1].at("expression").at("pc_offset") == 12 && product.at("operator") == "*" &&
+            product.at("bits") == 64 && product.at("left") == 3 && product.at("right") == 4 &&
+            product.at("left_extension") == extension && product.at("right_extension") == extension &&
+            delta.at("bits") == 32 && delta.at("operator") == "-" && delta.at("left") == 5 &&
+            delta.at("right") == 6 && nodes[4].at("expression").at("absolute") == 12 &&
+            nodes[5].at("entry_register") == 0 && nodes[6].at("expression").at("absolute") == 17 &&
+            !region.contains("prior_loads") && !row.contains("source"), row.dump());
+    const auto text = Read("out/" + region.at("path").get<string>());
+    Require(text.find(sign ? "u64(i32(#3) * i32(#4))" : "u64(u32(#3) * u32(#4))") != string::npos &&
+            text.find("u32(#5 - #6)") != string::npos, text);
+  }
+  {
+    cli_fixture::Workspace workspace;
+    const auto row = Export(cli, clang, linker,
+        "ldr x9,[x0]; ldr x8,[x1]; add x8,x8,#4; 1: csel x9,x9,x8,eq; cbnz x2,1b; br x9", big);
+    const auto& region = row.at("entry_region");
+    const auto& nodes = region.at("target_sources");
+    Require(nodes.size() == 5 && nodes.at(0).at("alternatives").size() == 2 &&
+            nodes.at(2).at("operator") == "+" && nodes.at(4).at("expression").at("absolute") == 4 &&
+            region.at("prior_loads").size() == 2, row.dump());
+  }
+  for (const string code : {"add w5,w5,w6,lsl #2", "sub x5,x5,w6,sxtw #1", "eor x5,x5,x6,lsr #3",
+                            "madd x5,x5,x6,x7", "smsubl x5,w5,w6,x7",
                             "adc x5,x5,x6", "1: add x5,x5,x6; cbnz x2,1b",
                             "1: sub x7,x5,x6; csel x5,x7,x6,eq; cbnz x2,1b"}) {
     cli_fixture::Workspace workspace;
@@ -551,7 +596,7 @@ void EntryChoices(const string& cli, const string& clang, const string& linker, 
       {"ldr x9,[x0]; ldr w8,[x1]; csel x11,x9,x8,eq; br x11", 0},
       {"ldr x9,[x0]; ldr x8,[x1]; csel w11,w9,w8,eq; br x11", 0},
       {"ldr x9,[x0]; ldr x8,[x1]; csinc x11,x9,x8,eq; br x11", 0},
-      {"ldr x9,[x0]; ldr x8,[x1]; add x8,x8,#4; 1: csel x9,x9,x8,eq; cbnz x2,1b; br x9", 0},
+      {"ldr x9,[x0]; ldr x8,[x1]; adc x8,x8,x3; 1: csel x9,x9,x8,eq; cbnz x2,1b; br x9", 0},
   };
   for (const auto& example : examples) {
     cli_fixture::Workspace workspace;

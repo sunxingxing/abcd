@@ -2266,8 +2266,10 @@ std::optional<artifact::EntryRegion> CallIndex::SolveEntry(
         if constexpr (std::is_same_v<T, RegisterFacts::SourceLoad>) {
           target_sources.nodes.emplace_back(artifact::TargetSources::Read{intern_load(source.site, source.part)});
         } else if constexpr (std::is_same_v<T, artifact::TargetSources::Binary>) {
-          target_sources.nodes.emplace_back(artifact::TargetSources::Binary{
-              source.kind, intern_source(source.left), intern_source(source.right)});
+          auto binary = source;
+          binary.left = intern_source(source.left);
+          binary.right = intern_source(source.right);
+          target_sources.nodes.emplace_back(binary);
         } else if constexpr (std::is_same_v<T, artifact::TargetSources::Merge>) {
           artifact::TargetSources::Merge merge;
           for (auto input : source.inputs) merge.inputs.push_back(intern_source(input));

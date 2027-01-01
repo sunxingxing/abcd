@@ -4427,6 +4427,7 @@ std::string_view TargetOperator(artifact::TargetSources::Binary::Kind kind) {
     case kAnd: return "&";
     case kOr: return "|";
     case kXor: return "^";
+    case kMultiply: return "*";
   }
   throw std::logic_error("unknown target operator");
 }
@@ -4449,9 +4450,17 @@ void DescribeEntrySources(Json& view, std::string& header, const artifact::Targe
           header += "entry reg" + std::to_string(source.reg);
         } else if constexpr (std::is_same_v<T, artifact::TargetSources::Binary>) {
           const auto op = TargetOperator(source.kind);
-          nodes.push_back({{"operator", op}, {"bits", 64}, {"left", source.left}, {"right", source.right}});
-          header += "u64(#" + std::to_string(source.left) + " " + std::string(op) +
-                    " #" + std::to_string(source.right) + ")";
+          Json binary{{"operator", op}, {"bits", source.bits}, {"left", source.left}, {"right", source.right}};
+          const auto operand = [&](const char* key, unsigned id, artifact::TargetSources::Binary::Extension ext) {
+            auto text = "#" + std::to_string(id);
+            if (!ext.width) return text;
+            binary[key] = {{"bits", ext.width}, {"signed", ext.sign}};
+            return (ext.sign ? "i" : "u") + std::to_string(ext.width) + "(" + text + ")";
+          };
+          const auto left = operand("left_extension", source.left, source.left_extension);
+          const auto right = operand("right_extension", source.right, source.right_extension);
+          nodes.push_back(std::move(binary));
+          header += "u" + std::to_string(source.bits) + "(" + left + " " + std::string(op) + " " + right + ")";
         } else if constexpr (std::is_same_v<T, artifact::TargetSources::Merge>) {
           nodes.push_back({{"alternatives", source.inputs}});
           header += "one of";

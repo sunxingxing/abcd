@@ -977,17 +977,19 @@ class RegisterValues {
     bool Includes(Id id) const { return demanded[id]; }
     std::optional<Binary::Kind> Computation(Id id) const {
       const auto& node = origins.values[id];
-      if (node.site == SIZE_MAX || node.reload || node.address_delta || node.input_count != 2)
+      if (node.site == SIZE_MAX || node.reload || node.address_delta)
         return {};
       const auto& op = *flow.graph[node.site].operation;
-      if (op.bits != 64 || op.immediate || op.distance || op.left_extension.width ||
-          op.right_extension.width) return {};
+      if ((op.bits != 32 && op.bits != 64) || op.distance ||
+          node.input_count != (op.immediate ? 1 : 2)) return {};
       switch (op.op) {
         case Op::kAdd: return Binary::Kind::kAdd;
         case Op::kSub: return Binary::Kind::kSubtract;
         case Op::kAnd: return Binary::Kind::kAnd;
         case Op::kOr: return Binary::Kind::kOr;
         case Op::kXor: return Binary::Kind::kXor;
+        // ScalarTransfer omits the accumulator only for the zero register.
+        case Op::kMultiplyAdd: return Binary::Kind::kMultiply;
         default: return {};
       }
     }
@@ -1002,7 +1004,8 @@ class RegisterValues {
     }
     Id Next(Id id, Id edge) const {
       const auto& node = origins.values[id];
-      if (node.site != SIZE_MAX) return edge == node.first_use ? edge + 1 : absent;
+      if (node.site != SIZE_MAX)
+        return node.input_count == 2 && edge == node.first_use ? edge + 1 : absent;
       return edge + 1 < origins.uses.size() && origins.uses[edge + 1].consumer == id
           ? edge + 1 : absent;
     }
@@ -1038,7 +1041,11 @@ class RegisterValues {
       const auto publish = [&](Id source) {
         for (auto id : members) resolved[id] = {source, true};
       };
-      const auto next = static_cast<Id>(nodes.size());
+      const auto next_id = [&] {
+        if (nodes.size() >= absent) throw std::length_error("target source overflow");
+        return static_cast<Id>(nodes.size());
+      };
+      auto next = next_id();
       if (view.First(first) == absent) {
         if (node.pointer_result) {
           nodes.emplace_back(RegisterFacts::SourceLoad{node.site, *node.pointer_result});
@@ -1055,9 +1062,23 @@ class RegisterValues {
         } else return publish(absent);
       } else if (const auto kind = view.Computation(first)) {
         const auto left = resolved[view.Target(first, node.first_use)].source;
-        const auto right = resolved[view.Target(first, node.first_use + 1)].source;
-        if (members.size() != 1 || left == absent || right == absent) return publish(absent);
-        nodes.emplace_back(TargetInputs::Binary{*kind, left, right});
+        if (members.size() != 1 || left == absent) return publish(absent);
+        const auto& op = *flow_.graph[node.site].operation;
+        Id right = next;
+        if (op.immediate) {
+          nodes.emplace_back(artifact::TargetLoad::TableBase{ScalarTransfer::RightOperand(op, 0)});
+          next = next_id();
+        } else {
+          right = resolved[view.Target(first, node.first_use + 1)].source;
+          if (right == absent) return publish(absent);
+        }
+        const auto extension = [&](Extension ext) -> TargetInputs::Binary::Extension {
+          return ext.width && ext.width < op.bits
+              ? TargetInputs::Binary::Extension{ext.width, ext.sign}
+              : TargetInputs::Binary::Extension{};
+        };
+        nodes.emplace_back(TargetInputs::Binary{*kind, left, right, op.bits,
+            extension(op.left_extension), extension(op.right_extension)});
       } else {
         work.clear();
         for (auto id : members) {
