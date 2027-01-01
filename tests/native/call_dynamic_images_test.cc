@@ -2447,6 +2447,47 @@ void DeclaredRequestValues(const Tools& tools, bool big) {
   }
 }
 
+void StateOnlyLeaves(const Tools& tools, bool big) {
+  const string name = big ? "state-only-be" : "state-only-le";
+  const auto dir = name + "-out";
+  floating_guest::Assemble(name, floating_guest::Function("transfer", "mov x19,x0\nret"), big);
+  RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", name + ".o", "-o", name});
+  const auto rows = Export(tools, name, dir, 3);
+  const auto manifest = Json::parse(Read(dir + "/manifest.json"));
+  const auto& relay = manifest.at("loaded_state_leaf_relay");
+  Require(!manifest.contains("loaded_leaf_relay") && !relay.at("includes_strict_leaves") &&
+          !relay.contains("procedure_type") && !rows.at(0).contains("source"), manifest.dump());
+  Write("state-only.cc", "using u64=unsigned long long;\nconstexpr u64 entry=4096+" +
+      rows.at(0).at("va").dump() + R"cpp(ull;
+struct RegisterState { u64 x0=42,x19=0,x30=123; };
+struct Host {
+  unsigned hits=0,misses=0,returns=0;
+  u64 image_load_bias() const {return 4096;}
+  bool enter_loaded_leaf(RegisterState& s,u64,u64 target,bool tail){
+    if(!tail || target!=entry || ++hits!=1 || s.x19)throw 1;
+    return true;
+  }
+  void tail(RegisterState& s,u64,u64 target){
+    if(target!=entry+4 || ++misses!=1 || s.x19)throw 2;
+  }
+  void return_to(RegisterState& s,u64 address){
+    if(s.x19!=42 || address!=123 || ++returns!=1)throw 3;
+  }
+};
+)cpp" + "#include \"" + dir + "/" + relay.at("path").get<string>() + "\"\n" + R"cpp(
+int main(){
+  LoadedStateLeafRelay<Host> env;
+  RegisterState s;
+  env.tail(s,0,entry+4);
+  env.tail(s,0,entry);
+  return env.hits!=1 || env.misses!=1 || env.returns!=1;
+}
+)cpp");
+  RunChecked({"ccache", tools.compiler, "-std=c++20", "-c", "state-only.cc", "-o", "state-only.o"});
+  RunChecked({tools.compiler, "state-only.o", "-o", "state-only"});
+  RunChecked({"./state-only"});
+}
+
 void ProcedureLeaves(const Tools& tools, bool big) {
   using floating_guest::Function;
   const string name = big ? "relay-leaves-be" : "relay-leaves-le";
@@ -2454,13 +2495,15 @@ void ProcedureLeaves(const Tools& tools, bool big) {
   floating_guest::Assemble(name, Function("caller", "bl service\nb service") +
       Function("service", "add x0,x0,#3\nret") + Function("alternate", "add x0,x0,#7\nret") +
       Function("terminal", "svc #9\nudf #17") +
-      Function("computed", "blr x16\nret"), big);
+      Function("computed", "blr x16\nret") +
+      Function("saved", "mov x19,x0\nadd x0,x0,#9\nret") +
+      Function("chain", "blr x16\nb service"), big);
   RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", name + ".o", "-o", name});
   const auto rows = Export(tools, name, dir, 3);
   const auto manifest = Json::parse(Read(dir + "/manifest.json"));
   const auto& module = manifest.at("procedure_leaf_relay");
   const auto& calls = rows.at(0).at("call_summary").at("calls");
-  Require(rows.size() == 5 && calls.size() == 2 && calls.back().at("tail") &&
+  Require(rows.size() == 7 && rows.at(5).at("semantic_verification").contains("state_leaf") && calls.size() == 2 && calls.back().at("tail") &&
           !calls.front().contains("function") && !rows.front().contains("source") &&
           manifest.at("loaded_leaves").at("entries") == 3 &&
           module.at("type") == "ProcedureLeafRelay" && !module.at("binding_verified") &&
@@ -2468,21 +2511,26 @@ void ProcedureLeaves(const Tools& tools, bool big) {
   const auto& relay = manifest.at("loaded_leaf_relay");
   Require(relay.at("type") == "LoadedLeafRelay" && !relay.at("binding_verified") &&
           !relay.at("global_dispatch") && !rows.at(4).contains("source"), relay.dump());
+  const auto& state = manifest.at("loaded_state_leaf_relay");
+  Require(manifest.at("loaded_state_leaves").at("entries") == 1 && !state.at("abi_verified") &&
+          state.at("type") == "LoadedStateLeafRelay" && !state.at("binding_verified"), state.dump());
   const auto& edge = calls.front();
   Write("local-relay.cc", "using u64=unsigned long long;\nconstexpr u64 caller=" +
       rows.at(0).at("va").dump() + "ull, computed=" + rows.at(4).at("va").dump() +
+      "ull, saved=" + rows.at(5).at("va").dump() + "ull, chain=" + rows.at(6).at("va").dump() +
       "ull, service=" + rows.at(1).at("va").dump() +
       "ull, alternate=" + rows.at(2).at("va").dump() + "ull, terminal=" + rows.at(3).at("va").dump() +
       "ull, stub=" + edge.at("target_va").dump() + "ull, slot=" +
       edge.at("procedure_definition").at("slot_va").dump() + R"cpp(ull;
 struct StateFault {};
 struct RegisterState {
-  u64 bias, x0=1, x16=0, x17=0, x30=0;
+  u64 bias, x0=1, x16=0, x17=0, x19=0, x30=0;
   unsigned mode, reads=0;
   explicit RegisterState(u64 b,unsigned m):bias(b),mode(m){}
   template<unsigned Bits> u64 load_)cpp" + (big ? "be" : "le") + R"cpp((u64 at,bool,bool) {
     static_assert(Bits==64);
     if(at!=bias+slot || ++reads>2)throw 1;
+    if(mode==12)return bias+saved;
     if(mode==1)return bias+service+4;
     if(mode==2)return bias-4;
     if(mode>=6 && mode<=8)return bias+terminal;
@@ -2569,10 +2617,48 @@ struct Local : Host {
     ++redirects;
   }
 };
-)cpp" + "#include \"" + dir + "/" + module.at("path").get<string>() + "\"\n" +
+struct Combined : Host {
+  using Host::Host;
+  bool enter_loaded_leaf(RegisterState& s,u64 pc,u64 target,bool tail){
+    if(tail || pc!=bias+chain || s.x30!=pc+4 || target!=bias+saved || ++enters!=1)throw 20;
+    return s.mode!=11;
+  }
+  Reply call_with_resume(RegisterState& s,u64 pc,u64 target){
+    if(pc!=bias+chain || s.x30!=pc+4 || target!=bias+saved || s.x0!=1 || s.x19 || ++fallback!=1)throw 21;
+    return {false,0};
+  }
+  Reply resume_loaded_leaf(RegisterState& s,u64 pc,u64 target){
+    if(target!=pc+4 || pc!=bias+chain || s.x19!=1 || s.x0!=10 || ++resumes!=1)throw 22;
+    s.x30=77;
+    return {true,target};
+  }
+  bool enter_procedure_leaf(RegisterState& s,u64 pc,u64 entry,u64 branch,u64 target,bool tail){
+    if(!tail || pc!=bias+chain+4 || entry!=bias+stub || branch!=entry+12 || s.reads!=1 ||
+       s.x17!=target || target!=bias+(s.mode==12?saved:alternate) || ++enters!=2)throw 23;
+    return true;
+  }
+  void return_to(RegisterState& s,u64 target){
+    if(target!=77 || s.x0!=(s.mode==12?19:17) || s.x19!=(s.mode==12?10:1) || ++returns!=1)throw 24;
+  }
+};
+)cpp" + "#include \"" + dir + "/" + state.at("path").get<string>() + "\"\n" +
       "#include \"" + dir + "/loaded-dispatch.inc\"\n" + R"cpp(
 int main(){
   constexpr u64 biases[]{0x200000,0x180000000};
+  for(auto bias:biases){
+    LoadedInstance<LoadedLeafRelay<Combined>> strict{bias};
+    RegisterState original{bias,0};
+    original.x16=bias+saved;
+    if(!strict.try_entry(original,bias+chain) || strict.enters || strict.fallback!=1 || original.reads)return 5;
+    for(unsigned mode=11;mode<=13;++mode){
+      LoadedInstance<ProcedureStateLeafRelay<LoadedStateLeafRelay<Combined>>> env{bias};
+      RegisterState s{bias,mode};
+      s.x16=bias+saved;
+      if(!env.try_entry(s,bias+chain) || env.queries!=1 || env.enters!=(mode==11?1:2) ||
+         env.resumes!=(mode!=11) || env.returns!=(mode!=11) || env.fallback!=(mode==11) ||
+         s.reads!=(mode!=11) || env.sites!=s.reads)return 6;
+    }
+  }
   for(auto bias:biases)for(unsigned mode=0;mode<5;++mode){
     LoadedInstance<LoadedLeafRelay<Local>> env{bias};
     RegisterState s{bias,mode==4?6u:mode};
@@ -4494,6 +4580,7 @@ int main(int argc, char** argv) try {
     DefinedProcedures(tools, big);
     DeclaredRequestValues(tools, big);
     ProcedureCaller(tools, big);
+    StateOnlyLeaves(tools, big);
     ProcedureLeaves(tools, big);
     StrictMachineLeaves(tools, big);
     StrictMachineCallers(tools, big);

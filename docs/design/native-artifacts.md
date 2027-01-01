@@ -504,6 +504,14 @@ ELF 前端在已有动态符号遍历中记录函数定义所属的符号节点�
 
 普通调用捕获实际返回地址并交给 `resume_loaded_leaf(s, pc, actual_return)`。回复使用与宿主普通调用相同的值类型，仍由原调用点检查是否恢复到下一条指令。尾调用直接向宿主 `return_to` 传递实际返回地址。没有发生返回的普通调用回复 `{false, 0}`。普通入口与跳板入口共用按调用创建的返回记录，嵌套调用不会覆盖前一层记录。该接口不证明调用约定、目标绑定或无条件返回。
 
+### 显式接续只验证机器状态的叶函数
+
+当 `OpenRelation::state_leaf` 成立且存在加载偏移上界时，导出器把同一个正文路径登记到 `loaded_dispatch` 和 `loaded_state_leaves`。后者只收录已验证无调用且覆盖返回路径的机器正文。它排除需要回调其他函数的开放正文、前缀和依赖额外目标特性的实现。两个索引由本次映像导出持有，按链接地址排序，共用原有路径证明和绑定检查。独立的叶函数索引让调用帧无需实现递归调用接口。
+
+宿主若能接受被调方改写通常要求保留的寄存器，可依次包含 `loaded-state-leaf-relay.inc` 与 `loaded-dispatch.inc`，使用 `LoadedInstance<LoadedStateLeafRelay<Host>>`。存在跳板时，可组合为 `LoadedInstance<ProcedureStateLeafRelay<LoadedStateLeafRelay<Host>>>`。接续模块已包含所需表和可用的严格接续模块。单独使用原有严格接口时查找范围不变。
+
+每次请求先二分查找机器状态叶函数。存在严格叶函数表时，再对未接续的请求查找严格表。两者分别要求开放与闭合证明，入口唯一，拒绝同一目标不会再次请求确认。跳板仅执行一次，回退传递分支点的实际目标和当前状态。所有寄存器写入直接作用于共享状态，宿主负责判断实际返回地址能否恢复调用方。清单中的 `abi_verified` 为假，未证明应用二进制接口（ABI）的寄存器保存约定。
+
 ### 从跳板进入同一映像的叶函数
 
 同时存在 `procedure_prefixes` 和 `loaded_leaves` 时，清单提供可选的 `procedure_leaf_relay`。在该映像的命名空间依次包含 `procedure-leaf-relay.inc` 和 `loaded-dispatch.inc`，构造 `LoadedInstance<ProcedureLeafRelay<Host>>`。前者已经包含独立的跳板和叶函数表，避免重复包含。实例只向宿主查询一次加载偏移，映射和表的有效期与开放入口相同。

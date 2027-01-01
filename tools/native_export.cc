@@ -2495,7 +2495,7 @@ struct LoadedEntryCounts {
 // a body, and a strict ABI definition alone cannot serve as a state leaf.
 class LoadedDispatch {
  public:
-  enum class Scope { kBody, kPrefix, kLeaf, kHandoff };
+  enum class Scope { kBody, kPrefix, kLeaf, kStateLeaf, kHandoff };
   struct Entry {
     std::uint64_t maximum_bias;
     unsigned alignment;
@@ -2537,7 +2537,9 @@ class LoadedDispatch {
                const artifact::OpenImageBinding& binding, const std::string& path) {
     const bool body = relation.modular || relation.state_leaf;
     const bool prefix = relation.HasPrefix();
-    if (scope_ != (prefix ? Scope::kPrefix : Scope::kBody) || body == prefix ||
+    const bool matches = scope_ == Scope::kStateLeaf ? relation.state_leaf :
+                         scope_ == (prefix ? Scope::kPrefix : Scope::kBody);
+    if (!matches || body == prefix ||
         !relation.maximum_bias || !binding.Valid() ||
         binding.model != artifact::OpenImageBinding::Model::kRebased) return false;
     if (!entries_.try_emplace(binding.entry, *relation.maximum_bias, binding.stride, path, relation.ordinary).second)
@@ -2560,12 +2562,15 @@ class LoadedDispatch {
                const std::string& profile = {}, std::size_t ordinal = 0) const {
     if (entries_.empty()) return true;
     const bool prefix = scope_ == Scope::kPrefix;
-    const bool leaf = scope_ == Scope::kLeaf;
+    const bool state_leaf = scope_ == Scope::kStateLeaf;
+    if (state_leaf && !profile.empty()) return false;
+    const bool leaf = state_leaf || scope_ == Scope::kLeaf;
     const bool handoff = scope_ == Scope::kHandoff;
     const auto profile_type = handoff ? "LoadedProfileHandoffs" : prefix ? "LoadedProfilePrefixes" :
                               leaf ? "LoadedProfileLeaves" : "LoadedProfileBodies";
     const std::string type = !profile.empty() ? profile_type + std::to_string(ordinal) :
                              handoff ? "LoadedExtentHandoffs" :
+                             state_leaf ? "LoadedStateLeaves" :
                              leaf ? "LoadedLeaves" : prefix ? "LoadedPrefixes" : "LoadedInstance";
     const auto method = handoff ? "try_handoff" : leaf ? "try_leaf" : prefix ? "try_prefix" : "try_entry";
     std::ostringstream source;
@@ -2623,12 +2628,14 @@ template<class Enter>
                               leaf ? "loaded-profile-leaves-" : "loaded-profile-bodies-";
     const std::string file = !profile.empty() ? profile_file + std::to_string(ordinal) + ".inc" :
                              handoff ? "loaded-extent-handoffs.inc" :
+                             state_leaf ? "loaded-state-leaves.inc" :
                              leaf ? "loaded-leaves.inc" : prefix ? "loaded-prefixes.inc" : "loaded-dispatch.inc";
     if (!Write(directory / file, std::move(source).str())) return false;
     const auto profile_table = handoff ? "loaded_profile_handoffs" : prefix ? "loaded_profile_prefixes" :
                                leaf ? "loaded_profile_leaves" : "loaded_profile_bodies";
     auto& table = !profile.empty() ? manifest[profile_table][profile] :
                   manifest[handoff ? "loaded_extent_handoffs" :
+                           state_leaf ? "loaded_state_leaves" :
                            leaf ? "loaded_leaves" : prefix ? "loaded_prefixes" : "loaded_dispatch"];
     table = {{"path", file}, {"entries", entries_.size()},
         {"type", type}, {"method", method}, {"scope", "one_loaded_image"},
@@ -2636,6 +2643,7 @@ template<class Enter>
         {"miss", "unchanged_state"}, {"requires_explicit_resume", ordinary_}};
     if (leaf) {
       table["hit"] = "one_verified_leaf_state";
+      if (state_leaf) table["abi_verified"] = false;
     } else if (handoff) {
       table["hit"] = "one_confirmed_destination";
       table["automatic"] = false;
@@ -2672,12 +2680,12 @@ template<class Enter>
 // the transfer itself, including any runtime branch checks. A rejected
 // handoff has not executed the branch and can use the original callback.
 bool PublishLeafRelays(const std::filesystem::path& directory, Json& manifest) {
-  if (!manifest.contains("loaded_leaves")) return true;
-  constexpr auto relay = "loaded-leaf-relay.inc";
+  const bool strict = manifest.contains("loaded_leaves");
+  const bool state = manifest.contains("loaded_state_leaves");
+  const bool procedures = manifest.contains("procedure_prefixes");
+  if (!strict && !state) return true;
   std::ostringstream source;
-  source << R"cpp(// Include instead of the standalone leaf module in this namespace.
-#include "loaded-leaves.inc"
-template<class Host>
+  source << R"cpp(template<class Host>
 struct LoadedLeafContext : Host {
   using Host::Host;
   const u64 leaf_bias_ = Host::image_load_bias();
@@ -2705,12 +2713,12 @@ struct LoadedLeafContext : Host {
            << hook << "(pc, value);\n    }\n";
   source << R"cpp(  };
 };
-template<class Host>
-struct LoadedLeafRelay : LoadedLeafContext<Host> {
+template<class Host, template<class> class Leaves>
+struct LoadedLeafRelayImpl : LoadedLeafContext<Host> {
   using LoadedLeafContext<Host>::LoadedLeafContext;
   using Frame = typename LoadedLeafContext<Host>::Frame;
   auto call_with_resume(RegisterState& s, u64 pc, u64 target) {
-    LoadedLeaves<Frame> leaf{*this};
+    Leaves<Frame> leaf{*this};
     if (!leaf.try_leaf_if(s, target, [&] { return Host::enter_loaded_leaf(s, pc, target, false); }))
       return Host::call_with_resume(s, pc, target);
     using Reply = decltype(Host::call_with_resume(s, pc, target));
@@ -2718,37 +2726,24 @@ struct LoadedLeafRelay : LoadedLeafContext<Host> {
     return Host::resume_loaded_leaf(s, pc, leaf.address);
   }
   void tail(RegisterState& s, u64 pc, u64 target) {
-    LoadedLeaves<Frame> leaf{*this};
+    Leaves<Frame> leaf{*this};
     if (!leaf.try_leaf_if(s, target, [&] { return Host::enter_loaded_leaf(s, pc, target, true); }))
       return Host::tail(s, pc, target);
     if (leaf.returned) Host::return_to(s, leaf.address);
   }
 };
-)cpp";
-  if (!Write(directory / relay, std::move(source).str())) return false;
-  manifest["loaded_leaf_relay"] = {
-      {"path", relay}, {"type", "LoadedLeafRelay"}, {"scope", "one_loaded_image"},
-      {"global_dispatch", false}, {"binding_verified", false}, {"target", "runtime_call_destination"},
-      {"lookup", "loaded_leaves"}, {"miss", "original_call_or_tail_callback"},
-      {"requires", {"enter_loaded_leaf", "resume_loaded_leaf", "same_loaded_instance",
-                    "unchanged_state_on_decline", "explicit_resume_after_return"}}};
-  if (!manifest.contains("procedure_prefixes")) return true;
-  constexpr auto file = "procedure-leaf-relay.inc";
-  constexpr auto procedure = R"cpp(// Includes both standalone modules and the optional ordinary leaf relay.
-#include "procedure-prefixes.inc"
-#include "loaded-leaf-relay.inc"
-template<class Host>
-struct ProcedureLeafHost : LoadedLeafContext<Host> {
+template<class Host, template<class> class Leaves>
+struct ProcedureLeafHostImpl : LoadedLeafContext<Host> {
   using LoadedLeafContext<Host>::LoadedLeafContext;
   using Frame = typename LoadedLeafContext<Host>::Frame;
-  bool follow(LoadedLeaves<Frame>& leaf, RegisterState& s, u64 pc, u64 entry,
+  bool follow(Leaves<Frame>& leaf, RegisterState& s, u64 pc, u64 entry,
               u64 branch, u64 target, bool tail) {
     return leaf.try_leaf_if(s, target, [&] {
       return Host::enter_procedure_leaf(s, pc, entry, branch, target, tail);
     });
   }
   auto procedure_call_with_resume(RegisterState& s, u64 pc, u64 entry, u64 branch, u64 target) {
-    LoadedLeaves<Frame> leaf{*this};
+    Leaves<Frame> leaf{*this};
     if (!follow(leaf, s, pc, entry, branch, target, false))
       return Host::procedure_call_with_resume(s, pc, entry, branch, target);
     using Reply = decltype(Host::procedure_call_with_resume(s, pc, entry, branch, target));
@@ -2756,22 +2751,70 @@ struct ProcedureLeafHost : LoadedLeafContext<Host> {
     return Host::resume_procedure_leaf(s, pc, leaf.address);
   }
   void procedure_tail(RegisterState& s, u64 pc, u64 entry, u64 branch, u64 target) {
-    LoadedLeaves<Frame> leaf{*this};
+    Leaves<Frame> leaf{*this};
     if (!follow(leaf, s, pc, entry, branch, target, true))
       return Host::procedure_tail(s, pc, entry, branch, target);
     if (leaf.returned) Host::return_to(s, leaf.address);
   }
 };
+)cpp";
+  // Each selection includes the shared implementation exactly once. Closed and
+  // open leaves are disjoint, so a decline cannot confirm the same entry twice.
+  if (strict) {
+    source << R"cpp(#include "loaded-leaves.inc"
+template<class Host>
+using LoadedLeafRelay = LoadedLeafRelayImpl<Host, LoadedLeaves>;
+)cpp";
+    constexpr auto relay = "loaded-leaf-relay.inc";
+    if (!Write(directory / relay, source.str())) return false;
+    source.str({});
+    manifest["loaded_leaf_relay"] = {
+        {"path", relay}, {"type", "LoadedLeafRelay"}, {"scope", "one_loaded_image"},
+        {"global_dispatch", false}, {"binding_verified", false}, {"target", "runtime_call_destination"},
+        {"lookup", "loaded_leaves"}, {"miss", "original_call_or_tail_callback"},
+        {"requires", {"enter_loaded_leaf", "resume_loaded_leaf", "same_loaded_instance",
+                      "unchanged_state_on_decline", "explicit_resume_after_return"}}};
+    if (procedures) {
+      constexpr auto file = "procedure-leaf-relay.inc";
+      constexpr auto procedure = R"cpp(#include "procedure-prefixes.inc"
+#include "loaded-leaf-relay.inc"
+template<class Host>
+using ProcedureLeafHost = ProcedureLeafHostImpl<Host, LoadedLeaves>;
 template<class Host>
 using ProcedureLeafRelay = ProcedureRelay<ProcedureLeafHost<Host>>;
 )cpp";
-  if (!Write(directory / file, procedure)) return false;
-  manifest["procedure_leaf_relay"] = {
-      {"path", file}, {"type", "ProcedureLeafRelay"}, {"scope", "one_loaded_image"},
-      {"global_dispatch", false}, {"binding_verified", false}, {"target", "runtime_branch_destination"},
-      {"lookup", "loaded_leaves"}, {"miss", "original_procedure_callback"},
-      {"requires", {"enter_procedure_leaf", "resume_procedure_leaf", "same_loaded_instance",
-                    "unchanged_state_on_decline", "explicit_resume_after_return"}}};
+      if (!Write(directory / file, procedure)) return false;
+      manifest["procedure_leaf_relay"] = {
+          {"path", file}, {"type", "ProcedureLeafRelay"}, {"scope", "one_loaded_image"},
+          {"global_dispatch", false}, {"binding_verified", false}, {"target", "runtime_branch_destination"},
+          {"lookup", "loaded_leaves"}, {"miss", "original_procedure_callback"},
+          {"requires", {"enter_procedure_leaf", "resume_procedure_leaf", "same_loaded_instance",
+                        "unchanged_state_on_decline", "explicit_resume_after_return"}}};
+    }
+  }
+  if (!state) return true;
+  if (strict)
+    source << (procedures ? "#include \"procedure-leaf-relay.inc\"\n" : "#include \"loaded-leaf-relay.inc\"\n");
+  else if (procedures)
+    source << "#include \"procedure-prefixes.inc\"\n";
+  source << "#include \"loaded-state-leaves.inc\"\n"
+         << "template<class Host>\nusing LoadedStateLeafRelay = LoadedLeafRelayImpl<"
+         << (strict ? "LoadedLeafRelay<Host>" : "Host") << ", LoadedStateLeaves>;\n";
+  if (procedures)
+    source << "template<class Host>\nusing ProcedureStateLeafRelay = ProcedureRelay<ProcedureLeafHostImpl<"
+           << (strict ? "ProcedureLeafHost<Host>" : "Host") << ", LoadedStateLeaves>>;\n";
+  constexpr auto file = "loaded-state-leaf-relay.inc";
+  if (!Write(directory / file, std::move(source).str())) return false;
+  auto& relay = manifest["loaded_state_leaf_relay"];
+  relay = {{"path", file}, {"type", "LoadedStateLeafRelay"}, {"scope", "one_loaded_image"},
+           {"abi_verified", false}, {"binding_verified", false}, {"global_dispatch", false},
+           {"lookup", "loaded_state_leaves"}, {"includes_strict_leaves", strict},
+           {"requires", {"enter_loaded_leaf", "resume_loaded_leaf", "same_loaded_instance",
+                         "unchanged_state_on_decline", "explicit_resume_after_return"}}};
+  if (procedures) {
+    relay["procedure_type"] = "ProcedureStateLeafRelay";
+    relay["procedure_hooks"] = {"enter_procedure_leaf", "resume_procedure_leaf"};
+  }
   return true;
 }
 
@@ -4356,6 +4399,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
         std::vector<TableCall> table_calls;
         OpenDispatch open_dispatch;
         LoadedDispatch loaded_dispatch(LoadedDispatch::Scope::kBody);
+        LoadedDispatch state_leaves(LoadedDispatch::Scope::kStateLeaf);
         LoadedDispatch loaded_prefixes(LoadedDispatch::Scope::kPrefix);
         LoadedDispatch loaded_leaves(LoadedDispatch::Scope::kLeaf);
         LoadedEntryCounts strict_entries, refused_entries;
@@ -4453,6 +4497,8 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
             if (auto error = WriteMachineState(*output, path, backend, f.start, facts, open, table, prefix))
               return fail(error);
             if (open.maximum_bias) {
+              if (open.state_leaf && !state_leaves.Include(open, *facts.verification.open_binding, path))
+                return fail("invalid_loaded_state_leaf");
               loaded_entry = open.state_leaf ? LoadedEntry::kBody : LoadedEntry::kPrefix;
               if (open.range_prefix) called_prefixes.ObserveEnd(*facts.verification.open_binding, entries.size());
             }
@@ -5640,6 +5686,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
         }
         if (!loaded_prefixes.Publish(*output, manifest)) return fail("write_loaded_prefixes");
         if (!loaded_leaves.Publish(*output, manifest)) return fail("write_loaded_leaves");
+        if (!state_leaves.Publish(*output, manifest)) return fail("write_loaded_state_leaves");
         if (!PublishLeafRelays(*output, manifest)) return fail("write_leaf_relay");
         if (auto error = profile_entries.Publish(*factory, bytes, backend, *output, entries, manifest))
           return fail(error);
