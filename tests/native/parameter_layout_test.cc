@@ -199,7 +199,20 @@ void AddWriterCases(std::vector<Example>& examples) {
   protected_leaf.evidence = evidence;
   examples.push_back(std::move(protected_leaf));
   examples.push_back({"__gxx_personality_v0", "ret", {}});
-  reject("tail_writer_pair", "b writer_pair", 0);
+  const auto pair = std::make_shared<const Members>(Members{
+      {0, 32, true, true, {.update = true}}, {4, 32, false, true}});
+  examples.push_back({"tail_writer_pair", "b writer_pair", {{3, 0, {}, pair, true}}});
+  // The second word alone touches the saved link or escapes the frame.
+  auto pair_call = [](unsigned offset) {
+    return "sub sp,sp,#32\nstr x30,[sp,#16]\nadd x3,sp,#" + std::to_string(offset) +
+           "\nbl tail_writer_pair\nldr x30,[sp,#16]\nadd sp,sp,#32\nret";
+  };
+  examples.push_back({"pair_before_link", pair_call(8), {}});
+  examples.push_back({"pair_after_link", pair_call(24), {}});
+  reject("pair_hits_link", pair_call(12), 12, artifact::Stage::kCallingConvention);
+  reject("pair_crosses_end", pair_call(28), 12, artifact::Stage::kCallingConvention);
+  reject("pair_external", Ordinary("mov x3,x1", "writer_pair"), 8);
+  reject("tail_pair_update", "b pair_update", 0);
   reject("tail_writer_release", "b writer_release", 0);
   reject("tail_writer_writeback", "b writer_writeback", 0);
 }
@@ -659,7 +672,8 @@ void Assemble(const std::vector<Example>& examples) {
   }
   // Each target computes the same result. Only the final transfer differs.
   for (const auto& [name, store] : std::initializer_list<std::pair<string, string>>{
-           {"writer_pair", "stp w0,w8,[x3]"}, {"writer_release", "stlr w0,[x3]"},
+           {"writer_pair", "stp w0,w8,[x3]"}, {"pair_update", "stp w0,w8,[x3],#8"},
+           {"writer_release", "stlr w0,[x3]"},
            {"writer_writeback", "str w0,[x3],#4"}}) {
     out << ".global " << name << "\n.type " << name << ",%function\n" << name << ":\n"
         << "ldr w8,[x3]\nadd w0,w8,#1\n" << store << "\nret\n.size " << name << ",.-" << name << '\n';
@@ -1338,15 +1352,21 @@ void Inspect(const string& image, const std::vector<Example>& examples, bool con
       CheckProjections(name, source, slots);
       CheckForest(name, source);
       using Steps = std::vector<artifact::AddressStep>;
-      if (name == "call_writer_frame") {
+      if (name == "pair_before_link" || name == "pair_after_link") {
+        Require(source.stateful_calls.size() == 1 && !source.stateful_calls.front().tail &&
+                    source.stateful_calls.front().target == slots.at("tail_writer_pair") &&
+                    source.stateful_calls.front().offset == 12 && !source.store_bits,
+                name + ": lost pair call or inferred a definite scalar write");
+      } else if (name == "call_writer_frame") {
         Require(source.stateful_calls.size() == 1 && !source.stateful_calls.front().tail &&
                     source.stateful_calls.front().offset == 8 &&
                     source.stateful_calls.front().target == slots.at("writer_middle") &&
                     source.stateful_calls.front().signature.inputs == 8 &&
                     source.address_arguments.empty() && !source.store_bits && !source.load_result,
                 name + ": frame write must keep the original stateful call");
-      } else if (name == "writer_outer" || name == "writer_middle") {
-        const auto target = slots.at(name == "writer_outer" ? "writer_middle" : "writer_leaf");
+      } else if (name == "writer_outer" || name == "writer_middle" || name == "tail_writer_pair") {
+        const auto target = slots.at(name == "tail_writer_pair" ? "writer_pair" :
+                                     name == "writer_outer" ? "writer_middle" : "writer_leaf");
         Require(source.address_steps == Steps{{0, target}} &&
                     source.address_arguments == std::vector<artifact::AddressArgument>{
                         {0, 3, 3, 0, {}, true, true, false}} &&

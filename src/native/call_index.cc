@@ -1271,8 +1271,11 @@ bool PlainTailWriter(const CallFrame& frame) {
     const auto& op = *point.operation;
     if (op.AccessesMemory()) {
       // Reads still execute and can fault, but do not enlarge the write set.
+      // A plain integer pair has the same address contract as a scalar.
+      // ParameterWrites projects both elements through TransferSequence;
+      // the callee still owns the two ordered accesses and their faults.
       // A scaled store additionally needs complete parameter provenance.
-      if (!op.PlainScalarTransfer()) {
+      if (!op.PlainIntegerTransfer()) {
         if (!op.RuntimeAccessEnvelope()) return false;
         const auto inputs = frame.effects.parameter_writes.inputs;
         if (op.WritesMemory() && (!inputs || inputs == UINT32_MAX)) return false;
