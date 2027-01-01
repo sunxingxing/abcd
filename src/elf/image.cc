@@ -132,6 +132,7 @@ struct Symbol {
   std::vector<artifact::VersionedSymbol> versions{};
   bool framed = false;
   bool named_dynamic = false;
+  bool weak_dynamic = false;
   artifact::DynamicEntry dynamic_entry = artifact::DynamicEntry::kNone;
 };
 struct Parser {
@@ -343,6 +344,8 @@ struct Parser {
     kPreinitArray = 32,
     kPreinitArraySize = 33,
     kSoname = 14,
+    kSymbolic = 16,
+    kFlags = 30,
     kGnuHash = 0x6ffffef5,
     kRela = 7,
     kRelaSize = 8,
@@ -759,6 +762,8 @@ struct Parser {
     bool supported = true;
     bool standard_tags = false, android_tags = false;
     bool bind_now = false;
+    bool ambiguous_lookup = false;
+    constexpr U64 symbolic = 2;  // DF_SYMBOLIC
     bool terminated = false;
     for (U64 off = 0; off < size; off += 16) {
       const U64 tag = r.Get(file + off, 8), value = r.Get(file + off + 8, 8);
@@ -819,7 +824,11 @@ struct Parser {
         case 24:  // DT_BIND_NOW
           bind_now = true;
           break;
-        case 30:
+        case kSymbolic:
+          if (value || !tags.emplace(tag, value).second) ambiguous_lookup = true;
+          break;
+        case kFlags:
+          if (!tags.emplace(tag, value).second) ambiguous_lookup = true;
           bind_now |= (value & 8) != 0;  // DF_BIND_NOW
           if (value & 4) supported = false;
           break;  // DF_TEXTREL
@@ -841,7 +850,6 @@ struct Parser {
           break;
         // Metadata without additional relocation streams.
         case 15:
-        case 16:
         case 21:
         case 29:
           break;
@@ -1130,6 +1138,9 @@ struct Parser {
     out.bti_plt = tags.contains(kBtiPlt);
     out.module->signed_procedure_slots = tags.contains(kPacPlt);
     if (verified_symbols) {
+      out.module->symbolic_lookup = out.kind == Kind::kShared && !ambiguous_lookup &&
+          !out.module->incomplete_versions &&
+          (tags.contains(kSymbolic) || (tags.contains(kFlags) && (tags.at(kFlags) & symbolic)));
       out.module->import_writes.emplace(std::move(writes));
       // A fixed executable can contain absolute, unrelocated pointers.
       // Never reinterpret an unindexed packed write as a file literal.
@@ -1513,6 +1524,7 @@ struct Parser {
           key, Symbol{index, value - base, length, name, preemptible});
       if (dynamic && dynamic_header && (binding == 1 || binding == 2) && !name.empty()) {
         it->second.named_dynamic = true;
+        it->second.weak_dynamic |= binding == 2;
         dynamic_functions.push_back({&it->second, off / 24, name, binding == 2, value});
       }
       if (inserted) continue;
@@ -2421,8 +2433,18 @@ static std::variant<Object, Error> ParseImage(artifact::Bytes bytes, const Direc
       throw DirectoryError{{"symbol_section"}, DirectoryError::Ranges::kVerifiedDynamicSymbols};
     if (directory && (!code_stable || !parser.out.module || parser.linkage_conflict))
       return directory->original;
-    if (directory) parser.out.module->incomplete = true;
+    if (directory) {
+      parser.out.module->incomplete = true;
+      parser.out.module->symbolic_lookup = false;
+    }
     const bool stable = code_stable && !parser.linkage_conflict && !directory;
+    if (stable && parser.out.module && parser.out.module->symbolic_lookup) {
+      // Only loader-confirmed, named function definitions at their actual
+      // coordinates. A weak alias keeps the whole entry conservative.
+      // Consume the borrowed owners before pruning the definition map.
+      for (const auto& symbol : parser.dynamic_functions)
+        if (!symbol.owner->weak_dynamic) symbol.owner->preemptible = false;
+    }
     if (code_stable) parser.FrameRanges();
     if (stable) parser.SymbolWindows();
     std::erase_if(parser.definitions,

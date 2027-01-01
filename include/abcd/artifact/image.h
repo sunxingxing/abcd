@@ -210,6 +210,7 @@ struct Function {
   std::string_view refusal;
   // Strictly increasing function-relative byte offsets, one target per site.
   std::vector<DirectCallFixup> calls{};
+  // Binding of exact in-image transfers, not visibility to other modules.
   bool preemptible = false;
   std::vector<DataRange> embedded_data{};
   // Nonzero for inferred disjoint runs. code retains the original byte span.
@@ -295,6 +296,9 @@ struct ModuleInfo {
   // Disjoint from function_slots. Data and untyped imports may supply
   // an intermediate address but never establish a function declaration.
   std::vector<std::size_t> other_pointer_slots{};
+  // Verified local-first lookup for references originating in this module.
+  // Does not identify the contents of any runtime slot.
+  bool symbolic_lookup = false;
 
   const ImportWrite* FindFunctionSlot(VirtualAddress address) const {
     return FindSlot(function_slots, address);

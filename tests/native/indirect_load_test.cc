@@ -929,7 +929,7 @@ outputs: mov w8,#7
   for (bool direct : {false, true}) {
     const string out = direct ? "direct" : "plt";
     std::vector<string> link{linker, "-shared", "binding.o", "-o", out + ".so"};
-    if (direct) link.push_back("-Bsymbolic");
+    if (direct) link.push_back("-Bsymbolic-functions");
     RunChecked(link);
     RunChecked({cli, "d", out + ".so", "-o", out, "--json"});
     const auto rows = Json::parse(Read(out + "/manifest.json")).at("entries");

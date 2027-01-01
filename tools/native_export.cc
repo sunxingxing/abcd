@@ -1953,6 +1953,7 @@ Json DescribeModule(const artifact::ModuleInfo& module) {
                  {"undefined_symbols", std::move(symbols)},
                  {"incomplete", module.incomplete}};
   if (!module.name.empty()) result["name"] = module.name;
+  if (module.symbolic_lookup) result["symbolic_lookup"] = true;
   if (module.incomplete_versions) result["diagnostics"]["incomplete_versions"] = true;
   if (module.misaligned_notes)
     result["diagnostics"]["section_alignment"]["misaligned_notes"] = module.misaligned_notes;

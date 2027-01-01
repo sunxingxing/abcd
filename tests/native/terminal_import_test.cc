@@ -321,7 +321,7 @@ void CheckDefinition(const string& cli, const string& clang, const string& linke
           << (alias ? ".global observer\n.type observer,%function\n.set observer,abort\n" : "");
       RunChecked({"ccache", clang, "--target=aarch64-linux-gnu", "-c", stem + ".s", "-o", stem + ".o"});
       std::vector<string> args{linker, "-shared", stem + ".o", "-o", stem + ".so"};
-      if (direct) args.push_back("-Bsymbolic");
+      if (direct) args.push_back("-Bsymbolic-functions");
       if (mode != "no_soname") args.insert(args.end(), {"-soname", mode == "wrong_provider" ? "other.so" : "libc.so.6"});
       if (mode != "unversioned") {
         std::ofstream(stem + ".map") << (mode == "wrong_version" ? "GLIBC_2.24" : "GLIBC_2.17")

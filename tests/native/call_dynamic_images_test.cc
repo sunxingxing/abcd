@@ -669,6 +669,66 @@ ret
               {"slot_va", address}, {"encoding", "fixed"}}}), rows.dump());
 }
 
+void SymbolicLookup(const Tools& tools, bool big) {
+  const string name = big ? "symbolic-be" : "symbolic-le";
+  const auto link = [&](const string& path, const string& aliases) {
+    floating_guest::Assemble(path, floating_guest::Function("caller", "b target") +
+        floating_guest::Function("target", "add x0,x0,#3\nret") + aliases, big);
+    RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", "-Bsymbolic",
+                path + ".o", "-o", path});
+    return Image{Read(path), big};
+  };
+  const auto base = link(name, "");
+  const auto tags = base.TagValues(true);
+  const auto legacy = tags.at(DT_SYMBOLIC);
+  const auto flags = tags.at(DT_FLAGS);
+  const auto check = [&](const string& suffix, Image image, bool symbolic, bool bound) {
+    const auto path = name + suffix;
+    Write(path, image.bytes);
+    const auto rows = Export(tools, path, path + "-out", bound ? 0 : 3);
+    const auto manifest = Json::parse(Read(path + "-out/manifest.json"));
+    Require(manifest.at("module").value("symbolic_lookup", false) == symbolic, path);
+    Require(rows.size() == 2 && rows.at(1).contains("source"), rows.dump());
+    const auto& row = rows.at(0);
+    const auto& edge = row.at("call_summary").at("calls").at(0);
+    Require(edge.at("tail") == true && row.contains("source") == bound &&
+            edge.contains("function") == bound, row.dump());
+    if (bound)
+      Require(edge.at("function") == 1 && !row.contains("conditional_reading"), row.dump());
+    else
+      Require(row.at("refused") == "preemptible_call_target" &&
+              edge.at("implementation") == "preemptible", row.dump());
+  };
+  check("-both", base, true, true);
+  auto modern = base;
+  modern.Set(legacy - 8, DT_DEBUG);
+  modern.RemoveSections();
+  check("-modern", modern, true, true);
+  auto old = base;
+  old.Set(flags, DF_BIND_NOW);
+  check("-legacy", old, true, true);
+  old.Set(legacy - 8, DT_DEBUG);
+  check("-none", old, false, false);
+  auto duplicate = base;
+  duplicate.Set(legacy - 8, DT_FLAGS);
+  check("-duplicate", duplicate, false, false);
+  auto malformed = base;
+  malformed.Set(legacy, 1);
+  check("-invalid", malformed, false, false);
+  auto mismatch = base;
+  mismatch.Set(tags.at(DT_SYMENT), 8);
+  check("-mismatch", mismatch, false, false);
+  check("-alias", link(name + "-weak", ".weak alias\n.type alias,%function\n.set alias,target\n"),
+        true, false);
+  link(name + "-mixed", floating_guest::Function("forward", "b external"));
+  const auto rows = Export(tools, name + "-mixed", name + "-mixed-out", 3);
+  Require(rows.size() == 3 && rows[0].contains("source") && rows[1].contains("source") &&
+          !rows[2].contains("source"), rows.dump());
+  const auto& edge = rows[2].at("call_summary").at("calls").at(0);
+  Require(!edge.contains("function") && edge.at("implementation") == "unknown" &&
+          edge.at("link_symbol").at("name") == "external", edge.dump());
+}
+
 void CalledRanges(const Tools& tools, bool big) {
   using floating_guest::Function;
   const string name = big ? "direct-ranges-be" : "direct-ranges-le";
@@ -1047,7 +1107,7 @@ int main() {
       floating_guest::Function("public_entry", "ret") +
       ".protected bounded,independent,relay,lost_child,invalid_root\n";
   floating_guest::Assemble(linked, dependencies, big);
-  RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", "-Bsymbolic",
+  RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", "-Bsymbolic-functions",
               linked + ".o", "-o", linked});
   const auto chain = Export(tools, linked, linked + "-out", 3);
   Require(chain.size() == 7 && chain[0].at("symbol") == "bounded" &&
@@ -1230,7 +1290,7 @@ void DeclaredRequestValues(const Tools& tools, bool big) {
     const string path = name + (imported ? "-imports" : through_stub ? "-plt" : "-entry");
     std::vector<string> args{"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared",
                              (imported ? path : name) + ".o", "-o", path};
-    if (link == Link::kEntry) args.push_back("-Bsymbolic");
+    if (link == Link::kEntry) args.push_back("-Bsymbolic-functions");
     RunChecked(args);
     const auto rows = Export(tools, path, path + "-out", 3);
     Require(rows.size() == (imported ? 5 : 6) && (imported || rows.back().contains("scalar_projection")), rows.dump());
@@ -2395,7 +2455,11 @@ void DynamicImages(const Tools& tools, bool register_call) {
 
   // The linker resolved the call locally, but inner still has default visibility.
   floating_guest::Assemble("public", Program(register_call, true));
-  RunChecked({"aarch64-linux-gnu-ld", "-shared", "-Bsymbolic", "public.o", "-o", "public"});
+  RunChecked({"aarch64-linux-gnu-ld", "-shared", "-Bsymbolic", "public.o", "-o", "symbolic"});
+  const auto bound = check("symbolic");
+  CompareExecution(tools, Recovered("symbolic-out", bound), outer, inner, register_call);
+  // Direct encodings alone provide no local-first lookup declaration.
+  RunChecked({"aarch64-linux-gnu-ld", "-shared", "-Bsymbolic-functions", "public.o", "-o", "public"});
   const auto results = Export(tools, "public", "public-out", 3);
   Require(results.at(0).at("refused") == "preemptible_call_target" && results.at(1).contains("source"),
           "public: " + results.dump());
@@ -2451,7 +2515,7 @@ void DynamicImages(const Tools& tools, bool register_call) {
     floating_guest::Assemble("via", floating_guest::Function("route",
         "str x30,[sp,#-16]!\nadr x9,inner\nblr x9\nldr x30,[sp],#16\nret") +
         floating_guest::Function("inner", "ret"));
-    RunChecked({"aarch64-linux-gnu-ld", "-shared", "-Bsymbolic", "via.o", "-o", "via"});
+    RunChecked({"aarch64-linux-gnu-ld", "-shared", "-Bsymbolic-functions", "via.o", "-o", "via"});
     const auto via = Export(tools, "via", "via-out", 3);
     const auto& edge = via.at(0).at("call_summary").at("calls").at(0);
     Require(edge.at("target_register") == 9 && !edge.contains("function") &&
@@ -2479,8 +2543,8 @@ void DynamicImages(const Tools& tools, bool register_call) {
         floating_guest::Function("platform", "mov x18,x0\nret");
     floating_guest::Assemble("chain", chain_program);
     floating_guest::Assemble("protected-chain", chain_program + ".protected visible\n");
-    RunChecked({"aarch64-linux-gnu-ld", "-shared", "-Bsymbolic", "chain.o", "-o", "chain"});
-    RunChecked({"aarch64-linux-gnu-ld", "-shared", "-Bsymbolic", "protected-chain.o", "-o", "protected-chain"});
+    RunChecked({"aarch64-linux-gnu-ld", "-shared", "-Bsymbolic-functions", "chain.o", "-o", "chain"});
+    RunChecked({"aarch64-linux-gnu-ld", "-shared", "-Bsymbolic-functions", "protected-chain.o", "-o", "protected-chain"});
     const auto chain = Export(tools, "chain", "chain-out", 3);
     const auto local = Export(tools, "protected-chain", "protected-out", 3);
     Require(chain.size() == 8, chain.dump());
@@ -2521,7 +2585,7 @@ void DynamicImages(const Tools& tools, bool register_call) {
         floating_guest::Function("warm_writer", save + "bl writer\n" + restore);
     const auto link_writes = [&](const string& name, const string& visibility) {
       floating_guest::Assemble(name, writes + visibility);
-      RunChecked({"aarch64-linux-gnu-ld", "-shared", "-Bsymbolic", name + ".o", "-o", name});
+      RunChecked({"aarch64-linux-gnu-ld", "-shared", "-Bsymbolic-functions", name + ".o", "-o", name});
       return Export(tools, name, name + "-out", 3);
     };
     const auto public_writes = link_writes("public-writes", "");
@@ -2551,7 +2615,7 @@ void DynamicImages(const Tools& tools, bool register_call) {
             !bound_writes.at(4).contains("checked_return"), public_writes.at(4).dump());
     floating_guest::Assemble("handoff", floating_guest::Function("start", "b destination") +
                                         floating_guest::Function("destination", "ret"));
-    RunChecked({"aarch64-linux-gnu-ld", "-shared", "-Bsymbolic", "handoff.o", "-o", "handoff"});
+    RunChecked({"aarch64-linux-gnu-ld", "-shared", "-Bsymbolic-functions", "handoff.o", "-o", "handoff"});
     Image linked{Read("handoff"), false};
     linked.RemoveSections();
     const auto strings = linked.Offset(linked.Get(linked.TagValues(true).at(DT_STRTAB)));
@@ -2782,6 +2846,7 @@ int main(int argc, char** argv) try {
     StrictTrapLeaves(tools, big);
     if (!big) FixedProcedureLookup(tools);
     CalledRanges(tools, big);
+    SymbolicLookup(tools, big);
     UnsizedProcedures(tools, big);
     EntryMemoryJumps(tools, big);
     ImportedPointerLoads(tools, big);
