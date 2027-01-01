@@ -1287,9 +1287,12 @@ bool PlainTailWriter(const CallFrame& frame) {
       writes |= op.WritesMemory() && !op.memory.stack;
     } else if (op.AdjustsStack()) {
       if (op.op != Op::kAdjustStack || op.StackRegisterOffset()) return false;
-    } else if (op.UnknownStorageEffect() || op.SystemAccess() ||
+    } else if (op.UnknownStorageEffect() ||
+               (op.SystemAccess() && !NativePhase{op, false}.Describe().reads_execution_state) ||
                op.TransformsLink() || op.register_target ||
                (op.PreservesRegisterFile() && op.op != Op::kNop)) {
+      // Only a modeled execution-state read may pass the system gate.
+      // The callee still performs the read and can trap before writeback.
       return false;
     }
   }

@@ -12,6 +12,133 @@ namespace fs = std::filesystem;
 using namespace cli_fixture;
 using Json = nlohmann::json;
 
+static void CheckWriterTails(const string& cli, const string& compiler, const string& include) {
+  std::ofstream("tails.S") << R"(
+.text
+.global _start
+_start:
+  sub sp,sp,#16
+  mov x0,sp
+  mov x1,#1
+  mov x8,#73
+  msr tpidr_el0,x8
+  bl outer
+  mov x0,#1
+  mov x1,sp
+  mov x2,#16
+  mov x8,#64
+  svc #0
+  mov x0,#0
+  mov x8,#93
+  svc #0
+.type outer,%function
+outer:
+  b relay
+.size outer,.-outer
+.type relay,%function
+relay:
+  mrs xzr,tpidr_el0
+  b writer
+.size relay,.-relay
+.type writer,%function
+writer:
+  mrs x8,tpidr_el0
+  str x8,[x0,x1,lsl #3]
+  mrs x8,tpidr_el0
+  str x8,[x0]
+  ret
+.size writer,.-writer
+.type ordinary,%function
+ordinary:
+  str x30,[sp,#-16]!
+  bl outer
+  ldr x30,[sp],#16
+  ret
+.size ordinary,.-ordinary
+.type change_tail,%function
+change_tail:
+  b change
+.size change_tail,.-change_tail
+.type change,%function
+change:
+  msr tpidr_el0,x1
+  str x1,[x0]
+  ret
+.size change,.-change
+.type instruction_tail,%function
+instruction_tail:
+  b instruction
+.size instruction_tail,.-instruction_tail
+.type instruction,%function
+instruction:
+  sysl x8,#1,c8,c3,#0
+  str x8,[x0]
+  ret
+.size instruction,.-instruction
+)";
+  RunTo({"ccache", "aarch64-linux-gnu-gcc", "-c", "tails.S", "-o", "tails.o"});
+  RunTo({"aarch64-linux-gnu-ld", "-static", "tails.o", "-o", "tails"});
+  RunTo({"qemu-aarch64", "tails"}, "tails.expected");
+  RunTo({cli, "d", "tails", "-o", "transfers", "--require-complete", "--json"}, "tails.json", 3);
+  const auto rows = Json::parse(Read("transfers/manifest.json")).at("entries");
+  Require(rows.size() == 8, "missing tail controls");
+  for (auto i : {0, 1, 2, 5, 7})
+    Require(rows.at(i).contains("source"), rows.at(i).at("symbol").get<string>() + " missing source");
+  for (auto i : {3, 4, 6})
+    Require(rows.at(i).at("refused") == "unproven_callee", rows.at(i).dump());
+  std::ofstream host("tails.cc");
+  host << R"cpp(
+#include <cstdio>
+#include "abcd/native/guest_field.h"
+using u64 = unsigned long long;
+struct RegisterState {
+  u64 x0 = 16, x1 = 1, x8 = 99, x30 = 42, words[2]{};
+  unsigned site = 0, fault = 0;
+  bool changing = true;
+  void step() {
+    if (++site == fault) throw site;
+  }
+  u64 read_tpidr_el0(unsigned rt) {
+    if ((site != 0 && site != 1 && site != 3) || rt != (site ? 8u : 31u)) throw 10u;
+    step();
+    return changing ? 70 + site : 73;
+  }
+  template<unsigned Bits> void store_le(u64 address, u64 value, bool stack, bool tag) {
+    static_assert(Bits == 64);
+    if (stack || !tag || (site != 2 && site != 4) || address != (site == 2 ? 24u : 16u)) throw 11u;
+    step();
+    words[(address - 16) / 8] = value;
+  }
+};
+)cpp";
+  for (int i : {2, 1, 0}) host << Read(fs::path("transfers") / rows.at(i).at("source").get<string>()) << '\n';
+  host << R"cpp(
+int main() {
+  for (unsigned fault = 0; fault <= 5; ++fault) {
+    RegisterState s;
+    s.fault = fault;
+    unsigned caught = 0;
+    try { function_0(s); } catch (unsigned n) { caught = n; }
+    const unsigned completed = fault ? fault - 1 : 5;
+    if (caught != fault || s.site != (fault ? fault : 5) || s.x0 != 16 || s.x1 != 1 ||
+        s.x30 != 42 || s.x8 != (completed < 2 ? 99 : completed < 4 ? 72 : 74) ||
+        s.words[1] != (completed < 3 ? 0 : 72) || s.words[0] != (completed < 5 ? 0 : 74)) return 1;
+  }
+  RegisterState s;
+  s.changing = false;
+  function_0(s);
+  for (auto word : s.words)
+    for (unsigned i = 0; i < 8; ++i) std::putchar((word >> (8 * i)) & 255);
+}
+)cpp";
+  host.close();
+  RunTo({"ccache", compiler, "-std=c++20", "-I", include, "-c", "tails.cc", "-o", "tails_host.o"});
+  RunTo({compiler, "tails_host.o", "-o", "tails_host"});
+  RunTo({"./tails_host"}, "tails.actual");
+  Require(Read("tails.expected").size() == 16 && Read("tails.expected") == Read("tails.actual"),
+          "system read tail changed the guest stores");
+}
+
 // A system trap and a memory fault must both leave the entire destination
 // pair untouched. The second system read must not reuse the first result.
 static void CheckPairSnapshots(const string& cli, const string& compiler, const string& include) {
@@ -187,6 +314,7 @@ int main(int argc, char** argv) try {
   }
   const auto cli = fs::canonical(argv[1]).string();
   Workspace workspace;
+  CheckWriterTails(cli, argv[2], argv[3]);
   CheckPairSnapshots(cli, argv[2], argv[3]);
   for (bool big : {false, true}) CheckOpenSystemAccess(cli, argv[2], big);
   // The guest has no runtime using its thread pointer. Capture all three
