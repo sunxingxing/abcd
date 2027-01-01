@@ -2852,8 +2852,15 @@ void ForwardedMappings(const string& cli, const string& compiler) {
       Require(observed == (string(name) == "mapping_sequence" ? 3u : 1u) &&
               text == Read(fs::path(stem + "-ordinary") / path), text);
     }
-    Require(ordinary.at("identity").contains("refused") && ordinary.at("map_outer").contains("refused"),
-            "unexpected implicit OS contract");
+    Require(ordinary.at("identity").contains("refused"), "unexpected implicit disposal contract");
+    for (const auto* name : {"map_raw", "map_adapter", "map_outer"}) {
+      const auto& generic = ordinary.at(name);
+      Require(generic.contains("source") && !generic.contains("mapping_requests") &&
+              generic.at("call_summary").at("entry_guarantees").empty() &&
+              Read(fs::path(stem + "-ordinary") / generic.at("source").get<string>()) ==
+                  Read(fs::path(stem + "-out") / entries.at(name).at("source").get<string>()),
+              "generic state transfer must not depend on Linux mapping semantics: " + generic.dump());
+    }
     string host = R"cpp(
 using u32 = unsigned;
 using u64 = unsigned long long;

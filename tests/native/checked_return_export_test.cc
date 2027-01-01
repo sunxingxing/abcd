@@ -1051,8 +1051,85 @@ int main() {
   RunChecked({"./dispatch"});
 }
 
+void CheckSharedEnvironment(const string& cli, bool big) {
+  const string image = big ? "shared-be" : "shared-le";
+  std::ofstream out(image + ".S");
+  out << R"asm(
+.text
+.macro begin name
+.global \name
+.type \name,%function
+\name:
+.endm
+.macro end name
+.size \name,.-\name
+.endm
+begin outer
+  add x0,x0,#3
+  b inner
+end outer
+.hidden inner
+begin inner
+  b local_service
+end inner
+.hidden local_service
+begin local_service
+  svc #4
+  add x0,x0,#5
+  ret
+end local_service
+begin unbound
+  b public_service
+end unbound
+begin public_service
+  svc #4
+  ret
+end public_service
+begin ordinary
+  str x30,[sp,#-16]!
+  bl inner
+  ldr x30,[sp],#16
+  ret
+end ordinary
+)asm";
+  out.close();
+  Require(out.good(), "writing shared supervisor fixture");
+  RunChecked({"ccache", "clang", big ? "--target=aarch64_be-linux-gnu" : "--target=aarch64-linux-gnu",
+              "-c", image + ".S", "-o", image + ".o"});
+  RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", "-o", image, image + ".o"});
+  const auto dir = fs::path(image + "-out");
+  RunChecked({cli, "d", "--json", image, "-o", dir.string(), "--require-complete"}, 3);
+  Rows rows;
+  const auto manifest = Json::parse(Read(dir / "manifest.json"));
+  for (const auto& row : manifest.at("entries")) rows.emplace(row.at("symbol").get<string>(), row);
+  for (const auto& [from, to] : {std::pair{"outer", "inner"}, {"inner", "local_service"}}) {
+    const auto& row = rows.at(from);
+    const auto& summary = row.at("call_summary");
+    Require(row.contains("source") && summary.at("entry_guarantees").empty() &&
+            summary.at("calls").at(0).at("tail") &&
+            Read(dir / row.at("source").get<string>()).find("return " + rows.at(to).at("id").get<string>() +
+                                                           "(s);") != string::npos, row.dump());
+  }
+  Require(!rows.at("unbound").contains("source") && !rows.at("ordinary").contains("source") &&
+          rows.at("ordinary").at("refused") == unproven && rows.at("ordinary").contains("checked_return"),
+          manifest.dump());
+}
+
 void CheckEnvironment(const string& cli, bool reverse) {
   Examples examples{
+      {"after_tail", save_link + "bl outer_service\nadd x0,x0,#9\n" + restore_link},
+      {"outer_service", "mov x8,#221\nb prepare_service"},
+      {"prepare_service", "add x8,x8,#1\nb raw_service"},
+      {"raw_service", "svc #7\nret"},
+      {"bad_service_frame", "sub sp,sp,#16\nb raw_service"},
+      {"bad_service_link", "mov x30,x0\nb raw_service"},
+      {"bypass_service", "cbz x0,1f\nmov x8,#222\nb raw_service\n1: ret"},
+      {"bad_bypass", "cbz x0,1f\nb raw_service\n1: mov x19,x0\nret"},
+      {"select_service", "cbz x0,1f\nb outer_service\n1: b raw_service"},
+      {"mixed_service", "svc #2\nb raw_service"},
+      {"wrong_environment", "hvc #7\nret"},
+      {"tail_wrong", "b wrong_environment"},
+      {"tail_partial", "b only_stop"},
       {"invoke", save_link + "bl service\nadd x0,x0,#7\n" + restore_link},
       {"service", "mov x8,#222\nsvc #0\nret"},
       {"twice", save_link + "bl service\nbl service\n" + restore_link},
@@ -1074,6 +1151,21 @@ void CheckEnvironment(const string& cli, bool reverse) {
   Rows rows;
   for (const auto& row : manifest.at("entries")) rows.emplace(row.at("symbol").get<string>(), row);
   const auto& service = rows.at("service");
+  for (auto name : {"outer_service", "prepare_service", "bypass_service", "select_service"}) {
+    const auto& row = rows.at(name);
+    Require(row.contains("source") && !row.contains("mapping_requests") &&
+            row.at("call_summary").at("entry_guarantees").empty() &&
+            row.at("call_summary").at("calls").at(0).at("tail"), row.dump());
+  }
+  const auto& outer = rows.at("outer_service");
+  const auto& after = rows.at("after_tail");
+  Require(outer.at("checked_return").at("state_body") == outer.at("source") &&
+          after.at("refused") == unproven && !after.contains("source") &&
+          after.at("checked_return").at("checked_dependencies") ==
+              Json::array({outer.at("checked_return").at("entry")}), after.dump());
+  for (auto name : {"bad_service_frame", "bad_service_link", "bad_bypass",
+                    "mixed_service", "tail_wrong", "tail_partial"})
+    Require(!rows.at(name).contains("source"), rows.at(name).dump());
   Require(service.contains("source") && service.contains("checked_return"), service.dump());
   const auto& guard = service.at("checked_return");
   Require(guard.at("state_body") == service.at("source") &&
@@ -1117,7 +1209,7 @@ struct RegisterState {
     return saved;
   }
   void supervisor_call(u32 immediate) {
-    if (immediate || x8 != 222 || sp != 80 || x30 == 123) throw 3;
+    if (immediate != (via_tail ? 7u : 0u) || x8 != 222 || sp != 80 || x30 == 123) throw 3;
     x0 = 10 + ++requests;
     if (mode == 8) x0 = 0;
     vectors[9][1] = 1;
@@ -1131,10 +1223,14 @@ struct RegisterState {
       case 7: throw 7;
     }
   }
+  bool via_tail = false;
 };
 )cpp";
-  out << Read(directory / service.at("source").get<string>()) << '\n';
-  for (auto name : {"service", "invoke", "twice", "conditional", "resume", "advance_post", "advance_pre"}) {
+  for (auto name : {"service", "raw_service", "prepare_service", "outer_service", "bypass_service"})
+    out << Read(directory / rows.at(name).at("source").get<string>()) << '\n';
+  out << "constexpr auto bypass = &" << rows.at("bypass_service").at("id").get<string>() << ";\n";
+  for (auto name : {"outer_service", "after_tail", "service", "invoke", "twice", "conditional", "resume",
+                    "advance_post", "advance_pre"}) {
     const auto& item = rows.at(name).at("checked_return");
     out << Read(directory / item.at("path").get<string>()) << "\nconstexpr auto run_" << name
         << " = &" << item.at("entry").get<string>() << ";\n";
@@ -1151,6 +1247,28 @@ int main() {
           state.x8 != address + (pre ? 0 : 8) || state.sp != 96 || state.loads != 1 ||
           state.x30 != (alias ? 876 : 123) || state.stored != (alias ? 0 : 876)) return 9;
     }
+  }
+  RegisterState branch;
+  branch.via_tail = true;
+  branch.x30 = 888;
+  branch.sp = 80;
+  bypass(branch);
+  if (branch.requests || branch.x8 || branch.x30 != 888) return 13;
+  branch.x0 = 1;
+  bypass(branch);
+  if (branch.requests != 1 || branch.x0 != 11 || branch.x30 != 888) return 14;
+  for (unsigned mode = 0; mode <= 7; ++mode) {
+    RegisterState s;
+    s.via_tail = true;
+    s.mode = mode;
+    try {
+      if (run_after_tail(s) != (mode == 0) || mode == 7) return 10;
+    } catch (int code) {
+      if (mode != 7 || code != 7) return 11;
+    }
+    const bool continued = !mode || mode == 6;
+    if (s.requests != 1 || s.loads != continued || s.x0 != (continued ? 20 : 11) ||
+        s.sp != (continued ? 96 : mode == 2 ? 81 : 80)) return 12;
   }
   RegisterState stopped;
   if (run_resume(stopped) || stopped.requests != 1 || stopped.x0 != 11 ||
@@ -1272,6 +1390,8 @@ int main(int argc, char** argv) try {
   CheckDispatchContinuation(cli, true);
   CheckEnvironment(cli, false);
   CheckEnvironment(cli, true);
+  CheckSharedEnvironment(cli, false);
+  CheckSharedEnvironment(cli, true);
   CheckComposition(cli, "forward", false);
   CheckComposition(cli, "reverse", true);
   Check(cli, "mixed", Mixed());

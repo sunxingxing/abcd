@@ -1520,8 +1520,9 @@ class CallIndex {
     // A closed stateful body with external writes. No footprint guarantee
     // is available for a caller with a live continuation.
     kTailWriter,
-    // Effect evidence for a restored direct tail only. Never a frame proof.
-    kTailMapping,
+    // Restored direct tail only. A mapping carries an extended record.
+    // A plain supervisor body has no signature or return guarantee.
+    kTailEnvironment,
     // Strict state adapter without a plain footprint. Only leaves may
     // identify write bases. No ordinary caller-frame proof.
     kOpaqueWriter,
@@ -1748,7 +1749,7 @@ class CallIndex {
             if (inputs & abrupt_private_frame) facts.Establish(G::kPreservesCallerFrame);
           }
           break;
-        case Summary::kTailMapping:
+        case Summary::kTailEnvironment:
         case Summary::kUnknown:
           break;
       }

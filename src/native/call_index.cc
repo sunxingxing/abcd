@@ -706,7 +706,7 @@ struct CallIndex::ProofDirectory {
     auto* record = entry.load(std::memory_order_acquire);
     if (!record) {
       std::unique_ptr<const artifact::MappingRequest> mapping;
-      if (proof.Status() == Summary::kTailMapping) {
+      if (proof.Status() == Summary::kTailEnvironment) {
         auto request = source.mapping_requests.front();
         if (!request.origin) request.origin = artifact::MappingRequest::Origin{id, request.offset};
         mapping = std::make_unique<const artifact::MappingRequest>(request);
@@ -1274,7 +1274,27 @@ struct CallFrame {
   // Count these separately: they cannot close a plain write footprint.
   std::size_t opaque_writer_tails = 0;
   bool forwards_single_store = false;
+  bool forwards_supervisor = false;
   detail::CallEffects effects{};
+
+  // A sequential supervisor response may replace the entire state.
+  // A restored direct tail can delegate that state, but only a separate
+  // guard can authorize a caller's ordinary continuation.
+  bool CheckableEnvironmentReturn(const artifact::Function& fn) const {
+    if (!effects.local_abi_verified || flow.has_register_targets || fn.exceptions ||
+        fn.fragmented_instructions || fn.preemptible) return false;
+    if (!forwards_supervisor &&
+        (!flow.boundaries.environment_transfer || !flow.boundaries.return_site || !flow.calls.empty()))
+      return false;
+    return std::ranges::all_of(flow.graph, [&](const auto& point) {
+      if (!point.operation) return true;
+      const auto& op = *point.operation;
+      if (op.EnvironmentTransfer()) return op.op == Op::kSupervisorCall;
+      if (op.op == Op::kTailCall) return forwards_supervisor && op.PlainDirectCall();
+      return !op.TransformsLink() && !op.UnknownStorageEffect() &&
+             (LocalPath(op.op) != ir::NormalPath::kTerminal || op.PlainReturn());
+    });
+  }
 };
 
 // The ABI walk has already checked every exit. Only publish a plain
@@ -3545,7 +3565,7 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
       integers = detail::CollectIntegerCallFacts(*source);
     if (!result.TracksPreservedWrites()) writes = UINT32_MAX;
     const bool partial = writes && writes != UINT32_MAX;
-    if (source && (result.Status() == Summary::kTailMapping || !parameter_writes.empty() ||
+    if (source && (result.Status() == Summary::kTailEnvironment || !parameter_writes.empty() ||
                    partial || narrow || refs || integers || !source->parameter_layouts.empty() ||
                    !source->element_layouts.empty())) {
       const auto& record = proofs_->Install(id, result, static_cast<std::uint16_t>(narrow),
@@ -3672,17 +3692,23 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
     return *failure;
   }
   using Step = graph::ComponentStep<std::size_t>;
-  auto attach_mapping = [&](CallFrame& caller, std::size_t site, const Proof& proof) {
+  auto attach_environment = [&](CallFrame& caller, std::size_t site, const Proof& proof) {
     const auto& flow = caller.flow;
     const auto& tail = *flow.graph[site].operation;
-    // A local return bypasses the transfer. A resuming environment may
-    // replace all caller state. Neither can share this tail contract.
-    if (flow.boundaries.return_site || flow.boundaries.environment_transfer ||
-        !proof.record || !proof.record->mapping || caller.effects.return_checks ||
-        flow.calls.size() != 1 || tail.op != Op::kTailCall || !tail.PlainDirectCall() ||
+    if (flow.boundaries.environment_transfer || caller.effects.return_checks ||
+        tail.op != Op::kTailCall || !tail.PlainDirectCall() ||
         functions_[caller.id].exceptions || flow.has_register_targets)
       return false;
-    caller.effects.tail_mapping = proof.record->mapping.get();
+    if (proof.record) {
+      // A local return can bypass a mapping result. A plain state
+      // transfer below makes no claim about any result or service.
+      if (!proof.record->mapping || flow.boundaries.return_site || flow.calls.size() != 1) return false;
+      caller.effects.tail_mapping = proof.record->mapping.get();
+    } else {
+      if (flow.boundaries.other_exit || flow.boundaries.abrupt_exit ||
+          functions_[caller.id].fragmented_instructions) return false;
+      caller.forwards_supervisor = true;
+    }
     caller.effects.guarantees = {};
     caller.effects.private_writes = false;
     caller.effects.callee_preserved_writes = UINT32_MAX;
@@ -3828,8 +3854,8 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
       // Never wait for an in-progress dependency in another reader.
       const auto summary = lookup(id);
       const auto status = summary.abi.Status();
-      if (status == Summary::kTailMapping) {
-        if (!attach_mapping(frame, site, summary)) return {Step::kReject};
+      if (status == Summary::kTailEnvironment) {
+        if (!attach_environment(frame, site, summary)) return {Step::kReject};
         continue;
       }
       const auto contract = summary.abi.Contract();
@@ -3871,6 +3897,7 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
   // Capture this walk's actual closed root, never a second cache observation.
   // In particular, neither a checked wrapper nor a pending component qualifies.
   ir::CallContract entry_contract;
+  bool environment_return_candidate = false;
   auto finish = [&](std::size_t current, bool closes, std::size_t& parent) {
     auto& frame = at(current);
     parent = frame.parent;
@@ -3907,6 +3934,9 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
       return true;
     }
     const auto& fn = functions_[frame.id];
+    const bool checkable = independent && std::holds_alternative<Source>(result) &&
+                           frame.CheckableEnvironmentReturn(fn);
+    if (!current) environment_return_candidate = checkable;
     // A returning ordinary call contributes effects and a continuation,
     // not an exit from this function. Once its dependencies have closed,
     // the reachable exits alone decide whether a normal result can escape.
@@ -3950,8 +3980,9 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
           return request.result_on_normal_return.has_value();
         return request.on_normal_return == Request::ReturnOutcome::kSucceeded;
       };
-      if (forwards_mapping())
-        proof = Published{Summary::kTailMapping};
+      const bool supervisor = writer->mapping_requests.empty() && checkable;
+      if (supervisor || forwards_mapping())
+        proof = Published{Summary::kTailEnvironment};
       else if (writer->store_bits && (frame.flow.calls.empty() || frame.flow.BareDirectTail()))
         proof = Published::From(Summary::kSingleStore, *writer);
       else if (PlainTailWriter(frame)) {
@@ -3975,7 +4006,7 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
         const bool bounded = proof.Status() == Summary::kTailWriter &&
             footprint.inputs && footprint.inputs != UINT32_MAX && footprint.inputs == bases;
         const auto attached = publish(frame.id, proof.WithGuarantees(frame.effects.guarantees),
-                                      proof.StateOnlyWriter() && !bounded ? nullptr : writer, UINT32_MAX,
+                                      supervisor || (proof.StateOnlyWriter() && !bounded) ? nullptr : writer, UINT32_MAX,
                                       bounded ? std::move(footprint).Finish() : std::vector<ParameterWriteRanges>{});
         if (!current) {
           if (evidence) entry_contract = attached.abi.Contract();
@@ -3987,8 +4018,8 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
         if (!frame.flow.calls.empty()) active.erase(frame.id);
         frames.resize(current - 1);
         auto& caller = at(parent);
-        if (proof.Status() == Summary::kTailMapping)
-          return attach_mapping(caller, caller.Visited().back(), attached);
+        if (proof.Status() == Summary::kTailEnvironment)
+          return attach_environment(caller, caller.Visited().back(), attached);
         return attach_store(caller, caller.Visited().back(), attached);
       }
     }
@@ -4104,19 +4135,7 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
     // a plain return to the observed link may leave the checked wrapper.
     // No fact about the service number or mapping outcome is required.
     const auto& fn = functions_[index];
-    if (!refused && root.flow.boundaries.environment_transfer &&
-        root.flow.boundaries.return_site && root.effects.local_abi_verified &&
-        root.flow.calls.empty() && !root.flow.has_register_targets &&
-        !fn.exceptions && !fn.fragmented_instructions && !fn.preemptible) {
-      evidence->verification.environment_return_candidate =
-          std::ranges::all_of(root.flow.graph, [](const auto& point) {
-            if (!point.operation) return true;
-            const auto& op = *point.operation;
-            if (op.EnvironmentTransfer()) return op.op == Op::kSupervisorCall;
-            return !op.TransformsLink() && !op.UnknownStorageEffect() &&
-                   (LocalPath(op.op) != ir::NormalPath::kTerminal || op.PlainReturn());
-          });
-    }
+    evidence->verification.environment_return_candidate = !refused && environment_return_candidate;
     if (!fn.fragmented_instructions || (refused && root.flow.calls.empty())) {
       const auto* failure = std::get_if<Failure>(&*output);
       if (failure && failure->reason == "unproven_register_target" &&
