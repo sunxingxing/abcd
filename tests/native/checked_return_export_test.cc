@@ -65,7 +65,19 @@ Examples Mixed() {
       {"second_slot_alias", gap + "mov x3,sp\nadd x4,sp,#14\nbl two_origins\n" + restore_gap,
        unproven, {}, "two_origins", 16},
       {"missing_slot", gap + "mov x3,sp\nbl two_origins\n" + restore_gap,
+       unproven, {30}, "two_origins", 12},
+      {"split_local_register", gap + "mov x3,sp\nadr x30,two_origins\nblr x30\n" + restore_gap,
+       unproven, {30}, "two_origins", 16, 30},
+      {"split_register_hit", gap + "add x3,sp,#1\nadr x30,two_origins\nblr x30\n" + restore_gap,
+       unproven, {}, "two_origins", 16, 30},
+      {"split_local_hit", gap + "add x3,sp,#1\nbl two_origins\n" + restore_gap,
        unproven, {}, "two_origins", 12},
+      {"split_local_join", gap + "add x4,sp,#15\ncbz x1,1f\nadd x4,sp,#16\n1: bl two_origins\n" + restore_gap,
+       unproven, {30}, "two_origins", 20},
+      {"split_local_past", gap + "add x4,sp,#15\ncbz x1,1f\nadd x4,sp,#31\n1: bl two_origins\n" + restore_gap,
+       unproven, {}, "two_origins", 20},
+      {"split_open_join", gap + "cbz x1,1f\nadd x4,sp,#16\n1: bl two_origins\n" + restore_gap,
+       unproven, {}, "two_origins", 16},
       {"merge_slots", "add x4,x3,#15\nb two_origins"},
       {"merged_tail", gap + "mov x3,sp\nbl merge_slots\n" + restore_gap},
       {"dynamic_slots", "add x4,x3,x5\nb two_origins"},
@@ -139,6 +151,8 @@ Examples Mixed() {
       {"checked_local_overlap", save_link + "str w1,[x2]\nadd x3,sp,#7\nbl writer\n" + restore_link,
        link_modified, {}, "writer", 12},
       {"checked_local_partial", gap + "str w1,[x2]\nmov x3,sp\nbl two_origins\n" + restore_gap,
+       link_modified, {30}, "two_origins", 16},
+      {"checked_local_hit", gap + "str w1,[x2]\nadd x3,sp,#1\nbl two_origins\n" + restore_gap,
        link_modified, {}, "two_origins", 16},
       {"local_after", save_link + "add x3,sp,#12\nstr w1,[x3]\nbl writer\n" + restore_link},
       // The resolved target still reads X9. Only its frame footprint is
@@ -333,9 +347,17 @@ void CheckObservations(const Example& test, const Json& row) {
   Require(facts.is_object() && facts.at("diagnostic_only") == true, row.dump());
   if (test.name.starts_with("checked_local")) {
     const auto& aliases = facts.at("stack_aliases");
-    Require(aliases.size() == 1 && aliases.at(0).at("offset") == 4 &&
+    const bool split = test.name == "checked_local_partial";
+    Require(aliases.size() == (split ? 2 : 1) && aliases.at(0).at("offset") == (split ? 8 : 4) &&
             aliases.at(0).at("through_call") == false &&
             aliases.at(0).at("writes").at(0).at("input") == 2, aliases.dump());
+  }
+  if (test.stop_target == "two_origins") {
+    const auto& alias = facts.at("stack_aliases").back();
+    Require(alias.at("through_call") == true && alias.at("offset") == test.stop_offset &&
+            alias.at("local_frame_arguments") == Json::array({test.name == "split_local_join" ? 4 : 3}) &&
+            alias.at("known_footprint") == false && !alias.contains("writes") &&
+            alias.at("saves").at(0).at("register") == 30, alias.dump());
   }
   if (test.name.starts_with("single_")) {
     const auto& alias = facts.at("stack_aliases").at(0);
@@ -620,7 +642,7 @@ struct RegisterState {
   }
 };
 )cpp";
-  for (const auto* name : {"single", "single_index", "writer", "reader", "raw_split"})
+  for (const auto* name : {"single", "single_index", "writer", "reader", "raw_split", "two_origins"})
     source << Read(directory / rows.at(name).at("source").get<string>()) << '\n';
   for (const auto* name : {"choice", "choice_register"}) {
     const auto& row = rows.at(name);
@@ -629,6 +651,7 @@ struct RegisterState {
            << "constexpr auto " << name << " = &" << row.at("id").get<string>() << ";\n";
   }
   for (const auto* name : {"release_store", "checked_local", "single_call", "single_register", "single_dynamic",
+                           "missing_slot", "checked_local_partial", "split_local_join", "split_local_register",
                            "pair_store", "wide_pair", "pair_update", "pair_guard", "vector_save", "vector_writer",
                            "vector_index", "vector_signed", "indexed_local", "indexed_vector",
                            "raw_local", "raw_local_join", "structure_list", "structure_interleave",
@@ -639,6 +662,32 @@ struct RegisterState {
   }
   source << R"cpp(
 int main() {
+  for (bool overlap : {false, true}) {
+    for (auto run : {missing_slot, checked_local_partial, split_local_register}) {
+      RegisterState s;
+      s.x4 = overlap ? 71 : 39;
+      if (run(s) == overlap || s.loads != 1 || s.sp != 96 || s.x0 != 40 ||
+          s.bytes[71] != 23 || s.bytes[overlap ? 72 : 40] != 17 ||
+          s.x30 != (overlap ? ((s.link & ~255ull) | 17) : s.link)) return 61;
+    }
+    for (auto value : {0u, 17u}) {
+      RegisterState s;
+      s.x1 = value;
+      s.x3 = overlap ? 65 : 33;
+      if (split_local_join(s) == overlap || s.loads != 1 || s.sp != 96 ||
+          s.bytes[value ? 81 : 80] != value || s.bytes[overlap ? 72 : 40] != 23 ||
+          s.x30 != (overlap ? ((s.link & ~255ull) | 23) : s.link)) return 62;
+    }
+  }
+  for (auto address : {40u, 71u}) {
+    RegisterState s;
+    s.x4 = 39;
+    s.fault_address = address;
+    try { (void)missing_slot(s); return 63; }
+    catch (const Fault&) {
+      if (s.loads || s.sp != 64 || s.bytes[40] != (address == 71 ? 17 : 0) || s.bytes[71]) return 64;
+    }
+  }
   for (auto run : {choice, choice_register}) {
     for (auto select : {0, 1}) {
       RegisterState s;

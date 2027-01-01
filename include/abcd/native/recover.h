@@ -636,6 +636,7 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
     // Observe before ABI transfer clears caller-saved registers. A replay
     // after a join can revoke provenance at this site, not at other sites.
     StateCall* writer = nullptr;
+    std::uint32_t external_slots = 0;
     bool first_writer_visit = false;
     if (track_writes && op.WritesMemory() && !op.memory.stack)
       effects.parameter_writes.Observe(i, op, state.entry_inputs, reads.address_uses);
@@ -683,18 +684,23 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
         if ((call->store_bits || !call->parameter_writes.empty()) && op.op == Op::kCall) writer = &*call;
         if (effects.return_checks && op.op == Op::kCall && !call->preserves_caller_frame &&
             (call->normal.bits || call->store_bits) && call->inputs.writes) {
-          // A checked return elsewhere does not weaken the frame proof.
-          // If any base may be local, validate all ranges at every visit.
-          bool frame_base = false;
-          for (auto mask = call->inputs.writes; mask; mask &= mask - 1)
-            frame_base |= reads.MayPassFrame(i, std::countr_zero(mask));
-          if ((frame_base && !writer) ||
+          // Separate arguments, never the alternatives of one argument.
+          // An open join still needs a complete local range proof below.
+          std::uint32_t frame_slots = 0;
+          for (auto mask = call->inputs.writes; mask; mask &= mask - 1) {
+            const auto slot = std::countr_zero(mask);
+            if (reads.MayPassFrame(i, slot)) frame_slots |= 1u << slot;
+          }
+          if ((frame_slots && !writer) ||
               (call->store_bits && call->index_width && reads.MayPassFrame(i, call->index_input)))
             return std::string_view{"unproven_callee"};
-          if (!frame_base) {
-            // A possible alias requires checking every live save on reload.
+          external_slots = call->inputs.writes & ~frame_slots;
+          if (external_slots) {
+            // Even one external argument can alias every live save. Keep
+            // the memory barrier and check actual reloads on normal return.
             external_writer = true;
-            writer = nullptr;
+            if (!frame_slots) writer = nullptr;
+            else frame_bases.local = frame_slots;
           }
         }
       }
@@ -856,9 +862,12 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
       } else {
         std::uint32_t covered = 0;
         for (const auto& group : writer->parameter_writes) {
-          if (group.slot >= 32 || !check(group.slot, group.bytes))
+          if (group.slot >= 32 || group.bytes.empty())
             return std::string_view{"unproven_callee"};
-          covered |= 1u << group.slot;
+          const auto bit = 1u << group.slot;
+          if (!(external_slots & bit) && !check(group.slot, group.bytes))
+            return std::string_view{"unproven_callee"};
+          covered |= bit;
         }
         if (covered != writer->inputs.writes) return std::string_view{"unproven_callee"};
       }
