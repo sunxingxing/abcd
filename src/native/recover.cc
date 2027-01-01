@@ -724,10 +724,12 @@ void CallIndex::RecoverCalledPrefixes(std::span<const artifact::CodeWindow> wind
     const CodeBase base = model_ == AddressModel::kFixed ? CodeBase{targets[i]} : CodeBase{FunctionBase{0}};
     detail::SparseFlow flow;
     flow.graph.SetLimit(bytes.size() / 4);
-    // Without a stop sink only the normal edge of a final call may
-    // leave this window. The isolated lowering must witness it again.
-    ReadingLimits limits;
-    if (detail::ExtendFlow(bytes, target_.decode, flow, base, 0, nullptr, &limits)) {
+    ReadingLimits::Stops cuts;
+    ReadingLimits limits{cuts};
+    const auto failure = detail::ExtendFlow(bytes, target_.decode, flow, base, 0, nullptr, &limits);
+    // A stop sink also accepts arbitrary fallthrough. Only a final call
+    // has a resume protocol at an inferred window end.
+    if (failure || (limits.resume_outside && flow.graph[flow.graph.size() - 1].operation->op != Op::kCall)) {
       // A fully decoded inert window can end only by falling through.
       // Require the immediately following indexed entry, never a guessed
       // window boundary or the next unowned call target.
@@ -738,14 +740,17 @@ void CallIndex::RecoverCalledPrefixes(std::span<const artifact::CodeWindow> wind
       continue;
     }
     if (!visit || flow.boundaries.environment_transfer || !flow.instructions) continue;
-    const bool leaf = !flow.has_register_jumps && flow.calls.empty();
+    const bool leaf = !flow.has_register_jumps && flow.calls.empty() && cuts.empty();
     const auto words = flow.graph.extent();
-    if (words != flow.instructions && !leaf) continue;
+    // A pre-instruction stop occupies a word but executes no instruction.
+    // A taken-only stop still executes the conditional branch.
+    const auto skipped = std::ranges::count_if(cuts, [](const auto& cut) { return !cut.taken_displacement; });
+    if (words != flow.instructions + skipped && !leaf) continue;
     // The host may enter at an observed range end as well as a direct
     // destination. The isolated root carries no caller provenance.
     artifact::Function prefix{targets[i], artifact::Evidence::kEntry, {},
                               bytes.first(words * 4), {}};
-    if (words != flow.instructions) prefix.fragmented_instructions = flow.instructions;
+    if (leaf && words != flow.instructions) prefix.fragmented_instructions = flow.instructions;
     // Never insert inferred stops into the address index or publish a
     // callee contract. The open lowering uses the linked PC, not index 0.
     CallIndex isolated({&prefix, 1}, model_, target_, solve_, reading_);
@@ -765,9 +770,14 @@ void CallIndex::RecoverCalledPrefixes(std::span<const artifact::CodeWindow> wind
     const auto relation = evidence.VisitCalls([](const auto&) {});
     const auto& binding = evidence.verification.open_binding;
     if (!binding || binding->entry != address || binding->bytes != prefix.code.size() ||
-        !evidence.reading_stops.empty() || relation.range_prefix != limits.resume_outside ||
+        relation.instruction_prefix != !cuts.empty() || relation.range_prefix != limits.resume_outside ||
         evidence.summary.incomplete_continuation != limits.resume_outside ||
         relation.maximum_bias.has_value() != (model_ == AddressModel::kRebased)) continue;
+    // Recheck the isolated lowering against the original physical window.
+    std::ranges::sort(cuts, {}, &artifact::RecoveryEvidence::InstructionBoundary::offset);
+    if (!std::ranges::equal(cuts, evidence.reading_stops, [](const auto& a, const auto& b) {
+          return a.offset == b.offset && a.reason == b.reason && a.taken_displacement == b.taken_displacement;
+        })) continue;
     auto& requests = evidence.summary.calls;
     // A request must be present at each observed call. An isolated self
     // binding must never escape as function zero of the enclosing image.
@@ -790,7 +800,7 @@ void CallIndex::RecoverCalledPrefixes(std::span<const artifact::CodeWindow> wind
           stops.push_back({jump.offset, artifact::EntryStop::Kind::kJump,
                            artifact::RegisterDestination{jump.target_register, false}});
       }
-    } else if ((!relation.modular && !relation.range_prefix) || requests.empty()) {
+    } else if (!relation.instruction_prefix && ((!relation.modular && !relation.range_prefix) || requests.empty())) {
       continue;
     }
     if (relation.range_prefix && (requests.empty() || requests.back().tail ||
@@ -798,7 +808,8 @@ void CallIndex::RecoverCalledPrefixes(std::span<const artifact::CodeWindow> wind
         evidence.verification.open_paths.fallthrough_exit)) continue;
     for (auto& call : requests) DescribeFirstHop(call);
     visit({std::move(evidence.open_body), *binding, std::move(stops), std::move(requests),
-           evidence.verification.open_paths, relation.maximum_bias, std::move(prior_loads)});
+           evidence.verification.open_paths, relation.maximum_bias, std::move(prior_loads),
+           std::move(evidence.reading_stops)});
   }
 }
 

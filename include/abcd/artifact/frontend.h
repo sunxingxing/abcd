@@ -1534,6 +1534,7 @@ struct CalledPrefix {
   OpenPathEvidence paths;
   std::optional<std::uint64_t> maximum_bias;
   std::vector<TargetLoad> prior_loads{};
+  std::vector<RecoveryEvidence::InstructionBoundary> instruction_stops{};
 };
 using VisitCalledPrefix = std::function<void(CalledPrefix&&)>;
 // All instructions in this interval preserve machine state on normal

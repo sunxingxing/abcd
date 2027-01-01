@@ -3114,6 +3114,16 @@ MachineStateFile StateFile(const artifact::RecoveryEvidence::OpenRelation& open)
   return {".unwind-prefix.inc", "unwind_prefix"};
 }
 
+void DescribeInstructionExits(Json& prefix, const artifact::OpenPathEvidence& paths) {
+  if (paths.instruction_exits) prefix["requires"].push_back("stop_before_instruction");
+  if (paths.taken_exits) {
+    prefix["requires"].push_back("taken_edge");
+    prefix["taken_exits"] = paths.taken_exits;
+  }
+  prefix["instruction_exits"] = paths.instruction_exits;
+  prefix["executable_sites"] = paths.matched - paths.instruction_exits - paths.register_exits;
+}
+
 const char* WriteMachineState(const MachineOutput& output, const std::string& path,
                               const artifact::Backend& backend, const artifact::Address& start,
                               const artifact::RecoveryEvidence& facts,
@@ -3158,15 +3168,7 @@ const char* WriteMachineState(const MachineOutput& output, const std::string& pa
     prefix["requires"].push_back("stop_before_register_jump");
     prefix["register_exits"] = paths.register_exits;
   }
-  if (open.instruction_prefix) {
-    if (paths.instruction_exits) prefix["requires"].push_back("stop_before_instruction");
-    if (paths.taken_exits) {
-      prefix["requires"].push_back("taken_edge");
-      prefix["taken_exits"] = paths.taken_exits;
-    }
-    prefix["instruction_exits"] = paths.instruction_exits;
-    prefix["executable_sites"] = paths.matched - paths.instruction_exits - paths.register_exits;
-  }
+  if (open.instruction_prefix) DescribeInstructionExits(prefix, paths);
   if (open.jump_prefix || open.instruction_prefix)
     DescribeBoundaries(prefix, backend, start, facts.reading_stops, facts.reading_jumps);
   if (open.range_prefix) {
@@ -4560,7 +4562,11 @@ class CalledPrefixes {
         proof["requires"].push_back("synchronous_fault_before_step_commit");
         proof["requires"].push_back("nonmutating_observer");
         if (paths.fragmented_instructions) proof["fragmented_instructions"] = paths.fragmented_instructions;
-        if (paths.vector_access_sites) proof["vector_access_sites"] = paths.vector_access_sites;
+      }
+      if (paths.vector_access_sites) proof["vector_access_sites"] = paths.vector_access_sites;
+      if (!prefix.instruction_stops.empty()) {
+        DescribeInstructionExits(proof, paths);
+        DescribeBoundaries(proof, backend, artifact::VirtualAddress{binding.entry}, prefix.instruction_stops, {});
       }
       if (!prefix.stops.empty()) proof["requires"].push_back("stop_before_register_jump");
       if (paths.tails) proof["requires"].push_back("tail_handoff");

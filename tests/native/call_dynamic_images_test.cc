@@ -1715,6 +1715,75 @@ int main(){
   RunChecked({"./" + name + "-host"});
 }
 
+void CalledInstructionStops(const Tools& tools, bool big) {
+  using floating_guest::Function;
+  const string name = big ? "called-stops-be" : "called-stops-le";
+  const auto folder = name + "-out";
+  floating_guest::Assemble(name, Function("conditional", "b .Ltest") +
+      Function("first", "b .Lfirst") + Function("unknown", "b .Lunknown") +
+      ".Ltest:\ncbz x2,.Lfirst\nadd x0,x0,#7\n.inst 0xd503233f\nadd x0,x0,#8\nret\n"
+      ".Lfirst:\n.inst 0xd503233f\nret\n.Lunknown:\nadd x0,x0,#2\n.inst 0xffffffff\nret\n", big);
+  RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", "-s", name + ".o", "-o", name});
+  const auto rows = Export(tools, name, folder, 3);
+  const auto manifest = Json::parse(Read(folder + "/manifest.json"));
+  Require(rows.size() == 3 && manifest.at("called_prefixes").size() == 1, manifest.dump());
+  const auto& table = manifest.at("loaded_call_handoffs");
+  Require(table.at("entries") == 1, table.dump());
+  string code;
+  for (const auto& row : rows) {
+    const auto& edge = row.at("call_summary").at("calls").at(0);
+    Require(!row.contains("source") && !edge.contains("function"), row.dump());
+    if (row.at("symbol") != "conditional") {
+      Require(!edge.contains("called_prefix") && !edge.contains("call_handoff"), edge.dump());
+      continue;
+    }
+    const auto& proof = manifest.at("called_prefixes").at(edge.at("called_prefix").get<string>());
+    const auto& stops = proof.at("instruction_boundaries");
+    Require(proof.at("extent_bytes") == 12 && proof.at("executable_sites") == 2 &&
+            proof.at("instruction_exits") == 1 && proof.at("taken_exits") == 1 &&
+            stops.size() == 2 && stops[0].at("byte_offset") == 0 && stops[0].at("taken_displacement") == 20 &&
+            stops[1].at("byte_offset") == 8 && stops[1].at("reason") == "requires_pauth" &&
+            !stops[1].contains("taken_displacement"), proof.dump());
+    code = "constexpr auto caller=" + row.at("va").dump() + "ull, entry=" + edge.at("target_va").dump() + "ull;\n";
+  }
+  code += R"cpp(
+using u64=unsigned long long;
+using u32=unsigned;
+struct RegisterState {u64 x0=1,x2=0;};
+struct Env {
+  explicit Env(u64 base):bias(base){}
+  u64 bias;
+  unsigned stops=0;
+  u64 image_load_bias(){return bias;}
+  bool confirm_call_handoff(const RegisterState&,u64 pc,u64 destination,bool tail){
+    return tail && pc==bias+caller && destination==bias+entry;
+  }
+  void before_instruction(RegisterState& s,u64 pc){
+    if(!s.x2||pc!=bias+entry+8||s.x0!=8)throw 1;
+    ++stops;
+  }
+  void taken_edge(RegisterState& s,u64 pc,long long displacement){
+    if(s.x2||pc!=bias+entry||displacement!=20||s.x0!=1)throw 2;
+    ++stops;
+  }
+};
+)cpp";
+  code += "#include \"" + folder + "/" + table.at("path").get<string>() + "\"\n";
+  Write(name + ".cc", code + R"cpp(
+int main(){
+  for(unsigned i=0;i<4;++i){
+    RegisterState s{1,i%2};
+    const u64 bias=i<2?0:0x100000000ull;
+    LoadedCallHandoffs<Env> host{bias};
+    if(!host.try_call_handoff(s,bias+caller,bias+entry,true)||host.stops!=1)return 3;
+  }
+}
+)cpp");
+  RunChecked({"ccache", tools.compiler, "-std=c++20", "-c", name + ".cc", "-o", name + "-host.o"});
+  RunChecked({tools.compiler, name + "-host.o", "-o", name + "-host"});
+  RunChecked({"./" + name + "-host"});
+}
+
 void CalledRanges(const Tools& tools, bool big) {
   using floating_guest::Function;
   const string name = big ? "direct-ranges-be" : "direct-ranges-le";
@@ -4885,6 +4954,7 @@ int main(int argc, char** argv) try {
     StrictTrapLeaves(tools, big);
     if (!big) FixedProcedureLookup(tools);
     CalledPrefixReplies(tools, big);
+    CalledInstructionStops(tools, big);
     ExtentHandoffs(tools, big);
     CalledRanges(tools, big);
     SymbolicLookup(tools, big);
