@@ -859,13 +859,16 @@ struct RegisterState {
   std::array<u64, 2> vectors[32]{};
   u64 saved[2]{};
   unsigned writes = 0;
+  bool fault_second = false;
+  bool local_write = false;
   template<int Bits> void store_le(u64 address, u64 value, bool stack, bool) {
     if (stack) {
       if (Bits != 64 || (address != 80 && address != 64)) throw 1;
       saved[(address - 64) / 16] = value;
     } else {
-      if (Bits != 32 || address != x3 || value != x1) throw 2;
+      if (Bits != 32 || address != (local_write && !writes ? x0 : x3) || value != x1) throw 2;
       ++writes;
+      if (fault_second && writes == 2) throw 4;
       if (address == 80 || address == 64) saved[(address - 64) / 16] = value;
     }
   }
@@ -876,8 +879,9 @@ struct RegisterState {
 };
 )cpp";
   source << Read(directory / rows.at("strict_child").at("source").get<string>()) << '\n';
+  source << Read(directory / rows.at("write_child").at("source").get<string>()) << '\n';
   for (auto name : {"inner", "tail_direct", "tail_register", "tail_chain", "tail_loop", "tail_restore", "tail_twice",
-                    "tail_after_checked",
+                    "tail_after_checked", "write_tail", "call_write_tail",
                     "tail_vector"}) {
     const auto& checked = rows.at(name).at("checked_return");
     source << Read(directory / checked.at("path").get<string>()) << '\n'
@@ -895,6 +899,29 @@ int main() {
     if (run(damaged) || damaged.sp != 96 || damaged.x30 != 17 || damaged.writes != 1) return 2;
   }
   RegisterState child;
+  for (auto run : {write_tail, call_write_tail}) {
+    RegisterState s;
+    s.local_write = true;
+    s.x0 = 40;
+    if (!run(s) || s.writes != 2 || s.x30 != 1234 || s.sp != 96) return 8;
+    RegisterState corrupt;
+    corrupt.local_write = true;
+    corrupt.x0 = run == write_tail ? 80 : 64;
+    if (run(corrupt) || corrupt.writes != 1 || corrupt.x30 != 17 ||
+        corrupt.sp != (run == write_tail ? 96 : 80)) return 9;
+  }
+  RegisterState enclosing;
+  enclosing.local_write = true;
+  enclosing.x0 = 40;
+  enclosing.x3 = 80;
+  if (call_write_tail(enclosing) || enclosing.writes != 2 || enclosing.x30 != 17 ||
+      enclosing.sp != 96) return 10;
+  RegisterState fault;
+  fault.x0 = 40;
+  fault.local_write = true;
+  fault.fault_second = true;
+  try { (void)write_tail(fault); return 11; }
+  catch (int code) { if (code != 4 || fault.writes != 2 || fault.sp != 96 || fault.x30 != 1234) return 12; }
   RegisterState mixed;
   if (!tail_after_checked(mixed) || mixed.x0 != 8 || mixed.writes != 1) return 6;
   mixed.x3 = 80;
@@ -1399,11 +1426,16 @@ void CheckComposition(const string& cli, const string& image, bool reverse) {
       {"outer", save_link + "bl middle\nbl middle\n" + restore_link},
       {"middle", save_link + "bl inner\n" + restore_link},
       {"strict_child", "add x0,x0,#7\nret"},
+      {"write_child", "str w1,[x3]\nret"},
+      {"write_tail", save_link + "str w1,[x0]\nldr x30,[sp],#16\nb write_child"},
+      {"call_write_tail", save_link + "bl write_tail\n" + restore_link},
       {"strict_first", save_link + "adr x9,strict_child\nblr x9\nbl middle\n" + restore_link},
       {"checked_first", save_link + "bl middle\nadr x9,strict_child\nblr x9\n" + restore_link},
       {"via_register", save_link + "adr x9,inner\nblr x9\n" + restore_link},
       {"via_link", save_link + "adr x30,middle\nblr x30\n" + restore_link},
       {"no_contract", "mov x19,x0\nret"},
+      {"write_no_contract", save_link + "str w1,[x0]\nldr x30,[sp],#16\nb no_contract"},
+      {"write_bad_frame", save_link + "str w1,[x0]\nb write_child"},
       {"missing_contract", save_link + "bl middle\nadr x9,no_contract\nblr x9\n" + restore_link},
       {"ambiguous", save_link + "adr x9,inner\ncbz x0,1f\nadr x9,middle\n1: blr x9\n" + restore_link},
       {"inner", external},
@@ -1431,8 +1463,12 @@ void CheckComposition(const string& cli, const string& image, bool reverse) {
   Rows rows;
   for (const auto& row : manifest.at("entries"))
     rows.emplace(row.at("symbol").get<string>(), row);
-  Count(report, "written", 1);
-  Count(report, "checked_returns", 15);
+  Count(report, "written", 2);
+  Count(report, "checked_returns", 17);
+  Require(rows.at("write_child").contains("source") &&
+          !rows.at("write_child").contains("checked_return") &&
+          rows.at("write_tail").at("refused") == link_modified &&
+          !rows.at("write_tail").at("checked_return").contains("checked_dependencies"), report.dump());
   Require(rows.at("strict_child").at("recovery_level") == "strict" &&
           !rows.at("strict_child").contains("checked_return"), report.dump());
   for (const auto& [name, child] : std::map<string, string>{{"outer", "middle"}, {"middle", "inner"},
@@ -1440,6 +1476,7 @@ void CheckComposition(const string& cli, const string& image, bool reverse) {
           {"tail_direct", "inner"}, {"tail_register", "inner"}, {"tail_chain", "tail_direct"}, {"tail_loop", "inner"},
           {"tail_restore", "inner"}, {"tail_twice", "inner"}, {"tail_vector", "inner"},
           {"tail_after_checked", "inner"},
+          {"call_write_tail", "write_tail"},
           {"strict_first", "middle"}, {"checked_first", "middle"}}) {
     const auto& row = rows.at(name);
     const auto& checked = row.at("checked_return");
@@ -1457,7 +1494,7 @@ void CheckComposition(const string& cli, const string& image, bool reverse) {
           rows.at("tail_dirty").at("entry_region").at("stop_offsets") == Json::array({8}) &&
           rows.at("tail_overlap").at("refused") == link_modified, report.dump());
   for (auto name : {"cycle", "opaque", "ambiguous", "no_contract", "missing_contract",
-                    "tail_dirty", "tail_overlap",
+                    "tail_dirty", "tail_overlap", "write_no_contract", "write_bad_frame",
                     "tail_bad_frame", "tail_unknown", "tail_cycle", "cycle_peer"})
     Require(!rows.at(name).contains("checked_return"), rows.at(name).dump());
 }

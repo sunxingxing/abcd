@@ -640,6 +640,16 @@ void Recover(const string& image, std::ostream& out, Bodies& bodies, bool strict
     if (!strict_first) cold = chain();
     const auto caller = slots.at("call_writer");
     const auto writer = slots.at("writer");
+    const auto nonprivate = slots.at("nonprivate_tail");
+    if (strict_first) Require(std::holds_alternative<artifact::Source>(backend.Recover(writer)),
+                              "writer must have an independent return contract");
+    const auto transferred = backend.RecoverChecked(nonprivate);
+    Require(transferred && transferred->checks_closed_tail && transferred->dependencies.empty() &&
+            transferred->checked_registers == (1u << 30) &&
+            std::holds_alternative<artifact::Failure>(backend.Recover(nonprivate)),
+            "tail writer needs a local guard without publishing a strict guarantee");
+    if (strict_first) bodies.emplace("nonprivate_tail", transferred->body.text);
+    else Require(bodies.at("nonprivate_tail") == transferred->body.text, "writer tail cache mismatch");
     const auto local = slots.at("frame_writer");
     const auto translated = slots.at("translated_writer");
     auto local_body = [&] {
@@ -748,7 +758,7 @@ void Recover(const string& image, std::ostream& out, Bodies& bodies, bool strict
             vector->checked_vector_low64 == (1u << 8) &&
             std::holds_alternative<artifact::Failure>(backend.Recover(vector_id)),
             "conditional low-lane preservation must not become a strict proof");
-    for (const auto name : {"known_overlap", "ordered_write", "tail_writer", "nonprivate_tail",
+    for (const auto name : {"known_overlap", "ordered_write", "tail_writer",
                             "recursive_call"})
       Require(!backend.RecoverChecked(slots.at(name)), string(name) + ": unsafe checked recovery");
 

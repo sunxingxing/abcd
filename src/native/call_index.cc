@@ -3805,10 +3805,12 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
     return true;
   };
   auto attach_store = [&](CallFrame& caller, std::size_t site, const Proof& proof) {
-    if (caller.effects.return_checks && caller.flow.graph[site].operation->op == Op::kTailCall)
-      return false;
-    if (!proof.abi.StateOnlyWriter()) return attach_store_effect(caller, site, proof);
     const auto& op = *caller.flow.graph[site].operation;
+    // A checked tail has no local reload after the transfer. The entry
+    // snapshot is tested before any child effect, and enclosing callers
+    // still treat the whole checked body as an external writer.
+    const bool checked_tail = caller.effects.return_checks && op.op == Op::kTailCall;
+    if (!checked_tail && !proof.abi.StateOnlyWriter()) return attach_store_effect(caller, site, proof);
     if (proof.abi.Status() == Summary::kTailWriter && proof.record &&
         !proof.record->parameter_writes.empty() && !caller.effects.return_checks)
       return attach_store_effect(caller, site, proof);
@@ -3820,7 +3822,8 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
     }
     // The ABI walk still validates the outgoing frame. Leave this edge
     // on the full register-state adapter without inventing a result.
-    if (!op.PlainDirectCall() || caller.effects.return_checks) return false;
+    if (!op.PlainDirectCall() || !proof.abi.Contract().Proves(ir::CallGuarantee::kReturnConvention))
+      return false;
     if (proof.abi.Status() == Summary::kTailWriter) ++caller.writer_tails;
     else ++caller.opaque_writer_tails;
     caller.effects.private_writes = false;
@@ -3879,9 +3882,9 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
         checked->dependencies.push_back(id);
         continue;
       }
-      // A direct tail may use the ordinary state adapter only after the
-      // same private-return proof as a closed call. Writer, environment
-      // and abrupt summaries reject checked tails on both lookup paths.
+      // A restored direct tail needs the return convention, but has no
+      // local continuation requiring a private frame. Environment and
+      // abrupt summaries still reject both fresh and cached attachments.
       if (!current && checked && point.operation->op == Op::kTailCall) {
         if (!point.operation->PlainDirectCall() || frame.flow.boundaries.environment_transfer)
           return {Step::kReject};
