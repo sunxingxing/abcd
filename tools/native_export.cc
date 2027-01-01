@@ -2314,7 +2314,7 @@ bool ProviderSources::Publish(const std::filesystem::path& output, std::size_t i
 
 // Both tables are ordered by linked entry. The owner provides the bound
 // environment and checks for underflow before consulting the table.
-constexpr auto entry_lookup_end = R"cpp(  };
+constexpr auto entry_lookup_search = R"cpp(  };
   const u64 linked = pc - bias;
   u64 first = 0, last = sizeof(entries) / sizeof(entries[0]);
   while (first < last) {
@@ -2324,7 +2324,8 @@ constexpr auto entry_lookup_end = R"cpp(  };
     else if (linked > entry.address) first = mid + 1;
     else {
       if (bias > entry.limit || bias % entry.alignment) return false;
-      entry.invoke(s, context);
+)cpp";
+constexpr auto entry_lookup_invoke = R"cpp(      entry.invoke(s, context);
       return true;
     }
   }
@@ -2402,7 +2403,14 @@ class LoadedDispatch {
   const u64 instance_bias_ = Host::image_load_bias();
   u64 image_load_bias() const { return instance_bias_; }
   [[nodiscard]] bool )cpp" << method << R"cpp((RegisterState& s, const u64 pc) {
-  const u64 bias = instance_bias_;
+)cpp";
+    const bool guarded = leaf && profile.empty();
+    if (guarded) source << R"cpp(  return try_leaf_if(s, pc, [] { return true; });
+}
+template<class Enter>
+[[nodiscard]] bool try_leaf_if(RegisterState& s, const u64 pc, Enter enter) {
+)cpp";
+    source << R"cpp(  const u64 bias = instance_bias_;
   if (pc < bias) return false;
   auto& context = *this;
 )cpp";
@@ -2421,7 +2429,9 @@ class LoadedDispatch {
              << "u, [](RegisterState& s, " << type << "& env) -> void {\n#include \"" << entry.path
              << "\"\n    }},\n";
     }
-    source << entry_lookup_end << "};\n";
+    source << entry_lookup_search;
+    if (guarded) source << "      if (!enter()) return false;\n";
+    source << entry_lookup_invoke << "};\n";
     const std::string file = !profile.empty() ? "loaded-profile-leaves-" + std::to_string(ordinal) + ".inc" :
                              leaf ? "loaded-leaves.inc" : prefix ? "loaded-prefixes.inc" : "loaded-dispatch.inc";
     if (!Write(directory / file, std::move(source).str())) return false;
@@ -2459,6 +2469,77 @@ class LoadedDispatch {
   std::size_t leaves_ = 0;
   bool ordinary_ = false;
 };
+
+// Only the actual register destination can select a leaf. The host owns
+// the transfer itself, including any runtime branch checks. A rejected
+// handoff has not executed the branch and can use the original callback.
+bool PublishProcedureLeaves(const std::filesystem::path& directory, Json& manifest) {
+  if (!manifest.contains("procedure_prefixes") || !manifest.contains("loaded_leaves")) return true;
+  constexpr auto file = "procedure-leaf-relay.inc";
+  std::ostringstream source;
+  source << R"cpp(// Include instead of the two standalone modules in this namespace.
+#include "procedure-prefixes.inc"
+#include "loaded-leaves.inc"
+template<class Host>
+struct ProcedureLeafHost : Host {
+  using Host::Host;
+  const u64 leaf_bias_ = Host::image_load_bias();
+  u64 image_load_bias() const { return leaf_bias_; }
+
+  // Return capture belongs to this invocation, including on reentry.
+  struct Frame {
+    ProcedureLeafHost& owner;
+    bool returned = false;
+    u64 address = 0;
+    explicit Frame(ProcedureLeafHost& host) : owner(host) {}
+    u64 image_load_bias() const { return owner.leaf_bias_; }
+    void return_to(RegisterState&, u64 target) { returned = true; address = target; }
+    decltype(auto) supervisor_with_resume(RegisterState& s, u64 pc, unsigned immediate) {
+      return owner.supervisor_with_resume(s, pc, immediate);
+    }
+    void redirect(RegisterState& s, u64 pc, u64 destination) { owner.redirect(s, pc, destination); }
+    void check_vector_access(const RegisterState& s, u64 pc) {
+      if constexpr (requires { owner.check_vector_access(s, pc); }) owner.check_vector_access(s, pc);
+    }
+)cpp";
+  for (const auto* hook : {"memory_site", "system_site", "wait_site", "scalable_vector_site", "scalable_count_site"})
+    source << "    void observe_" << hook << "(u64 pc, unsigned value) {\n"
+           << "      if constexpr (requires { owner.observe_" << hook << "(pc, value); }) owner.observe_"
+           << hook << "(pc, value);\n    }\n";
+  source << R"cpp(  };
+  bool follow(LoadedLeaves<Frame>& leaf, RegisterState& s, u64 pc, u64 entry,
+              u64 branch, u64 target, bool tail) {
+    return leaf.try_leaf_if(s, target, [&] {
+      return Host::enter_procedure_leaf(s, pc, entry, branch, target, tail);
+    });
+  }
+  auto procedure_call_with_resume(RegisterState& s, u64 pc, u64 entry, u64 branch, u64 target) {
+    LoadedLeaves<Frame> leaf{*this};
+    if (!follow(leaf, s, pc, entry, branch, target, false))
+      return Host::procedure_call_with_resume(s, pc, entry, branch, target);
+    using Reply = decltype(Host::procedure_call_with_resume(s, pc, entry, branch, target));
+    if (!leaf.returned) return Reply{false, 0};
+    return Host::resume_procedure_leaf(s, pc, leaf.address);
+  }
+  void procedure_tail(RegisterState& s, u64 pc, u64 entry, u64 branch, u64 target) {
+    LoadedLeaves<Frame> leaf{*this};
+    if (!follow(leaf, s, pc, entry, branch, target, true))
+      return Host::procedure_tail(s, pc, entry, branch, target);
+    if (leaf.returned) Host::return_to(s, leaf.address);
+  }
+};
+template<class Host>
+using ProcedureLeafRelay = ProcedureRelay<ProcedureLeafHost<Host>>;
+)cpp";
+  if (!Write(directory / file, std::move(source).str())) return false;
+  manifest["procedure_leaf_relay"] = {
+      {"path", file}, {"type", "ProcedureLeafRelay"}, {"scope", "one_loaded_image"},
+      {"global_dispatch", false}, {"binding_verified", false}, {"target", "runtime_branch_destination"},
+      {"lookup", "loaded_leaves"}, {"miss", "original_procedure_callback"},
+      {"requires", {"enter_procedure_leaf", "resume_procedure_leaf", "same_loaded_instance",
+                    "unchanged_state_on_decline", "explicit_resume_after_return"}}};
+  return true;
+}
 
 // One fixed image per export. A hit executes a single adapter, never a
 // recursive chain. The environment owns any subsequent transfer.
@@ -2893,7 +2974,7 @@ template<class Environment>
       source_ << "    {" << address << "ull, " << entry->maximum_bias.value_or(0) << "ull, "
               << (rebased ? entry->alignment : 1) << "u, &procedure_" << address << "<Bound>},\n";
     }
-    source_ << entry_lookup_end;
+    source_ << entry_lookup_search << entry_lookup_invoke;
     // Keep all unrelated host hooks (including optional observers) visible
     // to the caller. A handoff belongs to one request, even on reentry.
     source_ << R"cpp(
@@ -4939,6 +5020,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
         if (!loaded_dispatch.Publish(*output, manifest)) return fail("write_loaded_dispatch");
         if (!loaded_prefixes.Publish(*output, manifest)) return fail("write_loaded_prefixes");
         if (!loaded_leaves.Publish(*output, manifest)) return fail("write_loaded_leaves");
+        if (!PublishProcedureLeaves(*output, manifest)) return fail("write_procedure_leaf_relay");
         std::size_t profile_ordinal = 0;
         for (const auto& [profile, table] : profile_leaves)
           if (!table.Publish(*output, manifest, profile, profile_ordinal++)) return fail("write_profile_leaves");

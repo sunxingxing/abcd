@@ -2141,6 +2141,115 @@ void DeclaredRequestValues(const Tools& tools, bool big) {
   }
 }
 
+void ProcedureLeaves(const Tools& tools, bool big) {
+  using floating_guest::Function;
+  const string name = big ? "relay-leaves-be" : "relay-leaves-le";
+  const auto dir = name + "-out";
+  floating_guest::Assemble(name, Function("caller", "bl service\nb service") +
+      Function("service", "add x0,x0,#3\nret") + Function("alternate", "add x0,x0,#7\nret") +
+      Function("terminal", "svc #9\nudf #17"), big);
+  RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", name + ".o", "-o", name});
+  const auto rows = Export(tools, name, dir, 3);
+  const auto manifest = Json::parse(Read(dir + "/manifest.json"));
+  const auto& module = manifest.at("procedure_leaf_relay");
+  const auto& calls = rows.at(0).at("call_summary").at("calls");
+  Require(rows.size() == 4 && calls.size() == 2 && calls.back().at("tail") &&
+          !calls.front().contains("function") && !rows.front().contains("source") &&
+          manifest.at("loaded_leaves").at("entries") == 3 &&
+          module.at("type") == "ProcedureLeafRelay" && !module.at("binding_verified") &&
+          !module.at("global_dispatch"), manifest.dump());
+  const auto& edge = calls.front();
+  Write("local-relay.cc", "using u64=unsigned long long;\nconstexpr u64 caller=" +
+      rows.at(0).at("va").dump() + "ull, service=" + rows.at(1).at("va").dump() +
+      "ull, alternate=" + rows.at(2).at("va").dump() + "ull, terminal=" + rows.at(3).at("va").dump() +
+      "ull, stub=" + edge.at("target_va").dump() + "ull, slot=" +
+      edge.at("procedure_definition").at("slot_va").dump() + R"cpp(ull;
+struct StateFault {};
+struct RegisterState {
+  u64 bias, x0=1, x16=0, x17=0, x30=0;
+  unsigned mode, reads=0;
+  explicit RegisterState(u64 b,unsigned m):bias(b),mode(m){}
+  template<unsigned Bits> u64 load_)cpp" + (big ? "be" : "le") + R"cpp((u64 at,bool,bool) {
+    static_assert(Bits==64);
+    if(at!=bias+slot || ++reads>2)throw 1;
+    if(mode==1)return bias+service+4;
+    if(mode==2)return bias-4;
+    if(mode>=6 && mode<=8)return bias+terminal;
+    if(mode==9 && reads==2)throw StateFault{};
+    return bias+(reads==1?alternate:service);
+  }
+  [[noreturn]] void synchronous_trap_at(u64 pc,unsigned word){
+    if(pc!=bias+terminal+4 || word!=17)throw 2;
+    throw StateFault{};
+  }
+};
+struct Reply {bool resumed;u64 destination;};
+struct Host {
+  u64 bias;
+  unsigned queries=0,enters=0,returns=0,resumes=0,fallback=0,redirects=0,sites=0;
+  explicit Host(u64 b):bias(b){}
+  u64 image_load_bias(){if(++queries!=1)throw 3;return bias;}
+  void observe_memory_site(u64 pc,unsigned count){
+    if(pc!=bias+stub+4 || count!=1)throw 4;
+    ++sites;
+  }
+  bool enter_procedure_leaf(RegisterState& s,u64 pc,u64 entry,u64 branch,u64 target,bool tail){
+    if(pc!=bias+caller+4*tail || entry!=bias+stub || branch!=entry+12 || s.x17!=target ||
+       s.x16!=bias+slot || s.reads!=++enters || tail!=(enters==2))throw 5;
+    if(s.mode==4)throw StateFault{};
+    return s.mode!=3 && !(s.mode==10 && tail);
+  }
+  Reply resume_procedure_leaf(RegisterState& s,u64 pc,u64 target){
+    if(++resumes!=1 || s.x0!=8 || pc!=bias+caller || target!=pc+4)throw 6;
+    s.x30=123;
+    return {true,s.mode==5?pc+12:target};
+  }
+  Reply supervisor_with_resume(RegisterState& s,u64 pc,unsigned n){
+    if(n!=9 || pc!=bias+terminal)throw 7;
+    s.x0=44;
+    return {s.mode!=6,pc+(s.mode==7?12:4)};
+  }
+  void redirect(RegisterState& s,u64 pc,u64 dest){
+    if(pc!=bias+(s.mode==5?caller:terminal) || dest!=pc+12)throw 8;
+    ++redirects;
+  }
+  void return_to(RegisterState& s,u64 dest){
+    if(s.x0!=11 || dest!=123)throw 9;
+    ++returns;
+  }
+  Reply procedure_call_with_resume(RegisterState& s,u64,u64,u64,u64 target){
+    if(s.x0!=1 || target!=s.x17 || ++fallback!=1)throw 10;
+    return {false,0};
+  }
+  void procedure_tail(RegisterState& s,u64,u64,u64,u64 target){
+    if(s.mode!=10 || s.x0!=8 || target!=bias+service || ++fallback!=1)throw 11;
+  }
+  Reply call_with_resume(RegisterState&,u64,u64){throw 12;}
+  void tail(RegisterState&,u64,u64){throw 13;}
+};
+)cpp" + "#include \"" + dir + "/" + module.at("path").get<string>() + "\"\n" +
+      "#include \"" + dir + "/loaded-dispatch.inc\"\n" + R"cpp(
+int main(){
+  constexpr u64 biases[]{0x200000,0x180000000};
+  for(auto bias:biases)for(unsigned mode=0;mode<11;++mode){
+    LoadedInstance<ProcedureLeafRelay<Host>> env{bias};
+    RegisterState s{bias,mode};
+    bool fault=false;
+    try{if(!env.try_entry(s,bias+caller))return 1;}catch(StateFault){fault=true;}
+    if(fault!=(mode==4||mode==8||mode==9) || env.queries!=1 ||
+       s.reads!=(mode==0||mode>=9?2:1) || env.sites!=s.reads ||
+       env.enters!=(mode==0||mode==10?2:mode==1||mode==2?0:1) || env.returns!=(mode==0) ||
+       env.resumes!=(mode==0||mode==5||mode>=9) || env.fallback!=((mode>=1&&mode<=3)||mode==10) ||
+       env.redirects!=(mode==5||mode==7) ||
+       s.x0!=(mode==0?11:mode==5||mode>=9?8:mode>=6?44:1))return 2;
+  }
+}
+)cpp");
+  RunChecked({"ccache", tools.compiler, "-std=c++20", "-c", "local-relay.cc", "-o", "local-relay.o"});
+  RunChecked({tools.compiler, "local-relay.o", "-o", "local-relay"});
+  RunChecked({"./local-relay"});
+}
+
 void ProcedureCaller(const Tools& tools, bool big) {
   const string name = big ? "relay-be" : "relay-le";
   const auto provider = name + "-provider";
@@ -4018,6 +4127,7 @@ int main(int argc, char** argv) try {
     DefinedProcedures(tools, big);
     DeclaredRequestValues(tools, big);
     ProcedureCaller(tools, big);
+    ProcedureLeaves(tools, big);
     StrictMachineLeaves(tools, big);
     StrictMachineCallers(tools, big);
     StrictTrapLeaves(tools, big);
