@@ -1492,10 +1492,17 @@ class CallIndex {
   std::vector<std::size_t> InitialFunctionTable(const artifact::DataWindow& object) const;
 
  private:
-  // Only an isolated physical prefix may stop before an instruction.
-  // The public leaf API always requires a complete leaf proof.
-  std::optional<artifact::OpenTailLeaf> RecoverOpenMachine(
-      std::size_t index, const Target& target, std::span<artifact::RecoveryEvidence::InstructionBoundary> cuts) const;
+  // Only isolated physical prefixes may request calls or stop before an
+  // instruction. The public leaf API requires a complete leaf proof.
+  struct MachineProjection {
+    std::string body;
+    artifact::OpenPathEvidence paths;
+    std::optional<artifact::OpenImageBinding> binding;
+    std::vector<artifact::ReadingCall> requests;
+  };
+  std::optional<MachineProjection> RecoverOpenMachine(
+      std::size_t index, const Target& target, std::span<artifact::RecoveryEvidence::InstructionBoundary> cuts,
+      std::span<const std::size_t> request_words) const;
   // Domain zero denotes linked virtual addresses. Section IDs are nonzero.
   using Location = std::pair<std::uint32_t, std::uint64_t>;
   struct AddressEntry {

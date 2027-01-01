@@ -123,7 +123,7 @@ static_assert(sizeof(OpenStep) == 1);
 // Discovery retains one empty point per gap. Check the physical projection
 // without walking the skipped bytes. Successor propagation rejects entry
 // into a gap, including implicit fallthrough.
-inline bool CompactLeafLayout(std::span<const Point> graph, std::size_t words, std::size_t count) {
+inline bool CompactPhysicalLayout(std::span<const Point> graph, std::size_t words, std::size_t count) {
   if (graph.empty() || !words || !graph.front().operation || !graph.back().operation) return false;
   std::size_t next = 0;
   bool gap = false;
@@ -137,7 +137,7 @@ inline bool CompactLeafLayout(std::span<const Point> graph, std::size_t words, s
     if (!count || word >= words || (gap ? word <= next : word != next) || point.overlaps_data)
       return false;
     const auto op = point.operation->op;
-    if (op == Op::kCall || op == Op::kTailCall || op == Op::kSupervisorCall ||
+    if (op == Op::kSupervisorCall ||
         (op == Op::kRegionExit && (!word || point.operation->register_target || point.operation->immediate)))
       return false;
     --count;
@@ -154,7 +154,7 @@ artifact::OpenPathEvidence VerifyOpenPaths(std::span<const Point> graph, std::sp
                                           std::size_t taken_exits = 0, bool fallthrough = false) {
   if (graph.empty() || graph.size() != steps.size()) return {};
   if ((fallthrough && !emitted_handoff) || (taken_exits && (fragmented || words != graph.size()))) return {};
-  if (fragmented && (emitted_handoff || !CompactLeafLayout(graph, words, fragmented))) return {};
+  if (fragmented && (emitted_handoff || !CompactPhysicalLayout(graph, words, fragmented))) return {};
   artifact::OpenPathEvidence result;
   bool valid = true;
   using enum OpenStep::State;

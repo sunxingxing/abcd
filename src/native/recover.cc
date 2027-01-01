@@ -769,8 +769,7 @@ void CallIndex::RecoverCalledPrefixes(std::span<const artifact::CodeWindow> wind
     // A taken-only stop still executes the conditional branch.
     const std::size_t skipped = std::ranges::count_if(cuts, [](const auto& cut) { return !cut.taken_displacement; });
     const bool fragmented = words != flow.instructions + skipped;
-    if (fragmented && (flow.has_register_jumps || !flow.calls.empty() ||
-                       skipped != cuts.size() || limits.resume_outside)) continue;
+    if (fragmented && (flow.has_register_jumps || skipped != cuts.size() || limits.resume_outside)) continue;
     // The host may enter at an observed range end as well as a direct
     // destination. The isolated root carries no caller provenance.
     artifact::Function prefix{targets[i], artifact::Evidence::kEntry, {},
@@ -785,12 +784,14 @@ void CallIndex::RecoverCalledPrefixes(std::span<const artifact::CodeWindow> wind
       // Only the physical entry is known. A verified machine return does
       // not prove the calling convention or create a new function range.
       std::ranges::sort(cuts, {}, &artifact::RecoveryEvidence::InstructionBoundary::offset);
-      auto machine = isolated.RecoverOpenMachine(0, selected, cuts);
-      if (!machine || !machine->binding || machine->requires_supervisor ||
+      std::ranges::sort(flow.calls);
+      auto machine = isolated.RecoverOpenMachine(0, selected, cuts, flow.calls);
+      if (!machine || !machine->binding || machine->paths.supervisor_sites ||
           machine->paths.reachable != flow.instructions + skipped) continue;
+      for (auto& call : machine->requests) DescribeFirstHop(call);
       const auto& binding = *machine->binding;
-      publish({std::move(machine->body), binding, {}, {}, machine->paths, binding.ExtentBiasLimit(),
-               {}, std::move(cuts)});
+      publish({std::move(machine->body), binding, {}, std::move(machine->requests), machine->paths,
+               binding.ExtentBiasLimit(), {}, std::move(cuts)});
       continue;
     }
     artifact::RecoveryEvidence evidence;

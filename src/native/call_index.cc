@@ -2796,13 +2796,20 @@ std::optional<artifact::ReadingCall> CallIndex::SoleResumeCall(std::size_t index
 }
 
 static std::optional<Failure> DecodeFragmented(const artifact::Function& fn, const CodeBase& base,
-                                               const Target& target, Flow& flow) {
+                                               const Target& target, Flow& flow, bool physical_calls = false) {
   const auto* address = std::get_if<artifact::VirtualAddress>(&fn.start);
   if (!address || !fn.calls.empty() || !fn.embedded_data.empty())
     return Failure{0, "invalid_fragmented_range", Stage::kRange};
   detail::SparseFlow sparse;
-  if (auto failure = detail::DecodeSparse(fn.code, address->value, base,
-                                          target, sparse))
+  if (physical_calls) {
+    // An indirect request reads the register at this point. Do not
+    // speculate about its value or follow any register jump.
+    sparse.graph.SetLimit(fn.code.size() / 4);
+    if (auto failure = detail::ExtendFlow(fn.code, target.decode, sparse, base, 0, nullptr))
+      return failure;
+    if (sparse.has_register_jumps || sparse.has_authenticated_calls || !sparse.has_exit)
+      return Failure{0, "incomplete_control", Stage::kControl};
+  } else if (auto failure = detail::DecodeSparse(fn.code, address->value, base, target, sparse))
     return failure;
   if (sparse.instructions != fn.fragmented_instructions ||
       sparse.graph.extent() != sparse.graph.size())
@@ -2826,12 +2833,16 @@ static std::optional<Failure> DecodeFragmented(const artifact::Function& fn, con
 }
 
 std::optional<artifact::OpenTailLeaf> CallIndex::RecoverOpenLeaf(std::size_t index, const Target& target) const {
-  return RecoverOpenMachine(index, target, {});
+  auto leaf = RecoverOpenMachine(index, target, {}, {});
+  if (!leaf) return {};
+  return artifact::OpenTailLeaf{std::move(leaf->body), leaf->paths.supervisor_sites != 0,
+                                leaf->paths, leaf->binding};
 }
 
-std::optional<artifact::OpenTailLeaf> CallIndex::RecoverOpenMachine(
+std::optional<CallIndex::MachineProjection> CallIndex::RecoverOpenMachine(
     std::size_t index, const Target& target,
-    std::span<artifact::RecoveryEvidence::InstructionBoundary> cuts) const {
+    std::span<artifact::RecoveryEvidence::InstructionBoundary> cuts,
+    std::span<const std::size_t> request_words) const {
   const bool rebased = model_ == AddressModel::kRebased;
   if ((!rebased && model_ != AddressModel::kFixed) || index >= functions_.size()) return {};
   const auto& fn = functions_[index];
@@ -2854,6 +2865,8 @@ std::optional<artifact::OpenTailLeaf> CallIndex::RecoverOpenMachine(
   };
   Flow flow;
   const auto code_base = FunctionCodeBase(fn, index, model_);
+  const bool calls = !request_words.empty();
+  if (calls && (!fn.fragmented_instructions || !rebased)) return {};
   if (!cuts.empty()) {
     if (!fn.fragmented_instructions || !rebased) return {};
     // Re-decode each reachable word. Only a matching disabled instruction
@@ -2871,13 +2884,26 @@ std::optional<artifact::OpenTailLeaf> CallIndex::RecoverOpenMachine(
       ++observed;
       return Operation{Op::kRegionExit};
     };
-    if (DecodeFragmented(fn, code_base, limited, flow) || observed != cuts.size() ||
+    if (DecodeFragmented(fn, code_base, limited, flow, calls) || observed != cuts.size() ||
         flow.boundaries.environment_transfer) return {};
   } else if (fn.fragmented_instructions) {
-    if (DecodeFragmented(fn, code_base, target, flow) || flow.boundaries.environment_transfer) return {};
+    if (DecodeFragmented(fn, code_base, target, flow, calls) || flow.boundaries.environment_transfer) return {};
   } else if (DecodeFlow(fn.code, bounded, flow, code_base, {}, fn.embedded_data)) return {};
-  if (!flow.calls.empty() || flow.has_register_jumps || flow.has_authenticated_calls) return {};
+  if (flow.calls.size() != request_words.size() || flow.has_register_jumps || flow.has_authenticated_calls) return {};
+  std::vector<artifact::ReadingCall> requests;
+  std::size_t tails = 0;
+  if (calls) {
+    requests = DescribeCalls(index, flow, CallResolution::kProvisional).calls;
+    if (requests.size() != request_words.size()) return {};
+    for (std::size_t i = 0; i < requests.size(); ++i) {
+      const auto& request = requests[i];
+      if (request.offset != request_words[i] * 4 || request.function ||
+          (!request.address && !request.target_register)) return {};
+      tails += request.tail;
+    }
+  }
   auto layout = PlanControl(flow.graph, target.roles.link);
+  layout.reading_calls = requests;
   layout.open_call_base = base->value;
   if (rebased) {
     layout.open_image_function = index;
@@ -2892,12 +2918,16 @@ std::optional<artifact::OpenTailLeaf> CallIndex::RecoverOpenMachine(
                                 nullptr, nullptr, &proof});
   auto* source = std::get_if<Source>(&result);
   const auto& paths = proof.paths;
-  const bool covered = cuts.empty() ? (rebased ? paths.CoversLoadedLeaf() : paths.CoversLeaf())
-      : paths.CoversStoppedPrefix() && paths.instruction_exits == cuts.size() &&
-        !paths.register_exits && !paths.taken_exits && !paths.range_bytes;
+  const bool covered = calls ? paths.Covers(requests.size()) && paths.tails == tails &&
+                               paths.interaction_closed && !paths.unresolved_local_exits &&
+                               paths.ordered_fault_steps == paths.memory_steps
+      : !cuts.empty() ? paths.CoversStoppedPrefix() : rebased ? paths.CoversLoadedLeaf() : paths.CoversLeaf();
   if (!source || source->text.empty() || !proof.completions_verified || !covered ||
+      paths.instruction_exits != cuts.size() || paths.register_exits || paths.taken_exits || paths.range_bytes ||
       supervisor != (paths.supervisor_sites != 0)) return {};
   if (rebased) {
+    const auto resume = !calls ? artifact::OpenResumeProof::kNoCalls :
+        tails == requests.size() ? artifact::OpenResumeProof::kTailOnly : artifact::OpenResumeProof::kExplicitDestination;
     // This proves execution only after the host selected this physical
     // address. Even a preemptible entry says nothing about symbol binding.
     if (!proof.binding || !proof.binding->Valid() ||
@@ -2905,11 +2935,10 @@ std::optional<artifact::OpenTailLeaf> CallIndex::RecoverOpenMachine(
         proof.binding->entry != base->value || proof.binding->bytes != fn.code.size() ||
         paths.reachable > proof.binding->bytes / proof.binding->stride ||
         paths.fragmented_instructions != fn.fragmented_instructions ||
-        !proof.requests_verified ||
-        proof.resume != artifact::OpenResumeProof::kNoCalls) return {};
+        !proof.requests_verified || proof.resume != resume) return {};
   }
-  return artifact::OpenTailLeaf{std::move(source->text), supervisor, paths,
-                                rebased ? proof.binding : std::nullopt};
+  return MachineProjection{std::move(source->text), paths, rebased ? proof.binding : std::nullopt,
+                           std::move(requests)};
 }
 
 void CallIndex::VerifyOpenCaller(std::size_t index, artifact::RecoveryEvidence& strict) const {

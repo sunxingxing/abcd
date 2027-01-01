@@ -1864,12 +1864,14 @@ int main(){
   RunChecked({"./" + name + "-host"});
 }
 
-void ProfileDestinations(const Tools& tools, bool big) {
+void ProfileDestinations(const Tools& tools, bool big, bool sparse = false) {
   using floating_guest::Function;
-  const string name = big ? "profile-target-be" : "profile-target-le";
+  const string name = string(big ? "profile-target-be" : "profile-target-le") + (sparse ? "-sparse" : "");
   const auto folder = name + "-out";
+  const string gap = sparse ? "b 1f\n.rept 201\n.inst 0xffffffff\n.endr\n1:\n" : "";
+  const unsigned resume = 12 + (sparse ? 202 * 4 : 0);
   floating_guest::Assemble(name, Function("caller", "b .Ltarget") + Function("limit", "blr x4") +
-      ".Ltarget:\n.inst 0xd503245f\nadd x0,x0,#1\nblr x3\nret\n", big);
+      ".Ltarget:\n.inst 0xd503245f\nadd x0,x0,#1\n" + gap + "blr x3\nret\n", big);
   RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", "-s", name + ".o", "-o", name});
   const auto rows = Export(tools, name, folder, 3);
   const auto manifest = Json::parse(Read(folder + "/manifest.json"));
@@ -1884,15 +1886,16 @@ void ProfileDestinations(const Tools& tools, bool big) {
   const auto& proof = manifest.at("profile_called_prefixes").at(edge.at("profile_called_prefix").get<string>());
   const auto& calls = manifest.at("loaded_profile_call_handoffs").at("arm64+bti");
   const auto& ends = manifest.at("loaded_profile_extent_handoffs").at("arm64+bti");
-  Require(proof.at("target_profile") == "arm64+bti" && proof.at("steps") == 4 &&
-          !proof.at("binding_verified") && proof.at("call_requests")[0].at("resume_offset") == 12 &&
+  Require(proof.at("target_profile") == "arm64+bti" && proof.at("steps") == (sparse ? 5 : 4) &&
+          (!sparse || proof.at("fragmented_instructions") == 5) &&
+          !proof.at("binding_verified") && proof.at("call_requests")[0].at("resume_offset") == resume &&
           calls.at("entries") == 1 && ends.at("entries") == 1, proof.dump());
   const auto base = Export(tools, name, name + "-base", 3, "arm64");
   Require(!base[0].at("call_summary").at("calls")[0].contains("profile_called_prefix") &&
           !base[1].contains("profile_extent_handoff"), base.dump());
   Write(name + ".cc", "#include <string_view>\nusing u64=unsigned long long;\nusing u32=unsigned;\n"
       "constexpr u64 caller=" + rows[0].at("va").dump() + "ull, limit=" + rows[1].at("va").dump() +
-      "ull, entry=" + edge.at("target_va").dump() + R"cpp(ull;
+      "ull, link_offset=" + std::to_string(resume) + "ull, entry=" + edge.at("target_va").dump() + R"cpp(ull;
 struct RegisterState {
   u64 x0=6,x3=91,x30=72,landing=0;
   void branch_target_identification_at(u64 pc,unsigned option){
@@ -1902,7 +1905,8 @@ struct RegisterState {
 };
 struct Host {
   u64 bias,returned=0;
-  bool enabled=false,confirmed=false;
+  bool enabled=false,confirmed=false,divert=false;
+  unsigned redirects=0;
   explicit Host(u64 base):bias(base){}
   u64 image_load_bias() const {return bias;}
   bool supports_target_profile(std::string_view p) const {return enabled && p=="arm64+bti";}
@@ -1910,10 +1914,13 @@ struct Host {
   bool confirm_extent_handoff(const RegisterState&,u64,u64){return confirmed;}
   struct Reply {bool resumed;u64 destination;};
   Reply call_with_resume(RegisterState& s,u64 pc,u64 target){
-    if(pc!=bias+entry+8 || target!=91 || s.x0!=7 || s.x30!=pc+4)throw 2;
-    return {true,pc+4};
+    if(pc!=bias+entry+link_offset-4 || target!=91 || s.x0!=7 || s.x30!=pc+4)throw 2;
+    return {true,divert?bias+entry+12:pc+4};
   }
-  void redirect(RegisterState&,u64,u64){throw 3;}
+  void redirect(RegisterState&,u64 pc,u64 to){
+    if(!divert||pc!=bias+entry+link_offset-4||to!=bias+entry+12)throw 3;
+    ++redirects;
+  }
   void return_to(RegisterState&,u64 pc){returned=pc;}
 };
 )cpp" + "#include \"" + folder + "/" + calls.at("path").get<string>() + "\"\n#include \"" +
@@ -1933,9 +1940,15 @@ int main(){
     if(invoke()||resume()||s.landing||s.x0!=6)return 2;
     call.confirmed=end.confirmed=true;
     if(call.try_call_handoff(s,bias+caller,bias+entry,false)||end.try_handoff(s,bias+limit,bias+entry+4))return 3;
-    if(!invoke()||s.landing!=bias+entry||call.returned!=bias+entry+12)return 4;
+    if(!invoke()||s.landing!=bias+entry||call.returned!=bias+entry+link_offset)return 4;
     s={};
-    if(!resume()||s.landing!=bias+entry||end.returned!=bias+entry+12)return 5;
+    if(!resume()||s.landing!=bias+entry||end.returned!=bias+entry+link_offset)return 5;
+    if(link_offset!=12){
+      call.divert=true;
+      call.returned=0;
+      s={};
+      if(!invoke()||call.returned||call.redirects!=1)return 6;
+    }
   }
 }
 )cpp");
@@ -5117,6 +5130,7 @@ int main(int argc, char** argv) try {
     ItaniumDeclarations(tools, big);
     CalledInstructionStops(tools, big);
     ProfileDestinations(tools, big);
+    ProfileDestinations(tools, big, true);
     ExtentHandoffs(tools, big);
     CalledRanges(tools, big);
     SymbolicLookup(tools, big);

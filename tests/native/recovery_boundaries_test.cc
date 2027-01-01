@@ -474,6 +474,52 @@ void EntryLoadIdentity() {
   CHECK(!call.MatchesEntryLoad(stop));
 }
 
+void SparsePhysicalCalls() {
+  constexpr unsigned word = 0x94000800;  // BL to PC + 8192
+  constexpr unsigned tail = 0x14000800;
+  constexpr unsigned indirect = 0xd63f0060;
+  constexpr unsigned stop = 0xd503233f;
+  for (unsigned gap : {1u, 200u, 201u, 402u, 804u}) {
+    const auto check = [&](std::initializer_list<unsigned> end, bool expected) {
+      auto bytes = Code({0x14000000u | (gap + 1)});
+      bytes.resize((gap + 1) * 4, 0xff);
+      const auto suffix = Code(end);
+      bytes.insert(bytes.end(), suffix.begin(), suffix.end());
+      const artifact::CodeWindow windows[]{{0x1000, bytes}};
+      const VirtualAddress targets[]{{0x1000}};
+      const native::CallIndex physical({}, native::AddressModel::kRebased, target,
+                                       native::detail::Solve<abi::Aapcs64>);
+      unsigned visits = 0;
+      physical.RecoverCalledPrefixes(windows, targets, [&](artifact::CalledPrefix&& prefix) {
+        ++visits;
+        CHECK(expected && prefix.binding.bytes == bytes.size() && prefix.requests.size() == 2);
+        CHECK(!prefix.paths.CoversLoadedLeaf() && prefix.paths.Covers(2));
+        const auto& first = prefix.requests.front();
+        const auto& last = prefix.requests.back();
+        const auto offset = (gap + 1) * 4;
+        CHECK(first.offset == offset && !first.tail && !first.function);
+        CHECK(first.address && first.address->value == 0x3000 + offset);
+        CHECK(last.offset == offset + 4 && !last.function);
+        if (last.tail) {
+          CHECK(last.address && last.address->value == 0x3000 + offset + 4);
+          CHECK(prefix.paths.tails == 1 && prefix.instruction_stops.empty());
+        } else {
+          CHECK(last.target_register == 3 && !last.address && !prefix.paths.tails);
+          CHECK(prefix.instruction_stops.size() == 1 &&
+                prefix.instruction_stops.front().witnessed_offset == offset + 8);
+        }
+      });
+      CHECK(visits == unsigned(expected));
+    };
+    check({word, tail}, true);
+    check({word, indirect, stop}, true);
+    check({word, indirect}, false);  // No physical continuation.
+    check({word, 0xffffffff}, false);
+    check({word, 0xd61f0060}, false);  // Unresolved register jump.
+    check({0x97ffffffu - gap, kRet}, false);  // No isolated function-zero binding.
+  }
+}
+
 void ProfileTargetWindows() {
   constexpr unsigned word = 0xd503245f;  // BTI C
   const auto bytes = Code({word, kRet, word, 0xffffffff, word, kRet});
@@ -1238,5 +1284,6 @@ int main() {
   EntryLoadIdentity();
   LoadAcrossResponses();
   ProfileTargetWindows();
+  SparsePhysicalCalls();
   DirectCalls();
 }
