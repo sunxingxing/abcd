@@ -2842,7 +2842,7 @@ std::optional<artifact::OpenTailLeaf> CallIndex::RecoverOpenLeaf(std::size_t ind
 std::optional<CallIndex::MachineProjection> CallIndex::RecoverOpenMachine(
     std::size_t index, const Target& target,
     std::span<artifact::RecoveryEvidence::InstructionBoundary> cuts,
-    std::span<const std::size_t> request_words) const {
+    std::span<const std::size_t> request_words, bool fallthrough) const {
   const bool rebased = model_ == AddressModel::kRebased;
   if ((!rebased && model_ != AddressModel::kFixed) || index >= functions_.size()) return {};
   const auto& fn = functions_[index];
@@ -2866,8 +2866,19 @@ std::optional<CallIndex::MachineProjection> CallIndex::RecoverOpenMachine(
   Flow flow;
   const auto code_base = FunctionCodeBase(fn, index, model_);
   const bool calls = !request_words.empty();
-  if (calls && (!fn.fragmented_instructions || !rebased)) return {};
-  if (!cuts.empty()) {
+  if (calls && ((!fn.fragmented_instructions && !fallthrough) || !rebased)) return {};
+  if (fallthrough) {
+    // Re-establish the only missing edge independently. A call at the
+    // last word requires a reply protocol, never a sequential handoff.
+    if (!rebased || fn.fragmented_instructions || !cuts.empty()) return {};
+    ReadingLimits::Stops observed;
+    ReadingLimits limits{observed};
+    if (!DecodeFlow(fn.code, target.decode, flow, code_base, {}, fn.embedded_data, &limits) ||
+        !limits.verified || !limits.resume_outside || !observed.empty() ||
+        flow.boundaries.environment_transfer || flow.graph.empty() || !flow.graph.back().operation ||
+        flow.graph.back().operation->op == Op::kCall) return {};
+    flow.graph.emplace_back().operation.emplace(Op::kRegionExit);
+  } else if (!cuts.empty()) {
     if (!fn.fragmented_instructions || !rebased) return {};
     // Re-decode each reachable word. Only a matching disabled instruction
     // or operand may become a terminal point, never a gap or unknown word.
@@ -2911,6 +2922,7 @@ std::optional<CallIndex::MachineProjection> CallIndex::RecoverOpenMachine(
   }
   if (!VerifyOpenControl(flow.graph, layout, target.roles.link)) return {};
   OpenLowering proof{fn.code};
+  proof.range_exit = fallthrough;
   proof.fragmented_instructions = fn.fragmented_instructions;
   proof.instruction_stops = !cuts.empty();
   proof.supervisor_events = supervisor;
@@ -2921,9 +2933,11 @@ std::optional<CallIndex::MachineProjection> CallIndex::RecoverOpenMachine(
   const bool covered = calls ? paths.Covers(requests.size()) && paths.tails == tails &&
                                paths.interaction_closed && !paths.unresolved_local_exits &&
                                paths.ordered_fault_steps == paths.memory_steps
-      : !cuts.empty() ? paths.CoversStoppedPrefix() : rebased ? paths.CoversLoadedLeaf() : paths.CoversLeaf();
+      : fallthrough || !cuts.empty() ? paths.CoversStoppedPrefix()
+      : rebased ? paths.CoversLoadedLeaf() : paths.CoversLeaf();
   if (!source || source->text.empty() || !proof.completions_verified || !covered ||
-      paths.instruction_exits != cuts.size() || paths.register_exits || paths.taken_exits || paths.range_bytes ||
+      paths.instruction_exits != cuts.size() || paths.register_exits || paths.taken_exits ||
+      paths.fallthrough_exit != fallthrough || paths.range_bytes != (fallthrough ? fn.code.size() : 0) ||
       supervisor != (paths.supervisor_sites != 0)) return {};
   if (rebased) {
     const auto resume = !calls ? artifact::OpenResumeProof::kNoCalls :

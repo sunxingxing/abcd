@@ -533,7 +533,15 @@ void InteriorTargetWindows() {
                                      native::detail::Solve<abi::Aapcs64>);
     std::vector<std::uint64_t> offsets;
     physical.RecoverCalledPrefixes({}, addresses, [&](artifact::CalledPrefix&& prefix) {
-      CHECK(prefix.interior && !prefix.interior->function && prefix.paths.CoversLoadedLeaf());
+      CHECK(prefix.interior && !prefix.interior->function);
+      if (prefix.paths.fallthrough_exit) {
+        CHECK(prefix.paths.CoversStoppedPrefix() && !prefix.paths.CoversLoadedLeaf());
+        CHECK(prefix.paths.range_bytes == 4 && prefix.binding.bytes == 4);
+        CHECK(prefix.body.find("env.fallthrough(s, ") != std::string::npos);
+        auto altered = prefix.paths;
+        altered.range_bytes = 0;
+        CHECK(!altered.CoversStoppedPrefix());
+      } else CHECK(prefix.paths.CoversLoadedLeaf());
       CHECK(prefix.binding.entry == 0x1000 + prefix.interior->offset);
       offsets.push_back(prefix.interior->offset);
     }, [&](const auto&) { CHECK(false); }, {}, {}, direct);
@@ -542,7 +550,7 @@ void InteriorTargetWindows() {
   const auto direct = [](VirtualAddress) { return true; };
   const auto single = std::span(&owner, 1);
   CHECK(recover(single, targets, {}).empty());
-  CHECK(recover(single, targets, direct) == std::vector<std::uint64_t>{8});
+  CHECK((recover(single, targets, direct) == std::vector<std::uint64_t>{4, 8}));
   CHECK(recover(single, targets, [](VirtualAddress a) { return a.value == 0x1004; }).empty());
   CHECK(recover(single, std::span(targets).first(2), direct) == std::vector<std::uint64_t>{4});
   const artifact::Function overlapping[]{owner, owner};
@@ -558,18 +566,51 @@ void InteriorTargetWindows() {
   reject([](auto& fn) { fn.exceptions = std::make_shared<artifact::ExceptionTable>(); });
   reject([](auto& fn) { fn.embedded_data.push_back({8, 12}); });
   reject([](auto& fn) { fn.evidence = Evidence::kEntry; });
+  const auto short_body = Code({kNop, kNop});
+  reject([&](auto& fn) { fn.code = short_body; });
+  reject([&](auto& fn) { fn.code = artifact::Bytes{bytes}.first(11); });
+  const auto unknown = Code({kNop, 0xffffffff, kRet});
+  auto invalid = owner;
+  invalid.code = unknown;
+  CHECK(recover({&invalid, 1}, targets, direct) == std::vector<std::uint64_t>{8});
+  // A nonterminal call must keep its local link. The farther target
+  // also constrains the bias independently of the physical window end.
+  const auto with_call = Code({kNop, 0x94000800, 0x91000400, kRet});
+  const artifact::Function caller{VirtualAddress{0x1000}, Evidence::kFrameRange, {}, with_call, {}};
+  const VirtualAddress split[]{{0x1004}, {0x100c}};
+  const native::CallIndex physical({&caller, 1}, native::AddressModel::kRebased, target,
+                                   native::detail::Solve<abi::Aapcs64>);
+  unsigned visits = 0;
+  physical.RecoverCalledPrefixes({}, split, [&](artifact::CalledPrefix&& prefix) {
+    ++visits;
+    if (prefix.binding.entry == 0x100c) {
+      CHECK(prefix.paths.CoversLoadedLeaf());
+      return;
+    }
+    CHECK(prefix.paths.fallthrough_exit && prefix.paths.range_bytes == 8 && prefix.paths.Covers(1));
+    CHECK(prefix.requests.size() == 1 && !prefix.requests[0].tail && !prefix.requests[0].offset);
+    CHECK(prefix.maximum_bias == UINT64_MAX - 0x3004);
+  }, {}, {}, {}, direct);
+  CHECK(visits == 2);
   for (unsigned count : {200u, 201u, 402u, 804u}) {
     auto body = Code({kNop});
+    const auto nop = Code({kNop});
     const auto ret = Code({kRet});
     std::vector<VirtualAddress> addresses;
     for (unsigned i = 0; i < count; ++i) {
       addresses.push_back({0x1000 + body.size()});
-      body.insert(body.end(), ret.begin(), ret.end());
+      const auto& instruction = i + 1 == count ? ret : nop;
+      body.insert(body.end(), instruction.begin(), instruction.end());
     }
-    const artifact::Function frame{VirtualAddress{0x1000}, Evidence::kFrameRange, {}, body, {}};
-    const auto offsets = recover({&frame, 1}, addresses, direct);
-    CHECK(offsets.size() == count);
-    for (unsigned i = 0; i < count; ++i) CHECK(offsets[i] == (i + 1) * 4);
+    const auto check = [&] {
+      const artifact::Function frame{VirtualAddress{0x1000}, Evidence::kFrameRange, {}, body, {}};
+      const auto offsets = recover({&frame, 1}, addresses, direct);
+      CHECK(offsets.size() == count);
+      for (unsigned i = 0; i < count; ++i) CHECK(offsets[i] == (i + 1) * 4);
+    };
+    check();
+    for (unsigned i = 1; i < count; ++i) std::ranges::copy(ret, body.begin() + i * 4);
+    check();
   }
 }
 

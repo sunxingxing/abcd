@@ -957,7 +957,7 @@ struct OpenPathEvidence {
   }
   // A call-free cut must have actual work before an unexecuted boundary.
   bool CoversStoppedPrefix() const {
-    return (register_exits || instruction_exits || taken_exits) && !requests && !tails &&
+    return (register_exits || instruction_exits || taken_exits || fallthrough_exit) && !requests && !tails &&
            bool(range_bytes) == fallthrough_exit && !terminal_supervisor &&
            interaction_closed && matched == reachable && register_exits < matched &&
            instruction_exits < matched - register_exits &&

@@ -1503,7 +1503,7 @@ class CallIndex {
   };
   std::optional<MachineProjection> RecoverOpenMachine(
       std::size_t index, const Target& target, std::span<artifact::RecoveryEvidence::InstructionBoundary> cuts,
-      std::span<const std::size_t> request_words) const;
+      std::span<const std::size_t> request_words, bool fallthrough = false) const;
   // Domain zero denotes linked virtual addresses. Section IDs are nonzero.
   using Location = std::pair<std::uint32_t, std::uint64_t>;
   struct AddressEntry {

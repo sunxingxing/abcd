@@ -1774,6 +1774,84 @@ void ItaniumDeclarations(const Tools& tools, bool big) {
   Require(found && tails.empty(), rows.dump());
 }
 
+void AdjacentDestinations(const Tools& tools, bool big) {
+  using floating_guest::Function;
+  const string name = big ? "adjacent-be" : "adjacent-le";
+  const auto folder = name + "-out";
+  floating_guest::Assemble(name, Function("first", "b .Lfirst") + Function("second", "b .Lsecond") +
+      Function("last", "b .Llast") + Function("owner",
+      "mov x0,#55\n.Lfirst:\nadd x0,x0,#7\n.Lsecond:\ncbz x2,.Llast\nblr x3\n"
+      "add x0,x0,#9\n.Llast:\nadd x0,x0,#11\nret"), big);
+  RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", "-s", name + ".o", "-o", name});
+  const auto rows = Export(tools, name, folder, 3);
+  const auto manifest = Json::parse(Read(folder + "/manifest.json"));
+  Require(rows.size() == 4 && manifest.at("called_prefixes").size() == 3, manifest.dump());
+  string code;
+  for (unsigned i = 0; i < 3; ++i) {
+    const auto& edge = rows.at(i).at("call_summary").at("calls").at(0);
+    const auto& proof = manifest.at("called_prefixes").at(edge.at("called_prefix").get<string>());
+    Require(edge.at("call_handoff") && !edge.contains("function") &&
+            !proof.at("binding_verified") && !proof.at("global_dispatch"), edge.dump());
+    if (i < 2) {
+      Require(proof.at("resume_offset") == (i ? 12 : 4) &&
+              proof.at("resume_offset") == proof.at("extent_bytes") &&
+              proof.at("requires").dump().find("\"fallthrough\"") != string::npos &&
+              proof.dump().find("redirect_on_extent_end") == string::npos, proof.dump());
+    } else Require(!proof.contains("resume_offset"), proof.dump());
+    code += "constexpr auto caller" + std::to_string(i) + "=" + rows.at(i).at("va").dump() +
+            "ull, entry" + std::to_string(i) + "=" + edge.at("target_va").dump() + "ull;\n";
+  }
+  code += R"cpp(
+using u64=unsigned long long;
+using u32=unsigned;
+struct RegisterState {u64 x0=1,x2=1,x3=91,x30=99;};
+struct Env {
+  explicit Env(u64 b):bias(b){}
+  u64 bias,landing=0;
+  unsigned mode=0,calls=0,taken=0,redirects=0,falls=0;
+  u64 image_load_bias(){return bias;}
+  bool confirm_call_handoff(const RegisterState&,u64,u64,bool){return true;}
+  void return_to(RegisterState&,u64){throw 1;}
+  void fallthrough(RegisterState&,u64 pc){++falls;landing=pc;}
+  void taken_edge(RegisterState&,u64 pc,long long displacement){
+    if(pc!=bias+entry1||displacement!=12)throw 2;
+    ++taken;
+  }
+  struct Reply {bool resumed;u64 destination;};
+  Reply call_with_resume(RegisterState& s,u64 pc,u64 target){
+    if(pc!=bias+entry1+4||s.x30!=pc+4||target!=91)throw 3;
+    ++calls;s.x0=35;
+    return {mode!=2,mode==1?bias+entry2:pc+4};
+  }
+  void redirect(RegisterState&,u64 pc,u64 to){
+    if(pc!=bias+entry1+4||to!=bias+entry2)throw 4;
+    ++redirects;
+  }
+};
+)cpp";
+  code += "#include \"" + folder + "/" + manifest.at("loaded_call_handoffs").at("path").get<string>() + "\"\n";
+  Write(name + ".cc", code + R"cpp(
+int main(){
+  for(unsigned i=0;i<8;++i){
+    const u64 b=i<4?0:0x100000000ull;
+    RegisterState s;
+    LoadedCallHandoffs<Env> host{b};
+    if(!host.try_call_handoff(s,b+caller0,b+entry0,true)||s.x0!=8||s.x30!=99||
+       host.falls!=1||host.landing!=b+entry1||host.calls)return 5;
+    host.mode=i%4;s.x2=host.mode!=3;
+    if(!host.try_call_handoff(s,b+caller1,b+entry1,true))return 6;
+    if(host.calls!=s.x2||host.taken!=!s.x2||host.redirects!=(host.mode==1))return 7;
+    if(host.mode==0){
+      if(host.falls!=2||s.x0!=44||host.landing!=b+entry2)return 8;
+    }else if(host.falls!=1||s.x0!=(s.x2?35:8))return 9;
+  }
+}
+)cpp");
+  RunChecked({"ccache", tools.compiler, "-std=c++20", "-c", name + ".cc", "-o", name + "-host.o"});
+  RunChecked({tools.compiler, name + "-host.o", "-o", name + "-host"});
+  RunChecked({"./" + name + "-host"});
+}
+
 void InteriorDestinations(const Tools& tools, bool big) {
   using floating_guest::Function;
   const string name = big ? "inside-be" : "inside-le";
@@ -5184,6 +5262,7 @@ int main(int argc, char** argv) try {
     if (!big) FixedProcedureLookup(tools);
     CalledPrefixReplies(tools, big);
     ItaniumDeclarations(tools, big);
+    AdjacentDestinations(tools, big);
     InteriorDestinations(tools, big);
     CalledInstructionStops(tools, big);
     ProfileDestinations(tools, big);

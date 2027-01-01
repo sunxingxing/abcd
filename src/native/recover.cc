@@ -761,9 +761,14 @@ void CallIndex::RecoverCalledPrefixes(std::span<const artifact::CodeWindow> wind
       limits = ReadingLimits{cuts};
       failure = detail::ExtendFlow(bytes, alternative->decode, flow, base, 0, nullptr, &limits);
     }
-    // A stop sink also accepts arbitrary fallthrough. Only a final call
-    // has a resume protocol at an inferred window end.
-    if (failure || (limits.resume_outside && flow.graph[flow.graph.size() - 1].operation->op != Op::kCall)) {
+    // Only another observed direct destination in the same physical
+    // range can delimit a sequential handoff. Never run its first word.
+    const bool fallthrough = !failure && limits.resume_outside &&
+        flow.graph[flow.graph.size() - 1].operation->op != Op::kCall;
+    if (fallthrough && interior) {
+      if (flow.has_register_jumps || i + 1 == targets.size() || targets[i + 1].value != end ||
+          occupied - end < 4 || !direct(targets[i + 1])) continue;
+    } else if (failure || fallthrough) {
       // A fully decoded inert window can end only by falling through.
       // Require the immediately following indexed entry, never a guessed
       // window boundary or the next unowned call target.
@@ -795,19 +800,25 @@ void CallIndex::RecoverCalledPrefixes(std::span<const artifact::CodeWindow> wind
     // callee contract. The open lowering uses the linked PC, not index 0.
     const auto& selected = alternative ? *alternative : target_;
     CallIndex isolated({&prefix, 1}, model_, selected, solve_, reading_);
-    if (leaf || fragmented) {
+    if (leaf || fragmented || (fallthrough && cuts.empty())) {
       if (model_ != AddressModel::kRebased) continue;
       // Only the physical entry is known. A verified machine return does
       // not prove the calling convention or create a new function range.
       std::ranges::sort(cuts, {}, &artifact::RecoveryEvidence::InstructionBoundary::offset);
       std::ranges::sort(flow.calls);
-      auto machine = isolated.RecoverOpenMachine(0, selected, cuts, flow.calls);
+      auto machine = isolated.RecoverOpenMachine(0, selected, cuts, flow.calls, fallthrough);
       if (!machine || !machine->binding || machine->paths.supervisor_sites ||
           machine->paths.reachable != flow.instructions + skipped) continue;
-      for (auto& call : machine->requests) DescribeFirstHop(call);
       const auto& binding = *machine->binding;
+      auto limit = binding.ExtentBiasLimit();
+      if (fallthrough) {
+        bool located = true;
+        for (const auto& call : machine->requests) located &= binding.Include(call, limit);
+        if (!located) continue;
+      }
+      for (auto& call : machine->requests) DescribeFirstHop(call);
       publish({std::move(machine->body), binding, {}, std::move(machine->requests), machine->paths,
-               binding.ExtentBiasLimit(), {}, std::move(cuts)});
+               limit, {}, std::move(cuts)});
       continue;
     }
     artifact::RecoveryEvidence evidence;
@@ -848,9 +859,9 @@ void CallIndex::RecoverCalledPrefixes(std::span<const artifact::CodeWindow> wind
     } else if (!relation.instruction_prefix && ((!relation.modular && !relation.range_prefix) || requests.empty())) {
       continue;
     }
-    if (relation.range_prefix && (requests.empty() || requests.back().tail ||
-        requests.back().offset != binding->bytes - binding->stride ||
-        evidence.verification.open_paths.fallthrough_exit)) continue;
+    if (evidence.verification.open_paths.fallthrough_exit != fallthrough) continue;
+    if (relation.range_prefix && !fallthrough && (requests.empty() || requests.back().tail ||
+        requests.back().offset != binding->bytes - binding->stride)) continue;
     for (auto& call : requests) DescribeFirstHop(call);
     publish({std::move(evidence.open_body), *binding, std::move(stops), std::move(requests),
              evidence.verification.open_paths, relation.maximum_bias, std::move(prior_loads),

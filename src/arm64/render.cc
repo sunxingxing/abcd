@@ -4747,7 +4747,7 @@ native::Result Render(const native::StructuredFunction& function) {
       continue;
     }
     if (range_exit && o.op == Op::kRegionExit) {
-      const bool fallthrough = instruction_stops && i && graph[i - 1].operation &&
+      const bool fallthrough = i && graph[i - 1].operation &&
           graph[i - 1].operation->op != Op::kCall && graph[i - 1].operation->op != Op::kSupervisorCall;
       if (!state_checks.ConsumeRangeExit(i, fallthrough))
         return Failure{i * 4, "unverified_range_exit", artifact::Stage::kRender};

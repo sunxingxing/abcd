@@ -4620,7 +4620,11 @@ class CalledPrefixes {
         proof["requires"].push_back("call_with_resume");
         proof["resume_protocol"] = {{"normal", "pc_plus_4"}, {"mismatch", "redirect_once_and_exit"},
                                     {"host_stop", "exit_without_reading_destination"}};
-        if (paths.range_bytes) proof["requires"].push_back("redirect_on_extent_end");
+        if (paths.range_bytes && !paths.fallthrough_exit) proof["requires"].push_back("redirect_on_extent_end");
+      }
+      if (paths.fallthrough_exit) {
+        proof["requires"].push_back("fallthrough");
+        proof["resume_offset"] = paths.range_bytes;
       }
       std::ostringstream notes;
       for (const auto& call : prefix.requests) {
@@ -4660,7 +4664,9 @@ class CalledPrefixes {
       }
       if (paths.requests > paths.tails)
         header += "// Requires call_with_resume and redirect. Only the exact link resumes locally.\n";
-      if (paths.range_bytes)
+      if (paths.fallthrough_exit)
+        header += "// Hand off sequential execution at the next physical destination via env.fallthrough.\n";
+      else if (paths.range_bytes)
         header += "// At the extent end redirect every resumed call, including the exact link.\n";
       DescribePriorLoads(proof, header, prefix.prior_loads, artifact::VirtualAddress{binding.entry},
                          backend, description.module);
