@@ -135,6 +135,37 @@ struct SharedObject {
       std::exit(1);                                  \
     }                                                \
   } while (false)
+void CheckTransferCoordinates() {
+  using Base = TargetLoad::TableBase;
+  const auto page = LoadCoordinate::LinkedTarget(VirtualAddress{0x1ffc}, Base{8, 4, 12});
+  CHECK(page && page->address == 0x2008 && page->bias_alignment == 4096);
+  CHECK(!LoadCoordinate::LinkedTarget(VirtualAddress{0}, Base{12}));
+  CHECK(!LoadCoordinate::LinkedTarget(SectionOffset{}, Base{12, 0}));
+  CHECK(!LoadCoordinate::LinkedTarget(VirtualAddress{0}, Base{UINT64_MAX, 0}));
+  CHECK(!LoadCoordinate::LinkedTarget(VirtualAddress{UINT64_MAX}, Base{1, 0}));
+  CHECK(!LoadCoordinate::LinkedTarget(VirtualAddress{UINT64_MAX}, Base{0, 1}));
+  CHECK(!LoadCoordinate::LinkedTarget(VirtualAddress{0}, Base{0, 0, 64}));
+  for (unsigned count : {200, 201, 402, 804}) {
+    TargetSources sources;
+    sources.nodes.emplace_back(Base{0, 0});
+    sources.nodes.emplace_back(Base{4, 0});
+    sources.nodes.emplace_back(TargetSources::Binary{TargetSources::Binary::Kind::kAdd, 0, 1, 64, {}, {}});
+    for (unsigned i = 3; i <= count; ++i)
+      sources.nodes.emplace_back(TargetSources::Merge{{i - 1, 1}});
+    RegisterDestination reg{8, false};
+    reg.target_source = count;
+    std::vector<EntryStop> stops(count, {0, EntryStop::Kind::kJump, reg});
+    reg.target_source = 0;
+    reg.authenticated = true;
+    stops.push_back({4, EntryStop::Kind::kCall, reg});
+    const auto direct = DirectTargetSources(sources, stops);
+    CHECK(!direct[0] && std::ranges::count(direct, true) == count);
+    reg.authenticated = false;
+    stops.push_back({8, EntryStop::Kind::kCall, reg});
+    CHECK(DirectTargetSources(sources, stops)[0]);
+  }
+}
+
 void CheckInitialTable() {
   TargetLoad load{{0, 0, 5, 3, 32, 8}};
   const LoadCoordinate start{UINT64_MAX - 15, 4096};
@@ -1003,6 +1034,7 @@ void Check(SharedObject image) {
 }
 }  // namespace
 int main() {
+  CheckTransferCoordinates();
   CheckInitialTable();
   CheckSparseDeclarations();
   // Aggregate construction must also work with Clang and libstdc++ when

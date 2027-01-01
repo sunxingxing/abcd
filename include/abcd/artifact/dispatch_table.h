@@ -4,10 +4,13 @@
 #pragma once
 
 #include <algorithm>
+#include <bit>
 #include <compare>
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <variant>
+#include <vector>
 
 #include "abcd/artifact/frontend.h"
 
@@ -41,7 +44,44 @@ struct LoadCoordinate {
     }
     return key;
   }
+
+  // For code containment do not infer an image coordinate by wrapping
+  // the linked PC. Absolute constants have no load-bias provenance.
+  static std::optional<LoadCoordinate> LinkedTarget(const Address& start,
+                                                    TargetLoad::TableBase expression) {
+    if (!expression.pc_offset) return {};
+    const auto delta = std::bit_cast<std::int64_t>(expression.value);
+    expression.value = 0;
+    auto pc = From(start, TargetLoadOperand{}, expression);
+    if (!pc) return {};
+    const auto target = RelativeTarget(pc->address, delta);
+    if (!target) return {};
+    return LoadCoordinate{*target, pc->bias_alignment};
+  }
 };
+
+// An operand of a computation is not itself a destination. Follow only
+// identity alternatives, once per region even when many stops share them.
+inline std::vector<bool> DirectTargetSources(const TargetSources& sources,
+                                             std::span<const EntryStop> stops) {
+  std::vector<bool> direct(sources.nodes.size());
+  std::vector<std::uint32_t> work;
+  const auto include = [&](std::uint32_t id) {
+    if (id < direct.size() && !direct[id]) {
+      direct[id] = true;
+      work.push_back(id);
+    }
+  };
+  for (const auto& stop : stops) {
+    const auto* reg = std::get_if<RegisterDestination>(&stop.destination);
+    if (reg && !reg->authenticated && reg->target_source) include(*reg->target_source);
+  }
+  for (std::size_t i = 0; i < work.size(); ++i)
+    if (const auto* merge = std::get_if<TargetSources::Merge>(&sources.nodes[work[i]]))
+      for (auto input : merge->inputs) include(input);
+  return direct;
+}
+
 struct DispatchTableKey {
   std::uint64_t address;
   std::uint64_t bias_alignment;

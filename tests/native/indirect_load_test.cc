@@ -683,7 +683,14 @@ void EntryChoices(const string& cli, const string& clang, const string& linker, 
     unsigned reads = 0;
     for (unsigned i : {1, 2}) {
       if (nodes[i].contains("prior_load")) Require(nodes[i].at("prior_load") == reads++, detail);
-      else Require(nodes[i] == example.other, detail);
+      else {
+        auto expected = example.other;
+        if (expected.contains("expression"))
+          expected["target_location"] = {{"function", "function_0"}, {"byte_offset", 4},
+              {"linked_target_va", row.at("va").get<std::uint64_t>() + 4}, {"scope", "physical_only"},
+              {"requires_bias_multiple_of", 1}};
+        Require(nodes[i] == expected, detail);
+      }
     }
     Require(reads == example.loads, detail);
     if (reads == 2)
@@ -701,6 +708,59 @@ void EntryChoices(const string& cli, const string& clang, const string& linker, 
     const auto& region = row.at("entry_region");
     Require(region.at("prior_loads").size() == count && region.at("target_sources").size() == 2 * count - 1,
             "unexpected source growth at " + std::to_string(count));
+  }
+}
+
+void EntryLocations(const string& cli, const string& clang, const string& linker, bool big) {
+  for (bool mixed : {false, true}) {
+    cli_fixture::Workspace workspace;
+    const string setup = ".pushsection .data\n.balign 8\nslots: .quad local,action,callback\n"
+                         ".type callback,%function\n.popsection\n"
+                         "adr x1,slots; ldp x5,x6,[x1]; ldr x7,[x1,#16]; cmp x0,#0; "
+                         "csel x8,x5,x6,eq; csel x9,x8,x7,lt; adr x10,local; csel x11,x9,x10,ne; ";
+    const auto row = Export(cli, clang, linker, setup +
+        (mixed ? "eor x11,x11,x2; " : "") + "br x11; local: ret", big);
+    const auto& region = row.at("entry_region");
+    const auto& stop = region.at("transfers").at(0);
+    Require(!row.contains("source") && !stop.contains("target_va") && !stop.contains("target_location") &&
+            !stop.contains("target_load") && region.at("prior_loads").size() == 3, row.dump());
+    unsigned initial = 0, definition = 0, imported = 0, pc = 0;
+    for (const auto& node : region.at("target_sources")) {
+      if (node.contains("target_location")) {
+        const auto& location = node.at("target_location");
+        Require(node.contains("expression") && location.at("scope") == "physical_only" &&
+                location.at("byte_offset") == 36 && location.at("requires_bias_multiple_of") == 1, row.dump());
+        ++pc;
+      }
+      for (const auto key : {"initial_code_slot", "slot_definition", "slot_import"}) {
+        if (!node.contains(key)) continue;
+        const auto& slot = node.at(key);
+        Require(node.contains("prior_load") && !slot.at("value_known") &&
+                slot.at("requires_bias_multiple_of") == 1, row.dump());
+        if (slot.contains("linked_target_va")) {
+          Require(slot.at("byte_offset") == 36 && slot.at("image_range") == "function_0", row.dump());
+          ++initial;
+        } else if (slot.contains("definition_va")) {
+          Require(slot.at("name") == "action", row.dump());
+          ++definition;
+        } else {
+          Require(slot.at("name") == "callback", row.dump());
+          ++imported;
+        }
+      }
+    }
+    const unsigned expected = mixed ? 0 : 1;
+    Require(pc == expected && initial == expected && definition == expected && imported == expected, row.dump());
+    const auto text = Read("out/" + region.at("path").get<string>());
+    Require((text.find("physical location function_0 +36") != string::npos) == !mixed &&
+            (text.find("initial code address") != string::npos) == !mixed, text);
+  }
+  for (const string setup : {"adr x9,.", "adr x9,.+1", "adr x9,.+100"}) {
+    cli_fixture::Workspace workspace;
+    const auto row = Export(cli, clang, linker, setup + "; blr x9; ret", big);
+    const auto& stop = row.at("entry_region").at("transfers").at(0);
+    Require(stop.contains("target_location") == (setup == "adr x9,.") &&
+            !stop.contains("target_va") && !row.contains("source"), row.dump());
   }
 }
 
@@ -1917,6 +1977,7 @@ int main(int argc, char** argv) try {
     InitialBaseTable(argv[1], argv[2], argv[3], big);
     ComputedTargets(argv[1], argv[2], argv[3], big);
     EntryChoices(argv[1], argv[2], argv[3], big);
+    EntryLocations(argv[1], argv[2], argv[3], big);
     EntryAddress(argv[1], argv[2], argv[3], big);
     RelativeTable(argv[1], argv[2], argv[3], big, ".rodata", true);
     RelativeTable(argv[1], argv[2], argv[3], big, ".data", false);

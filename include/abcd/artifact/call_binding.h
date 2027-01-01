@@ -104,9 +104,10 @@ class ProcedureEntries {
   };
   // Initial contents only. A runtime load may yield a different target.
   std::optional<InitialPointer> FindInitialPointer(VirtualAddress slot);
+  // Cached physical containment only. An entry is not a binding.
+  std::optional<CodeLocation> Locate(VirtualAddress address);
 
  private:
-  std::optional<CodeLocation> Locate(VirtualAddress address);
   const Backend& backend_;
   std::map<std::uint64_t, std::optional<CodeLocation>> locations_;
   std::map<std::uint64_t, std::optional<InitialPointer>> initial_;

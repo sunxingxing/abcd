@@ -4449,19 +4449,50 @@ std::string_view TargetShift(artifact::Shift shift) {
   throw std::logic_error("unknown target shift");
 }
 
+void DescribeEntrySlot(Json& item, std::string& header, const artifact::Address& start,
+                       const artifact::TargetLoad& load, const artifact::ModuleInfo* module,
+                       artifact::ProcedureEntries& entries, ProviderLinks::Site site = {}) {
+  if (!module || !load.table_base) return;
+  if (auto slot = DescribeTargetSlot(*module, start, load, *load.table_base, entries, site)) {
+    header += ", " + SlotNote(slot->declaration);
+    item[slot->Key()] = std::move(slot->declaration);
+  }
+}
+
+void DescribeTargetLocation(Json& item, std::string& header, const artifact::Address& start,
+                            const artifact::TargetLoad::TableBase& expression,
+                            artifact::ProcedureEntries& entries) {
+  const auto linked = artifact::LoadCoordinate::LinkedTarget(start, expression);
+  if (!linked) return;
+  const artifact::VirtualAddress target{linked->address};
+  const auto location = entries.Locate(target);
+  if (!location) return;
+  DescribeLanding(item, "target_location", *location, target);
+  item["target_location"]["requires_bias_multiple_of"] = linked->bias_alignment;
+  header += ", physical location function_" + std::to_string(location->function) +
+            " +" + std::to_string(location->offset) + " if load bias is a multiple of " +
+            std::to_string(linked->bias_alignment) + " (binding unknown)";
+}
+
 void DescribeEntrySources(Json& view, std::string& header, const artifact::TargetSources& sources,
                           std::span<const artifact::TargetLoad> loads, const artifact::Address& start,
-                          const artifact::Backend& backend, const artifact::ModuleInfo* module) {
+                          const artifact::Backend& backend, const artifact::ModuleInfo* module,
+                          std::span<const artifact::EntryStop> stops, artifact::ProcedureEntries& entries) {
   if (!sources.nodes.empty()) {
+    const auto direct = artifact::DirectTargetSources(sources, stops);
     auto& nodes = view["target_sources"] = Json::array();
     header += "// Possible origins at entry stops. No target binding or path feasibility is implied.\n";
     for (const auto& node : sources.nodes) {
+      const bool candidate = direct[nodes.size()];
       header += "// source #" + std::to_string(nodes.size()) + " = ";
       std::visit([&](const auto& source) {
         using T = std::decay_t<decltype(source)>;
         if constexpr (std::is_same_v<T, artifact::TargetSources::Read>) {
           nodes.push_back({{"prior_load", source.prior_load}});
           header += "prior load #" + std::to_string(source.prior_load);
+          // A choice cannot register an observed call to any individual provider.
+          if (candidate && source.prior_load < loads.size())
+            DescribeEntrySlot(nodes.back(), header, start, loads[source.prior_load], module, entries);
         } else if constexpr (std::is_same_v<T, artifact::TargetSources::ScalarRead>) {
           auto read = DescribeTargetLoad(source.operand, source.bits);
           read["result_bits"] = source.result_bits;
@@ -4507,6 +4538,7 @@ void DescribeEntrySources(Json& view, std::string& header, const artifact::Targe
           auto expression = DescribeAddressExpression(source);
           header += AddressExpressionText(expression);
           nodes.push_back({{"expression", std::move(expression)}});
+          if (candidate) DescribeTargetLocation(nodes.back(), header, start, source, entries);
         }
       }, node);
       header += "\n";
@@ -4556,6 +4588,7 @@ std::optional<BaseSlotObservation> DescribeRegisterStop(
       header += "// +" + std::to_string(stop.offset) + (call ? " call" : " jump") +
                 " via register " + std::to_string(reg.number);
     header += " = " + AddressExpressionText(expression) + " (target validity unknown)";
+    if (!reg.authenticated) DescribeTargetLocation(item, header, start, *reg.address_expression, entries);
     if (!window) header += "\n";
   }
   std::optional<BaseSlotObservation> observation;
@@ -4600,12 +4633,7 @@ std::optional<BaseSlotObservation> DescribeRegisterStop(
     header += " uses the value loaded at +" + std::to_string(load.offset) +
               " from " + LoadAddressText(origin);
     describe(origin, load);
-    if (description.module && load.table_base) {
-      if (auto slot = DescribeTargetSlot(*description.module, start, load, *load.table_base, entries, site)) {
-        header += ", " + SlotNote(slot->declaration);
-        origin[slot->Key()] = std::move(slot->declaration);
-      }
-    }
+    DescribeEntrySlot(origin, header, start, load, description.module, entries, site);
   }
   return observation;
 }
@@ -4779,7 +4807,8 @@ class CalledPrefixes {
       else if (paths.range_bytes)
         header += "// At the extent end redirect every resumed call, including the exact link.\n";
       DescribeEntrySources(proof, header, prefix.target_sources, prefix.prior_loads,
-                           artifact::VirtualAddress{binding.entry}, backend, description.module);
+                           artifact::VirtualAddress{binding.entry}, backend, description.module,
+                           prefix.stops, procedures);
       for (const auto& stop : prefix.stops) {
         const auto* reg = std::get_if<artifact::RegisterDestination>(&stop.destination);
         if (!reg || stop.kind != artifact::EntryStop::Kind::kJump) {
@@ -4859,7 +4888,8 @@ bool WriteEntryReading(const artifact::Backend& backend, std::ostream& out, Json
                        artifact::ProcedureEntries& entries) {
   if (region.text.empty() || region.stops.empty()) return false;
   std::string header;
-  DescribeEntrySources(view, header, region.target_sources, region.prior_loads, f.start, backend, description.module);
+  DescribeEntrySources(view, header, region.target_sources, region.prior_loads, f.start, backend,
+                       description.module, region.stops, entries);
   for (const auto& stop : region.stops) {
     const auto* reg = std::get_if<artifact::RegisterDestination>(&stop.destination);
     if (!reg || stop.kind != artifact::EntryStop::Kind::kJump) return false;
@@ -5780,7 +5810,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                 entry = {{"path", path}, {"instructions", region->instructions},
                          {"stop_offsets", std::move(offsets)}, {"transfers", std::move(transfers)}};
                 DescribeEntrySources(entry, header, region->target_sources, region->prior_loads,
-                                     f.start, backend, description.module);
+                                     f.start, backend, description.module, region->stops, procedure_entries);
                 header += region->text;
                 if (!Write(*output / path, header)) return fail("write_entry_region");
                 prefix_eligible[entries.size()] = !window && !f.exceptions && region->stops_or_faults_only;
