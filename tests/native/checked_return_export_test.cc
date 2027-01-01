@@ -1091,6 +1091,16 @@ begin ordinary
   ldr x30,[sp],#16
   ret
 end ordinary
+begin split_service
+  cbz x0,1f
+  svc #2
+  ret
+1: b local_service
+end split_service
+begin followed_service
+  svc #2
+  b local_service
+end followed_service
 )asm";
   out.close();
   Require(out.good(), "writing shared supervisor fixture");
@@ -1102,7 +1112,10 @@ end ordinary
   Rows rows;
   const auto manifest = Json::parse(Read(dir / "manifest.json"));
   for (const auto& row : manifest.at("entries")) rows.emplace(row.at("symbol").get<string>(), row);
-  for (const auto& [from, to] : {std::pair{"outer", "inner"}, {"inner", "local_service"}}) {
+  Require(!rows.at("followed_service").contains("source") &&
+          rows.at("followed_service").contains("checked_return"), rows.at("followed_service").dump());
+  for (const auto& [from, to] : {std::pair{"outer", "inner"}, {"inner", "local_service"},
+                                {"split_service", "local_service"}}) {
     const auto& row = rows.at(from);
     const auto& summary = row.at("call_summary");
     Require(row.contains("source") && summary.at("entry_guarantees").empty() &&
@@ -1127,6 +1140,13 @@ void CheckEnvironment(const string& cli, bool reverse) {
       {"bad_bypass", "cbz x0,1f\nb raw_service\n1: mov x19,x0\nret"},
       {"select_service", "cbz x0,1f\nb outer_service\n1: b raw_service"},
       {"mixed_service", "svc #2\nb raw_service"},
+      {"separate_service", "cbz x0,1f\nsvc #2\nret\n1: b raw_service"},
+      {"separate_many", "cbz x0,1f\ncbz x8,2f\nsvc #2\nret\n1: b raw_service\n2: b outer_service"},
+      {"joined_service", "cbz x0,1f\nsvc #2\n1: b raw_service"},
+      {"loop_service", "1: cbz x0,2f\nsvc #2\nb 1b\n2: b raw_service"},
+      {"mixed_unbalanced", "sub sp,sp,#16\nsvc #2\nb raw_service"},
+      {"mixed_wrong", "hvc #2\nb raw_service"},
+      {"mixed_ordinary", "svc #2\nstr x30,[sp,#-16]!\nbl raw_service\nldr x30,[sp],#16\nb raw_service"},
       {"wrong_environment", "hvc #7\nret"},
       {"tail_wrong", "b wrong_environment"},
       {"tail_partial", "b only_stop"},
@@ -1151,7 +1171,8 @@ void CheckEnvironment(const string& cli, bool reverse) {
   Rows rows;
   for (const auto& row : manifest.at("entries")) rows.emplace(row.at("symbol").get<string>(), row);
   const auto& service = rows.at("service");
-  for (auto name : {"outer_service", "prepare_service", "bypass_service", "select_service"}) {
+  for (auto name : {"outer_service", "prepare_service", "bypass_service", "select_service",
+                    "separate_service", "separate_many"}) {
     const auto& row = rows.at(name);
     Require(row.contains("source") && !row.contains("mapping_requests") &&
             row.at("call_summary").at("entry_guarantees").empty() &&
@@ -1168,6 +1189,18 @@ void CheckEnvironment(const string& cli, bool reverse) {
     Require(!rows.at(name).contains("source"), rows.at(name).dump());
   Require(service.contains("source") && service.contains("checked_return"), service.dump());
   const auto& guard = service.at("checked_return");
+  for (auto name : {"mixed_service", "joined_service", "loop_service"}) {
+    const auto& row = rows.at(name);
+    Require(!row.contains("source") && row.at("refused") == unproven && row.contains("checked_return"),
+            row.dump());
+    const auto& checked = row.at("checked_return");
+    Require(checked.at("registers") == guard.at("registers") &&
+            checked.at("vector_low64") == guard.at("vector_low64") &&
+            checked.at("checked_dependencies") == Json::array({rows.at("raw_service").at("checked_return").at("entry")}),
+            checked.dump());
+  }
+  for (auto name : {"mixed_unbalanced", "mixed_wrong", "mixed_ordinary"})
+    Require(!rows.at(name).contains("source") && !rows.at(name).contains("checked_return"), rows.at(name).dump());
   Require(guard.at("state_body") == service.at("source") &&
           guard.at("registers") == Json::array({18,19,20,21,22,23,24,25,26,27,28,29,30}) &&
           guard.at("vector_low64") == Json::array({8,9,10,11,12,13,14,15}), guard.dump());
@@ -1209,10 +1242,12 @@ struct RegisterState {
     return saved;
   }
   void supervisor_call(u32 immediate) {
-    if (immediate != (via_tail ? 7u : 0u) || x8 != 222 || sp != 80 || x30 == 123) throw 3;
+    if (immediate != (via_tail ? (local_request && !requests ? 2u : 7u) : 0u)) throw 3;
+    if (x8 != 222 || sp != 80 || x30 == 123) throw 3;
     x0 = 10 + ++requests;
     if (mode == 8) x0 = 0;
     vectors[9][1] = 1;
+    if (mode == 9 && requests == 2) ++x30;
     switch (mode) {
       case 1: ++x30; break;
       case 2: ++sp; break;
@@ -1224,12 +1259,15 @@ struct RegisterState {
     }
   }
   bool via_tail = false;
+  bool local_request = false;
 };
 )cpp";
-  for (auto name : {"service", "raw_service", "prepare_service", "outer_service", "bypass_service"})
+  for (auto name : {"service", "raw_service", "prepare_service", "outer_service", "bypass_service", "separate_service"})
     out << Read(directory / rows.at(name).at("source").get<string>()) << '\n';
   out << "constexpr auto bypass = &" << rows.at("bypass_service").at("id").get<string>() << ";\n";
-  for (auto name : {"outer_service", "after_tail", "service", "invoke", "twice", "conditional", "resume",
+  out << "constexpr auto separate = &" << rows.at("separate_service").at("id").get<string>() << ";\n";
+  for (auto name : {"raw_service", "mixed_service", "joined_service", "loop_service",
+                    "outer_service", "after_tail", "service", "invoke", "twice", "conditional", "resume",
                     "advance_post", "advance_pre"}) {
     const auto& item = rows.at(name).at("checked_return");
     out << Read(directory / item.at("path").get<string>()) << "\nconstexpr auto run_" << name
@@ -1249,6 +1287,36 @@ int main() {
     }
   }
   RegisterState branch;
+  for (unsigned mode : {0u,1u,2u,3u,4u,5u,7u,9u}) {
+    RegisterState s;
+    s.local_request = true;
+    s.via_tail = true;
+    s.sp = 80;
+    s.x30 = 888;
+    s.x8 = 222;
+    s.mode = mode;
+    try {
+      if (run_mixed_service(s) != !mode || mode == 7) return 15;
+    } catch (int code) {
+      if (mode != 7 || code != 7) return 16;
+    }
+    if (s.requests != (!mode || mode == 9 ? 2u : 1u)) return 17;
+  }
+  for (unsigned path : {0u, 1u}) {
+    RegisterState s;
+    s.local_request = path;
+    s.via_tail = true;
+    s.sp = 80;
+    s.x30 = 888;
+    s.x8 = 222;
+    s.x0 = path;
+    separate(s);
+    if (s.requests != 1 || s.x0 != 11) return 18;
+    s.x0 = path;
+    s.requests = 0;
+    s.mode = 8;
+    if (!run_loop_service(s) || s.requests != 1 + path) return 19;
+  }
   branch.via_tail = true;
   branch.x30 = 888;
   branch.sp = 80;

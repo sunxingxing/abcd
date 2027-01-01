@@ -482,6 +482,13 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
   if (!target.roles.Valid())
     return Failure{0, "invalid_register_roles",
                    artifact::Stage::kCallingConvention};
+  if (effects.return_checks && !effects.checked_dependencies.empty() &&
+      flow.boundaries.environment_transfer) {
+    // A supervisor reply may replace even registers with no local writes.
+    const auto environment = Policy::EnvironmentReturn(target.roles);
+    effects.return_checks->general |= environment.general;
+    effects.return_checks->vector_low64 |= environment.vector_low64;
+  }
   auto& calls = effects.state_calls;
   std::ranges::sort(effects.external_write_sites, {}, &CallEffects::ExternalWrite::site);
   if (!effects.cleanup && !effects.entry_region)

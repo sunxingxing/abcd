@@ -2478,18 +2478,35 @@ static std::vector<bool> NormalClosure(const Flow& flow, Seed seed) {
   return std::move(walk.reached);
 }
 
+template<class Mark>
+static void MarkEnvironmentResumptions(const Flow& flow, Mark mark) {
+  if (!flow.boundaries.environment_transfer) return;
+  for (std::size_t i = 0; i < flow.graph.size(); ++i) {
+    const auto& op = flow.graph[i].operation;
+    if (op && op->EnvironmentTransfer() && ir::HasNext(flow.graph[i].NormalControl())) mark(i + 1);
+  }
+}
+
+static bool SupportsSupervisorResumption(const Flow& flow, bool checked_tails) {
+  if (std::ranges::any_of(flow.graph, [](const auto& point) {
+        return point.operation && point.operation->EnvironmentTransfer() &&
+               point.operation->op != Op::kSupervisorCall;
+      })) return false;
+  const auto resumed = NormalClosure(flow, [&](auto mark) { MarkEnvironmentResumptions(flow, mark); });
+  // Only the checked tail renderer validates the entry state before
+  // handing it off. An ordinary call could observe an arbitrary SP.
+  return std::ranges::all_of(flow.calls, [&](auto site) {
+    return !resumed[site] || (checked_tails && flow.graph[site].operation->op == Op::kTailCall);
+  });
+}
+
 static std::vector<bool> AfterResumption(const Flow& flow) {
   return NormalClosure(flow, [&](auto mark) {
     for (const auto site : flow.calls) {
       const auto view = ProjectCall(flow.graph[site], site);
       if (view && view->HasLocalContinuation()) mark(site + 1);
     }
-    if (flow.boundaries.environment_transfer) {
-      for (std::size_t i = 0; i < flow.graph.size(); ++i) {
-        const auto& op = flow.graph[i].operation;
-        if (op && op->EnvironmentTransfer() && ir::HasNext(flow.graph[i].NormalControl())) mark(i + 1);
-      }
-    }
+    MarkEnvironmentResumptions(flow, mark);
   });
 }
 
@@ -3484,9 +3501,17 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
     if (frame.effects.return_checks) {
       // Only the root may use checked callees. The normal continuation
       // of such an edge requires a successful run-time return check.
+      // Each tail must independently bind to an actual adapter in advance().
+      const bool supervisor_tail = frame.flow.boundaries.environment_transfer &&
+          !checked->available.empty() && !frame.flow.has_register_targets &&
+          !fn.fragmented_instructions && !fn.exceptions &&
+          std::ranges::any_of(frame.flow.calls, [&](auto site) {
+            return frame.flow.graph[site].operation->op == Op::kTailCall;
+          }) && SupportsSupervisorResumption(frame.flow, true);
       for (const auto& point : frame.flow.graph) {
         if (!point.operation) continue;
         const auto& op = *point.operation;
+        if (supervisor_tail && op.op == Op::kSupervisorCall) continue;
         // Sealed SSA and exact image binding prove the destination only.
         // The edge walk independently requires either a checked adapter or
         // a closed call contract, including for mixed direct/indirect calls.
@@ -3695,18 +3720,22 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
   auto attach_environment = [&](CallFrame& caller, std::size_t site, const Proof& proof) {
     const auto& flow = caller.flow;
     const auto& tail = *flow.graph[site].operation;
-    if (flow.boundaries.environment_transfer || caller.effects.return_checks ||
+    if (caller.effects.return_checks ||
         tail.op != Op::kTailCall || !tail.PlainDirectCall() ||
         functions_[caller.id].exceptions || flow.has_register_targets)
       return false;
     if (proof.record) {
       // A local return can bypass a mapping result. A plain state
       // transfer below makes no claim about any result or service.
-      if (!proof.record->mapping || flow.boundaries.return_site || flow.calls.size() != 1) return false;
+      if (!proof.record->mapping || flow.boundaries.environment_transfer ||
+          flow.boundaries.return_site || flow.calls.size() != 1) return false;
       caller.effects.tail_mapping = proof.record->mapping.get();
     } else {
       if (flow.boundaries.other_exit || flow.boundaries.abrupt_exit ||
           functions_[caller.id].fragmented_instructions) return false;
+      // Check all call sites once, while the caller graph is immutable.
+      if (!caller.forwards_supervisor && flow.boundaries.environment_transfer &&
+          !SupportsSupervisorResumption(flow, false)) return false;
       caller.forwards_supervisor = true;
     }
     caller.effects.guarantees = {};
