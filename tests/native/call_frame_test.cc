@@ -54,6 +54,10 @@ constexpr FrameCase accepted[]{
     {"merge_entry", "mov x8,x21\nbfxil x21,x8,#0,#63"},
     {"vector_copy", "fmov d0,x20\nmov x20,x1\nfmov d31,d0\nfmov x20,d31"},
     {"vector_origin", "fmov x9,d8\nfmov d8,x2\nfmov d8,x9"},
+    {"vector_move", "mov v31.16b,v8.16b\nfmov d8,x2\nmov v8.8b,v31.8b"},
+    {"vector_meet", "fmov d1,x19\nfmov d2,x19\nmov x19,x0\nand v3.8b,v1.8b,v2.8b\nfmov x19,d3"},
+    {"vector_select", "fmov d1,x21\nfmov d2,x21\nmov x21,x0\nbsl v0.16b,v1.16b,v2.16b\nfmov x21,d0"},
+    {"vector_merge", "mov v0.8b,v9.8b\nbit v9.8b,v0.8b,v2.8b\nbif v9.8b,v0.8b,v3.8b"},
     {"vector_call", "str d15,[sp,#16]\nfmov d15,x23\nmov x23,#7\nbl leaf\nfmov x23,d15\nldr d15,[sp,#16]"},
     {"vector_reload", "str d8,[sp,#16]\nfmov d8,x1\nldr x9,[sp,#16]\nfmov d8,x9"},
     {"vector_spill", "fmov d5,x21\nstr d5,[sp,#16]\nfmov d5,x0\nmov x21,x1\nldr x21,[sp,#16]"},
@@ -113,6 +117,9 @@ constexpr FrameCase unsafe_saves[]{
     {"vector_volatile", "fmov d16,x19\nbl leaf\nmov x19,x1\nfmov x19,d16", modified},
     {"vector_high", "fmov d7,x19\nmov x19,x1\nfmov x19,v7.d[1]", "unrestored_register"},
     {"vector_wrong", "fmov x8,d8\nfmov d8,x0\nfmov d8,x1", "unrestored_register"},
+    {"vector_mask", "fmov d1,x19\nfmov d2,x20\nmov x19,x0\nbsl v0.8b,v1.8b,v2.8b\nfmov x19,d0", "unrestored_register"},
+    {"vector_xor", "mov v0.16b,v8.16b\neor v8.16b,v0.16b,v0.16b", "unrestored_register"},
+    {"vector_immediate", "mov v1.8b,v9.8b\norr v9.2s,#1", "unrestored_register"},
     {"vector_upper_copy", "fmov d7,x19\nins v3.d[0],v7.d[1]\nmov x19,x1\numov x19,v3.d[0]", "unrestored_register"},
     {"vector_loop", "fmov d2,x19\n1: mov x19,x1\nfmov x19,d2\nfmov d2,x1\ncbnz x0,1b", modified},
     {"vector_pair", "fmov d0,x20\nldp d31,d0,[sp]\nmov x20,x1\nfmov x20,d0", modified},
@@ -314,12 +321,14 @@ void RegisterSaves(const Tools& tools, bool big) {
       "add x0,x19,x30\nmov x1,x19\nmov x2,x30\nmov x19,x8\nmov x30,x9\nmov x3,x19\nret"), big);
   const auto rows = floating_guest::Export(tools, name, folder, 0);
   Require(rows.size() == 1 && rows.front().contains("source"), rows.dump());
-  const auto compare = [&](const string& image, const string& definition) {
+  const auto compare = [&](const string& image, const string& definition, int second = 7) {
     const auto host = CompareFrame(tools, big, image, R"cpp(
+#include "abcd/native/vector.h"
 #include <cstdio>
 using u64 = unsigned long long;
 struct RegisterState {
   u64 x0=0, x1=0, x2=0, x3=0, x8=0, x9=0, x19=1ull<<48, x30=0x123456789ull;
+  std::array<u64,2> vectors[32]{};
 };
 )cpp" + definition + R"cpp(
 int main() {
@@ -331,9 +340,19 @@ int main() {
   return std::fwrite(values, 8, 4, stdout) != 4;
 }
 )cpp");
-    Require(host == Snapshot{18, 7, 11, 1ll << 48}, image + " host=" + Json(host).dump());
+    Require(host == Snapshot{18, second, 11, 1ll << 48}, image + " host=" + Json(host).dump());
   };
   compare(name, floating_guest::Source(folder, rows.front()));
+  const auto masked = name + "-masked";
+  Link(masked, start + Function("probe",
+      "fmov d0,x19\nmov v1.16b,v0.16b\nmov v31.8b,v1.8b\nfmov d0,x30\n"
+      "mov x19,#7\nmov x30,#11\nins v1.d[1],x19\nins v31.d[1],x30\n"
+      "movi v2.16b,#0x55\nbsl v2.16b,v1.16b,v31.16b\n"
+      "add x0,x19,x30\numov x1,v2.d[1]\nmov x2,x30\n"
+      "and v3.8b,v1.8b,v2.8b\nfmov x19,d3\nfmov x30,d0\nmov x3,x19\nret"), big);
+  const auto masked_rows = floating_guest::Export(tools, masked, masked + "-out", 0);
+  Require(masked_rows.size() == 1 && masked_rows.front().contains("source"), masked_rows.dump());
+  compare(masked, floating_guest::Source(masked + "-out", masked_rows.front()), 15);
   const auto identity = name + "-identity";
   Link(identity, start + Function("probe",
       "add x8,x19,#0\neor x9,xzr,x30\nmov x19,#7\nmov x30,#11\n"

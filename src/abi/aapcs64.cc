@@ -596,6 +596,17 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
   // Capture the source before killing the destination. Signed links require
   // their own modifier proof and remain confined to the stack-save path.
   auto copied = CopiedOrigin(op, roles, entry_origin);
+  // AND, OR and bit selection preserve equal input bits for any mask.
+  // Only the low word has an origin. Upper halves may differ, including
+  // when a destructive select takes one input from the old destination.
+  if (op.data_view == native::RegisterView::kVectorFull &&
+      op.left_view == native::RegisterView::kVectorFull && !op.immediate &&
+      (op.bits == 64 || op.bits == 128) && op.element_bits == 8 &&
+      op.left < 32 && op.right < 32 &&
+      (op.op == Op::kOr || op.op == Op::kAnd || op.op == Op::kBitSelect)) {
+    const auto left = entry_origin(vector_id(op.left));
+    if (left && left == entry_origin(vector_id(op.right))) copied = left;
+  }
   if (op.CopiesAddressWord() && op.left < 32) {
     if (op.left_view == native::RegisterView::kGeneral)
       copied = entry_origin(op.left);
