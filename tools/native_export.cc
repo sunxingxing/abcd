@@ -4419,6 +4419,18 @@ std::optional<BaseSlotObservation> DescribeEntryRead(
   return observation;
 }
 
+std::string_view TargetOperator(artifact::TargetSources::Binary::Kind kind) {
+  using enum artifact::TargetSources::Binary::Kind;
+  switch (kind) {
+    case kAdd: return "+";
+    case kSubtract: return "-";
+    case kAnd: return "&";
+    case kOr: return "|";
+    case kXor: return "^";
+  }
+  throw std::logic_error("unknown target operator");
+}
+
 void DescribeEntrySources(Json& view, std::string& header, const artifact::TargetSources& sources,
                           std::span<const artifact::TargetLoad> loads, const artifact::Address& start,
                           const artifact::Backend& backend, const artifact::ModuleInfo* module) {
@@ -4435,6 +4447,11 @@ void DescribeEntrySources(Json& view, std::string& header, const artifact::Targe
         } else if constexpr (std::is_same_v<T, artifact::TargetSources::Input>) {
           nodes.push_back({{"entry_register", source.reg}});
           header += "entry reg" + std::to_string(source.reg);
+        } else if constexpr (std::is_same_v<T, artifact::TargetSources::Binary>) {
+          const auto op = TargetOperator(source.kind);
+          nodes.push_back({{"operator", op}, {"bits", 64}, {"left", source.left}, {"right", source.right}});
+          header += "u64(#" + std::to_string(source.left) + " " + std::string(op) +
+                    " #" + std::to_string(source.right) + ")";
         } else if constexpr (std::is_same_v<T, artifact::TargetSources::Merge>) {
           nodes.push_back({{"alternatives", source.inputs}});
           header += "one of";

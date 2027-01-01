@@ -498,6 +498,46 @@ void SingleSlot(const string& cli, const string& clang, const string& linker,
                     value.at("expression").get<string>()) != string::npos, site.dump() + text);
 }
 
+void ComputedTargets(const string& cli, const string& clang, const string& linker, bool big) {
+  struct Case { string instruction, symbol; };
+  for (const auto& example : {Case{"add", "+"}, Case{"sub", "-"}, Case{"and", "&"},
+                              Case{"orr", "|"}, Case{"eor", "^"}}) {
+    cli_fixture::Workspace workspace;
+    const auto row = Export(cli, clang, linker, "ldr x5,[x0]; ldr x6,[x1]; " +
+                            example.instruction + " x6,x6,x5; br x6", big);
+    const auto& region = row.at("entry_region");
+    const auto& stop = region.at("transfers").at(0);
+    const auto& nodes = region.at("target_sources");
+    const auto& loads = region.at("prior_loads");
+    const Json binary{{"operator", example.symbol}, {"bits", 64}, {"left", 1}, {"right", 2}};
+    Require(!row.contains("source") && !stop.contains("target_va") && !stop.contains("target_load") &&
+            stop.at("target_source_index") == 0 && nodes.size() == 3 && nodes[0] == binary &&
+            loads.at(nodes[1].at("prior_load").get<unsigned>()).at("byte_offset") == 4 &&
+            loads.at(nodes[2].at("prior_load").get<unsigned>()).at("byte_offset") == 0, row.dump());
+    const auto text = Read("out/" + region.at("path").get<string>());
+    Require(text.find("source #0 = u64(#1 " + example.symbol + " #2)") != string::npos, text);
+  }
+  {
+    cli_fixture::Workspace workspace;
+    const auto row = Export(cli, clang, linker,
+        "ldr x5,[x0]; ldr x6,[x1]; csel x7,x5,x6,eq; add x8,x7,x7; blr x8; ret", big);
+    const auto& region = row.at("entry_region");
+    const auto& nodes = region.at("target_sources");
+    Require(nodes.size() == 4 && nodes[0].at("left") == 1 && nodes[0].at("right") == 1 &&
+            nodes[1].at("alternatives") == Json::array({2, 3}) && region.at("prior_loads").size() == 2,
+            row.dump());
+  }
+  for (const string code : {"add w5,w5,w6", "sub x5,x5,w6,sxtw", "eor x5,x5,x6,lsr #3",
+                            "adc x5,x5,x6", "1: add x5,x5,x6; cbnz x2,1b",
+                            "1: sub x7,x5,x6; csel x5,x7,x6,eq; cbnz x2,1b"}) {
+    cli_fixture::Workspace workspace;
+    const auto row = Export(cli, clang, linker, "ldr x5,[x0]; ldr x6,[x1]; " + code + "; br x5", big);
+    const auto& region = row.at("entry_region");
+    Require(!region.contains("target_sources") && !region.contains("prior_loads") &&
+            !region.at("transfers").at(0).contains("target_source_index"), code + row.dump());
+  }
+}
+
 void EntryChoices(const string& cli, const string& clang, const string& linker, bool big) {
   struct Case { string code; unsigned loads; unsigned stops = 1; Json other = nullptr; };
   const Case examples[] = {
@@ -1766,6 +1806,7 @@ int main(int argc, char** argv) try {
     LoadedIndexTable(argv[1], argv[2], argv[3], big);
     LoadedBase(argv[1], argv[2], argv[3], big);
     InitialBaseTable(argv[1], argv[2], argv[3], big);
+    ComputedTargets(argv[1], argv[2], argv[3], big);
     EntryChoices(argv[1], argv[2], argv[3], big);
     EntryAddress(argv[1], argv[2], argv[3], big);
     RelativeTable(argv[1], argv[2], argv[3], big, ".rodata", true);

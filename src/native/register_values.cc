@@ -966,21 +966,38 @@ class RegisterValues {
                             read.argument});
   }
 
-  // Only identity-preserving alternatives participate. In particular the
-  // condition flags of a select are not a third possible address.
+  // Distinguish ordered computation from identity-preserving alternatives.
+  // The condition flags of a select are not a third possible address.
   struct TargetInputs {
+    using Binary = artifact::TargetSources::Binary;
     const RegisterProjection& flow;
     const AddressOrigins& origins;
     std::span<const unsigned char> demanded;
     std::size_t Size() const { return origins.size(); }
     bool Includes(Id id) const { return demanded[id]; }
+    std::optional<Binary::Kind> Computation(Id id) const {
+      const auto& node = origins.values[id];
+      if (node.site == SIZE_MAX || node.reload || node.address_delta || node.input_count != 2)
+        return {};
+      const auto& op = *flow.graph[node.site].operation;
+      if (op.bits != 64 || op.immediate || op.distance || op.left_extension.width ||
+          op.right_extension.width) return {};
+      switch (op.op) {
+        case Op::kAdd: return Binary::Kind::kAdd;
+        case Op::kSub: return Binary::Kind::kSubtract;
+        case Op::kAnd: return Binary::Kind::kAnd;
+        case Op::kOr: return Binary::Kind::kOr;
+        case Op::kXor: return Binary::Kind::kXor;
+        default: return {};
+      }
+    }
     Id First(Id id) const {
       const auto& node = origins.values[id];
       if (node.fact.kind != Kind::kUnknown || node.pointer_result || node.vector ||
           node.flag_set || node.first_use == absent) return absent;
       if (node.site == SIZE_MAX) return node.first_use;
       const auto& op = *flow.graph[node.site].operation;
-      return op.op == Op::kSelect && op.bits == 64 && node.input_count == 2
+      return ((op.op == Op::kSelect && op.bits == 64 && node.input_count == 2) || Computation(id))
           ? node.first_use : absent;
     }
     Id Next(Id id, Id edge) const {
@@ -1036,9 +1053,16 @@ class RegisterValues {
         } else if (fact.kind == Kind::kInput && !fact.bits && !fact.index && fact.origin < roles_.size) {
           nodes.emplace_back(artifact::TargetSources::Input{fact.origin});
         } else return publish(absent);
+      } else if (const auto kind = view.Computation(first)) {
+        const auto left = resolved[view.Target(first, node.first_use)].source;
+        const auto right = resolved[view.Target(first, node.first_use + 1)].source;
+        if (members.size() != 1 || left == absent || right == absent) return publish(absent);
+        nodes.emplace_back(TargetInputs::Binary{*kind, left, right});
       } else {
         work.clear();
         for (auto id : members) {
+          // A recurrence that changes the value is not an identity cycle.
+          if (view.Computation(id)) return publish(absent);
           for (auto e = view.First(id); e != absent; e = view.Next(id, e)) {
             const auto input = resolved[view.Target(id, e)];
             if (!input.closed) continue;
@@ -1257,8 +1281,9 @@ class RegisterValues {
           const auto site = values_[definition].site;
           if (auto part = values_[definition].pointer_result)
             result.reads.push_back({read.instruction, site, Purpose::kTargetLoad, 0, false, *part});
-          else if (read.purpose == Purpose::kEntryTarget)
-            ProjectRelativeTarget(read.instruction, definition, origins, unique, result);
+          else if (read.purpose == Purpose::kEntryTarget &&
+                   ProjectRelativeTarget(read.instruction, definition, origins, unique, result))
+            continue;
         }
         if (read.purpose == Purpose::kEntryTarget) {
           const auto root = definition == absent ? read.value : definition;
@@ -1939,13 +1964,13 @@ class RegisterValues {
 
   // Follow the two sealed operands of the final addition. The base is
   // evaluated there, independently of the registers at the load and exit.
-  void ProjectRelativeTarget(std::size_t stop, Id definition, const AddressOrigins& origins,
+  bool ProjectRelativeTarget(std::size_t stop, Id definition, const AddressOrigins& origins,
                              graph::PhiOriginSearch<AddressOrigins>& unique, RegisterFacts& result) const {
     const auto& node = values_[definition];
     const auto& add = *flow_.graph[node.site].operation;
     if (add.op != Op::kAdd || add.bits != 64 || add.immediate || add.left_extension.width ||
         add.shift != Shift::kLeft || add.distance >= 64 || node.input_count != 2 ||
-        node.flag_set || node.vector || node.address_delta || node.reload) return;
+        node.flag_set || node.vector || node.address_delta || node.reload) return false;
     const auto known_base = [](const Fact& fact) {
       return fact.kind == Kind::kAnchored || fact.kind == Kind::kExact;
     };
@@ -1954,28 +1979,29 @@ class RegisterValues {
     if (!known_base(values_[uses_[base_input].definition].fact)) {
       // Only the right operand has an extension and scale. It can supply
       // the base only when the complete address survives unchanged.
-      if (add.distance || (add.right_extension.width && add.right_extension.width != 64)) return;
+      if (add.distance || (add.right_extension.width && add.right_extension.width != 64)) return false;
       std::swap(base_input, offset_input);
     }
     const auto& base = values_[uses_[base_input].definition].fact;
-    if (!known_base(base)) return;
+    if (!known_base(base)) return false;
     const auto offset = unique(origins.Input(offset_input));
-    if (offset == absent) return;
+    if (offset == absent) return false;
     const auto site = values_[offset].site;
     const auto& load = *flow_.graph[site].operation;
-    if (!OffsetElement(load)) return;
+    if (!OffsetElement(load)) return false;
     // Either extend exactly the loaded bits or consume a value already
     // widened by the load. A signed W result zeroes its upper 32 bits.
     const auto width = add.right_extension.width;
-    if (width && width < load.memory.bits) return;
+    if (width && width < load.memory.bits) return false;
     if (width != load.memory.bits && load.memory.sign &&
         !((width == 32 && add.right_extension.sign) ||
-          ((!width || width == 64) && load.bits == 64))) return;
+          ((!width || width == 64) && load.bits == 64))) return false;
     result.reads.push_back({stop, site, Purpose::kRelativeLoad});
     result.reads.push_back({stop, node.site, Purpose::kRelativeAdd});
     result.reads.push_back({stop, base.bits, Purpose::kRelativeBase});
     if (base.kind == Kind::kAnchored)
       result.reads.push_back({stop, base.index, Purpose::kRelativeAnchor});
+    return true;
   }
 
   bool PlainPointerRead(const Operation& op) const {

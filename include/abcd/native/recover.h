@@ -125,7 +125,8 @@ struct RegisterFacts {
   // Keep load identity until the entry projection interns its prior reads.
   struct SourceLoad { std::size_t site; artifact::LoadPart part; };
   using TargetSource = std::variant<artifact::TargetSources::Input, SourceLoad,
-                                    artifact::TargetLoad::TableBase, artifact::TargetSources::Merge>;
+                                    artifact::TargetLoad::TableBase, artifact::TargetSources::Merge,
+                                    artifact::TargetSources::Binary>;
   std::vector<TargetSource> target_sources;
   std::vector<AddressUse> address_uses;
   // kDerivedArgument and kTableEntryBase index the same owned expressions.

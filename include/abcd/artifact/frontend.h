@@ -718,13 +718,19 @@ struct RelativeTableTarget {
   unsigned bits, shift;
   bool sign;
 };
-// Entry-only alternatives. A merge refers to other nodes in the same
+// Entry-only expressions. Operand indices refer to nodes in the same
 // region, never to destinations or to a set of callable functions.
 struct TargetSources {
   struct Input { unsigned reg; };
   struct Read { std::size_t prior_load; };
   struct Merge { std::vector<std::uint32_t> inputs; };
-  using Node = std::variant<Input, Read, TargetLoad::TableBase, Merge>;
+  // Ordered operands, full-width unsigned arithmetic modulo 2^64.
+  struct Binary {
+    enum class Kind { kAdd, kSubtract, kAnd, kOr, kXor };
+    Kind kind;
+    std::uint32_t left, right;
+  };
+  using Node = std::variant<Input, Read, TargetLoad::TableBase, Merge, Binary>;
   std::vector<Node> nodes;
 };
 struct RegisterDestination {
