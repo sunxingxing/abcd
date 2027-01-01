@@ -942,7 +942,8 @@ std::optional<Failure> ResolveSealedCalls(Flow& flow,
                                            domain.project_frame_candidate ? guard_inputs : 0);
       if (collect_partial && flow.calls.size() > 1) flow.sealed_reads.emplace(std::move(reads));
       else if (collect_partial && (failure.call_origin ||
-                                   reads.Find(i, RegisterFacts::Purpose::kTargetLoad)))
+                                   reads.Find(i, RegisterFacts::Purpose::kTargetLoad) ||
+                                   reads.Find(i, RegisterFacts::Purpose::kPreservedTargetLoad)))
         report_only = std::move(reads.reads);
       return failure;
     }
@@ -2751,9 +2752,13 @@ struct CallOrigins {
   void Observe(artifact::ReadingCall& call, const RegisterFacts::Read& read) {
     using Purpose = RegisterFacts::Purpose;
     // The fresh definition identifies a memory event, never its contents.
-    if (read.purpose == Purpose::kTargetLoad && read.value < flow.graph.size() &&
-        flow.graph[read.value].operation)
-      call.target_load = TargetOperand(flow.graph[read.value], read.value, roles, read.part);
+    if ((read.purpose == Purpose::kTargetLoad || read.purpose == Purpose::kPreservedTargetLoad) &&
+        read.value < flow.graph.size() && flow.graph[read.value].operation) {
+      const auto load = TargetOperand(flow.graph[read.value], read.value, roles, read.part);
+      if (read.purpose == Purpose::kTargetLoad) call.target_load = load;
+      else if (!flow.boundaries.environment_transfer && AfterReply(read.instruction))
+        call.conditional_target_load = load;
+    }
     if (read.purpose == Purpose::kEntryTarget && read.value < 32 && call.target_register &&
         *call.target_register < 32 && CanForwardTarget(roles, *call.target_register, read.value)) {
       call.target_input = static_cast<std::uint8_t>(read.value);

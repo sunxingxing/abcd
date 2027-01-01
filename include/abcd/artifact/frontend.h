@@ -842,6 +842,9 @@ struct ReadingCall {
   bool input_requires_preservation = false;
   // Physical definition only. Neither an immutable value nor a bound address.
   std::optional<TargetLoadOperand> target_load{};
+  // Historical load under normal-return ABI preservation only. Never
+  // participate in entry matching, slot binding or operand substitution.
+  std::optional<TargetLoadOperand> conditional_target_load{};
   // Historical value used as the base at target_load, before indexing.
   struct BaseSource {
     enum class Kind : std::uint8_t {

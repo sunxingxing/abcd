@@ -173,6 +173,9 @@ void RepeatedResponses(const string& cli, const string& clang, const string& lin
     const auto& fresh = calls.at(1 + 2 * i);
     const auto& stale = calls.at(2 + 2 * i);
     Require(fresh.at("target_load").at("byte_offset") == 4 + 20 * i &&
+            !fresh.contains("conditional_target_load") &&
+            stale.at("conditional_target_load").at("byte_offset") == 4 + 20 * i &&
+            stale.at("conditional_target_load").at("requires") == "preceding_normal_returns_preserve_abi_state" &&
             !fresh.contains("target_base_source") && !stale.contains("target_base_source") &&
             !stale.contains("target_load") && !fresh.contains("entry_transfer") &&
             !stale.contains("entry_transfer"), fresh.dump() + stale.dump());

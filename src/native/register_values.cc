@@ -1339,13 +1339,19 @@ class RegisterValues {
       }
       if ((read.purpose == Purpose::kEntryTarget || read.purpose == Purpose::kCallTarget) &&
           (fact.kind == Kind::kUnknown || fact.kind == Kind::kAnchored)) {
-        const auto definition = read.purpose == Purpose::kEntryTarget
+        auto definition = read.purpose == Purpose::kEntryTarget
             ? unique(origins.Origin(read.value))
             : read.inherited_after_resume ? absent : fresh_origin(fresh.Origin(read.value));
+        // A normal reply invalidates the unconditional observation. The
+        // ABI projection still kills volatile registers and requires the
+        // same physical definition on every predecessor, including loops.
+        const bool conditional = read.purpose == Purpose::kCallTarget && definition == absent;
+        if (conditional) definition = unique(origins.Origin(read.value));
         if (definition != absent) {
           const auto site = values_[definition].site;
           if (auto part = values_[definition].pointer_result)
-            result.reads.push_back({read.instruction, site, Purpose::kTargetLoad, 0, false, *part});
+            result.reads.push_back({read.instruction, site,
+                conditional ? Purpose::kPreservedTargetLoad : Purpose::kTargetLoad, 0, false, *part});
           else if (read.purpose == Purpose::kEntryTarget &&
                    ProjectRelativeTarget(read.instruction, definition, origins, unique, result))
             continue;

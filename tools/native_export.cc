@@ -4330,6 +4330,11 @@ Json DescribeTransfer(const artifact::Address& start, const artifact::ReadingCal
       }
     }
   }
+  if (call.conditional_target_load) {
+    auto& load = edge["conditional_target_load"] = DescribeTargetLoad(*call.conditional_target_load);
+    load["requires"] = "preceding_normal_returns_preserve_abi_state";
+    load["value_known"] = false;
+  }
   if (call.target_input) {
     auto& origin = edge["target_input"];
     origin["entry_register"] = *call.target_input;

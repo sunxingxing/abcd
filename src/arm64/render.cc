@@ -5034,6 +5034,11 @@ native::Result Render(const native::StructuredFunction& function) {
                               "_at_" + to_string(offset);
             emit_copy(name, indirect, 64);
             indirect = name;
+          } else if (call->conditional_target_load) {
+            body.append(indent + 2, ' ');
+            body += "// Target comes from load at +";
+            append_number(call->conditional_target_load->offset);
+            body += " if preceding returns preserve ABI state.\n";
           } else if (call->target_input) {
             if (call->input_requires_preservation) {
               body.append(indent + 2, ' ');

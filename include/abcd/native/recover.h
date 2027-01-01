@@ -109,7 +109,7 @@ struct RegisterFacts {
     kEntryAddress, kEntryAnchor, kTargetSource, kTableIndexUpper, kTableBaseLoad, kTableEntryBase,
     kRelativeLoad, kRelativeAdd, kRelativeBase, kRelativeAnchor,
     kEnvironmentConstant, kEnvironmentInput, kStopConstant, kForwardedConstant, kFrameCallbackInput,
-    kIsolatedFrameCallbackInput
+    kIsolatedFrameCallbackInput, kPreservedTargetLoad
   };
   struct Read {
     std::size_t instruction;
@@ -119,7 +119,7 @@ struct RegisterFacts {
     // Direct constants and sealed joins of fresh definitions, independent
     // of normal-return register preservation on every incoming path.
     bool independent_target = false;
-    artifact::LoadPart part = artifact::LoadPart::kSingle;  // kTargetLoad only
+    artifact::LoadPart part = artifact::LoadPart::kSingle;  // Target load observations only.
   };
   std::vector<Read> reads;
   // Keep load identity until the entry projection interns its prior reads.

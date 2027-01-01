@@ -37,6 +37,13 @@ void Check(const string& cli, const string& clang, const string& linker, bool bi
   function("loaded_end", "ldr x8,[x3,#16]; mov x30,x8; blr x30");
   function("loaded_again", "blr x1; ldp x8,x9,[x3]; blr x9");
   function("changed_end", "ldr x19,[x3]; blr x1; blr x19");
+  function("carried_pair", "ldp x9,x20,[x4]; blr x1; mov x8,x20; blr x8; ret");
+  function("carried_join", "ldr x20,[x4]; cbz x2,1f; blr x1; 1: blr x20; ret");
+  function("carried_loop", "ldr x20,[x4]; 1: blr x20; cbnz w1,1b; ret");
+  function("volatile_copy", "ldr x9,[x4]; blr x1; mov x20,x9; blr x20; ret");
+  function("lost_width", "ldr x20,[x4]; blr x1; mov w9,w20; blr x9; ret");
+  function("mixed_load", "ldr x20,[x4]; blr x1; cbz w1,1f; ldr x20,[x4]; 1: blr x20; ret");
+  function("system_reply", "ldr x20,[x4]; svc #0; blr x20; ret");
   function("input_end", "mov x19,x2; blr x1; blr x19");
   function("split_end", "cbz x0,1f; ldr x9,[x3]; b 2f; 1: ldr x9,[x4]; 2: blr x9");
   function("address_end", "adr x9,.+4; blr x9");
@@ -84,6 +91,29 @@ void Check(const string& cli, const string& clang, const string& linker, bool bi
             resume < stop && stop != string::npos, row.dump() + text);
   }
   const auto service = body("service");
+  for (const string name : {"changed_end", "carried_pair", "carried_join", "carried_loop",
+                            "volatile_copy", "lost_width", "mixed_load", "system_reply", "loaded_again"}) {
+    const auto& row = rows.at(name);
+    const bool carried = name == "changed_end" || name.starts_with("carried_");
+    const auto text = Read("out/" + row.at("reading").at("path").get<string>());
+    Require((text.find("Target comes from load at +0 if preceding returns preserve ABI state") !=
+             string::npos) == carried, name + text);
+    for (const auto* view : {"reading", "call_summary"}) {
+      const auto& call = row.at(view).at("calls").back();
+      Require(call.contains("conditional_target_load") == carried, name + call.dump());
+      if (!carried) continue;
+      const auto& load = call.at("conditional_target_load");
+      Require(load.at("requires") == "preceding_normal_returns_preserve_abi_state" &&
+              !load.at("value_known") && load.at("byte_offset") == 0 &&
+              load.at("base_register") == (name == "changed_end" ? 3 : 4) &&
+              !call.contains("target_load") && !call.contains("target_input") &&
+              !call.contains("target_va") && !call.contains("function") &&
+              !call.contains("entry_transfer") && !call.contains("target_slot_import") &&
+              text.find("target_from_load_") == string::npos, call.dump() + text);
+      if (name == "carried_pair")
+        Require(load.at("pair_element") == 1 && load.at("displacement") == 8, load.dump());
+    }
+  }
   for (const string name : {"unwind_end", "unwind_loop", "after_call"}) {
     const auto& row = rows.at(name);
     const auto& reading = row.at("reading");

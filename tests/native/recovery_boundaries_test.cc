@@ -405,8 +405,8 @@ void LoadAcrossResponses() {
   constexpr std::array actions{kNop, load, call, replace};
   // Enumerate each path independently. An opaque response discards
   // the old register, even for a normally preserved X19.
-  auto step = [](std::optional<unsigned> prior, unsigned action, unsigned offset) {
-    if (action == kNop) return prior;
+  auto step = [](std::optional<unsigned> prior, unsigned action, unsigned offset, bool preserves) {
+    if (action == kNop || (preserves && action == call)) return prior;
     if (action == load) return std::optional{offset};
     return std::optional<unsigned>{};
   };
@@ -417,15 +417,18 @@ void LoadAcrossResponses() {
     for (auto c : actions) for (auto d : actions) {
       auto bytes = Code({call, load, choose, a, skip, b, choose | 4u, c, skip, d, word, end.value_or(kRet)});
       if (!end) bytes.resize(bytes.size() - 4);
-      std::optional<unsigned> expected;
-      bool first = true;
-      for (bool left : {false, true}) for (bool right : {false, true}) {
-        auto value = step(4, left ? a : b, left ? 12 : 20);
-        value = step(value, right ? c : d, right ? 28 : 36);
-        if (first) expected = value;
-        else if (value != expected) expected.reset();
-        first = false;
-      }
+      const auto reference = [&](bool preserves) -> std::optional<unsigned> {
+        std::optional<unsigned> expected;
+        bool first = true;
+        for (bool left : {false, true}) for (bool right : {false, true}) {
+          auto value = step(4, left ? a : b, left ? 12 : 20, preserves);
+          value = step(value, right ? c : d, right ? 28 : 36, preserves);
+          if (first) expected = value;
+          else if (value != expected) return {};
+          first = false;
+        }
+        return expected;
+      };
       Function fn{VirtualAddress{0x1000}, Evidence::kDefinedFunction, {}, bytes, {}};
       const native::CallIndex index(std::span(&fn, 1), native::AddressModel::kRebased, target,
                                     native::detail::Solve<abi::Aapcs64>, abi::Aapcs64::scalar);
@@ -446,8 +449,13 @@ void LoadAcrossResponses() {
         CHECK(facts.summary.open_control && !facts.verification.closed);
       }
       const auto& source = facts.summary.calls.back().target_load;
+      const auto expected = reference(false);
       CHECK(source.has_value() == expected.has_value());
       if (source) CHECK(source->offset == *expected && source->base == 3);
+      const auto& conditional = facts.summary.calls.back().conditional_target_load;
+      const auto preserved = reference(true);
+      CHECK(conditional.has_value() == (!expected && preserved.has_value()));
+      if (conditional) CHECK(conditional->offset == *preserved && conditional->base == 3);
     }
 }
 
