@@ -254,7 +254,7 @@ struct ImportWrite {
   unsigned bytes;
   std::int64_t addend;
 };
-// Dynamic definition named by a procedure slot. Its value is not the
+// Dynamic definition named by a procedure or pointer slot. Its value is not the
 // address of the stub or proof of the selected runtime implementation.
 struct ProcedureDefinition {
   std::uint64_t symbol_index;
@@ -319,6 +319,14 @@ struct ModuleInfo {
   // Visible global declarations without a named version. Resolve the address
   // against the final code index before assigning a function number.
   std::vector<UnversionedFunction> unversioned_functions{};
+  // Non-PLT pointer writes naming a definition, sorted by destination.
+  std::vector<ProcedureDefinition> pointer_definitions{};
+
+  const ProcedureDefinition* FindPointerDefinition(VirtualAddress address) const {
+    const auto it = std::ranges::lower_bound(pointer_definitions, address.value, {},
+        [](const auto& d) { return d.destination.value; });
+    return it != pointer_definitions.end() && it->destination.value == address.value ? &*it : nullptr;
+  }
 
   const ImportWrite* FindFunctionSlot(VirtualAddress address) const {
     return FindSlot(function_slots, address);

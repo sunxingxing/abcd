@@ -1036,13 +1036,16 @@ struct Parser {
       const auto* symbol = out.module->FindUndefined(index);
       const bool slot = procedure && fixup == DynamicFixup::kJumpSlot && !(at % 8) && !addend;
       if (!symbol) {
-        if (!slot) return true;
+        const bool pointer = !procedure && (fixup == DynamicFixup::kGlobalData || fixup == DynamicFixup::kAbsolute) &&
+                             !(at % 8) && !addend;
+        if (!slot && !pointer) return true;
         // MatchedSymbols admits one loader-selected table. ReadSymbols
         // retained its named global and weak functions in symbol-index order.
         const auto it = std::ranges::lower_bound(dynamic_functions, index, {}, &DynamicFunction::index);
         if (it != dynamic_functions.end() && it->index == index && !(it->value % 4) &&
             !Code(it->value, 4).empty())
-          out.procedure_definitions.push_back({index, {at}, {it->value}, it->name, it->weak});
+          (slot ? out.procedure_definitions : out.module->pointer_definitions)
+              .push_back({index, {at}, {it->value}, it->name, it->weak});
         return true;
       }
       if (slot &&
@@ -1228,8 +1231,10 @@ struct Parser {
     auto& procedures = out.module->procedure_slots;
     std::erase_if(procedures, [&](auto id) { return ambiguous(slot(id)); });
     std::ranges::sort(procedures, {}, slot);
-    std::erase_if(out.procedure_definitions, [&](const auto& d) { return ambiguous(d.destination.value); });
-    std::ranges::sort(out.procedure_definitions, {}, [](const auto& d) { return d.destination.value; });
+    for (auto* definitions : {&out.procedure_definitions, &out.module->pointer_definitions}) {
+      std::erase_if(*definitions, [&](const auto& d) { return ambiguous(d.destination.value); });
+      std::ranges::sort(*definitions, {}, [](const auto& d) { return d.destination.value; });
+    }
     // Preserve entry order in the module. Stub lookup needs a separate
     // slot order and only accepts independently validated loader writes.
     for (const auto& ref : out.module->resolvers)

@@ -317,6 +317,50 @@ void ImportedPointerLoads(const Tools& tools, bool big) {
   const auto code = (raw.Get(symbols + (raw.Get(first + 8) >> 32) * 24 + 4, 1) & 15) == STT_FUNC
       ? first : first + 24;
   const auto other = first + (code == first ? 24 : 0);
+  const auto strings = raw.Offset(raw.Get(tags.at(DT_STRTAB)));
+  auto definition = symbols;
+  while (definition < strings && raw.bytes.compare(strings + raw.Get(definition, 4), 5, "jump", 5))
+    definition += 24;
+  Require(definition < strings && raw.Get(definition + 8), name);
+  const auto ordinal = (definition - symbols) / 24;
+  const auto check_definition = [&](Image input, const string& suffix, bool valid) {
+    const auto path = name + "-defined" + suffix;
+    Write(path, input.bytes);
+    const auto rows = Export(tools, path, path + "-out", 3);
+    Require(rows.size() == 10 && rows.at(0).at("symbol") == "jump", rows.dump());
+    const auto module = Json::parse(Read(path + "-out/manifest.json")).at("module");
+    Require(module.contains("pointer_definitions") == valid, module.dump());
+    if (valid) {
+      const auto& slots = module.at("pointer_definitions");
+      Require(slots.size() == 1 && slots.at(0).at("slot_va") == raw.Get(code) &&
+              slots.at(0).at("image_entry") == rows.at(0).at("id") &&
+              slots.at(0).at("value_known") == false, slots.dump());
+    }
+    for (const auto& row : rows) {
+      const auto symbol = row.at("symbol").get<string>();
+      if (symbol != "jump" && symbol != "invoke" && symbol != "resumed" && symbol != "changed") continue;
+      const bool linked = valid && symbol != "changed";
+      const auto& load = symbol == "resumed" ? row.at("call_summary").at("calls").back().at("target_load")
+          : row.at("entry_region").at("transfers").at(0).at("target_load");
+      Require(load.contains("slot_definition") == linked && !load.contains("slot_import") &&
+              !load.contains("untyped_import") && !row.contains("source"), row.dump());
+      if (symbol == "invoke" || symbol == "resumed") {
+        const auto& edge = row.at("call_summary").at("calls").back();
+        Require(edge.at("implementation") == "unknown" && !edge.contains("function") &&
+                !edge.contains("target_va") && !edge.contains("target_slot_import") &&
+                !edge.contains("procedure_definition") && !edge.contains("link_symbol") &&
+                edge.at("target_load").contains("slot_definition") == linked &&
+                (!linked || edge.at("target_load").at("slot_definition") == load.at("slot_definition")), edge.dump());
+      }
+      const auto body = Read(std::filesystem::path(path + "-out") / row.at("reading").at("path").get<string>());
+      Require((body.find("declared slot definition \"jump\"") != string::npos) == linked, body);
+      if (!linked) continue;
+      const auto& slot = load.at("slot_definition");
+      Require(slot.at("image_entry") == rows.at(0).at("id") && slot.at("value_known") == false &&
+              slot.at("index") == ordinal && slot.at("definition_va") == raw.Get(definition + 8) &&
+              slot.at("slot_va") == raw.Get(code) && slot.at("requires_bias_multiple_of") == 4096, slot.dump());
+    }
+  };
   enum class ObjectSlot { kData, kWeakUnknown, kAbsent };
   const auto check = [&](Image image, const string& suffix, bool valid, ObjectSlot object = ObjectSlot::kData) {
     const auto path = name + suffix;
@@ -431,6 +475,16 @@ void ImportedPointerLoads(const Tools& tools, bool big) {
     auto image = raw;
     if (bare) image.RemoveSections();
     const string suffix = bare ? "-bare" : "-full";
+    auto local = image;
+    local.Set(code + 8, (ordinal << 32) | R_AARCH64_GLOB_DAT);
+    check_definition(local, suffix, true);
+    local.Set(code + 8, (ordinal << 32) | R_AARCH64_ABS64);
+    check_definition(local, suffix + "-absolute", true);
+    local.Set(code + 16, 4);
+    check_definition(local, suffix + "-addend", false);
+    local.Set(code + 16, 0);
+    local.Set(other, raw.Get(code) + 4);
+    check_definition(local, suffix + "-overlap", false);
     check(image, suffix, true);
     auto absolute = image;
     absolute.Set(code + 8, (raw.Get(code + 8) & ~uint64_t{0xffffffff}) | R_AARCH64_ABS64);

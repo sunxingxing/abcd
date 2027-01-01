@@ -1491,7 +1491,7 @@ void WriteCallbackObservation(std::ostream& out, const Json& group, bool forward
 }
 
 std::string SlotNote(const Json& slot) {
-  const auto label = slot.contains("untyped")
+  const auto label = slot.contains("definition_va") ? "declared slot definition " : slot.contains("untyped")
       ? (slot.at("weak").get<bool>() ? "weak untyped pointer import " : "untyped pointer import ")
       : "declared slot import ";
   return label + slot.at("name").dump(-1, ' ', true, Json::error_handler_t::replace) +
@@ -1513,6 +1513,8 @@ void WriteTargetLoad(std::ostream& out, const Json& edge, const Json& load) {
     out << ", " << SlotNote(*slot);
   else if (const auto pointer = load.find("untyped_import"); pointer != load.end())
     out << ", " << SlotNote(*pointer);
+  else if (const auto definition = load.find("slot_definition"); definition != load.end())
+    out << ", " << SlotNote(*definition);
 }
 
 enum class DeclarationKind { kNone, kUnnamedImport, kImport, kDefinition, kResolver, kPreemptible };
@@ -1779,6 +1781,7 @@ bool WriteReading(const std::filesystem::path& directory, Json& entries, const R
       if (load == stop.end()) continue;
       auto slot = load->find("slot_import");
       if (slot == load->end()) slot = load->find("untyped_import");
+      if (slot == load->end()) slot = load->find("slot_definition");
       if (slot == load->end()) continue;
       out << "// Entry path before any call, +" << stop.at("byte_offset")
           << " via load at +" << load->at("byte_offset") << ", " << SlotNote(*slot) << '\n';
@@ -1952,17 +1955,42 @@ class ProviderLinks {
   std::map<std::uint64_t, Json> groups_;
 };
 
-struct TargetImport {
-  artifact::SymbolKind kind;
+Json DescribeSlotDefinition(const artifact::ProcedureDefinition& definition, artifact::ProcedureEntries& entries) {
+  Json declaration{{"table", "dynamic"}, {"index", definition.symbol_index},
+                   {"slot_va", definition.destination.value}, {"name", definition.name},
+                   {"definition_va", definition.definition.value}, {"weak", definition.weak}};
+  if (const auto entry = entries.Find(definition)) {
+    declaration["image_entry"] = "function_" + std::to_string(entry->function);
+    if (const auto* version = entry->version) {
+      declaration["non_default"] = version->non_default;
+      if (version->version) declaration["version"] = *version->version;
+    }
+  }
+  return declaration;
+}
+
+struct TargetSlot {
+  enum class Kind { kImport, kUntyped, kDefinition };
+  Kind kind;
   Json declaration;
+  const char* Key() const {
+    if (kind == Kind::kDefinition) return "slot_definition";
+    return kind == Kind::kUntyped ? "untyped_import" : "slot_import";
+  }
 };
 
-std::optional<TargetImport> DescribeSlotImport(const artifact::ModuleInfo& module, const artifact::Address& start,
-                                               const artifact::TargetLoadOperand& load,
-                                               const artifact::TargetLoad::TableBase& address,
-                                               ProviderLinks::Site site) {
+std::optional<TargetSlot> DescribeTargetSlot(const artifact::ModuleInfo& module, const artifact::Address& start,
+                                             const artifact::TargetLoadOperand& load,
+                                             const artifact::TargetLoad::TableBase& address,
+                                             artifact::ProcedureEntries& entries, ProviderLinks::Site site) {
   const auto base = LinkedLoad(start, load, address);
   if (!base) return {};
+  if (const auto* definition = module.FindPointerDefinition({base->address})) {
+    auto slot = DescribeSlotDefinition(*definition, entries);
+    slot["requires_bias_multiple_of"] = base->bias_alignment;
+    slot["value_known"] = false;
+    return TargetSlot{TargetSlot::Kind::kDefinition, std::move(slot)};
+  }
   const auto* write = module.FindPointerSlot({base->address});
   if (!write) return {};
   const auto* declaration = module.FindUndefined(write->symbol_index);
@@ -1979,7 +2007,8 @@ std::optional<TargetImport> DescribeSlotImport(const artifact::ModuleInfo& modul
     slot["value_known"] = false;
   }
   DescribeVersion(slot, *declaration);
-  return TargetImport{declaration->kind, std::move(slot)};
+  return TargetSlot{declaration->kind == kUntyped ? TargetSlot::Kind::kUntyped : TargetSlot::Kind::kImport,
+                    std::move(slot)};
 }
 
 Json DescribeSymbol(const artifact::VersionedSymbol& symbol) {
@@ -2083,7 +2112,7 @@ std::string_view DescribeProvider(const artifact::FunctionImports& requests,
   return {};
 }
 
-Json DescribeModule(const artifact::ModuleInfo& module) {
+Json DescribeModule(const artifact::ModuleInfo& module, artifact::ProcedureEntries& entries) {
   Json symbols = Json::array();
   for (const auto& symbol : module.undefined_symbols) symbols.push_back(DescribeUndefined(symbol));
   Json result = {{"needed", module.needed},
@@ -2109,6 +2138,11 @@ Json DescribeModule(const artifact::ModuleInfo& module) {
                         {"bytes", write.bytes},
                         {"addend", write.addend}});
     result["import_writes"] = std::move(writes);
+    for (const auto& definition : module.pointer_definitions) {
+      auto slot = DescribeSlotDefinition(definition, entries);
+      slot["value_known"] = false;
+      result["pointer_definitions"].push_back(std::move(slot));
+    }
   }
   return result;
 }
@@ -2873,19 +2907,10 @@ Json DescribeTransfer(const artifact::Address& start, const artifact::ReadingCal
                       const artifact::Description& description, artifact::ProcedureEntries& procedure_entries,
                       ProcedurePrefixes* prefixes = nullptr, ProviderLinks::Site site = {}) {
   const auto describe_definition = [&](const artifact::ProcedureDefinition& definition) {
-    Json declaration{{"table", "dynamic"}, {"index", definition.symbol_index},
-                     {"slot_va", definition.destination.value}, {"name", definition.name},
-                     {"definition_va", definition.definition.value}, {"weak", definition.weak},
-                     {"evidence", "procedure_linkage_table"}};
+    auto declaration = DescribeSlotDefinition(definition, procedure_entries);
+    declaration["evidence"] = "procedure_linkage_table";
     if (description.module && description.module->signed_procedure_slots)
       declaration["signed_slot"] = true;
-    const auto entry = procedure_entries.Find(definition);
-    if (!entry) return declaration;
-    declaration["image_entry"] = "function_" + std::to_string(entry->function);
-    if (const auto* version = entry->version) {
-      declaration["non_default"] = version->non_default;
-      if (version->version) declaration["version"] = *version->version;
-    }
     return declaration;
   };
   Json edge{{"byte_offset", call.offset}, {"tail", call.tail}};
@@ -2941,9 +2966,9 @@ Json DescribeTransfer(const artifact::Address& start, const artifact::ReadingCal
       // Keep loader metadata separate from transfer binding.
       if (base->kind == Kind::kPcRelative && description.module) {
         const artifact::TargetLoad::TableBase address{base->value, base->offset, base->alignment_shift};
-        if (auto slot = DescribeSlotImport(*description.module, start, *call.target_load, address, site)) {
-          if (slot->kind == artifact::SymbolKind::kUntyped)
-            load["untyped_import"] = std::move(slot->declaration);
+        if (auto slot = DescribeTargetSlot(*description.module, start, *call.target_load, address, procedure_entries, site)) {
+          if (slot->kind != TargetSlot::Kind::kImport)
+            load[slot->Key()] = std::move(slot->declaration);
           else
             edge["target_slot_import"] = std::move(slot->declaration);
         }
@@ -2984,7 +3009,7 @@ Json EnvironmentBoundary() {
 // binding belong to the enclosing export, never to a borrowed fragment.
 void DescribeRegisterStop(Json& item, std::string& header, const artifact::EntryStop& stop,
                           const artifact::RegisterDestination& reg, const artifact::Address& start,
-                          const artifact::Description& description, bool window,
+                          const artifact::Description& description, artifact::ProcedureEntries& entries, bool window,
                           ProviderLinks::Site site = {}) {
   const bool call = stop.kind == artifact::EntryStop::Kind::kCall;
   item["target_register"] = reg.number;
@@ -3028,10 +3053,9 @@ void DescribeRegisterStop(Json& item, std::string& header, const artifact::Entry
               " from " + LoadAddressText(origin);
     DescribeLoad(origin, header, load);
     if (description.module && load.table_base) {
-      if (auto slot = DescribeSlotImport(*description.module, start, load, *load.table_base, site)) {
+      if (auto slot = DescribeTargetSlot(*description.module, start, load, *load.table_base, entries, site)) {
         header += ", " + SlotNote(slot->declaration);
-        const auto key = slot->kind == artifact::SymbolKind::kUntyped ? "untyped_import" : "slot_import";
-        origin[key] = std::move(slot->declaration);
+        origin[slot->Key()] = std::move(slot->declaration);
       }
     }
   }
@@ -3105,7 +3129,7 @@ class CalledPrefixes {
         const auto* reg = std::get_if<artifact::RegisterDestination>(&stop.destination);
         if (!reg || stop.kind != artifact::EntryStop::Kind::kJump) return;
         Json item{{"byte_offset", stop.offset}};
-        DescribeRegisterStop(item, header, stop, *reg, artifact::VirtualAddress{binding.entry}, description, false);
+        DescribeRegisterStop(item, header, stop, *reg, artifact::VirtualAddress{binding.entry}, description, procedures, false);
         if (reg->load) header += "\n";
         proof["jump_boundaries"].push_back(std::move(item));
       }
@@ -3125,14 +3149,15 @@ class CalledPrefixes {
 // A call-free reading can be identical to the already solved entry
 // region. Its stops own the jump facts even when no open adapter exists.
 bool WriteEntryReading(std::ostream& out, Json& view, const artifact::EntryRegion& region,
-                       const artifact::Function& f, const artifact::Description& description) {
+                       const artifact::Function& f, const artifact::Description& description,
+                       artifact::ProcedureEntries& entries) {
   if (region.text.empty() || region.stops.empty()) return false;
   std::string header;
   for (const auto& stop : region.stops) {
     const auto* reg = std::get_if<artifact::RegisterDestination>(&stop.destination);
     if (!reg || stop.kind != artifact::EntryStop::Kind::kJump) return false;
     Json boundary{{"byte_offset", stop.offset}};
-    DescribeRegisterStop(boundary, header, stop, *reg, f.start, description, false);
+    DescribeRegisterStop(boundary, header, stop, *reg, f.start, description, entries, false);
     if (reg->load) header += "\n";
     view["jump_boundaries"].push_back(std::move(boundary));
   }
@@ -3190,7 +3215,7 @@ void ProviderSources::Recover(const artifact::Backend& provider, const std::set<
     if (summary.reading_no_local_exit) view["continuation"] = "no_local_exit";
     bool written;
     if (facts.reading.empty()) {
-      written = calls.empty() && WriteEntryReading(out, view, *facts.prepared_entry, f, description);
+      written = calls.empty() && WriteEntryReading(out, view, *facts.prepared_entry, f, description, entries);
     } else {
       DescribeBoundaries(view, provider, f.start, facts.reading_stops, facts.reading_jumps);
       WriteBaseLoads(out, view);
@@ -3281,8 +3306,9 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
              description.order == artifact::ByteOrder::kBig ? "big" : "little"},
             {"entry", description.entry},
             {"functions", functions.size()}};
+        artifact::ProcedureEntries procedure_entries(backend);
         if (description.module && (json || output))
-          report["module"] = DescribeModule(*description.module);
+          report["module"] = DescribeModule(*description.module, procedure_entries);
         std::size_t references = 0, resolver_declarations = 0, outside = 0;
         std::vector<ProviderSources> provider_sources;
         ProviderLinks links;
@@ -3403,7 +3429,6 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
         LoadedDispatch loaded_leaves(LoadedDispatch::Scope::kLeaf);
         std::map<std::string, LoadedDispatch> profile_leaves;
         std::set<std::size_t> tail_destinations;
-        artifact::ProcedureEntries procedure_entries(backend);
         CalledPrefixes called_prefixes;
         ProcedurePrefixes procedure_prefixes(backend);
         const auto describe_call = [&](const artifact::Function& f, const artifact::ReadingCall& call) {
@@ -4230,7 +4255,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                     // stops, not evidence that a callee will be entered.
                     const ProviderLinks::Site site{call || window ? nullptr : &links, entries.size(),
                                                    stop.offset, ProviderLinks::Transfer::kJump};
-                    DescribeRegisterStop(item, header, stop, reg, f.start, description, window, site);
+                    DescribeRegisterStop(item, header, stop, reg, f.start, description, procedure_entries, window, site);
                     if (reg.relative_target) {
                       const auto& target = *reg.relative_target;
                       auto& relative = item.at("relative_target");

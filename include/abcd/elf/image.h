@@ -31,7 +31,10 @@ struct Object {
            !resolver_slots.empty();
   }
   void ClearProcedureSlots() {
-    if (module) module->procedure_slots.clear();
+    if (module) {
+      module->procedure_slots.clear();
+      module->pointer_definitions.clear();
+    }
     procedure_definitions.clear();
     resolver_slots.clear();
   }
