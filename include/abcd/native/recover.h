@@ -1785,7 +1785,10 @@ class CallIndex {
         return result;
       }
       const auto& body = source.stateful;
-      if ((local || (status == Summary::kTailWriter && addresses.writes)) &&
+      // A closed state adapter executes writes even if their destination
+      // cannot be named by an entry argument. The summary tag carries
+      // the effect independently of the optional address roles.
+      if ((local || status == Summary::kTailWriter) &&
           !source.load_result && !source.extra_outputs && !source.scalar.result_bits &&
           body.inputs && body.inputs <= UINT16_MAX && body.result_register < 32 &&
           !(body.wide_inputs & ~body.inputs) && !(source.stateful_references & ~body.wide_inputs) &&

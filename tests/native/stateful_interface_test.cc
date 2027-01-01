@@ -298,6 +298,21 @@ constexpr Example examples[] = {
   mov x0,x8
   ret
 )", true},
+    {"fill_outer", R"(
+  b fill_tail
+)", true},
+    {"fill_tail", R"(
+  b fill_cursor
+)", true},
+    {"fill_cursor", R"(
+  and x8,x2,#3
+  add x8,x8,#1
+1:
+  str x1,[x0],#8
+  subs x8,x8,#1
+  b.ne 1b
+  ret
+)", true},
     {"advance_tail", R"(
   b advance_cursor
 )", true},
@@ -806,6 +821,19 @@ constexpr Example volatile_read{"volatile_read", R"(
 // Recovery-only controls. A saved link does not authorize an external
 // write through BL, and a release store cannot use the plain writer proof.
 constexpr Example writer_controls[] = {
+    {"call_fill", R"(
+  str x30,[sp,#-16]!
+  bl fill_tail
+  ldr x30,[sp],#16
+  ret
+)", true},
+    {"call_fill_frame", R"(
+  str x30,[sp,#-16]!
+  mov x0,sp
+  bl fill_tail
+  ldr x30,[sp],#16
+  ret
+)", true},
     {"call_update_outer", R"(
   str x30,[sp,#-16]!
   bl update_outer
@@ -853,6 +881,8 @@ struct EffectCall {
 };
 
 constexpr EffectCall effect_calls[] = {
+    {"fill_outer", "fill_tail", 0, true},
+    {"fill_tail", "fill_cursor", 0, true},
     {"advance_tail", "advance_cursor", 0, true},
     {"swap_mixed_outer", "swap_mixed", 0, true},
     {"swap_mixed", "swap_fields", 4, true},
@@ -1295,6 +1325,13 @@ void CheckCallResult(const string& symbol, const artifact::Source& source, const
 void CheckInterface(const string& symbol, const artifact::Source& source,
                     std::span<const artifact::Function> functions) {
   const auto& entry = source.stateful;
+  if (symbol == "fill_cursor" || symbol == "fill_tail" || symbol == "fill_outer") {
+    Require(entry.result_bits == 64 && entry.inputs == 7 && entry.wide_inputs == 7 &&
+                source.stateful_references == 1 && !source.addresses.writes &&
+                !source.forwarded_addresses.writes && source.parameter_layouts.empty(),
+            symbol + ": lost cursor alias or invented a fixed destination\n" + source.text);
+    return;
+  }
   if (symbol == "result_effect" || symbol == "call_loop" || symbol == "tail_loop") {
     Require(source.forwarded_results.size() == 1, symbol + ": ambiguous return");
     const auto* origin = &source.forwarded_results.front();
@@ -1800,7 +1837,8 @@ void CheckInterface(const string& symbol, const artifact::Source& source,
 }
 
 using Code = std::pair<std::uint64_t, string>;
-std::map<string, Code> Inspect(const string& image, std::vector<quality::Translation>* translations) {
+std::map<string, Code> Inspect(const string& image, std::vector<quality::Translation>* translations,
+                               string* checked_fill = nullptr) {
   const artifact::Bytes bytes{reinterpret_cast<const std::uint8_t*>(image.data()), image.size()};
   const auto* frontend = artifact::SelectFrontend(bytes);
   Require(frontend && frontend->Format() == "elf", "expected ELF frontend");
@@ -1809,17 +1847,27 @@ std::map<string, Code> Inspect(const string& image, std::vector<quality::Transla
     Require(backend.Describe().machine == "arm64", "expected ARM64 target");
     auto check_writers = [&] {
       const auto functions = backend.Functions();
-      auto recover = [&](std::string_view name) {
+      auto slot = [&](std::string_view name) {
         const auto found = std::ranges::find(functions, name, &artifact::Function::name);
         Require(found != functions.end(), "missing writer control " + string(name));
-        return backend.Recover(static_cast<std::size_t>(found - functions.begin()));
+        return static_cast<std::size_t>(found - functions.begin());
       };
-      for (const auto name : {"call_update_outer", "tail_release"}) {
+      auto recover = [&](std::string_view name) { return backend.Recover(slot(name)); };
+      for (const auto name : {"call_update_outer", "tail_release", "call_fill", "call_fill_frame"}) {
         auto rejected = recover(name);
         const auto* failure = std::get_if<artifact::Failure>(&rejected);
         Require(failure && failure->reason == "unproven_callee",
                 string(name) + ": invalid writer edge was not rejected");
       }
+      const auto caller = slot("call_fill");
+      const auto fill = backend.RecoverChecked(caller);
+      Require(fill && fill->checked_registers == (1u << 30) && fill->checked_writes.size() == 1 &&
+                  fill->checked_writes.front().through_call && fill->checked_writes.front().offset == 4 &&
+                  fill->checked_writes.front().writes.empty() && !backend.RecoverChecked(slot("call_fill_frame")),
+              "unknown cursor footprint must guard the link and reject a local frame argument");
+      if (checked_fill)
+        *checked_fill = fill->body.text + "\nauto checked_fill = checked_function_" +
+                        std::to_string(caller) + ";\n";
       Require(std::holds_alternative<artifact::Source>(recover("release_update")),
               "release control must be recoverable on its own");
       auto accepted = recover("update_outer");
@@ -2436,7 +2484,7 @@ bool check(u64 restored) {
 // A failure on the second access must distinguish a result already
 // published before a store from a result computed only after the store.
 void CheckFaults(const std::vector<quality::Translation>& functions,
-                 const std::map<string, Code>& sample, const string& compiler,
+                 const std::map<string, Code>& sample, const string& checked_fill, const string& compiler,
                  const fs::path& state, const fs::path& include) {
   std::ofstream out;
   out.exceptions(std::ios::failbit | std::ios::badbit);
@@ -2459,7 +2507,7 @@ void CheckFaults(const std::vector<quality::Translation>& functions,
         fn.symbol != "packet_writer" && !fn.symbol.starts_with("load_") &&
         fn.symbol != "update_outer" && fn.symbol != "update_relay" && fn.symbol != "reset_relay" &&
         fn.symbol != "signed_update" && fn.symbol != "signed_reset" &&
-        fn.symbol != "advance_tail" && fn.symbol != "advance_cursor" &&
+        !fn.symbol.starts_with("fill_") && fn.symbol != "advance_tail" && fn.symbol != "advance_cursor" &&
         fn.symbol != "swap_mixed_outer" && fn.symbol != "swap_mixed" &&
         fn.symbol != "swap_stack_outer" && fn.symbol != "swap_stack" &&
         fn.symbol != "swap_tail" && fn.symbol != "swap_fields" &&
@@ -2474,7 +2522,7 @@ void CheckFaults(const std::vector<quality::Translation>& functions,
     if (caller)
       out << "constexpr u64 " << fn.symbol << "_pc = " << sample.at(fn.symbol).first << "ull;\n";
   }
-  out << R"cpp(
+  out << checked_fill << R"cpp(
 // Keep the expected NZCV independent of the translated arithmetic helpers.
 bool matches_flags(const RegisterState& s, const RegisterState& expected, unsigned nzcv) {
   const unsigned actual = (s.n << 3) | (s.z << 2) | (s.c << 1) | s.v;
@@ -2614,6 +2662,44 @@ bool check_load(Procedure run, u64 guard, u64 at_store, u64 result) {
   else expected.write<64, false>(24, initial.x1, false, true);
   return s.accesses == initial.accesses + 2 && s.memory == expected.memory &&
          s.x8 == result && s.x0 == result;
+}
+
+bool check_fill() {
+  RegisterState initial;
+  initial.x0 = 16;
+  initial.x1 = 0x123456789ull;
+  initial.x2 = 3;
+  initial.x30 = 0xabcdefu;
+  initial.sp = 128;
+  for (int fault = 0; fault < 4; ++fault) {
+    auto s = initial;
+    auto expected = initial;
+    for (int i = 0; i < fault; ++i)
+      expected.write<64, false>(initial.x0 + i * 8, initial.x1, false, true);
+    s.fault = fault;
+    try {
+      fill_outer(s);
+      return false;
+    } catch (int error) {
+      if (error != 1 || s.accesses != unsigned(fault + 1) || s.memory != expected.memory ||
+          s.x0 != initial.x0 + 8 * fault || s.x8 != u64(4 - fault) ||
+          s.x30 != initial.x30 || s.sp != initial.sp) return false;
+    }
+  }
+  // A caller-supplied address may alias its saved link. The second store
+  // hits that save. Only the actual reloaded value can authorize return.
+  for (bool same : {false, true}) {
+    auto s = initial;
+    s.x0 = 104;
+    s.x2 = 1;
+    if (same) s.x1 = initial.x30;
+    auto expected = s;
+    expected.write<64, false>(104, s.x1, false, true);
+    expected.write<64, false>(112, s.x1, false, true);
+    if (checked_fill(s) != same || s.x30 != s.x1 || s.x0 != 120 ||
+        s.memory != expected.memory || s.sp != initial.sp || s.accesses != 4) return false;
+  }
+  return true;
 }
 
 bool check_cursor(Procedure run) {
@@ -3129,6 +3215,7 @@ int main() {
   if (!check_load(load_signed, 0, 0ull - 128, 0x12345 - 128)) return 34;
   if (!check_swap(swap_fields) || !check_swap(swap_tail)) return 83;
   if (!check_cursor(advance_cursor) || !check_cursor(advance_tail)) return 86;
+  if (!check_fill()) return 87;
   if (!check_swap(swap_stack, Preparation::spill) ||
       !check_swap(swap_stack_outer, Preparation::spill)) return 84;
   if (!check_swap(swap_mixed, Preparation::store) ||
@@ -3208,6 +3295,10 @@ std::vector<quality::Trial> Inputs() {
         trial.pointer = item.pointer;
         trial.pointer_result = trial.symbol == "advance_cursor" || trial.symbol == "advance_tail";
         trial.arguments = {item.pointer ? 0ull : 0x12345678fffffff0ull, value, guard};
+        if (trial.symbol.starts_with("fill_")) {
+          trial.pointer_result = true;
+          trial.arguments[2] = guard | (row % 4);
+        }
         // Each indexed load must fit wholly inside the 64-byte buffer.
         if (trial.symbol == "reload_pair" || CopyIndex(trial.symbol))
           trial.arguments[1] = guard | ((row / 2) % 4);  // Four 16-byte elements, upper word ignored.
@@ -3278,7 +3369,8 @@ int main(int argc, char** argv) try {
   const auto trials = Inputs();
   const auto expected = quality::Guest(trials, "stateful.o");
   std::vector<quality::Translation> translations;
-  const auto sample = Inspect(cli_fixture::Read("sample"), &translations);
+  string checked_fill;
+  const auto sample = Inspect(cli_fixture::Read("sample"), &translations, &checked_fill);
   const auto guest = Inspect(cli_fixture::Read("guest"), nullptr);
   Require(sample.contains(volatile_read.symbol), "missing volatile reader negative");
   Require(translations.size() == std::size(examples), "incomplete translation batch");
@@ -3288,7 +3380,7 @@ int main(int argc, char** argv) try {
             string(item.symbol) + ": guest address or code mismatch");
   }
 
-  CheckFaults(translations, sample, compiler, state, include_dir);
+  CheckFaults(translations, sample, checked_fill, compiler, state, include_dir);
   const auto runs = quality::Host(trials, translations, compiler, include_dir, state);
   Require(runs.size() == translations.size(), "incomplete host batch");
   for (std::size_t i = 0; i < runs.size(); ++i) {

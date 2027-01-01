@@ -3558,6 +3558,10 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
       // The callee itself returns normally, but can modify a caller save.
       // It has no disjoint footprint or private-frame guarantee.
       caller.effects.private_writes = false;
+      // Without a complete footprint, even a named argument may describe
+      // only part of the writes. Keep the external barrier and check all
+      // possible frame arguments, including through a forwarding wrapper.
+      if (ranges.empty()) caller.effects.external_write_sites.push_back({site});
       // Retain the closed callee's ranges for checked alias observations.
     } else if (!caller.flow.derives_stack || (ranges.empty() && !proof.abi.HasStoreOffset())) {
       rejected_external_writer = &caller == &root && stateful;
