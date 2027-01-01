@@ -74,7 +74,7 @@ struct Encoding {
     kTemplate, kStandardTemplate, kArgument, kInstance, kValue, kCast, kPack, kArray, kMemberPointer,
     kConstructorTemplate, kOperatorTemplate, kFunctionInstance, kParameter, kSignature, kCSignature,
     kLambda, kMemberLambda, kUnnamed, kPackParameter, kPackQualified, kPackReference,
-    kExpansion, kEmptyArguments
+    kExpansion, kEmptyArguments, kLocalScope
   };
   static bool PackPattern(Kind kind) {
     return kind == Kind::kPackParameter || kind == Kind::kPackQualified || kind == Kind::kPackReference;
@@ -113,6 +113,7 @@ struct Encoding {
   std::vector<Id> function_arguments;
   std::map<Id, Id> expansions;
   Id conversion = none;
+  Id local_scope = none;
   bool clone_const_destructor = false;
 
   bool EmptyExpansion(Id type) const {
@@ -305,7 +306,7 @@ struct Encoding {
         continue;
       }
       if (Closure(part.kind)) {
-        if (part.parent != none) out += "::";
+        if (part.parent != none && parts[part.parent].kind != Kind::kLocalScope) out += "::";
         out += "{lambda(";
         path.push_back({none, false, part.text});
         if (part.child != none) path.push_back({part.child, false});
@@ -328,7 +329,8 @@ struct Encoding {
         path.push_back({part.child, false});
         continue;
       }
-      if (part.parent != none && (part.kind == Kind::kName || part.kind == Kind::kUnnamed ||
+      if (part.parent != none && parts[part.parent].kind != Kind::kLocalScope &&
+                                 (part.kind == Kind::kName || part.kind == Kind::kUnnamed ||
                                   part.kind == Kind::kFunction ||
                                   part.kind == Kind::kDestructor || part.kind == Kind::kLiteral ||
                                   part.kind == Kind::kTemplate || part.kind == Kind::kStandardTemplate ||
@@ -430,6 +432,8 @@ struct Encoding {
 
   Id Name(bool nested, bool function, bool qualified, Id scope = none) {
     std::string_view special_member;
+    const bool local = function && local_scope != none;
+    if (local && scope == none && (!nested || rest.starts_with('S'))) return none;
     if (scope == none) {
       if (Take("St")) {
         scope = Add(none, Kind::kStandard, "std");
@@ -451,7 +455,7 @@ struct Encoding {
           }
           if (!destructor && Take("I"))
             return Add(scope, Kind::kConstructorTemplate, special_member);
-          if (!Take("E") || (destructor && rest != "v")) return none;
+          if (!Take("E") || (destructor && !rest.starts_with('v'))) return none;
           return Add(scope, destructor ? Kind::kDestructor : Kind::kFunction, special_member);
         }
       }
@@ -460,7 +464,8 @@ struct Encoding {
       const bool member = nested && scope != none && Take("M");
       if (Take("Ul")) {
         if (function && !nested) return none;
-        return Add(scope, member ? Kind::kMemberLambda : Kind::kLambda, {});
+        return Add(local && scope == none ? local_scope : scope,
+                   member ? Kind::kMemberLambda : Kind::kLambda, {});
       }
       if (member) return none;
       const bool unnamed = Take("Ut");
@@ -476,7 +481,7 @@ struct Encoding {
         // names cannot recurse back into this case.
         if (nested && scope != none && Take("cv")) {
           conversion = Parse({});
-          if (conversion == none || !Take("E") || rest != "v") return none;
+          if (conversion == none || !Take("E") || !rest.starts_with('v')) return none;
           return Add(scope, Kind::kFunction, "operator ");
         }
         const auto op = std::ranges::find(operators, rest.substr(0, 2), &OperatorName::code);
@@ -489,13 +494,16 @@ struct Encoding {
       while (Take("B"))
         if (Identifier().empty()) return none;
       const auto tags = start.substr(0, start.size() - rest.size());
-      if (!literal && Take("I")) return Add(scope, special ? Kind::kOperatorTemplate : Kind::kTemplate, name, tags);
+      if (!literal && Take("I")) {
+        if (local && scope == none) return none;
+        return Add(scope, special ? Kind::kOperatorTemplate : Kind::kTemplate, name, tags);
+      }
       const bool final = !nested || Take("E");
       if (unnamed && final && function) return none;
       if ((final && nested && scope == none) || (special && !final)) return none;
       const auto kind = unnamed ? Kind::kUnnamed : literal ? Kind::kLiteral :
                         final && function ? Kind::kFunction : Kind::kName;
-      scope = Add(scope, kind, name, tags);
+      scope = Add(local && scope == none ? local_scope : scope, kind, name, tags);
       if (final) return scope;
     }
   }
@@ -579,7 +587,8 @@ struct Encoding {
     bool nested = false;
     bool qualified = false;
     bool result = false;
-    bool named_literal = false;
+    enum class ArgumentForm { kType, kNamedLiteral, kScopedValue };
+    ArgumentForm form = ArgumentForm::kType;
     bool declares_auto = false;
     bool member_type = false;
     bool parameter = false;
@@ -838,7 +847,14 @@ struct Encoding {
         pending.push_back(frame);
       } else {
         type = FinishType(frame, type);
-        if (frame.named_literal) {
+        if (frame.form == Frame::ArgumentForm::kScopedValue) {
+          // X sr <owner type> <source-name> E. Only the owner may
+          // consume substitution slots. Never evaluate the member.
+          if (!ClassType(parts[Resolved(type)].kind)) return none;
+          const auto member = Identifier();
+          if (member.empty() || !Take("E")) return none;
+          type = Add(Add(type, Kind::kValue, "::"), Kind::kValue, member);
+        } else if (frame.form == Frame::ArgumentForm::kNamedLiteral) {
           // Only the type enters the substitution table. A literal remains
           // a value even when its type is reused in a later parameter.
           if (parts[type].kind != Kind::kName) return none;
@@ -970,9 +986,13 @@ struct Encoding {
       const bool literal = Take("L");
       if (!literal && pending.back().declares_auto && parts[pending.back().primary].kind == Kind::kPack)
         return none;
-      frame.named_literal = literal && !rest.empty() &&
-          (rest.front() == 'N' || rest.front() == 'S' || (rest.front() >= '1' && rest.front() <= '9'));
-      type = literal && !frame.named_literal ? IntegralArgument() : StartType(frame, true);
+      if (literal && !rest.empty() &&
+          (rest.front() == 'N' || rest.front() == 'S' || (rest.front() >= '1' && rest.front() <= '9')))
+        frame.form = Frame::ArgumentForm::kNamedLiteral;
+      else if (!literal && Take("Xsr"))
+        frame.form = Frame::ArgumentForm::kScopedValue;
+      type = literal && frame.form != Frame::ArgumentForm::kNamedLiteral
+          ? IntegralArgument() : StartType(frame, true);
     }
     return none;
   }
@@ -991,59 +1011,81 @@ std::optional<std::string> ItaniumFunctionSpelling(std::string_view symbol) {
     if (!input.CallOffset() || (covariant && !input.CallOffset()) || !input.rest.starts_with('N')) return {};
     thunk = covariant ? "covariant return thunk to " : dynamic ? "virtual thunk to " : "non-virtual thunk to ";
   }
-  const bool nested = input.Take("N");
-  const bool is_volatile = nested && input.Take("V");
-  const bool is_const = nested && input.Take("K");
-  const auto reference = nested && input.Take("R") ? " &" : nested && input.Take("O") ? " &&" : "";
-  // Some transaction clones encode a const-qualified destructor. Keep
-  // this spelling local to the clone, without relaxing constructors.
-  input.clone_const_destructor = !clone.empty() && is_const && !is_volatile && !*reference;
-  const auto name = input.Parse({true, nested, is_const || is_volatile || *reference});
-  if (name == Encoding::none || input.rest.empty()) return {};
-  auto result = Encoding::none;
-  if (input.parts[name].kind == Encoding::Kind::kFunctionInstance &&
-      input.parts[input.parts[name].parent].kind != Encoding::Kind::kConstructorTemplate) {
-    result = input.Parse({.result = true});
-    if (result == Encoding::none || input.InvalidResult(result) || input.rest.empty()) return {};
-  }
-  std::vector<Encoding::Id> parameters;
-  if (input.rest != "v") {
-    for (;;) {
-      if (input.Take("z")) {
-        if (!input.rest.empty()) return {};
-        parameters.push_back(input.Add(Encoding::none, Encoding::Kind::kBuiltin, "..."));
-        break;
-      }
-      const auto type = input.Parse({.parameter = true});
-      if (type == Encoding::none) return {};
-      if (!input.EmptyExpansion(type)) parameters.push_back(type);
-      if (input.rest.empty()) break;
+  // Z <function encoding> E <entity name> can nest. Keep one dictionary
+  // for the whole symbol, but bind template parameters per declaration.
+  struct Function {
+    Encoding::Id name = Encoding::none, result = Encoding::none, conversion = Encoding::none;
+    std::vector<Encoding::Id> parameters;
+    bool is_volatile = false, is_const = false;
+    std::string_view reference;
+  };
+  std::size_t depth = 0;
+  while (input.Take("Z")) ++depth;
+  std::vector<Function> functions;
+  for (;;) {
+    auto& fn = functions.emplace_back();
+    input.function_arguments.clear();
+    input.conversion = Encoding::none;
+    const bool nested = input.Take("N");
+    fn.is_volatile = nested && input.Take("V");
+    fn.is_const = nested && input.Take("K");
+    fn.reference = nested && input.Take("R") ? " &" : nested && input.Take("O") ? " &&" : "";
+    input.clone_const_destructor = !depth && !clone.empty() && fn.is_const &&
+                                   !fn.is_volatile && fn.reference.empty();
+    fn.name = input.Parse({true, nested, fn.is_const || fn.is_volatile || !fn.reference.empty()});
+    if (fn.name == Encoding::none) return {};
+    fn.conversion = input.conversion;
+    if (input.parts[fn.name].kind == Encoding::Kind::kFunctionInstance &&
+        input.parts[input.parts[fn.name].parent].kind != Encoding::Kind::kConstructorTemplate) {
+      fn.result = input.Parse({.result = true});
+      if (fn.result == Encoding::none || input.InvalidResult(fn.result)) return {};
     }
+    if (!input.Take("v")) {
+      do {
+        if (input.Take("z")) {
+          fn.parameters.push_back(input.Add(Encoding::none, Encoding::Kind::kBuiltin, "..."));
+          break;
+        }
+        const auto type = input.Parse({.parameter = true});
+        if (type == Encoding::none) return {};
+        if (!input.EmptyExpansion(type)) fn.parameters.push_back(type);
+      } while (!input.rest.empty() && !(depth && input.rest.starts_with('E')));
+    }
+    if (!depth) break;
+    if (!input.Take("E")) return {};
+    // An enclosing function supplies a scope, not the return type of
+    // the local member. Its encoded return still contributed substitutions.
+    fn.result = Encoding::none;
+    --depth;
+    // Distinguish identically named local classes in different functions.
+    // A scope marker has no spelling or substitution number of its own.
+    input.local_scope = input.Add(Encoding::none, Encoding::Kind::kLocalScope, {}, {}, fn.name);
   }
-  if (!input.FinishExpansions()) return {};
-  const bool wrap_name = result != Encoding::none && input.parts[result].postfix_declarator;
-  std::string prefix(clone);
-  prefix += thunk;
-  std::string out = wrap_name ? std::string{} : std::move(prefix);
+  if (!input.rest.empty() || !input.FinishExpansions()) return {};
+  std::string out(clone);
+  out += thunk;
   std::vector<Encoding::Visit> path;
-  if (result != Encoding::none && !wrap_name) {
-    input.Append(out, result, path);
-    out += ' ';
-  }
-  input.Append(out, name, path);
-  if (input.conversion != Encoding::none) input.Append(out, input.conversion, path);
-  out += '(';
-  for (auto type : parameters) {
-    if (out.back() != '(') out += ", ";
-    input.Append(out, type, path);
-  }
-  out += ')';
-  if (is_const) out += " const";
-  if (is_volatile) out += " volatile";
-  out += reference;
-  if (wrap_name) {
-    input.Append(prefix, result, path, out);
-    return prefix;
+  for (const auto& fn : functions) {
+    if (&fn != &functions.front()) out += "::";
+    const bool wrap = fn.result != Encoding::none && input.parts[fn.result].postfix_declarator;
+    std::string inner;
+    auto& declaration = wrap ? inner : out;
+    if (fn.result != Encoding::none && !wrap) {
+      input.Append(out, fn.result, path);
+      out += ' ';
+    }
+    input.Append(declaration, fn.name, path);
+    if (fn.conversion != Encoding::none) input.Append(declaration, fn.conversion, path);
+    declaration += '(';
+    for (auto type : fn.parameters) {
+      if (declaration.back() != '(') declaration += ", ";
+      input.Append(declaration, type, path);
+    }
+    declaration += ')';
+    if (fn.is_const) declaration += " const";
+    if (fn.is_volatile) declaration += " volatile";
+    declaration += fn.reference;
+    if (wrap) input.Append(out, fn.result, path, inner);
   }
   return out;
 }

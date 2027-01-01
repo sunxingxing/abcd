@@ -16,6 +16,25 @@ void Check(std::string_view input, std::string_view expected = {}) {
 
 int main() try {
   Check("_Z4walkv", "walk()");
+  Check("_ZZ4walkiENK3Box4readEd", "walk(int)::Box::read(double) const");
+  Check("_ZZ4walkvENKUliE_clEi", "walk()::{lambda(int)#1}::operator()(int) const");
+  Check("_ZZ3runIJicEEvDpT_ENUlvE0_4execEv", "run<int, char>(int, char)::{lambda()#2}::exec()");
+  Check("_ZZ3runIJEEvDpT_ENUlvE_4execEv", "run<>()::{lambda()#1}::exec()");
+  // template<class T> Gate<T::mode> choose(T);
+  // template<class T> Gate<Feature<T>::mode> select(T);
+  Check("_Z6chooseI5TokenE4GateIXsrT_4modeEES2_", "Gate<Token::mode> choose<Token>(Token)");
+  Check("_Z6selectIiE4GateIXsr7FeatureIT_E4modeEES2_", "Gate<Feature<int>::mode> select<int>(int)");
+  for (auto name : {"_Z6chooseIiE4GateIXsrT_4modeEES1_", "_Z6chooseI5TokenE4GateIXsrT_4modeES2_",
+                    "_Z6chooseI5TokenE4GateIXsrT_5modeEES2_", "_Z6chooseI5TokenE4GateIXsrT_4modeEES4_",
+                    "_Z1fIXsr1A1xEEvT_", "_Z1f1AIXsrP1B1xEE"})
+    Check(name);
+  Check("_ZZ4walkP3BoxEN3Box4showES0_", "walk(Box*)::Box::show(Box*)");
+  Check("_ZZ4walkvEN3BoxD1Ev", "walk()::Box::~Box()");
+  Check("_ZZNK3Box3getEvEN3TagcvbEv", "Box::get() const::Tag::operator bool()");
+  Check("_ZZZ1fvEN1A1gEiENK1B1hEv", "f()::A::g(int)::B::h() const");
+  for (auto name : {"_ZZ1fEN1A1gEv", "_ZZ1fviEN1A1gEv", "_ZZ1fvEN1A1gE", "_ZZ1fvE1x",
+                    "_ZZ1fvE1xv", "_ZZ1fvEN1A1gEvE", "_ZZ1fIiEvT_EN1A1gET_", "_ZZ1fzvEN1A1gEv"})
+    Check(name);
   Check("_Z1fUt_Ut0_S_S0_", "f({unnamed type#1}, {unnamed type#2}, {unnamed type#1}, {unnamed type#2})");
   Check("_ZN1AUt_D1Ev", "A::{unnamed type#1}::~{unnamed type#1}()");
   Check("_ZN1AUt3_C1Ev", "A::{unnamed type#5}::{unnamed type#5}()");
@@ -250,6 +269,14 @@ int main() try {
                     "_Z3a\nbv", "_Z3a/bv", "_Z3a\"bv", "_ZN2io3Boxv"})
     Check(name);
   for (auto n : {200, 201, 402, 804, 65536}) {
+    std::string local = "_Z" + std::string(n, 'Z') + "1fv", shown = "f()";
+    for (int i = 0; i < n; ++i) {
+      local += "EN1A1gEv";
+      shown += "::A::g()";
+    }
+    Check(local, shown);
+    local.pop_back();
+    Check(local);
     std::string closures = "_Z1f", display = "f(";
     for (int i = 0; i < n; ++i) {
       closures += "Ul";

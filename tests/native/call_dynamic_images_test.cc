@@ -1784,6 +1784,11 @@ void ItaniumDeclarations(const Tools& tools, bool big) {
     string spelling, target, target_spelling;
   };
   std::map<string, Tail> tails{
+      {"_ZZ3runIJidEEvDpT_ENKUlchE_clEch",
+       {"run<int, double>(int, double)::{lambda(char, unsigned char)#1}::operator()(char, unsigned char) const",
+        "_ZZ4walkvEN3Box4sendEPKi", "walk()::Box::send(int const*)"}},
+      {"_Z6chooseI5TokenE4GateIXsrT_4modeEES2_", {"Gate<Token::mode> choose<Token>(Token)",
+          "_Z6selectIiE4GateIXsr7FeatureIT_E4modeEES2_", "Gate<Feature<int>::mode> select<int>(int)"}},
       {"_Z4joinIJidEEvPFvDpT_ES3_S1_", {"void join<int, double>(void (*)(int, double), void (*)(int, double), int, double)",
                                         "_Z4sinkIJEEvPFvDpT_ES3_", "void sink<>(void (*)(), void (*)())"}},
       {"_ZNK4Cell4stepMUliE_clEi", {"Cell::step::{lambda(int)#1}::operator()(int) const",
