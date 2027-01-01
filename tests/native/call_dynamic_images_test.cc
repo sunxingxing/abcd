@@ -1257,12 +1257,19 @@ void ProcedureCaller(const Tools& tools, bool big) {
   floating_guest::Assemble(provider,
       Function("service", "add x0,x0,#7\nmov x9,x30\nblr x1\nmov x30,x9\nret") +
       Function("alternate", "add x0,x0,#11\nmov x9,x30\nblr x1\nmov x30,x9\nret") +
-      Function("leaf", "add x0,x0,#1\nret"), big);
+      Function("leaf", "add x0,x0,#1\nret") +
+      Function("change_saved", "mov x19,x0\nadd x0,x0,#5\nret") +
+      ".text\n.global split_saved\n.type split_saved,%function\nsplit_saved:\n"
+      "b 1f\n.rept 201\n.inst 0xffffffff\n.endr\n1: mov x19,x0\nret\n", big);
   RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", provider + ".o", "-o", provider});
   const auto destinations = Export(tools, provider, provider + "-out", 3);
   const auto catalog = Json::parse(Read(provider + "-out/manifest.json"));
   const auto& dispatch = catalog.at("loaded_dispatch");
-  Require(dispatch.at("entries") == 2 && dispatch.at("requires_explicit_resume") &&
+  Require(dispatch.at("entries") == 4 && dispatch.at("requires_explicit_resume") &&
+          dispatch.at("open_adapters") == 2 && dispatch.at("state_leaves") == 2 &&
+          destinations.at(4).at("reachable_instructions") == 3 && destinations.at(4).at("size") == 204*4 &&
+          destinations.at(4).at("semantic_verification").contains("state_leaf") &&
+          destinations.at(3).at("semantic_verification").contains("state_leaf") &&
           !dispatch.at("binding_verified").get<bool>() && !dispatch.at("global_dispatch").get<bool>() &&
           !catalog.contains("open_dispatch") && destinations.at(2).contains("source"), dispatch.dump());
   floating_guest::Assemble(name, floating_guest::Function("caller", "bl service\nbl service\nb service"), big);
@@ -1284,15 +1291,18 @@ void ProcedureCaller(const Tools& tools, bool big) {
       edge.at("link_symbol").at("slot_va").dump() + "ull;\n" +
       "constexpr u64 other=0x200000000ull, service=" + destinations.at(0).at("va").dump() +
       "ull, alternate=" + destinations.at(1).at("va").dump() +
-      "ull, leaf=" + destinations.at(2).at("va").dump() + "ull;\n" + R"cpp(
+      "ull, leaf=" + destinations.at(2).at("va").dump() +
+      "ull, saved=" + destinations.at(3).at("va").dump() +
+      "ull, split=" + destinations.at(4).at("va").dump() + "ull;\n" + R"cpp(
 struct RegisterState {
-  u64 x0=0,x1=56,x9=0,x16=0,x17=0,x30=0;
+  u64 x0=0,x1=56,x9=0,x16=0,x17=0,x19=0,x30=0;
   unsigned reads=0,mode=0;
   template<unsigned Bits> u64 load_)cpp" + (big ? "be" : "le") + R"cpp((u64 address,bool,bool) {
     static_assert(Bits==64);
     if(address!=slot || x16!=(slot&~4095ull))throw 1;
     if(++reads==2 && mode==3)throw 7;
     if(mode==4)return other+(reads==2?alternate:service);
+    if(mode==5)return other+saved;
     return 0x8000+reads*4;
   }
 };
@@ -1325,13 +1335,13 @@ struct Host {
     if(pc!=stub+4 || count!=1 || ++sites!=requests)throw 3;
   }
   void verify(RegisterState& s,u64 pc,u64 entry,u64 branch,u64 dest){
-    const u64 expected=s.mode==4?other+(requests==2?alternate:service):0x8000+requests*4;
+    const u64 expected=s.mode==5?other+saved:s.mode==4?other+(requests==2?alternate:service):0x8000+requests*4;
     if(pc!=start+calls*4 || entry!=stub || branch!=stub+12 || dest!=expected ||
        s.x16!=slot || s.x17!=dest || s.reads!=requests || sites!=requests)throw 4;
   }
   Reply procedure_call_with_resume(RegisterState& s,u64 pc,u64 entry,u64 branch,u64 dest){
     verify(s,pc,entry,branch,dest);
-    if(s.mode==4){
+    if(s.mode==4 || s.mode==5){
       ++calls;
       if(!provider.try_entry(s,dest) || provider.returned!=pc+4)throw 11;
       s.x30=99;
@@ -1343,7 +1353,7 @@ struct Host {
   void procedure_tail(RegisterState& s,u64 pc,u64 entry,u64 branch,u64 dest){
     verify(s,pc,entry,branch,dest);
     if(s.x30!=99 || ++tails!=1)throw 5;
-    if(s.mode==4 && (!provider.try_entry(s,dest) || provider.returned!=99))throw 12;
+    if((s.mode==4 || s.mode==5) && (!provider.try_entry(s,dest) || provider.returned!=99))throw 12;
   }
   Reply call_with_resume(RegisterState&,u64,u64){++misses;return {false,0};}
   void tail(RegisterState&,u64,u64){++misses;}
@@ -1356,6 +1366,17 @@ struct Host {
       include(caller.at("open_adapter")) + R"cpp(}
 int main(){
   constexpr u64 biases[]{other,other+1,~3ull-service};
+  {
+    LoadedInstance<Provider> provider{other};
+    RegisterState s;
+    s.x0=45;s.x30=73;
+    for(unsigned word=1;word<204;++word)
+      if(provider.try_entry(s,other+split+4*word) || s.x19 || provider.returned)return 9;
+    if(!provider.try_entry(s,other+split) || s.x19!=45 || provider.returned!=73)return 10;
+    LoadedInstance<Provider> overflow{~3ull-split-4*3};
+    s.x19=0;
+    if(overflow.try_entry(s,overflow.bias+split) || s.x19 || overflow.returned)return 11;
+  }
   for(u64 bias : biases){
     LoadedInstance<Provider> provider{bias};
     RegisterState s;
@@ -1369,6 +1390,13 @@ int main(){
     s.mode=4;
     if(!env.try_entry(s,start) || s.x0!=25 || s.x30!=99 || env.queries!=1 ||
        env.provider.queries!=1 || env.provider.visits!=3 || env.calls!=2 || env.tails!=1)return 7;
+  }
+  {
+    caller_image::LoadedInstance<ProcedureRelay<Host>> env;
+    RegisterState s;
+    s.mode=5;
+    if(!env.try_entry(s,start) || s.x0!=15 || s.x19!=10 || s.x30!=99 ||
+       env.provider.visits || env.calls!=2 || env.tails!=1 || env.provider.returned!=99)return 8;
   }
   for(unsigned mode=0;mode<4;++mode){
     RegisterState s;

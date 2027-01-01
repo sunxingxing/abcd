@@ -2085,16 +2085,19 @@ constexpr auto entry_lookup_end = R"cpp(  };
 }
 )cpp";
 
-// Only the per-instance modular proof licenses this adapter. Neither
-// symbol identity nor a fixed-image dispatch proof can substitute for it.
+// VisitCalls proves complete machine behavior separately for call adapters
+// and returning leaves. A bound prefix alone cannot authorize entry.
 class LoadedDispatch {
  public:
   bool Include(const artifact::RecoveryEvidence::OpenRelation& relation,
                const artifact::OpenImageBinding& binding, const std::string& path) {
-    if (!relation.modular || !relation.maximum_bias || !binding.Valid() ||
+    if ((!relation.modular && !relation.state_leaf) || !relation.maximum_bias || !binding.Valid() ||
         binding.model != artifact::OpenImageBinding::Model::kRebased) return false;
+    if (!entries_.try_emplace(binding.entry, *relation.maximum_bias, binding.stride, path).second)
+      return false;
     ordinary_ |= relation.ordinary;
-    return entries_.try_emplace(binding.entry, *relation.maximum_bias, binding.stride, path).second;
+    leaves_ += relation.state_leaf;
+    return true;
   }
 
   bool Publish(const std::filesystem::path& directory, Json& manifest) const {
@@ -2129,7 +2132,9 @@ struct LoadedInstance : Host {
     if (!Write(directory / file, std::move(source).str())) return false;
     manifest["loaded_dispatch"] = {{"path", file}, {"entries", entries_.size()},
         {"type", "LoadedInstance"}, {"method", "try_entry"}, {"scope", "one_loaded_image"},
-        {"global_dispatch", false}, {"binding_verified", false}, {"hit", "one_open_adapter"},
+        {"global_dispatch", false}, {"binding_verified", false},
+        {"open_adapters", entries_.size() - leaves_}, {"state_leaves", leaves_},
+        {"hit", leaves_ ? "one_machine_body" : "one_open_adapter"},
         {"miss", "unchanged_state"}, {"requires_explicit_resume", ordinary_}};
     return true;
   }
@@ -2141,6 +2146,7 @@ struct LoadedInstance : Host {
     std::string path;
   };
   std::map<std::uint64_t, Entry> entries_;
+  std::size_t leaves_ = 0;
   bool ordinary_ = false;
 };
 
@@ -2938,8 +2944,8 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
             row["semantic_verification"]["refusal"] = facts.verification.refusal->reason;
           if (open.state_leaf || open.unwind_prefix || open.range_prefix || open.jump_prefix ||
               open.instruction_prefix || open.state_prefix) {
-            // The normal projection stops before local handler selection.
-            // Do not enroll this artifact in dispatch or modular coverage.
+            // Only a complete returning leaf can enter an instance table.
+            // Prefixes stop at a boundary and carry no dispatch rights.
             const auto path = id + (open.instruction_prefix ? ".instruction-prefix.inc" :
                                     open.state_prefix ? ".state-prefix.inc" :
                                     open.state_leaf ? ".state-leaf.inc" : open.range_prefix ? ".range-prefix.inc" :
@@ -3011,6 +3017,8 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
             }
             if (open.maximum_bias) {
               const auto& binding = *facts.verification.open_binding;
+              if (open.state_leaf && !loaded_dispatch.Include(open, binding, path))
+                return fail("invalid_loaded_entry");
               prefix["binding"] = {{"linked_entry", binding.entry}, {"extent_bytes", binding.bytes},
                                    {"bias_alignment", binding.stride}, {"maximum_bias", *open.maximum_bias}};
               prefix["requires"].push_back("same_loaded_instance_and_valid_bias");

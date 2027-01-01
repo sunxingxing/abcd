@@ -7221,6 +7221,8 @@ void ReturningStateLeaves(const string& cli, const string& compiler) {
   for (bool loaded : {false, true}) {
     const string dir = loaded ? "leaves-loaded" : "leaves-fixed";
     const auto rows = PartialExport(cli,loaded ? "leaves.so" : "leaves",dir);
+    const auto manifest = Json::parse(Read(fs::path(dir)/"manifest.json"));
+    Require(manifest.contains("loaded_dispatch")==loaded && !manifest.contains("open_dispatch"),dir);
     const auto& ordinary = rows.at("ordinary_leaf");
     Require(ordinary.contains("source") && !ordinary.at("semantic_verification").contains("state_leaf"),
             ordinary.dump());
@@ -7274,21 +7276,44 @@ struct Env {
       code += "void " + name + "(State& s,Env& env){\n" +
               Read(fs::path(dir)/proof.at("path").get<string>()) + "}\n";
     }
-    Write("leaf-host.cc",code + R"(
-int main() {
+    if (loaded) {
+      const auto& table = manifest.at("loaded_dispatch");
+      Require(table.at("entries")==3 && table.at("state_leaves")==3 && table.at("open_adapters")==0 &&
+              table.at("hit")=="one_machine_body" && !table.at("requires_explicit_resume").get<bool>() &&
+              !table.at("global_dispatch").get<bool>() && !table.at("binding_verified").get<bool>(),table.dump());
+      code += "using RegisterState=State;\n#include \"" + dir + "/" + table.at("path").get<string>() + "\"\n";
+      code += "constexpr u64 ordinary_va=bias+" + ordinary.at("va").dump() + "ull;\n";
+    }
+    code += R"(
+template<class Environment, class Invoke>
+int check(Invoke invoke) {
   for (unsigned mode=0;mode<6;++mode) {
     State s{mode};
-    Env env{mode<2 ? loaded_link_va : mode<5 ? saved_service_va : platform_write_va};
+    Environment env{};
+    env.base=mode<2 ? loaded_link_va : mode<5 ? saved_service_va : platform_write_va;
     try {
-      (mode<2 ? loaded_link : mode<5 ? saved_service : platform_write)(s,env);
+      invoke(mode,s,env);
       if (mode==1) return 1;
     } catch (int error) { if (mode!=1 || error!=2 || s.x19!=13 || s.x30!=17) return 2; }
     if (env.queries!=unsigned(bias!=0) || env.sites!=(mode<2) ||
         env.services!=(mode>=2 && mode<5) || env.redirects!=(mode==4) ||
         env.returns!=(mode==0 || mode==2 || mode==5) || (mode==5 && s.x18!=8)) return 3;
   }
+  return 0;
 }
-)");
+int main() {
+  if (int result=check<Env>([](unsigned mode,State& s,Env& env){
+    (mode<2 ? loaded_link : mode<5 ? saved_service : platform_write)(s,env);
+  })) return result;
+)";
+    if (loaded) code += R"(
+  return check<LoadedInstance<Env>>([](unsigned,State& s,LoadedInstance<Env>& env){
+    if (env.try_entry(s,ordinary_va) || env.try_entry(s,loaded_link_va+4) ||
+        env.sites || env.services || env.returns || env.redirects || s.x19!=13 || s.x30!=17) throw 7;
+    if (!env.try_entry(s,env.base)) throw 8;
+  });
+)";
+    Write("leaf-host.cc",code + "}\n");
     RunChecked({"ccache",compiler,"-std=c++20","-O2","-c","leaf-host.cc","-o","leaf-host.o"});
     RunChecked({compiler,"leaf-host.o","-o","leaf-host"});
     RunChecked({"./leaf-host"});
@@ -7303,6 +7328,7 @@ void StatePrefixes(const string& cli, const string& compiler) {
   for (bool loaded : {false,true}) {
     const string dir = loaded ? "state-loaded" : "state-fixed";
     const auto rows = PartialExport(cli, loaded ? "state_prefix.so" : "state_prefix", dir);
+    Require(!Json::parse(Read(fs::path(dir)/"manifest.json")).contains("loaded_dispatch"),dir);
     string code = "using u64=unsigned long long; using u32=unsigned;\n";
     code += string("constexpr u64 bias=") + (loaded ? "0x400000000ull" : "0") + R"cpp(;
 struct State {
