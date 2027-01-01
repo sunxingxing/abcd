@@ -247,6 +247,18 @@ void CheckChains(const string& cli, const string& clang, const string& linker, b
   emit("callback_tail", "blr x30\nblr x9\nb abort");
   emit("callback_after_root", "bl callback_after");
   emit("callback_after", "mov x1,x2\nmov x3,x4\nbl abort\nblr x3\nret");
+  emit("indirect_root", "bl indirect_after");
+  emit("indirect_after", "nop\nmov x1,x2\nbl abort\nbr x9");
+  emit("service_root", "bl service_after");
+  emit("service_after", "mov x3,x4\nnop\nbl abort\nsvc #0\nret");
+  emit("explicit_root", "bl explicit_after");
+  emit("explicit_after", "mov x7,x30\nnop\nbl abort\nret x7");
+  emit("mixed_root", "bl mixed_after");
+  emit("mixed_after", "1: cbz w1,1b\nnop\nbl abort\ncbnz x0,2f\nbr x6\n2: svc #0\nret x2");
+  emit("service_before", "svc #0\nbl abort\nret");
+  emit("service_bypass", "cbz x1,1f\nbl abort\nret\n1: svc #0\nbrk #0");
+  emit("explicit_bypass", "cbz x1,1f\nbl abort\nret\n1: ret x4");
+  emit("indirect_bypass", "cbz x1,1f\nbl abort\nret\n1: br x6");
   emit("callback_join_root", "bl callback_join");
   emit("callback_join", "cbz x7,1f\nblr x7\n1: bl abort\nret");
   emit("after_root", "bl after_observer");
@@ -295,7 +307,8 @@ void CheckChains(const string& cli, const string& clang, const string& linker, b
   for (string target : {"bypass", "alternate", "escape", "returning", "jumping", "tail", "unknown", "cycle_a", "handler",
                         "two_tails", "tail_return", "tail_cycle", "tail_missing", "tail_indirect",
                         "callback_exit", "callback_escape", "callback_split", "callback_bypass",
-                        "early_reply", "separate"})
+                        "early_reply", "separate", "service_before", "service_bypass",
+                        "explicit_bypass", "indirect_bypass"})
     emit("via_" + target, "bl " + target);
   std::vector<string> link{linker, "-shared", "chain.o", "-o", "chain.so"};
   if (imported) {
@@ -318,6 +331,7 @@ void CheckChains(const string& cli, const string& clang, const string& linker, b
     const auto name = row.at("symbol").get<string>();
     const auto view = row.value("conditional_reading", Json::object());
     if (name == "forward" || name == "again" || name == "abrupt_root" ||
+        name == "indirect_root" || name == "service_root" || name == "explicit_root" || name == "mixed_root" ||
         name == "joined_root" || name == "loop_root" || name == "nested_root" ||
         name == "callback_root" || name == "callback_again" ||
         name == "callback_tail_root" || name == "callback_after_root" || name == "callback_join_root" ||
@@ -363,7 +377,7 @@ void CheckChains(const string& cli, const string& clang, const string& linker, b
     else Require(chain.at("soname") == "libc.so", row.dump());
     ++accepted;
   }
-  Require(accepted == depth + 1 && rejected == 22 && additional == 19, "missing chain cases");
+  Require(accepted == depth + 1 && rejected == 26 && additional == 23, "missing chain cases");
 }
 
 void CheckDefinition(const string& cli, const string& clang, const string& linker) {

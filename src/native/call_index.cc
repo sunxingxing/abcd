@@ -3049,13 +3049,14 @@ std::vector<artifact::ReadingCall> CallIndex::RequiredResumeCalls(std::size_t in
   // No stop sink. A second missing edge or an undecoded path invalidates
   // the entire observation, even if the final call was discovered first.
   const auto failure = DecodeFlow(fn.code, target_.decode, flow, base, {}, fn.embedded_data, &limits);
-  const auto& exits = flow.boundaries;
-  // An opaque ordinary call may resume at its physical successor. An
-  // indirect jump has no such edge. Neither can witness the declaration.
-  if ((failure && !(limits.verified && limits.resume_outside)) || flow.has_register_jumps ||
-      exits.environment_transfer || exits.other_exit || flow.calls.empty()) return {};
-  auto summary = DescribeCalls(index, flow, CallResolution::kProvisional);
-  if (summary.open_control) return {};
+  if ((failure && !(limits.verified && limits.resume_outside)) ||
+      flow.boundaries.other_exit || flow.calls.empty()) return {};
+  // Request the validated physical prefix before any register jump.
+  // A readable prefix suffices for dominance, never for ABI binding.
+  artifact::RecoveryEvidence prefix;
+  auto summary = DescribeCalls(index, flow, CallResolution::kProvisional,
+                               flow.has_register_jumps ? &prefix : nullptr);
+  if (!summary.reading_control_available) return {};
   // The only permitted missing successor is a final ordinary call's
   // normal reply. Join it with returns and tails at one virtual exit.
   // Faults and traps have no edge to that exit.
@@ -3064,8 +3065,16 @@ std::vector<artifact::ReadingCall> CallIndex::RequiredResumeCalls(std::size_t in
     bool resume_outside;
 
     std::size_t Size() const { return points.size() + 1; }
+    // A transfer with unknown continuation can bypass every later call.
+    // Stop at the first such transfer, even when sequential resumption
+    // is possible. Never follow a register jump's placeholder target.
+    bool Exits(std::uint32_t site) const {
+      const auto& op = *points[site].operation;
+      return op.op == Op::kReturn || op.op == Op::kTailCall ||
+             op.EnvironmentTransfer() || (op.op == Op::kBranch && op.register_target);
+    }
     bool Valid(std::uint32_t site) const {
-      if (site == points.size()) return true;
+      if (site == points.size() || !points[site].operation || Exits(site)) return true;
       bool valid = true;
       points[site].VisitNormalSuccessors(site, [&](unsigned, ir::FlowEdgeKind kind, std::size_t next) {
         if (next < points.size()) valid &= points[next].operation.has_value();
@@ -3074,18 +3083,14 @@ std::vector<artifact::ReadingCall> CallIndex::RequiredResumeCalls(std::size_t in
       });
       return valid;
     }
-    bool Returns(std::uint32_t site) const {
-      const auto op = points[site].operation->op;
-      return op == Op::kReturn || op == Op::kTailCall;
-    }
     std::size_t Count(std::uint32_t site) const {
       if (site == points.size() || !points[site].operation) return 0;
-      if (Returns(site)) return 1;
+      if (Exits(site)) return 1;
       const auto path = points[site].NormalControl();
       return ir::HasTaken(path) + ir::HasNext(path);
     }
     ir::BlockId Target(std::uint32_t site, std::size_t ordinal) const {
-      if (Returns(site)) return {static_cast<std::uint32_t>(points.size())};
+      if (Exits(site)) return {static_cast<std::uint32_t>(points.size())};
       const auto& point = points[site];
       if (!ordinal && ir::HasTaken(point.NormalControl())) return {static_cast<std::uint32_t>(point.target)};
       return {site + 1};
