@@ -452,6 +452,10 @@ ELF 前端在已有动态符号遍历中记录函数定义所属的符号节点�
 
 ### 已加载共享库的开放入口
 
+当清单提供 `loaded_dispatch.return_observation` 时，可在定义完整的 `RegisterState` 后引入 `loaded-dispatch.inc` 和 `loaded-observer.inc`，用 `LoadedInstance<loaded_observation::ObservedHost<Host>>` 构造映像。每次调用 `loaded_observation::observe_entry(image, state, pc)` 都传入实际加载地址，仍由原表核对偏移、对齐和唯一入口。宿主保留映像选择及普通调用的应答责任，适配器占用 `observe_return` 成员。每个并发执行流独占一个映像实例，同一实例同步重入也使用此观察入口。
+
+结果的 `hit` 只表示命中。仅在执行返回事件时置位 `returned` 并记录 `target`。在宿主 `return_to` 之前，`matches_entry` 核对实际目标、入口链接寄存器、栈指针和当前调用约定要求保留的寄存器。普通调用另在 `resumes` 中记录请求次数及顺序恢复差异，回复比较排除链接寄存器。最终现场相符也应单独检查中途差异。两个检查沿用固定映像的后端寄存器投影和统计规则。每层同步调用在栈上持有自己的快照和计数，退出或抛出时恢复外层观察者。每次采样成本与调用约定指定的寄存器数成正比。观察结果只描述该次执行，不改变源码恢复等级。
+
 清单的 `loaded_dispatch` 描述 `loaded-dispatch.inc` 的入口。开放调用适配器须持有 `modular_relation.binding`，完整返回叶函数须持有 `state_leaf.binding`。两者都已核对唯一入口、指令范围、请求与恢复协议、存储访问和局部退出。叶函数单独验证零普通调用、零尾调用、至少一个可达返回和全部可达步骤，不授予寄存器保持或签名保证。清单分别用 `open_adapters` 和 `state_leaves` 计数。含叶函数时 `hit` 为 `one_machine_body`。`requires_explicit_resume` 对应普通调用，监管请求仍按各入口的 `supervisor_with_resume` 约定处理。
 
 输入来自 `VisitCalls` 的只读投影。单次导出按链接入口持有偏移上界、最小指令对齐及生成路径，重复入口视为证据冲突。N 个入口建表耗时 O(N log(N+1))，空间 O(N)，不复制正文。生成代码与跳板查找共用有序表二分查找，单次 O(log(N+1))。仅有前缀的函数和固定地址映像不参与。

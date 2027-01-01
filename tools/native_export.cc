@@ -3184,14 +3184,89 @@ OpenChainResult open_tail_chain(RegisterState& s, Host& host, u64 entry) {
 }
 )cpp";
 
-constexpr auto open_return_check = R"cpp(
+constexpr auto open_resume_trace = R"cpp(
 // Counts dynamic ordinary requests, including repeated visits to one PC.
 // Only a verified sequential reply contributes to resumed and mismatches.
 struct OpenResumeObservations {
   u64 requests = 0, resumed = 0, mismatches = 0;
   u64 first_request = 0, first_pc = 0, first_target = 0;
   OpenResumeChanges first_changes, all_changes;
+
+  void record(u64 request, u64 pc, u64 target, OpenResumeChanges changed) {
+    ++resumed;
+    if (!changed.any()) return;
+    all_changes.include(changed);
+    if (++mismatches == 1) {
+      first_changes = changed;
+      first_request = request;
+      first_pc = pc;
+      first_target = target;
+    }
+  }
 };
+template<class Machine>
+auto observe_open_resume(OpenResumeObservations* trace, const Machine& s, u64 pc, u64 target) {
+  const auto request = trace ? ++trace->requests : 0;
+  return [trace, request, pc, target, compare = capture_open_resume(s)](const Machine& after) {
+    if (trace) trace->record(request, pc, target, compare(after));
+  };
+}
+)cpp";
+
+constexpr auto loaded_return_check = R"cpp(
+struct Observation {
+  bool hit = false, returned = false, matches_entry = false;
+  u64 target = 0;
+  OpenResumeObservations resumes;
+};
+
+// Use LoadedInstance<ObservedHost<Host>>. Frames belong to synchronous
+// invocations, including when a host callback re-enters this image.
+template<class Host>
+struct ObservedHost : Host {
+  using Host::Host;
+  struct Frame {
+    ObservedHost& host;
+    Frame* outer;
+    const RegisterState& state;
+    Observation result;
+    decltype(observe_open_return(state, result.matches_entry)) compare;
+    Frame(ObservedHost& env, const RegisterState& s)
+        : host(env), outer(env.observe_return.active), state(s), compare(observe_open_return(s, result.matches_entry)) {
+      host.observe_return.active = this;
+    }
+    Frame(const Frame&) = delete;
+    ~Frame() { host.observe_return.active = outer; }
+  };
+  struct Recorder {
+    Frame* active = nullptr;
+    Recorder() = default;
+    Recorder(const Recorder&) = delete;
+    auto before_resume(const RegisterState& s, u64 pc, u64 target) const {
+      auto* trace = active && &active->state == &s ? &active->result.resumes : nullptr;
+      return observe_open_resume(trace, s, pc, target);
+    }
+  } observe_return;
+  void return_to(RegisterState& s, u64 target) {
+    auto* active = observe_return.active;
+    if (active && &active->state == &s) {
+      active->result.returned = true;
+      active->result.target = target;
+      active->compare(s, target);
+    }
+    Host::return_to(s, target);
+  }
+};
+template<class Image>
+[[nodiscard]] Observation observe_entry(Image& image, RegisterState& s, u64 pc) {
+  typename Image::Frame frame(image, s);
+  frame.result.hit = image.try_entry(s, pc);
+  return frame.result;
+}
+} // namespace loaded_observation
+)cpp";
+
+constexpr auto open_return_check = R"cpp(
 template<class Return>
 struct OpenCallObserver {
   const Return& returned;
@@ -3202,19 +3277,7 @@ struct OpenCallObserver {
 
   template<class Machine>
   auto before_resume(const Machine& s, u64 pc, u64 target) const {
-    ++trace.requests;
-    return [this, pc, target, compare = capture_open_resume(s)](const Machine& after) {
-      ++trace.resumed;
-      const auto changed = compare(after);
-      if (!changed.any()) return;
-      trace.all_changes.include(changed);
-      if (++trace.mismatches == 1) {
-        trace.first_changes = changed;
-        trace.first_request = trace.requests;
-        trace.first_pc = pc;
-        trace.first_target = target;
-      }
-    };
+    return observe_open_resume(&trace, s, pc, target);
   }
 };
 
@@ -5367,6 +5430,18 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
         }
         open_dispatch.DescribeCoverage(manifest);
         if (!loaded_dispatch.Publish(*output, manifest)) return fail("write_loaded_dispatch");
+        if (manifest.contains("loaded_dispatch")) {
+          const auto observer = backend.RenderOpenReturnObserver();
+          if (!observer.empty()) {
+            if (!Write(*output / "loaded-observer.inc", "namespace loaded_observation {\n" +
+                       observer + open_resume_trace + loaded_return_check)) return fail("write_loaded_observer");
+            manifest["loaded_dispatch"]["return_observation"] = {
+                {"path", "loaded-observer.inc"}, {"host", "loaded_observation::ObservedHost"},
+                {"entry", "loaded_observation::observe_entry"}, {"scope", "single_loaded_entry"},
+                {"sample", "before_host_return_to"}, {"strict_proof", false},
+                {"resume_observation", "sequential_ordinary_replies"}};
+          }
+        }
         if (!loaded_prefixes.Publish(*output, manifest)) return fail("write_loaded_prefixes");
         if (!loaded_leaves.Publish(*output, manifest)) return fail("write_loaded_leaves");
         if (!PublishProcedureLeaves(*output, manifest)) return fail("write_procedure_leaf_relay");
@@ -5425,6 +5500,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
             const auto observer = backend.RenderOpenReturnObserver();
             if (!observer.empty()) {
               chain += observer;
+              chain += open_resume_trace;
               chain += open_return_check;
             }
             if (!Write(*output / "open_chain.inc", chain)) return fail("write_open_chain");

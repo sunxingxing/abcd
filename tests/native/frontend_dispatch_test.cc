@@ -1921,6 +1921,84 @@ int main(){
   RunChecked({"./" + name + "-host"});
 }
 
+void LoadedObservation(const string& cli, const string& compiler, bool big) {
+  const string name = big ? "observed_be" : "observed_le";
+  Assemble(name, Function("invoke", "mov x9,x30\nblr x3\nmov x30,x9\nret") +
+                 Function("alternate", "mov x30,x4\nret"), big);
+  RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", name + ".o", "-o", name + ".so"});
+  const auto dir = name + "-out";
+  const auto rows = Export(cli, name + ".so", dir, 3);
+  const auto manifest = Json::parse(Read(dir + "/manifest.json"));
+  const auto& table = manifest.at("loaded_dispatch");
+  const auto& observer = table.at("return_observation");
+  Require(!observer.at("strict_proof").get<bool>() && table.at("entries") == 2, table.dump());
+  Write(name + ".cc", "using u64=unsigned long long;\nconstexpr u64 entry=" + rows.at(0).at("va").dump() +
+      "ull, alternate=" + rows.at(1).at("va").dump() + R"cpp(ull;
+struct RegisterState {
+  u64 x3=91,x4=55,x9=0,x18=0,x19=0,x20=0,x21=0,x22=0,x23=0,x24=0,x25=0,x26=0,x27=0,x28=0,x29=0,x30=72;
+  u64 sp=64,vectors[32][2]{};
+};
+struct Host {
+  u64 base;
+  unsigned mode=0,returns=0;
+  void (*nested)(Host&)=nullptr;
+  explicit Host(u64 bias):base(bias){}
+  u64 image_load_bias() const {return base;}
+  struct Reply {bool resumed; u64 destination;};
+  Reply call_with_resume(RegisterState& s,u64 pc,u64 target) {
+    if(pc!=base+entry+4 || target!=91 || s.x30!=pc+4)throw 1;
+    if(nested)nested(*this);
+    if(mode==1){++s.x19; ++s.sp; ++s.vectors[8][0];}
+    if(mode==2)throw 2;
+    s.x30=1;
+    return {mode!=3,mode==4?37:pc+4};
+  }
+  void redirect(RegisterState&,u64,u64 target){if(target!=37)throw 3;}
+  void return_to(RegisterState& s,u64){++returns; s.x19=9; s.x30=0;}
+};
+)cpp" + "#include \"" + dir + "/" + table.at("path").get<string>() + "\"\n#include \"" +
+      dir + "/" + observer.at("path").get<string>() + R"cpp("
+using namespace loaded_observation;
+using Image=LoadedInstance<ObservedHost<Host>>;
+int main(){
+  for(u64 base=0;base<=0x30000;base+=0x30000){
+    Image image(base);
+    RegisterState untouched;
+    auto miss=observe_entry(image,untouched,base+entry+4);
+    if(miss.hit || miss.returned || miss.matches_entry || untouched.x30!=72 || miss.resumes.requests)return 1;
+    image.nested=[](Host& host){
+      RegisterState other;
+      auto nested=observe_entry(static_cast<Image&>(host),other,host.base+alternate);
+      if(!nested.hit || !nested.returned || nested.matches_entry || nested.target!=55 || nested.resumes.requests)throw 4;
+    };
+    for(unsigned i=0;i<6;++i){
+      image.mode=i%5;
+      RegisterState s;
+      try {
+        auto result=observe_entry(image,s,base+entry);
+        const auto& trace=result.resumes;
+        if(!result.hit || trace.requests!=1 || image.mode==2)return 2;
+        if(image.mode>=3){
+          if(result.returned || result.matches_entry || trace.resumed || trace.mismatches)return 3;
+        }else{
+          if(!result.returned || result.target!=72 || result.matches_entry!=(image.mode==0) ||
+             s.x30 || s.x19!=9 || trace.resumed!=1 || trace.mismatches!=image.mode)return 4;
+          if(image.mode && (trace.first_pc!=base+entry+4 || trace.first_target!=91 || trace.first_request!=1 ||
+             trace.first_changes.general!=(1u<<19) || trace.all_changes.vector_low64!=256 ||
+             !trace.first_changes.stack_pointer))return 5;
+        }
+      }catch(int e){if(e!=2 || image.mode!=2)return 6;}
+      if(image.observe_return.active)return 7;
+    }
+    if(image.returns!=9)return 8;
+  }
+}
+)cpp");
+  RunChecked({"ccache", compiler, "-std=c++20", "-c", name + ".cc", "-o", name + "-host.o"});
+  RunChecked({compiler, name + "-host.o", "-o", name + "-host"});
+  RunChecked({"./" + name + "-host"});
+}
+
 void ProfileMachineBodies(const string& cli, const string& compiler, bool big) {
   const string name = big ? "body_be" : "body_le";
   Assemble(name, Function("invoke", "add x0,x0,#1\nbti c\nblr x3\nret") +
@@ -8539,6 +8617,7 @@ int main(int argc, char** argv) try {
   const auto cli = fs::canonical(argv[1]).string();
   cli_fixture::Workspace workspace;
   Profile(cli, argv[2]);
+  for (bool big : {false, true}) LoadedObservation(cli, argv[2], big);
   for (bool big : {false, true}) ProfileMachineLeaves(cli, argv[2], big);
   for (bool big : {false, true}) ProfileMachineBodies(cli, argv[2], big);
   for (bool big : {false, true}) EffectfulGaps(cli, big);
