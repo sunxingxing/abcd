@@ -510,7 +510,8 @@ void LoadBoundary(const string& cli, const string& clang, const string& linker,
   const auto& nodes = summary.at("target_base_loads");
   Require(nodes.size() == 1 && nodes.at(0).value("base_source", Json(nullptr)) == expected, nodes.dump());
   const auto& node = nodes.at(0);
-  const bool anchored = !expected.is_null() && expected.at("kind") == "pc_relative";
+  const bool anchored = !expected.is_null() && expected.at("kind") == "pc_relative" &&
+                        !expected.contains("computed_index");
   Require(node.contains("linked_address") == anchored && !node.contains("slot_import"), node.dump());
   if (anchored) {
     const auto& address = node.at("linked_address");
@@ -544,6 +545,53 @@ void BaseSource(const string& cli, const string& clang, const string& linker,
     Require(call.contains("target_base_source") && call.at("target_base_source") == expected &&
             text.find("base from " + note) != string::npos, call.dump() + text);
   }
+}
+
+Json ComputedIndex(unsigned reg, unsigned offset, unsigned width = 64, bool sign = false,
+                   unsigned stride = 1, bool subtract = false) {
+  return {{"index_register", reg}, {"index_offset", offset}, {"index_bits", width},
+          {"sign_extend", sign}, {"stride_bytes", stride}, {"subtract", subtract}};
+}
+
+void ComputedPointer(const string& cli, const string& clang, const string& linker, bool big) {
+  cli_fixture::Workspace workspace;
+  const auto row = Export(cli, clang, linker,
+      "ldr x8,[x0]; add x8,x8,#32; sub x11,x8,w3,sxtw #3; mov x3,x2; "
+      "sub x12,x11,#8; ldr x19,[x12,#16]; blr x19; blr x19; ret", big);
+  const auto term = ComputedIndex(3, 8, 32, true, 8, true);
+  const Json base{{"kind", "load"}, {"byte_offset", 0}, {"addend", 24}, {"computed_index", term}};
+  for (const auto* key : {"call_summary", "reading"}) {
+    const auto& calls = row.at(key).at("calls");
+    Require(calls.size() == 2 && calls[0].at("target_base_source") == base &&
+            calls[1].at("conditional_target_load").at("base_source") == base &&
+            !calls[1].contains("target_root") && !calls[0].contains("target_slot_import"), calls.dump());
+  }
+  const auto& node = row.at("call_summary").at("target_base_loads").at(0);
+  const auto& site = node.at("pointee_sites").at(0);
+  Require(!node.contains("pointee_accesses") && site.at("offset") == 20 &&
+          site.at("displacement") == 40 && site.at("index_role") == "physical", node.dump());
+  for (const auto& [name, value] : term.items()) Require(site.at(name) == value, site.dump());
+  const auto text = Read("out/" + row.at("reading").at("path").get<string>());
+  Require(text.find("base from load at +0 + 24 - i32(reg3) * 8 (index at +8)") != string::npos &&
+          text.find("index at access") == string::npos, text);
+}
+
+void SharedIndex(const string& cli, const string& clang, const string& linker, bool rejected_first) {
+  cli_fixture::Workspace workspace;
+  const string two_steps = "ldr x9,[x10]; blr x9; ret; ";
+  const string two_sites = "ldr x9,[x8,x4,lsl #3]; blr x9; ret; ";
+  const auto row = Export(cli, clang, linker,
+      "ldr x8,[x0]; add x8,x8,w2,uxtw #3; add x10,x8,x2; cbz x1,1f; " +
+      (rejected_first ? two_steps : two_sites) + "1: " + (rejected_first ? two_sites : two_steps));
+  const auto& summary = row.at("call_summary");
+  const auto& calls = summary.at("calls");
+  const auto& nodes = summary.at("target_base_loads");
+  const auto& accepted = calls.at(rejected_first ? 1 : 0);
+  Require(calls.size() == 2 && !calls.at(rejected_first ? 0 : 1).contains("target_base_source") &&
+          accepted.at("target_base_source").at("computed_index") == ComputedIndex(2, 4, 32, false, 8) &&
+          accepted.at("target_load").at("index").at("register") == 4 &&
+          nodes.size() == 1 && !nodes[0].contains("pointee_sites") &&
+          !nodes[0].contains("pointee_accesses"), summary.dump());
 }
 
 void AdjustedAddress(const string& cli, const string& clang, const string& linker, bool big) {
@@ -2353,7 +2401,25 @@ int main(int argc, char** argv) try {
                {{"kind", "pc_relative"}, {"pc_offset", 0}, {"alignment", 1}, {"addend", 32 + count * 8}},
                "pc(+0) + " + std::to_string(32 + count * 8));
   }
-  for (auto setup : {"adr x8,.+32; add w8,w8,#4; ", "adr x8,.+32; add x8,x8,x2; ",
+  for (bool big : {false, true}) ComputedPointer(argv[1], argv[2], argv[3], big);
+  for (bool first : {false, true}) SharedIndex(argv[1], argv[2], argv[3], first);
+  BaseSource(argv[1], argv[2], argv[3], "mov x8,#64; add x8,x8,x2,lsl #3; sub x8,x8,#8; ",
+             {{"kind", "constant_term"}, {"byte_offset", 8}, {"value", 56},
+              {"computed_index", ComputedIndex(2, 4, 64, false, 8)}},
+             "constant term 56 at +8 + u64(reg2) * 8 (index at +4)");
+  BaseSource(argv[1], argv[2], argv[3], "adr x8,.+32; add x8,x8,x2; ",
+             {{"kind", "pc_relative"}, {"pc_offset", 0}, {"alignment", 1}, {"addend", 32},
+              {"computed_index", ComputedIndex(2, 4)}}, "pc(+0) + 32 + u64(reg2) * 1 (index at +4)");
+  LoadBoundary(argv[1], argv[2], argv[3], "adr x4,.+32; add x4,x4,x2; ",
+               {{"kind", "pc_relative"}, {"pc_offset", 0}, {"alignment", 1}, {"addend", 32},
+                {"computed_index", ComputedIndex(2, 4)}});
+  BaseSource(argv[1], argv[2], argv[3], "add x8,x3,x1; ",
+             {{"kind", "entry"}, {"register", 3}, {"computed_index", ComputedIndex(1, 0)}},
+             "entry reg3 + u64(reg1) * 1 (index at +0)");
+  BaseSource(argv[1], argv[2], argv[3], "ldr x8,[x0]; add x8,x8,x2; ",
+             {{"kind", "load"}, {"byte_offset", 0}, {"computed_index", ComputedIndex(2, 4)}},
+             "load at +0 + u64(reg2) * 1 (index at +4)");
+  for (auto setup : {"adr x8,.+32; add w8,w8,#4; ", "adr x8,.+32; add x8,x8,x2,lsr #3; ",
                      "adr x8,.+32; 1: add x8,x8,#8; cbnz x2,1b; ",
                      "adr x8,.+32; cbz x2,1f; sub x8,x8,#8; 1: add x8,x8,#8; ",
                      "adr x8,.+32; blr x1; add x8,x8,#8; "})
@@ -2380,7 +2446,7 @@ int main(int argc, char** argv) try {
              {{"kind", "normal_response"}, {"byte_offset", 0}, {"register", 0}, {"addend", 16}},
              "reg0 after normal response at +0 + 16");
   for (auto setup : {"mov x4,x3; cbz x1,1f; mov x4,x2; 1: add x8,x4,#8; ",
-                     "mov w4,w3; add x8,x4,#8; ", "add x8,x3,x1; ",
+                     "mov w4,w3; add x8,x4,#8; ", "add x8,x3,x1; add x8,x8,x2; ",
                      "mov x4,x3; 1: add x4,x4,#8; cbnz x1,1b; mov x8,x4; "})
     BaseSource(argv[1], argv[2], argv[3], setup, nullptr);
   BaseSource(argv[1], argv[2], argv[3], "blr x1; mov x8,x0; ",
@@ -2406,7 +2472,7 @@ int main(int argc, char** argv) try {
                      "ldp x4,x5,[x0],#16; mov x8,x0; ", "ldr x4,[x0,#8]!; mov x8,x0; ",
                      "ldr x4,[x0]; mov w8,w4; ", "ldr x8,[x0]; cbz x2,1f; ldr x8,[x0]; 1: ",
                      "ldr x19,[x0]; blr x1; mov x8,x19; ", "ldr x8,[x0]; add w8,w8,#8; ",
-                     "ldr x8,[x0]; add x8,x8,x2; ", "ldr x8,[x0]; 1: add x8,x8,#8; cbnz x1,1b; ",
+                     "ldr x8,[x0]; add x8,x8,x2; sub x8,x8,x3; ", "ldr x8,[x0]; 1: add x8,x8,#8; cbnz x1,1b; ",
                      "ldp x4,x5,[x0]; mov x8,x4; cbz x1,1f; mov x8,x5; 1: add x8,x8,#8; "})
     BaseSource(argv[1], argv[2], argv[3], setup, nullptr);
   BaseSource(argv[1], argv[2], argv[3], "ldr x8,[x0]; add x8,x8,#8; ",

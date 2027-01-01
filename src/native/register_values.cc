@@ -4245,7 +4245,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     std::span<const Use> uses;
     const RegisterProjection& flow;
     std::span<const ScalarBinding> bindings;
-    unsigned zero_register;
+    const RegisterRoles& roles;
     bool base_query = false;
     auto size() const { return info.size(); }
     ir::PhiRow Row(Id id) const {
@@ -4255,7 +4255,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       // search. Unknown writes and normal call observations have no row.
       if (site == absent || uses.size() >= absent - site) return {};
       const auto& op = *flow.graph[site].operation;
-      if (op.bits != 64 || !op.RegisterMove(zero_register)) return {};
+      if (op.bits != 64 || !op.RegisterMove(roles.zero)) return {};
       return {static_cast<Id>(uses.size() + site), 1};
     }
     ir::PhiOrigin Origin(Id source) const {
@@ -4268,6 +4268,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
           if (binding.destination == source) {
             const auto& point = flow.graph[value.first];
             if (ImmediateAddressStep(*point.operation) ||
+                detail::LocalIndex(*point.operation, roles) ||
                 detail::StaticPointerBase(*point.operation, point.Word(value.first) * 4))
               return {source};
           }
@@ -4286,7 +4287,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       return Origin(source);
     }
   };
-  const EntryOrigins sealed{info, uses_, flow_, plan, roles_.zero};
+  const EntryOrigins sealed{info, uses_, flow_, plan, roles_};
   std::optional<graph::PhiOriginSearch<EntryOrigins>> entry_search;
   if ((origins && !projection.local_base_sites.empty()) ||
       (layout && !layout->reading_calls.empty())) {
@@ -4351,7 +4352,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
             break;
           }
           if (plan[value.first].destination != id) break;
-          if (!ImmediateAddressStep(op)) {
+          if (!ImmediateAddressStep(op) && !detail::LocalIndex(op, roles_)) {
             base = detail::StaticPointerBase(op, point.Word(value.first) * 4);
             break;
           }
@@ -4367,8 +4368,19 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
           for (auto it = steps.rbegin(); it != steps.rend(); ++it) {
             const auto site = info[(*it)->first].first;
             const auto& point = flow_.graph[site];
-            base->value = ScalarTransfer::Evaluate(*point.operation, base->value, 0);
-            if (base->kind == Source::Kind::kConstant) base->offset = point.Word(site) * 4;
+            if (auto index = detail::LocalIndex(*point.operation, roles_)) {
+              // One evaluation site per term. Never combine two register
+              // observations, even if the physical register is the same.
+              if (base->computed_index) {
+                result = {};
+                break;
+              }
+              base->computed_index = artifact::EvaluatedIndex{*index, point.Word(site) * 4};
+            } else {
+              base->value = ScalarTransfer::Evaluate(*point.operation, base->value, 0);
+              if (base->kind == Source::Kind::kConstant)
+                base->offset = point.Word(site) * 4;
+            }
             (*it)->second = result;
           }
         }
@@ -4467,8 +4479,14 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
           const auto [source, producer] = adjusted_base(origin);
           if (producer >= load_index.size() || index_of(producer, source->part) == absent) continue;
           auto& load = loads[index_of(producer, source->part)];
-          const auto index = detail::PhysicalIndex(op, roles_);
+          auto index = detail::PhysicalIndex(op, roles_);
           if (!index) continue;
+          std::optional<std::size_t> index_offset;
+          if (const auto& term = source->computed_index) {
+            if (index->width) continue;
+            index = term->index;
+            index_offset = term->offset;
+          }
           const auto definition = flow_.graph[producer].Word(producer) * 4;
           const auto offset = flow_.graph[site].Word(site) * 4;
           // Keep each event independently of fixed-field coalescing. The
@@ -4476,7 +4494,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
           const auto& demand = load_index[site];
           const bool valid = detail::VisitReadingMembers(op, {demand[0] != absent, demand[1] != absent},
               [&](const artifact::AddressMember& field) {
-                load.accesses.push_back({definition, offset, field, *index});
+                load.accesses.push_back({definition, offset, field, *index, index_offset});
                 if (!index->width) load.pointee.push_back(field);
               }, std::bit_cast<std::int64_t>(source->value));
           if (!valid && !index->width) load.valid = false;
@@ -6419,6 +6437,7 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
     if (layout && layout->reading_origins) {
       if (UpdatesLeftOperand(op)) updates |= bit & operands;
       if (ImmediateAddressStep(op)) adjustment_inputs |= operands;
+      else if (detail::LocalIndex(op, roles)) adjustment_inputs |= std::uint32_t{1} << op.left;
       if (OffsetBase(op)) offset_bases |= bit;
       if (op.op == Op::kUnsignedField && op.bits == 64 && !op.field.source && op.field.destination)
         scaled_offsets |= bit;

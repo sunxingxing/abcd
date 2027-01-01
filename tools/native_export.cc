@@ -232,8 +232,9 @@ std::string AddressExpressionText(const Json& expression) {
 }
 
 Json DescribeEntryAddress(const artifact::EntryAddress& base);
+void DescribeIndex(Json& item, const artifact::AddressIndex& index);
 
-Json DescribeBaseSource(const artifact::ReadingCall::BaseSource& base) {
+Json DescribeBaseOrigin(const artifact::ReadingCall::BaseSource& base) {
   using enum artifact::ReadingCall::BaseSource::Kind;
   switch (base.kind) {
     case kPcRelative: {
@@ -241,7 +242,10 @@ Json DescribeBaseSource(const artifact::ReadingCall::BaseSource& base) {
       source["kind"] = "pc_relative";
       return source;
     }
-    case kConstant: return {{"kind", "constant"}, {"byte_offset", base.offset}, {"absolute", base.value}};
+    case kConstant:
+      if (base.computed_index)
+        return {{"kind", "constant_term"}, {"byte_offset", base.offset}, {"value", base.value}};
+      return {{"kind", "constant"}, {"byte_offset", base.offset}, {"absolute", base.value}};
     case kEntry: return DescribeEntryAddress({base.reg, std::bit_cast<std::int64_t>(base.value)});
     case kLanding: return {{"kind", "landing"}, {"register", base.reg}};
     case kLatestResponse: return {{"kind", "latest_normal_return"}, {"register", base.reg}};
@@ -259,6 +263,24 @@ Json DescribeBaseSource(const artifact::ReadingCall::BaseSource& base) {
     }
   }
   throw std::logic_error("unknown address source");
+}
+
+Json DescribeBaseSource(const artifact::ReadingCall::BaseSource& base) {
+  auto node = DescribeBaseOrigin(base);
+  if (const auto& term = base.computed_index) {
+    auto& index = node["computed_index"];
+    DescribeIndex(index, term->index);
+    index["index_offset"] = term->offset;
+  }
+  return node;
+}
+
+void WritePhysicalIndex(std::ostream& out, const Json& index) {
+  out << (index.at("subtract") ? " - " : " + ") << (index.at("sign_extend") ? "i" : "u")
+      << index.at("index_bits") << "(reg" << index.at("index_register") << ") * "
+      << index.at("stride_bytes");
+  if (index.contains("index_offset")) out << " (index at +" << index.at("index_offset") << ")";
+  else out << " (index at access)";
 }
 
 void WriteAddressAddend(std::ostream& out, const Json& base) {
@@ -293,10 +315,13 @@ void WriteBaseSource(std::ostream& out, const Json& base) {
   else if (base.at("kind") == "pc_relative") out << PcBaseText(base);
   else if (base.at("kind") == "constant")
     out << "constant " << base.at("absolute") << " at +" << base.at("byte_offset");
+  else if (base.at("kind") == "constant_term")
+    out << "constant term " << base.at("value") << " at +" << base.at("byte_offset");
   else {
     out << "reg" << base.at("register") << " after normal response at +" << base.at("byte_offset");
     WriteAddressAddend(out, base);
   }
+  if (auto index = base.find("computed_index"); index != base.end()) WritePhysicalIndex(out, *index);
 }
 
 void WriteObservedFields(std::ostream& out, const Json& members, const artifact::ReadingInput* stack,
@@ -342,9 +367,7 @@ void WriteBaseLoads(std::ostream& out, const Json& view) {
           out << "// +" << site.at("offset") << " through pointer loaded at +" << load.at("byte_offset");
           if (load.contains("pair_element")) out << " element " << load.at("pair_element");
           if (indexed) {
-            out << (site.at("subtract") ? " - " : " + ") << (site.at("sign_extend") ? "i" : "u")
-                << site.at("index_bits") << "(reg" << site.at("index_register") << ") * "
-                << site.at("stride_bytes") << " (index at access)";
+            WritePhysicalIndex(out, site);
           } else {
             out << " (unmerged fixed access)";
           }
@@ -355,8 +378,6 @@ void WriteBaseLoads(std::ostream& out, const Json& view) {
     }
   }
 }
-
-void DescribeIndex(Json& item, const artifact::AddressIndex& index);
 
 Json DescribeEntryAddress(const artifact::EntryAddress& base) {
   Json source{{"kind", "entry"}, {"register", base.base}};
@@ -2267,7 +2288,7 @@ void DescribeBaseLoads(Json& view, std::span<const artifact::TargetBaseLoad> loa
     for (const auto& use : load.accesses) node["pointee_sites"].push_back(DescribeDereference(use));
     if (const auto& source = load.base_source) {
       node["base_source"] = DescribeBaseSource(*source);
-      if (source->kind == artifact::ReadingCall::BaseSource::Kind::kPcRelative) {
+      if (source->kind == artifact::ReadingCall::BaseSource::Kind::kPcRelative && !source->computed_index) {
         const artifact::TargetLoad::TableBase address{source->value, source->offset, source->alignment_shift};
         DescribeBaseSlot(node, start, load.operand, address, backend, module);
       }
@@ -4336,7 +4357,7 @@ Json DescribeTransfer(const artifact::Address& start, const artifact::ReadingCal
           record["pre_transfer_registers"].push_back(std::countr_zero(mask));
       }
       // Keep loader metadata separate from transfer binding.
-      if (base->kind == Kind::kPcRelative && description.module) {
+      if (base->kind == Kind::kPcRelative && !base->computed_index && description.module) {
         const artifact::TargetLoad::TableBase address{base->value, base->offset, base->alignment_shift};
         // An exact or conditional address already describes the transfer.
         // Historical slot contents must never override that observation.

@@ -350,11 +350,14 @@ struct ForwardedResult {
   unsigned result_register;
   bool tail;
 };
-// Shared by all reaching calls, in evaluation order, not byte order.
-struct ReturnSelection {
+// The physical register is sampled at the arithmetic instruction, which
+// need not be the memory access or the transfer consuming the address.
+struct EvaluatedIndex {
   AddressIndex index;
   std::size_t offset;
 };
+// Shared by all reaching calls, in evaluation order, not byte order.
+using ReturnSelection = EvaluatedIndex;
 // The pointer was loaded or returned at definition and passed by value at
 // offset. Both are instruction byte offsets in this body. The shape is in
 // target argument coordinates, including any independent array index.
@@ -861,6 +864,7 @@ struct ReadingCall {
     std::uint8_t alignment_shift = 0;  // align the producer PC before adding value
     std::uint64_t value = 0;  // absolute constant or modular addend to PC, entry, load or normal response
     LoadPart part = LoadPart::kSingle;  // kLoad only
+    std::optional<EvaluatedIndex> computed_index{};
   };
   std::optional<BaseSource> target_base_source{};
   const ProcedureDefinition* procedure_definition = nullptr;  // Borrowed from the pinned image.
