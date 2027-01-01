@@ -914,6 +914,20 @@ int main() {
     }
   };
   computed("scaled", "adr x9,.Ltarget-8\nmov x10,#2\nadd x9,x9,x10,lsl #2", true);
+  computed("select-increment", "cmp x0,#1\nmov x10,#1\ncsinc x10,x10,xzr,eq\n"
+                               "adr x9,.Ltarget-4\nadd x9,x9,x10,lsl #2", true);
+  computed("select-invert", "cmp x0,#1\nmov x10,#-1\ncsinv w10,w10,wzr,ne\n"
+                            "adr x9,.Ltarget+4\nadd x9,x9,w10,sxtw #2", true);
+  computed("select-negate", "cmp x0,#1\nmov x10,#4\nmov x11,#-4\ncsneg x10,x10,x11,ne\n"
+                            "adr x9,.Ltarget-4\nadd x9,x9,x10", true);
+  computed("select-always", "cmp x0,#1\nadr x9,.Ltarget\ncsel x9,x9,x1,al", true);
+  computed("select-mixed", "cmp x0,#1\nadr x9,.Ltarget\ncsel x9,x9,xzr,eq", false);
+  computed("select-raw", "cmp x0,#1\nmov x9,#1\ncsinc x9,x9,xzr,eq", false);
+  computed("select-narrow", "cmp x0,#1\nadr x9,.Ltarget\ncsel w9,w9,w9,eq", false);
+  computed("select-conflict", "cmp x0,#1\nmov x10,#2\ncsinc x10,x10,xzr,eq\n"
+                              "adr x9,.Ltarget-8\nadd x9,x9,x10,lsl #2", false);
+  computed("select-revoke", "mov x10,#1\n1: cmp x0,#1\ncsinc x11,x10,xzr,eq\n"
+                            "adr x9,.Ltarget-4\nadd x9,x9,x11,lsl #2\nmov x10,#2\ncbnz x0,1b", false);
   computed("reverse", "adr x9,.Ltarget+4\nmov x10,#-4\nadd x9,x10,x9", true);
   computed("joined", "mov x10,#8\ncbz x0,1f\nmov x10,#4\nlsl x10,x10,#1\n"
                      "1: adr x9,.Ltarget+8\nsub x9,x9,x10", true);
@@ -942,6 +956,7 @@ using u32=unsigned;
 using u64=unsigned long long;
 struct RegisterState {
   u64 x0=123,x9=0,x10=0,x30=42,sp=32,base=0,slots[2]{};
+  bool n=false,z=false,c=false,v=false;
   u64 function_address(unsigned id) const {
     constexpr u64 entries[]={)" + derived[0].at("va").dump() + "ull," +
       derived[1].at("va").dump() + "ull," + derived[2].at("va").dump() + R"(ull};
@@ -957,16 +972,25 @@ struct RegisterState {
     return slots[at/16];
   }
 };
+void sub_flags(RegisterState& s,u64 a,u64 b) {
+  const u64 value=a-b;
+  s.n=value>>63;
+  s.z=value==0;
+  s.c=a>=b;
+  s.v=((a^b)&(a^value))>>63;
+}
 )";
     for (unsigned i = 3; i--;) program += Source(name + suffix + "-out", derived[i]) + "\n";
     Write(nested + ".cc", program + R"(
 int main(){
   const u64 biases[]{0x200000,0x180000000};
-  for(auto bias:biases){
+  const u64 inputs[]{123,0x200000,0x180000000};
+  for(auto bias:biases)for(u64 input:inputs){
     RegisterState s;
+    s.x0=input;
     s.base=bias;
     function_0(s);
-    if(s.x0!=124 || s.sp!=32 || s.x30!=42 || s.x9!=s.function_address(2) ||
+    if(s.x0!=input+1 || s.sp!=32 || s.x30!=42 || s.x9!=s.function_address(2) ||
        s.x10!=s.x9 || s.slots[0]!=s.function_address(0)+8 || s.slots[1]!=42)return 1;
   }
 }
@@ -976,6 +1000,8 @@ int main(){
     RunChecked({"./" + nested});
   };
   replay("-derived", indirect);
+  replay("-selected", "str x30,[sp,#-16]!\ncmp x0,#512,lsl #12\nmov x9,#1\ncsinc x9,x9,xzr,eq\n"
+                      "adr x10,.Ltarget-4\nadd x9,x10,x9,lsl #2\nmov x10,x9\nblr x9\nldr x30,[sp],#16\nret");
   replay("-extended", "str x30,[sp,#-16]!\nadr x10,.Ltarget+8\nmov w9,#255\n"
                       "add x9,x10,w9,sxtb #3\nmov x10,x9\nblr x9\nldr x30,[sp],#16\nret");
   const auto ambiguous = link("-diverge",

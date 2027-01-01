@@ -975,21 +975,27 @@ std::optional<Failure> detail::ProveRegisterTargets(FlowStorage<Graph>& flow,
     if (op.op == Op::kRelativeAddress && op.symbolic_pc && !op.distance) {
       dst = start + i * 4 + static_cast<std::uint64_t>(op.displacement);
     } else if (Selects(op.op)) {
-      // Discovery has no sealed flag facts. Both outcomes must agree for
-      // every load bias, including after a new predecessor is discovered.
+      // Discovery has no sealed flag facts. Every possible outcome must
+      // agree in both load-bias coefficient and low result bits.
       const auto operand = [&](unsigned reg) -> std::optional<std::uint64_t> {
-        if (fixed && reg == roles.zero) return 0;
-        if (!address_known(reg)) return {};
+        if (reg == roles.zero) return 0;
+        if (!known(reg)) return {};
         return state.address[reg];
       };
       const auto left = operand(op.left);
       const auto right = operand(op.right);
       const auto mask = op.bits == 32 ? std::uint64_t{UINT32_MAX} : UINT64_MAX;
-      if (!left || !right || (!fixed && !SelectPreservesBase(op)) ||
-          (*left & mask) != SelectAlternative(op, *right)) {
+      const bool left_relative = !fixed && address_known(op.left);
+      const bool right_relative = !fixed && address_known(op.right);
+      const bool always = op.condition < conditions.size() && conditions[op.condition] == UINT16_MAX;
+      if (!left || (left_relative && op.bits != 64) ||
+          (!always && (!right || left_relative != right_relative ||
+                       (right_relative && !SelectPreservesBase(op)) ||
+                       (*left & mask) != SelectAlternative(op, *right)))) {
         state.known &= ~bit(op.dst);
         return {};
       }
+      integer = !fixed && !left_relative;
       dst = *left & mask;
     } else {
       const auto rule = ScalarTransfer::Describe(op, roles);
