@@ -3387,6 +3387,11 @@ void DescribeReadingInputs(const native::StructuredFunction& function, std::size
         }
         origins.output.push_back({offset, point.Word(index) * 4, it->reg, bits,
                                   std::move(expression), Evaluation::kImmutable});
+        if (value.pc_site && bits == 64 && function.layout.reading_origins->image_relative) {
+          const auto& anchor = function.graph[*value.pc_site];
+          origins.output.back().pc_address = artifact::TargetLoad::TableBase{
+              value.value, anchor.Word(*value.pc_site) * 4, anchor.operation->distance};
+        }
         continue;
       }
     }
@@ -3459,6 +3464,11 @@ void DescribeReadingInputs(const native::StructuredFunction& function, std::size
     if (bits == 64 && op.RegisterMove(kRegisters.zero))
       origins.output.back().caller_base = it->caller_base;
     auto& input = origins.output.back();
+    if (state_only && function.layout.reading_origins && function.layout.reading_origins->image_relative &&
+        bits == 64 && op.op == Op::kRelativeAddress &&
+        op.symbolic_pc && evaluation == Evaluation::kImmutable)
+      input.pc_address = artifact::TargetLoad::TableBase{
+          static_cast<std::uint64_t>(op.displacement), input.definition_offset, op.distance};
     if (evaluation == Evaluation::kStackAddress)
       input.detail.stack_displacement = static_cast<std::int32_t>(op.displacement);
     if (evaluation == Evaluation::kImmutable && binding && op.RegisterMove(kRegisters.zero) &&

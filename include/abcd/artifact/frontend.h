@@ -1174,6 +1174,8 @@ struct ReadingInput {
     // kImmutable with reply_source only. Never a callee signature fact.
     std::uint32_t reply_offset;
   } detail{};
+  // Immutable address in this projection. The anchor may precede the writer.
+  std::optional<TargetLoad::TableBase> pc_address{};
 };
 // A complete direct SP-derived register assignment in the same straight-line
 // region as its consuming transfer. Half-open offsets include indentation

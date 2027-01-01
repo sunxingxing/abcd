@@ -954,13 +954,26 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
       if (!system) Require(row.contains("open_adapter"), name + ": no open state adapter");
       const auto& reading = row.at("reading");
       const auto& summary = row.at("call_summary");
-      Require(summary.at("language_throw_possible") == true &&
+      // A runtime fragment containing only supervisor transfers still
+      // admits machine faults, but has no language-level call to unwind.
+      const bool supervisor_only = system && summary.value("incomplete_continuation", false) &&
+          summary.at("calls").empty() && reading.contains("environment_boundary");
+      Require(summary.at("language_throw_possible") == !supervisor_only &&
               summary.at("machine_fault_possible") == true &&
               summary.at("read_before_abrupt") == true &&
               summary.at("write_before_abrupt") == true, name);
-      Require(row.at("source_recovery").at("representation") == "opaque_calls" &&
-              summary.at("open_control") == false &&
-              readability::CorrespondingCalls(summary.at("calls"), reading.at("calls")),
+      const auto& representation = row.at("source_recovery").at("representation");
+      if (system && summary.value("incomplete_continuation", false)) {
+        Require(row.at("refused") == "fallthrough_outside" && representation == "fragment" &&
+                row.at("recovery_level") == "partial" && summary.at("open_control") == true &&
+                reading.at("continuation") == "bounded_paths" && reading.at("incomplete_before") == row.at("size") &&
+                reading.at("environment_boundary").at("resume") == "next_instruction_only",
+                name + ": wrong runtime continuation");
+      } else {
+        Require(representation == "opaque_calls" && summary.at("open_control") == false,
+                name + ": wrong reading coverage");
+      }
+      Require(readability::CorrespondingCalls(summary.at("calls"), reading.at("calls")),
               name + ": inconsistent reading and summary calls");
       Require(row.contains("refused") && reading.at("executable") == false &&
               reading.at("effects") == "unknown", row.dump());
@@ -1356,15 +1369,26 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
           if (values.size() == 1) {
             const auto& load = values.front();
             Require((load.value("callee_base", false) || load.contains("caller_entry_base") ||
-                     load.at("evaluation") == "joined" ||
-                     (load.at("evaluation") == "definition" &&
+                     view.contains("target_load") || load.value("evaluation", "") == "joined" ||
+                     (load.value("evaluation", "") == "definition" &&
                       load.at("expression").get<string>().starts_with(
                           "at(+" + load.at("definition_offset").dump() + ", read_"))) &&
                     (!view.contains("target_register") ||
                      view.at("target_register") != load.at("register")), view.dump());
           }
-          string expected = "site=+" + view.at("byte_offset").dump() + "); // pre-transfer state only: ";
           const auto& reading_text = row.at("reading_text").get_ref<const string&>();
+          string expected = "site=+" + view.at("byte_offset").dump() + "); // ";
+          if (view.contains("target_load")) {
+            const auto prefix = expected + "target loaded at +" +
+                view.at("target_load").at("byte_offset").dump() + " from ";
+            const auto start = reading_text.find(prefix);
+            Require(start != string::npos, view.dump());
+            const auto end = reading_text.find("; pre-transfer state only: ", start);
+            Require(end != string::npos && end < reading_text.find('\n', start) &&
+                    reading_text.find("(registers at load)", start) < end, view.dump());
+            expected = reading_text.substr(start, end - start) + "; ";
+          }
+          expected += "pre-transfer state only: ";
           std::set<unsigned> seen;
           for (const auto& value : values) {
             if (!seen.empty()) expected += ", ";
@@ -1427,6 +1451,18 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
             } else {
               Require(!value.contains("stack_record"), value.dump());
               expected += value.at("expression").get<string>();
+            }
+            if (value.contains("initial_ascii")) {
+              const auto& note = value.at("initial_ascii");
+              const auto& alignment = note.at("requires_bias_multiple_of");
+              const auto& literal = note.at("text").get_ref<const string&>();
+              Require(value.at("definition_bits") == 64 && value.contains("definition_offset") &&
+                      note.at("linked_va").is_number_unsigned() && (alignment == 1 || alignment == 4096) &&
+                      !literal.empty() && literal.size() <= 80 &&
+                      std::ranges::all_of(literal, [](unsigned char c) { return c >= 32 && c <= 126; }), note.dump());
+              expected += " [initial ASCII " + note.at("text").dump();
+              if (alignment != 1) expected += " if load bias is a multiple of " + alignment.dump();
+              expected += "]";
             }
           }
           Require(Count(row.at("reading_text").get_ref<const string&>(), expected) == 1, view.dump());

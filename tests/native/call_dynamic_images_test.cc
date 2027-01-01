@@ -2941,6 +2941,44 @@ int main(){
   RunChecked({"./procedure"});
 }
 
+void PreparedText(const Tools& tools, bool big) {
+  using floating_guest::Function;
+  const string name = big ? "text-be" : "text-le";
+  floating_guest::Assemble(name,
+      Function("page_text", "adrp x8,.Ltext\nadd x0,x8,:lo12:.Ltext\nb first_import") +
+      Function("direct_text", "adr x0,.Ltext\nb first_import") +
+      Function("mutable_text", "adr x0,.Lmutable\nb first_import") +
+      Function("control_byte", "adr x0,.Lcontrol\nb first_import") +
+      Function("inline_limit", "adr x0,.Llong+1\nb first_import") +
+      Function("over_limit", "adr x0,.Llong\nb first_import") +
+      Function("empty_text", "adr x0,.Llong+81\nb first_import") +
+      Function("dynamic_text", "adr x8,.Ltext\nadd x0,x8,x9\nb first_import") +
+      ".section .rodata\n.Ltext: .byte 97,34,92,98,0\n.Lcontrol: .byte 97,1,98,0\n"
+      ".Llong: .fill 81,1,65\n.byte 0\n"
+      ".data\n.Lmutable: .asciz \"mutable\"\n", big);
+  RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", "--no-relax", name + ".o", "-o", name});
+  const auto rows = Export(tools, name, name + "-out", 3);
+  Require(rows.size() == 8, rows.dump());
+  for (const auto& row : rows) {
+    const auto& reading = row.at("reading");
+    const auto& value = reading.at("calls").front().at("pre_transfer_values").front();
+    const auto body = Read(std::filesystem::path(name + "-out") / reading.at("path").get<string>());
+    const bool page = row.at("symbol") == "page_text";
+    const bool limit = row.at("symbol") == "inline_limit";
+    const bool observed = page || limit || row.at("symbol") == "direct_text";
+    Require(row.contains("refused") && !row.contains("source") &&
+            !row.at("call_summary").at("calls").front().contains("pre_transfer_values") &&
+            value.contains("initial_ascii") == observed &&
+            (body.find("initial ASCII") != string::npos) == observed, value.dump() + body);
+    if (!observed) continue;
+    const auto& note = value.at("initial_ascii");
+    Require(note.at("text") == (limit ? string(80, 'A') : "a\"\\b") &&
+            note.at("requires_bias_multiple_of") == (page ? 4096 : 1) &&
+            note.at("linked_va") != 0 && body.find(note.at("text").dump()) != string::npos &&
+            value.at("expression").get<string>().find("ASCII") == string::npos, value.dump() + body);
+  }
+}
+
 void DeclaredRequestValues(const Tools& tools, bool big) {
   using floating_guest::Function;
   const string name = big ? "prepared-be" : "prepared-le";
@@ -5417,6 +5455,7 @@ int main(int argc, char** argv) try {
   for (bool big : {false, true}) {
     SectionlessImports(tools, big);
     DefinedProcedures(tools, big);
+    PreparedText(tools, big);
     DeclaredRequestValues(tools, big);
     ProcedureCaller(tools, big);
     StateOnlyLeaves(tools, big);
