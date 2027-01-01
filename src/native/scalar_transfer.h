@@ -30,8 +30,13 @@ inline bool ScalarPostIndex(const Operation& op) {
 // Vector data cannot alias the general base, even for equal slot numbers.
 // The original transfer owns writeback after its last successful element.
 inline bool PlainWriterUpdate(const Operation& op) {
-  if (op.memory.stack || !op.memory.Writeback()) return false;
-  return op.PlainVectorTransfer() || (op.PlainFieldTransfer() && ScalarPostIndex(op));
+  const auto& memory = op.memory;
+  if (memory.stack || !memory.Writeback() || memory.Indexed() || memory.discard_result) return false;
+  if (op.PlainVectorTransfer()) return true;
+  // An integer base must be distinct from both data slots. Keep this
+  // address proof independent of scalar helper signature eligibility.
+  return (op.PlainFieldTransfer() || op.PlainFieldPair()) &&
+         op.left != op.dst && (!memory.pair || op.left != memory.second);
 }
 
 // A physical load result is selected by its original destination. Two

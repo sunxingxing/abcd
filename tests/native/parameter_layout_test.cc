@@ -209,9 +209,9 @@ void AddWriterCases(std::vector<Example>& examples) {
       {0, 32, true, true, {.update = true}}, {4, 32, false, true}});
   examples.push_back({"tail_writer_pair", "b writer_pair", {{3, 0, {}, pair, true}}});
   // The second word alone touches the saved link or escapes the frame.
-  auto pair_call = [](unsigned offset) {
+  auto pair_call = [](unsigned offset, string target = "tail_writer_pair") {
     return "sub sp,sp,#32\nstr x30,[sp,#16]\nadd x3,sp,#" + std::to_string(offset) +
-           "\nbl tail_writer_pair\nldr x30,[sp,#16]\nadd sp,sp,#32\nret";
+           "\nbl " + target + "\nldr x30,[sp,#16]\nadd sp,sp,#32\nret";
   };
   examples.push_back({"pair_before_link", pair_call(8), {}});
   examples.push_back({"pair_after_link", pair_call(24), {}});
@@ -252,11 +252,18 @@ void AddWriterCases(std::vector<Example>& examples) {
   examples.push_back({"mixed_writer", "str x1,[x3,#16]\nb writer_pair",
                       {{3, 0, {}, mixed, true, true}}});
   examples.back().local = {3, 64, 16, 0, 1};
-  reject("tail_pair_update", "b pair_update", 0);
+  examples.push_back({"tail_pair_update", "b pair_update", {}});
+  examples.push_back({"pair_update_safe", pair_call(8, "tail_pair_update"), {}});
+  reject("pair_update_hit", pair_call(12, "tail_pair_update"), 12, artifact::Stage::kCallingConvention);
+  reject("pair_update_escape", pair_call(28, "tail_pair_update"), 12, artifact::Stage::kCallingConvention);
+  reject("pair_update_external", Ordinary("mov x3,x1", "pair_update"), 8);
   reject("tail_writer_release", "b writer_release", 0);
   const auto cursor = std::make_shared<const Members>(Members{{0, 32, true, true, {.update = true}}});
   examples.push_back({"tail_writer_writeback", "b writer_writeback", {{3, 0, {}, cursor, true}}});
-  reject("tail_writer_preindex", "b writer_preindex", 0);
+  examples.push_back({"tail_writer_preindex", "b writer_preindex", {}});
+  examples.push_back({"preindex_safe", pair_call(8, "tail_writer_preindex"), {}});
+  reject("preindex_hit", pair_call(12, "tail_writer_preindex"), 12, artifact::Stage::kCallingConvention);
+  reject("preindex_external", Ordinary("mov x3,x1", "writer_preindex"), 8);
   // The four-byte post-index store accesses the old address. Only the
   // updated cursor reaches the link in the first call and leaves it in the second.
   examples.push_back({"cursor_after", "sub sp,sp,#32\nstr x30,[sp,#8]\nadd x3,sp,#4\n"
@@ -1441,7 +1448,12 @@ void Inspect(const string& image, const std::vector<Example>& examples, bool con
       CheckProjections(name, source, slots);
       CheckForest(name, source);
       using Steps = std::vector<artifact::AddressStep>;
-      if (name == "raw_pair_gap" || name == "raw_chain_gap" || name == "split_single_gap") {
+      if (name == "tail_pair_update" || name == "tail_writer_preindex") {
+        const auto target = slots.at(name.substr(5));
+        Require(source.stateful_calls.empty() && !source.store_bits && !source.stateful.result_bits &&
+                    source.text.find("return function_" + std::to_string(target) + "(s);") != string::npos,
+                name + ": writeback must retain the complete state transfer");
+      } else if (name == "raw_pair_gap" || name == "raw_chain_gap" || name == "split_single_gap") {
         const auto target = slots.at(name.substr(0, name.size() - 4));
         Require(source.stateful_calls.empty() && !source.store_bits && !source.stateful.result_bits &&
                     source.text.find("function_" + std::to_string(target) + "(s);") != string::npos,

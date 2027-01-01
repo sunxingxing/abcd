@@ -255,14 +255,16 @@ using Rows = std::map<string, Json>;
 void CheckObservations(const Example& test, const Json& row) {
   const auto& facts = row.at("checked_return").at("observations");
   Require(facts.is_object() && facts.at("diagnostic_only") == true, row.dump());
-  if (test.name == "pair_store" || test.name == "wide_pair") {
+  if (test.name == "pair_store" || test.name == "wide_pair" || test.name == "pair_update") {
     const auto& alias = facts.at("stack_aliases").at(0);
     const auto& range = alias.at("writes").at(0);
     const int begin = test.name == "wide_pair" ? -8 : 0;
+    const int end = test.name == "pair_update" ? 16 : 8;
     Require(alias.at("offset") == 4 && alias.at("known_footprint") == true &&
+            alias.at("saves").at(0).at("register") == 30 &&
             alias.at("writes").size() == 1 && range.at("input") == 3 &&
-            range.at("begin") == begin && range.at("end") == 8 &&
-            range.at("conflicting_input_minus_sp").at(0) == Json::array({-23, -8 - begin}), alias.dump());
+            range.at("begin") == begin && range.at("end") == end &&
+            range.at("conflicting_input_minus_sp").at(0) == Json::array({-15 - end, -8 - begin}), alias.dump());
   }
   if (test.name == "guarded" || test.name == "guarded_fields" || test.name == "indirect_field") {
     const auto& alias = facts.at("stack_aliases").at(0);
@@ -348,7 +350,7 @@ void CheckBody(const Example& test, const Json& row, const Rows& rows, const fs:
   const auto instructions = 1 + std::ranges::count(test.body, '\n');
   CheckObservations(test, row);
   auto checked = row.at("checked_return");
-  if (test.name.starts_with("structure_") || test.name == "pair_update" || test.name == "vector_index" ||
+  if (test.name.starts_with("structure_") || test.name == "vector_index" ||
       test.name == "vector_signed" || test.name == "vector_full") {
     const auto& alias = checked.at("observations").at("stack_aliases").at(0);
     Require(!alias.at("known_footprint").get<bool>() && !alias.contains("writes") &&
@@ -463,7 +465,7 @@ struct RegisterState {
   }
 };
 )cpp";
-  for (const auto* name : {"pair_store", "wide_pair", "pair_guard", "vector_save", "vector_writer",
+  for (const auto* name : {"pair_store", "wide_pair", "pair_update", "pair_guard", "vector_save", "vector_writer",
                            "vector_index", "vector_signed", "structure_list", "structure_interleave",
                            "structure_lane"}) {
     const auto& checked = rows.at(name).at("checked_return");
@@ -534,6 +536,20 @@ int main() {
   RegisterState wide;
   wide.x3 = 80;
   if (wide_pair(wide) || wide.sp != 96 || wide.x30 != 23 || wide.bytes[72] != 17) return 4;
+  RegisterState cursor;
+  cursor.x3 = 64;
+  if (!pair_update(cursor) || cursor.x3 != 80 || cursor.x30 != cursor.link || cursor.sp != 96) return 18;
+  cursor.x3 = 72;
+  if (pair_update(cursor) || cursor.x3 != 88 || cursor.x30 != 23 || cursor.sp != 96) return 19;
+  RegisterState partial;
+  partial.fault = true;
+  try {
+    (void)pair_update(partial);
+    return 20;
+  } catch (const Fault&) {
+    if (partial.x3 != 16 || partial.sp != 80 || partial.loads ||
+        partial.bytes[16] != 17 || partial.bytes[24] != 0) return 21;
+  }
   RegisterState interrupted;
   interrupted.fault = true;
   try {
