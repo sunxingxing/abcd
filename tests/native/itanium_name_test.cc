@@ -119,6 +119,18 @@ int main() try {
   Check("_Z1f3BoxIivE", "f(Box<int, void>)");
   Check("_ZNSaIcEC1Ev", "std::allocator<char>::allocator()");
   Check("_ZNSs4sizeEv", "std::string::size()");
+  Check("_ZNSsC2ERKSsS0_", "std::basic_string<char, std::char_traits<char>, std::allocator<char> >::basic_string(std::string const&, std::string const&)");
+  Check("_ZNSiC1IPiEET_S0_", "std::basic_istream<char, std::char_traits<char> >::basic_istream<int*>(int*, int*)");
+  Check("_ZNSoC2ERSd", "std::basic_ostream<char, std::char_traits<char> >::basic_ostream(std::iostream&)");
+  Check("_ZTv0_n8_NSdD1Ev", "virtual thunk to std::basic_iostream<char, std::char_traits<char> >::~basic_iostream()");
+  Check("_ZGTt1fi", "transaction clone for f(int)");
+  Check("_ZGTn1fIPFivEET_v", "non-transaction clone for int (*f<int (*)()>())()");
+  Check("_ZGTtThn8_N3Box3runEv", "transaction clone for non-virtual thunk to Box::run()");
+  Check("_ZGTtNK3BoxD1Ev", "transaction clone for Box::~Box() const");
+  Check("_ZGTnN3BoxC2Ev", "non-transaction clone for Box::Box()");
+  for (auto name : {"_ZGT", "_ZGTt", "_ZGTn1f", "_ZGTs1fi", "_ZGTtNK3BoxD1Ei",
+                    "_ZGTtNK3BoxC1Ev", "_ZNK3BoxD1Ev", "_ZNStD1Ev", "_ZNSsC1ES_",
+                    "_ZNSiD1Ei", "_ZNSoC2E", "_ZNSdC1IEv"}) Check(name);
   Check("_Z1f3BoxILin3ELj42ELm7ELb1ELx6ELy9EE", "f(Box<-3, 42u, 7ul, true, 6ll, 9ull>)");
   Check("_Z1f3BoxIiLb0EES0_", "f(Box<int, false>, Box<int, false>)");
   for (auto name : {"_Z1f3BoxILb2EE", "_Z1f3BoxILin0EE", "_Z1f3BoxILm01EE", "_Z1f3BoxILjn2EE",

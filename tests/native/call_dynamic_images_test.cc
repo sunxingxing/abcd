@@ -1723,6 +1723,10 @@ void ItaniumDeclarations(const Tools& tools, bool big) {
     string spelling, target, target_spelling;
   };
   std::map<string, Tail> tails{
+      {"_ZGTtN3Box4copyEv", {"transaction clone for Box::copy()", "_ZNSiD2Ev",
+                              "std::basic_istream<char, std::char_traits<char> >::~basic_istream()"}},
+      {"_ZNSdC1ERSi", {"std::basic_iostream<char, std::char_traits<char> >::basic_iostream(std::istream&)",
+                       "_ZGTn4emitRA4_i", "non-transaction clone for emit(int (&) [4])"}},
       {"_ZN3BoxILN2io4ToneE2EE4readEv", {"Box<(io::Tone)2>::read()",
                                         "_Z4drawIL4Moden1EEvS0_", "void draw<(Mode)-1>(Mode)"}},
       {"_Z4passIJRiOdEEvDpOT_", {"void pass<int&, double&&>(int&, double&&)",

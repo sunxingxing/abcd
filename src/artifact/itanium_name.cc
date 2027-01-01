@@ -7,6 +7,7 @@
 #include <charconv>
 #include <deque>
 #include <map>
+#include <utility>
 #include <vector>
 
 namespace abcd::artifact {
@@ -32,6 +33,27 @@ constexpr OperatorName operators[]{
 static_assert([] {
   for (const auto& op : operators)
     if (op.code.size() != 2 || std::ranges::count(operators, op.code, &OperatorName::code) != 1) return false;
+  return true;
+}());
+
+struct StandardClass {
+  std::string_view code;
+  std::string_view alias;
+  std::string_view specialization;
+  std::string_view primary;
+};
+constexpr StandardClass standard_classes[]{
+    {"Ss", "std::string", "std::basic_string<char, std::char_traits<char>, std::allocator<char> >", "basic_string"},
+    {"Si", "std::istream", "std::basic_istream<char, std::char_traits<char> >", "basic_istream"},
+    {"So", "std::ostream", "std::basic_ostream<char, std::char_traits<char> >", "basic_ostream"},
+    {"Sd", "std::iostream", "std::basic_iostream<char, std::char_traits<char> >", "basic_iostream"}};
+static_assert([] {
+  for (const auto& type : standard_classes) {
+    if (type.code.size() != 2 || !type.code.starts_with('S') ||
+        std::ranges::count(standard_classes, type.code, &StandardClass::code) != 1 ||
+        !type.specialization.starts_with("std::") || !type.specialization.substr(5).starts_with(type.primary))
+      return false;
+  }
   return true;
 }());
 
@@ -66,6 +88,7 @@ struct Encoding {
   std::vector<Id> substitutions;
   std::vector<Id> function_arguments;
   Id conversion = none;
+  bool clone_const_destructor = false;
 
   Id Add(Id parent, Kind kind, std::string_view text, std::string_view tags = {}, Id child = none) {
     const bool declarator = Postfix(kind) ||
@@ -309,37 +332,47 @@ struct Encoding {
 
   // An abbreviation can introduce a complete class, or just its primary
   // template. Neither consumes a numbered slot on its own.
-  Id SubstitutedType() {
+  Id SubstitutedType(std::string_view* special_member = nullptr) {
     if (Take("Sa")) return TemplateUse(Add(Add(none, Kind::kStandard, "std"), Kind::kStandardTemplate, "allocator"));
     if (Take("Sb")) return TemplateUse(Add(Add(none, Kind::kStandard, "std"), Kind::kStandardTemplate, "basic_string"));
-    if (Take("Ss")) return Add(none, Kind::kStandard, "std::string");
-    if (Take("Si")) return Add(none, Kind::kStandard, "std::istream");
-    if (Take("So")) return Add(none, Kind::kStandard, "std::ostream");
-    if (Take("Sd")) return Add(none, Kind::kStandard, "std::iostream");
+    for (const auto& type : standard_classes) {
+      if (!Take(type.code)) continue;
+      // A constructor or destructor names the primary class, not its
+      // typedef. Expanding the owner must not introduce numbered types.
+      if (special_member && (rest.starts_with('C') || rest.starts_with('D'))) {
+        *special_member = type.primary;
+        return Add(none, Kind::kStandard, type.specialization);
+      }
+      return Add(none, Kind::kStandard, type.alias);
+    }
     return TemplateUse(Substitution());
   }
 
   Id Name(bool nested, bool function, bool qualified, Id scope = none) {
+    std::string_view special_member;
     if (scope == none) {
       if (Take("St")) {
         scope = Add(none, Kind::kStandard, "std");
       } else if (nested && rest.starts_with('S')) {
-        scope = SubstitutedType();
+        scope = SubstitutedType(&special_member);
         if (scope == none || TemplatePrefix(scope)) return scope;
         if (parts[scope].kind != Kind::kName && parts[scope].kind != Kind::kInstance &&
             parts[scope].kind != Kind::kStandard) return none;
       }
     }
     for (;;) {
-      if (nested && scope != none && function && !qualified) {
+      if (nested && scope != none && function && (!qualified || clone_const_destructor)) {
         const bool destructor = Take("D0") || Take("D1") || Take("D2");
-        if (destructor || Take("C1") || Take("C2") || Take("C3")) {
+        if (destructor || (!qualified && (Take("C1") || Take("C2") || Take("C3")))) {
           const auto owner = parts[scope].kind == Kind::kInstance ? parts[scope].parent : scope;
-          if (parts[owner].kind != Kind::kName && !TemplatePrefix(owner)) return none;
+          if (special_member.empty()) {
+            if (parts[owner].kind != Kind::kName && !TemplatePrefix(owner)) return none;
+            special_member = parts[owner].text;
+          }
           if (!destructor && Take("I"))
-            return Add(scope, Kind::kConstructorTemplate, parts[owner].text);
+            return Add(scope, Kind::kConstructorTemplate, special_member);
           if (!Take("E") || (destructor && rest != "v")) return none;
-          return Add(scope, destructor ? Kind::kDestructor : Kind::kFunction, parts[owner].text);
+          return Add(scope, destructor ? Kind::kDestructor : Kind::kFunction, special_member);
         }
       }
       auto name = Identifier();
@@ -750,6 +783,8 @@ struct Encoding {
 std::optional<std::string> ItaniumFunctionSpelling(std::string_view symbol) {
   Encoding input{symbol};
   if (!input.Take("_Z")) return {};
+  const std::string_view clone = input.Take("GTt") ? "transaction clone for " :
+                                 input.Take("GTn") ? "non-transaction clone for " : "";
   std::string_view thunk;
   if (input.Take("T")) {
     const bool covariant = input.Take("c");
@@ -761,6 +796,9 @@ std::optional<std::string> ItaniumFunctionSpelling(std::string_view symbol) {
   const bool is_volatile = nested && input.Take("V");
   const bool is_const = nested && input.Take("K");
   const auto reference = nested && input.Take("R") ? " &" : nested && input.Take("O") ? " &&" : "";
+  // Some transaction clones encode a const-qualified destructor. Keep
+  // this spelling local to the clone, without relaxing constructors.
+  input.clone_const_destructor = !clone.empty() && is_const && !is_volatile && !*reference;
   const auto name = input.Parse({true, nested, is_const || is_volatile || *reference});
   if (name == Encoding::none || input.rest.empty()) return {};
   auto result = Encoding::none;
@@ -788,7 +826,9 @@ std::optional<std::string> ItaniumFunctionSpelling(std::string_view symbol) {
     }
   }
   const bool wrap_name = result != Encoding::none && input.parts[result].postfix_declarator;
-  std::string out(wrap_name ? std::string_view{} : thunk);
+  std::string prefix(clone);
+  prefix += thunk;
+  std::string out = wrap_name ? std::string{} : std::move(prefix);
   std::vector<Encoding::Visit> path;
   if (result != Encoding::none && !wrap_name) {
     input.Append(out, result, path);
@@ -806,9 +846,8 @@ std::optional<std::string> ItaniumFunctionSpelling(std::string_view symbol) {
   if (is_volatile) out += " volatile";
   out += reference;
   if (wrap_name) {
-    std::string declaration(thunk);
-    input.Append(declaration, result, path, out);
-    return declaration;
+    input.Append(prefix, result, path, out);
+    return prefix;
   }
   return out;
 }
