@@ -77,6 +77,15 @@ struct DispatchTableKey {
     if (!base) return {};
     return DispatchTableKey{base->address, base->bias_alignment, load.scale};
   }
+
+  // Conditional file observation only. Do not install this coordinate as
+  // a proven table_base or use it to bind transfers.
+  static std::optional<DispatchTableKey> FromInitialData(LoadCoordinate initial, const TargetLoad& load) {
+    if (!initial.bias_alignment || load.table_base || !load.index_width || !load.index_upper ||
+        load.scale != 8 || load.displacement || initial.address % 8 ||
+        *load.index_upper > (UINT64_MAX - initial.address) / load.scale) return {};
+    return DispatchTableKey{initial.address, initial.bias_alignment, load.scale};
+  }
 };
 
 // A relative table has two independent coordinates. A common image bias

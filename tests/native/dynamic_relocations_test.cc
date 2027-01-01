@@ -135,6 +135,27 @@ struct SharedObject {
       std::exit(1);                                  \
     }                                                \
   } while (false)
+void CheckInitialTable() {
+  TargetLoad load{{0, 0, 5, 3, 32, 8}};
+  const LoadCoordinate start{UINT64_MAX - 15, 4096};
+  CHECK(!DispatchTableKey::FromInitialData(start, load));
+  load.index_upper = 1;
+  const auto key = DispatchTableKey::FromInitialData(start, load);
+  CHECK(key && key->address == start.address && key->bias_alignment == 4096 && key->stride == 8);
+  CHECK(!DispatchTableKey::From(VirtualAddress{0}, load));
+  CHECK(!DispatchTableKey::FromInitialData({8, 0}, load));
+  CHECK(!DispatchTableKey::FromInitialData({9, 1}, load));
+  load.index_upper = 2;
+  CHECK(!DispatchTableKey::FromInitialData(start, load));
+  load.index_upper = 0;
+  CHECK(DispatchTableKey::FromInitialData(start, load));
+  load.scale = 4;
+  CHECK(!DispatchTableKey::FromInitialData(start, load));
+  load.scale = 8;
+  load.table_base.emplace();
+  CHECK(!DispatchTableKey::FromInitialData(start, load));
+}
+
 void CheckSparseDeclarations() {
   using Kind = DispatchTableKey::Declaration;
   for (unsigned count : {200u, 201u, 400u, 800u}) {
@@ -954,6 +975,7 @@ void Check(SharedObject image) {
 }
 }  // namespace
 int main() {
+  CheckInitialTable();
   CheckSparseDeclarations();
   // Aggregate construction must also work with Clang and libstdc++ when
   // the nested type cannot be default-emplaced by std::optional.

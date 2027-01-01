@@ -260,6 +260,26 @@ void WriteBaseSource(std::ostream& out, const Json& base) {
 void WriteObservedFields(std::ostream& out, const Json& members, const artifact::ReadingInput* stack,
                          bool single = false);
 
+void WriteBaseSlot(std::ostream& out, const Json& load) {
+  if (const auto address = load.find("linked_address"); address != load.end()) {
+    out << ", linked address " << address->at("va") << " if load bias is a multiple of "
+        << address->at("requires_bias_multiple_of");
+    if (const auto slot = load.find("slot_import"); slot != load.end()) {
+      out << ", declared " << (slot->at("weak").get<bool>() ? "weak " : "")
+          << slot->at("kind").get_ref<const std::string&>() << " import "
+          << slot->at("name").dump(-1, ' ', true, Json::error_handler_t::replace);
+    } else if (const auto object = load.find("object_definition"); object != load.end()) {
+      out << ", declared " << (object->at("weak").get<bool>() ? "weak " : "")
+          << "object definition "
+          << object->at("name").dump(-1, ' ', true, Json::error_handler_t::replace)
+          << " at linked address " << object->at("definition_va")
+          << " (" << object->at("bytes") << " bytes)";
+    } else if (const auto initial = load.find("initial_data_va"); initial != load.end()) {
+      out << ", initial linked data address " << *initial;
+    }
+  }
+}
+
 void WriteBaseLoads(std::ostream& out, const Json& view) {
   if (const auto loads = view.find("target_base_loads"); loads != view.end()) {
     for (const auto& load : *loads) {
@@ -267,23 +287,7 @@ void WriteBaseLoads(std::ostream& out, const Json& view) {
           << " (registers at load)";
       if (load.contains("pair_element")) out << ", element " << load.at("pair_element");
       if (const auto base = load.find("base_source"); base != load.end()) WriteBaseSource(out, *base);
-      if (const auto address = load.find("linked_address"); address != load.end()) {
-        out << ", linked address " << address->at("va") << " if load bias is a multiple of "
-            << address->at("requires_bias_multiple_of");
-        if (const auto slot = load.find("slot_import"); slot != load.end()) {
-          out << ", declared " << (slot->at("weak").get<bool>() ? "weak " : "")
-              << slot->at("kind").get_ref<const std::string&>() << " import "
-              << slot->at("name").dump(-1, ' ', true, Json::error_handler_t::replace);
-        } else if (const auto object = load.find("object_definition"); object != load.end()) {
-          out << ", declared " << (object->at("weak").get<bool>() ? "weak " : "")
-              << "object definition "
-              << object->at("name").dump(-1, ' ', true, Json::error_handler_t::replace)
-              << " at linked address " << object->at("definition_va")
-              << " (" << object->at("bytes") << " bytes)";
-        } else if (const auto initial = load.find("initial_data_va"); initial != load.end()) {
-          out << ", initial linked data address " << *initial;
-        }
-      }
+      WriteBaseSlot(out, load);
       if (const auto fields = load.find("pointee_accesses"); fields != load.end()) {
         out << ", observed accesses through loaded pointer";
         WriteObservedFields(out, *fields, nullptr);
@@ -1906,6 +1910,31 @@ Json DescribeObjectSlot(const artifact::ObjectDefinition& object) {
           {"definition_va", object.definition.value}, {"bytes", object.bytes}, {"value_known", false}};
 }
 
+// Only a relocation to local data provides an initial table coordinate.
+// A dynamic declaration alone cannot identify the loaded object.
+std::optional<artifact::LoadCoordinate> DescribeBaseSlot(
+    Json& node, const artifact::Address& start, const artifact::TargetLoadOperand& load,
+    const artifact::TargetLoad::TableBase& address, const artifact::Backend& backend,
+    const artifact::ModuleInfo* module) {
+  const auto base = LinkedLoad(start, load, address);
+  if (!base) return {};
+  node["linked_address"] = {{"va", base->address}, {"requires_bias_multiple_of", base->bias_alignment}};
+  if (!module) return {};
+  const auto* write = module->FindPointerSlot({base->address});
+  if (const auto* symbol = write ? module->FindUndefined(write->symbol_index) : nullptr) {
+    node["slot_import"] = DescribeUndefined(*symbol);
+    node["slot_import"]["table"] = "dynamic";
+  } else if (const auto* object = module->FindObjectSlot({base->address})) {
+    node["object_definition"] = DescribeObjectSlot(*object);
+  } else if (!write) {
+    if (const auto initial = backend.InitialDataPointer({base->address})) {
+      node["initial_data_va"] = initial->value;
+      return artifact::LoadCoordinate{initial->value, base->bias_alignment};
+    }
+  }
+  return {};
+}
+
 void DescribeBaseLoads(Json& view, std::span<const artifact::TargetBaseLoad> loads,
                        const artifact::Address& start, const artifact::Backend& backend,
                        const artifact::ModuleInfo* module) {
@@ -1920,20 +1949,7 @@ void DescribeBaseLoads(Json& view, std::span<const artifact::TargetBaseLoad> loa
       node["base_source"] = DescribeBaseSource(*source);
       if (source->kind == artifact::ReadingCall::BaseSource::Kind::kPcRelative) {
         const artifact::TargetLoad::TableBase address{source->value, source->offset, source->alignment_shift};
-        if (auto base = LinkedLoad(start, load.operand, address)) {
-          node["linked_address"] = {{"va", base->address}, {"requires_bias_multiple_of", base->bias_alignment}};
-          // The slot supplies an intermediate pointer, not the call operand.
-          const auto* write = module ? module->FindPointerSlot({base->address}) : nullptr;
-          if (const auto* symbol = write ? module->FindUndefined(write->symbol_index) : nullptr) {
-            node["slot_import"] = DescribeUndefined(*symbol);
-            node["slot_import"]["table"] = "dynamic";
-          } else if (const auto* object = module ? module->FindObjectSlot({base->address}) : nullptr) {
-            node["object_definition"] = DescribeObjectSlot(*object);
-          } else if (module && !write) {
-            if (const auto initial = backend.InitialDataPointer({base->address}))
-              node["initial_data_va"] = initial->value;
-          }
-        }
+        DescribeBaseSlot(node, start, load.operand, address, backend, module);
       }
     }
     table.push_back(std::move(node));
@@ -3698,10 +3714,11 @@ Json EnvironmentBoundary() {
 
 // Describe the physical stop in its own image. Dispatch tables and call
 // binding belong to the enclosing export, never to a borrowed fragment.
-void DescribeRegisterStop(Json& item, std::string& header, const artifact::EntryStop& stop,
-                          const artifact::RegisterDestination& reg, const artifact::Address& start,
-                          const artifact::Description& description, artifact::ProcedureEntries& entries, bool window,
-                          ProviderLinks::Site site = {}) {
+std::optional<artifact::LoadCoordinate> DescribeRegisterStop(
+    const artifact::Backend& backend, Json& item, std::string& header, const artifact::EntryStop& stop,
+    const artifact::RegisterDestination& reg, const artifact::Address& start,
+    const artifact::Description& description, artifact::ProcedureEntries& entries, bool window,
+    ProviderLinks::Site site = {}) {
   const bool call = stop.kind == artifact::EntryStop::Kind::kCall;
   item["target_register"] = reg.number;
   if (reg.proven_nonzero) {
@@ -3715,6 +3732,7 @@ void DescribeRegisterStop(Json& item, std::string& header, const artifact::Entry
   if (!call && !window && reg.frame != artifact::ExitFrame::kUnchecked)
     item["exit_frame"] = DescribeFrame(reg.frame);
   if (window) header += " via register " + std::to_string(reg.number);
+  std::optional<artifact::LoadCoordinate> initial;
   const auto describe = [&](Json& origin, const artifact::TargetLoad& load) {
     DescribeLoad(origin, header, load);
     if (!reg.base_load) return;
@@ -3723,6 +3741,14 @@ void DescribeRegisterStop(Json& item, std::string& header, const artifact::Entry
     header += ", reg" + std::to_string(load.base) + " loaded at +" +
               std::to_string(base.offset) + " from " + LoadAddressText(read);
     DescribeLoad(read, header, base);
+    read["value_known"] = false;
+    if (base.table_base) {
+      initial = DescribeBaseSlot(read, start, base, *base.table_base, backend, description.module);
+      std::ostringstream note;
+      WriteBaseSlot(note, read);
+      header += note.str();
+    }
+    header += ", loaded base value unknown";
   };
   if (reg.relative_target) {
     const auto& target = *reg.relative_target;
@@ -3759,6 +3785,7 @@ void DescribeRegisterStop(Json& item, std::string& header, const artifact::Entry
       }
     }
   }
+  return initial;
 }
 
 // Collect physical sites before decoding so every observed destination
@@ -3885,7 +3912,7 @@ class CalledPrefixes {
         const auto* reg = std::get_if<artifact::RegisterDestination>(&stop.destination);
         if (!reg || stop.kind != artifact::EntryStop::Kind::kJump) return;
         Json item{{"byte_offset", stop.offset}};
-        DescribeRegisterStop(item, header, stop, *reg, artifact::VirtualAddress{binding.entry}, description, procedures, false);
+        DescribeRegisterStop(backend, item, header, stop, *reg, artifact::VirtualAddress{binding.entry}, description, procedures, false);
         if (reg->load) header += "\n";
         proof["jump_boundaries"].push_back(std::move(item));
       }
@@ -3918,7 +3945,7 @@ class CalledPrefixes {
 
 // A call-free reading can be identical to the already solved entry
 // region. Its stops own the jump facts even when no open adapter exists.
-bool WriteEntryReading(std::ostream& out, Json& view, const artifact::EntryRegion& region,
+bool WriteEntryReading(const artifact::Backend& backend, std::ostream& out, Json& view, const artifact::EntryRegion& region,
                        const artifact::Function& f, const artifact::Description& description,
                        artifact::ProcedureEntries& entries) {
   if (region.text.empty() || region.stops.empty()) return false;
@@ -3927,7 +3954,7 @@ bool WriteEntryReading(std::ostream& out, Json& view, const artifact::EntryRegio
     const auto* reg = std::get_if<artifact::RegisterDestination>(&stop.destination);
     if (!reg || stop.kind != artifact::EntryStop::Kind::kJump) return false;
     Json boundary{{"byte_offset", stop.offset}};
-    DescribeRegisterStop(boundary, header, stop, *reg, f.start, description, entries, false);
+    DescribeRegisterStop(backend, boundary, header, stop, *reg, f.start, description, entries, false);
     if (reg->load) header += "\n";
     view["jump_boundaries"].push_back(std::move(boundary));
   }
@@ -3985,7 +4012,7 @@ void ProviderSources::Recover(const artifact::Backend& provider, const std::set<
     if (summary.reading_no_local_exit) view["continuation"] = "no_local_exit";
     bool written;
     if (facts.reading.empty()) {
-      written = calls.empty() && WriteEntryReading(out, view, *facts.prepared_entry, f, description, entries);
+      written = calls.empty() && WriteEntryReading(provider, out, view, *facts.prepared_entry, f, description, entries);
     } else {
       DescribeBoundaries(view, provider, f.start, facts.reading_stops, facts.reading_jumps);
       WriteBaseLoads(out, view);
@@ -4791,7 +4818,8 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                     // stops, not evidence that a callee will be entered.
                     const ProviderLinks::Site site{call || window ? nullptr : &links, entries.size(),
                                                    stop.offset, ProviderLinks::Transfer::kJump};
-                    DescribeRegisterStop(item, header, stop, reg, f.start, description, procedure_entries, window, site);
+                    const auto initial = DescribeRegisterStop(
+                        backend, item, header, stop, reg, f.start, description, procedure_entries, window, site);
                     if (reg.relative_target) {
                       const auto& target = *reg.relative_target;
                       auto& relative = item.at("relative_target");
@@ -4815,7 +4843,11 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                         if (call_index < summary.calls.size() && summary.calls[call_index].MatchesEntryLoad(stop))
                           row.at("call_summary").at("calls").at(call_index)["entry_transfer"] = transfers.size();
                       }
-                      if (const auto key = artifact::DispatchTableKey::From(f.start, load)) {
+                      auto key = artifact::DispatchTableKey::From(f.start, load);
+                      if (!key && initial && !window)
+                        key = artifact::DispatchTableKey::FromInitialData(*initial, load);
+                      if (key) {
+                        const bool candidate = !load.table_base;
                         const auto [it, fresh] = dispatch_ids.try_emplace(
                             *key, TableGroup{dispatch_tables.size(), {}, {}, {}});
                         auto& [group, upper, jump_upper, restored] = it->second;
@@ -4824,7 +4856,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                           upper = std::max(upper, load.index_upper);
                           if (!call && !reg.authenticated) {
                             jump_upper = std::max(jump_upper, load.index_upper);
-                            if (reg.frame == artifact::ExitFrame::kRestored && !f.exceptions)
+                            if (!candidate && reg.frame == artifact::ExitFrame::kRestored && !f.exceptions)
                               restored.push_back({entries.size(), stop.offset, reg.number, *load.index_upper,
                                                    region->stops_or_faults_only});
                           }
@@ -4850,8 +4882,9 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                             (tail || (call && artifact::IsOpenTableCall(summary, stop))))
                           table_calls.push_back({entries.size(), group, {stop.offset, reg.number, tail},
                                                  key->address, load.index_upper});
-                        origin["dispatch_table"] = group;
-                        header += ", dispatch table #" + std::to_string(group);
+                        origin[candidate ? "initial_dispatch_table" : "dispatch_table"] = group;
+                        header += candidate ? ", candidate from initial data, dispatch table #" : ", dispatch table #";
+                        header += std::to_string(group);
                       }
                       if (!window) header += "\n";
                     }

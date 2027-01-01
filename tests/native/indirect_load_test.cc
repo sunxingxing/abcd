@@ -528,6 +528,45 @@ void GuardedIndex(const string& cli, const string& clang, const string& linker,
           (!expected || index.at("upper_inclusive") == *expected), row.dump());
 }
 
+void InitialBaseTable(const string& cli, const string& clang, const string& linker, bool big) {
+  enum class Slot { kData, kIndexed, kCode, kImport, kObject };
+  for (auto kind : {Slot::kData, Slot::kIndexed, Slot::kCode, Slot::kImport, Slot::kObject}) {
+    cli_fixture::Workspace workspace;
+    string setup = ".pushsection .data\n.balign 8\nslots: .quad 0,";
+    switch (kind) {
+      case Slot::kData:
+      case Slot::kIndexed: setup += "table"; break;
+      case Slot::kCode: setup += ".text"; break;
+      case Slot::kImport: setup += "external_table\n.type external_table,%object"; break;
+      case Slot::kObject: setup += "table\n.global table\n.type table,%object\n.size table,24"; break;
+    }
+    setup += "\ntable: .quad first,second,first\n.popsection\nadr x5,slots\n";
+    setup += kind == Slot::kIndexed ? "ldr x9,[x5,x2,lsl #3]\n" : "ldp x8,x9,[x5]\n";
+    const auto row = Export(cli, clang, linker, setup +
+        "cmp w3,#1; b.hi second; ldr x7,[x9,w3,uxtw #3]; br x7\n"
+        "first: add x0,x0,#1\nsecond: ret", big);
+    const auto& stop = row.at("entry_region").at("transfers").at(0);
+    const auto& load = stop.at("target_load");
+    const auto& base = load.at("base_load");
+    Require(!base.at("value_known") && base.contains("linked_address") == (kind != Slot::kIndexed) &&
+            base.contains("initial_data_va") == (kind == Slot::kData) &&
+            base.contains("slot_import") == (kind == Slot::kImport) &&
+            base.contains("object_definition") == (kind == Slot::kObject) &&
+            load.contains("initial_dispatch_table") == (kind == Slot::kData) &&
+            !load.contains("dispatch_table") && !load.contains("slot_import") &&
+            !stop.contains("target_va") && !row.contains("source"), row.dump());
+    if (kind != Slot::kData) continue;
+    const auto manifest = Json::parse(Read("out/manifest.json"));
+    const auto& table = manifest.at("dispatch_tables").at(load.at("initial_dispatch_table").get<unsigned>());
+    const auto& slots = table.at("initial_code_slots");
+    const auto start = row.at("va").get<std::uint64_t>();
+    Require(table.at("linked_base_va") == base.at("initial_data_va") &&
+            table.at("index_upper_examined") == 1 && slots.size() == 2 &&
+            slots[0].at("linked_target_va") == start + 24 && slots[1].at("linked_target_va") == start + 28 &&
+            !table.contains("entry_handoff") && !table.at("jump_lookup").at("executes_transfer"), table.dump());
+  }
+}
+
 void LoadedBase(const string& cli, const string& clang, const string& linker, bool big) {
   enum class Source { kAnchored, kSecond, kUnknown };
   struct Case { string setup; Source source; };
@@ -1469,6 +1508,7 @@ int main(int argc, char** argv) try {
     JumpState(argv[1], argv[2], argv[3], big);
     LoadedIndexTable(argv[1], argv[2], argv[3], big);
     LoadedBase(argv[1], argv[2], argv[3], big);
+    InitialBaseTable(argv[1], argv[2], argv[3], big);
     RelativeTable(argv[1], argv[2], argv[3], big, ".rodata", true);
     RelativeTable(argv[1], argv[2], argv[3], big, ".data", false);
   }
