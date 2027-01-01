@@ -5764,6 +5764,8 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                   endpoint = {{"hops", chain->hops}, {"endpoint_function", function},
                               {"endpoint_offset", chain->endpoint_offset}, {"normal_paths_only", true}};
                   if (chain->local_tail_hops) endpoint["local_tail_hops"] = chain->local_tail_hops;
+                  if (chain->assumed_local_bindings)
+                    endpoint["assumed_local_bindings"] = chain->assumed_local_bindings;
                   if (chain->endpoint_tail) endpoint["endpoint_tail"] = true;
                   if (auto* imported = std::get_if<std::reference_wrapper<const artifact::UndefinedSymbol>>(
                           &chain->declaration)) {

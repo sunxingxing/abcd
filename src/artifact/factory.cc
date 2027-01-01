@@ -185,17 +185,43 @@ std::optional<Declaration> TerminalDeclaration(const Backend& backend, const Mod
 // suffixes and refusals. A cycle without a declaration cannot seed itself.
 class TerminalChains {
  public:
+  explicit TerminalChains(bool allow_local) : allow_local_(allow_local) {}
+
   std::optional<Terminal::LocalChain> Find(const Backend& backend, const ModuleInfo& module,
-                                           const native::CallIndex& calls, std::size_t index) {
+                                           const native::CallIndex& calls, const ReadingCall& initial) {
+    ProcedureEntries entries(backend);
+    const auto index = Target(entries, initial);
+    if (!index) return {};
     std::lock_guard lock(mutex_);
+    auto chain = Suffix(backend, module, calls, entries, *index);
+    // Only the physical suffix is shared. The caller owns its incoming edge.
+    if (chain && !initial.function) ++chain->assumed_local_bindings;
+    return chain;
+  }
+
+ private:
+  std::optional<std::size_t> Target(ProcedureEntries& entries, const ReadingCall& call) const {
+    if (call.target_register || call.requires_preservation || call.imported ||
+        call.procedure_resolver || DescribeBinding(call).conflicting) return {};
+    if (call.function) return call.function;
+    if (!allow_local_) return {};
+    if (!call.procedure_definition) return entries.FindPreemptible(call);
+    const auto entry = entries.Find(*call.procedure_definition);
+    if (!entry) return {};
+    return entry->function;
+  }
+
+  std::optional<Terminal::LocalChain> Suffix(const Backend& backend, const ModuleInfo& module,
+                                             const native::CallIndex& calls, ProcedureEntries& entries,
+                                             std::size_t index) {
     if (auto it = suffixes_.find(index); it != suffixes_.end()) return it->second;
     using Chain = Terminal::LocalChain;
-    struct Caller { std::size_t function; bool tail; };
+    struct Caller { std::size_t function; bool tail, assumes_binding; };
     struct Witness {
       std::size_t function;
       Chain chain;
       auto Key() const {
-        return std::tuple{chain.hops, chain.endpoint_function, chain.endpoint_offset,
+        return std::tuple{chain.assumed_local_bindings, chain.hops, chain.endpoint_function, chain.endpoint_offset,
                           chain.local_tail_hops, function};
       }
       bool operator>(const Witness& other) const { return Key() > other.Key(); }
@@ -207,6 +233,7 @@ class TerminalChains {
     const auto propagate = [&](Caller caller, Chain chain) {
       ++chain.hops;
       chain.local_tail_hops += caller.tail;
+      chain.assumed_local_bindings += caller.assumes_binding;
       ready.push({caller.function, chain});
     };
     // A declaration in the function itself is always a shortest witness.
@@ -225,19 +252,20 @@ class TerminalChains {
       }
       if (direct) continue;
       for (const auto& call : required) {
-        if (!call.function) continue;
-        const Caller caller{owner, call.tail};
-        if (auto it = suffixes_.find(*call.function); it != suffixes_.end()) {
+        const auto child = Target(entries, call);
+        if (!child) continue;
+        const Caller caller{owner, call.tail, !call.function};
+        if (auto it = suffixes_.find(*child); it != suffixes_.end()) {
           if (it->second) propagate(caller, *it->second);
           continue;
         }
-        auto [target, fresh] = callers.try_emplace(*call.function);
-        if (fresh) work.push_back(*call.function);
+        auto [target, fresh] = callers.try_emplace(*child);
+        if (fresh) work.push_back(*child);
         target->second.push_back(caller);
       }
     }
-    // Hops increase strictly on every local edge. A cached suffix may
-    // have any length, so settle the shortest before notifying callers.
+    // Each edge strictly increases (assumed bindings, hops). Prefer a
+    // fully bound path even when a shorter hypothetical one is cached.
     while (!ready.empty()) {
       const auto best = ready.top();
       ready.pop();
@@ -248,7 +276,7 @@ class TerminalChains {
     for (auto id : work) suffixes_.try_emplace(id, std::nullopt);
     return suffixes_.at(index);
   }
- private:
+  const bool allow_local_;
   std::mutex mutex_;
   std::map<std::size_t, std::optional<Terminal::LocalChain>> suffixes_;
 };
@@ -268,15 +296,13 @@ void ProjectTerminalCall(const Backend& backend, const ModuleInfo& module, std::
       call.offset != bytes - 4)
     return;
   Terminal terminal{call.offset};
-  if (call.function) {
-    if (!chains || call.preemptible || call.imported || call.procedure_definition || call.procedure_resolver) return;
-    terminal.local_chain = chains->Find(backend, module, calls, *call.function);
-    if (!terminal.local_chain) return;
-  } else {
-    const auto declaration = TerminalDeclaration(backend, module, call);
-    if (!declaration) return;
+  if (const auto declaration = TerminalDeclaration(backend, module, call)) {
     if (auto* definition = std::get_if<std::reference_wrapper<const VersionedSymbol>>(&*declaration))
       terminal.definition = &definition->get();
+  } else {
+    if (!chains) return;
+    terminal.local_chain = chains->Find(backend, module, calls, call);
+    if (!terminal.local_chain) return;
   }
   // The renderer can place another path after the terminal reply.
   // Reject intersecting edits and rebase only the untouched suffix.
@@ -291,6 +317,7 @@ void ProjectTerminalCall(const Backend& backend, const ModuleInfo& module, std::
   view.environment_boundary = summary.reading_environment_boundary;
   view.fragment |= view.environment_boundary;
   view.nonreturning_call = terminal;
+  view.requires_local_definitions = terminal.local_chain && terminal.local_chain->assumed_local_bindings;
   // Only the reply marker changes. Keep the original reading independent.
   view.addresses = evidence.reading_addresses;
   view.text = evidence.reading;
@@ -324,7 +351,8 @@ class NativeBackend final : public Backend {
         description_(description),
         target_(target),
         model_(model), linkage_(linkage), decoder_(std::move(decoder)), observed_(observed),
-        unbound_(unbound), inferred_ranges_(inferred_ranges), platform_suffix_(platform_suffix) {}
+        unbound_(unbound), inferred_ranges_(inferred_ranges), platform_suffix_(platform_suffix),
+        terminal_chains_(unbound.empty() && !inferred_ranges && model == native::AddressModel::kRebased) {}
   Description Describe() const override { return description_; }
   std::span<const Function> Functions() const override {
     return image_.functions;

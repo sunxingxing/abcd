@@ -226,6 +226,23 @@ void CheckChains(const string& cli, const string& clang, const string& linker, b
     emit("step" + std::to_string(i), i + 1 == depth ? "cbz w1,1f\nmov x0,x3\n1: bl abort"
                                                    : "bl step" + std::to_string(i + 1));
   emit("shared", "bl step0");
+  code << ".global exposed, relay_export, returning_export, cyclic_export\n";
+  emit("exposed_root", "bl exposed");
+  emit("exposed", ".Lexposed:\ncbz x1,1f\nnop\n1: bl abort\nret");
+  emit("direct_export_root", "bl .Lexposed");
+  emit("via_interior", "bl .Lexposed+4");
+  emit("relay_export", "b exposed");
+  emit("relay_root", "bl relay_export");
+  emit("internal_relay", "bl relay_export\nret");
+  emit("internal_root", "bl internal_relay");
+  emit("exposed_again", "bl exposed");
+  // A longer path with no interposition assumption is preferable.
+  emit("prefer_root", "bl prefer");
+  emit("prefer", "bl exposed\nbl nested\nret");
+  emit("returning_export", "cbz x1,1f\nbl abort\n1: ret");
+  emit("cyclic_export", "bl cyclic_export\nret");
+  emit("via_returning_export", "bl returning_export");
+  emit("via_cyclic_export", "bl cyclic_export");
   emit("forward", "bl relay");
   emit("again", "bl relay");
   emit("relay", "b final_tail");
@@ -345,6 +362,34 @@ void CheckChains(const string& cli, const string& clang, const string& linker, b
   for (const auto& row : rows) {
     const auto name = row.at("symbol").get<string>();
     const auto view = row.value("conditional_reading", Json::object());
+    if (name == "exposed_root" || name == "exposed_again" || name == "direct_export_root" || name == "relay_root" ||
+        name == "internal_root" || name == "prefer_root") {
+      const bool prefer = name == "prefer_root";
+      const bool relay = name == "relay_root" || name == "internal_root";
+      Require(!row.contains("source") && row.at("refused") == "fallthrough_outside" &&
+              view.contains("requires_no_normal_return") && !view.at("executable").get<bool>() &&
+              view.value("requires_local_definitions", false) == !prefer, row.dump());
+      const auto& condition = view.at("requires_no_normal_return");
+      const auto& chain = condition.at("local_chain");
+      const auto text = Read("out/" + view.at("path").get<string>());
+      const auto& edge = view.at("calls").at(0);
+      if (name == "direct_export_root")
+        Require(!edge.contains("procedure_definition") && edge.at("implementation") == "preemptible", edge.dump());
+      if (name == "exposed_root" || name == "exposed_again")
+        Require(edge.at("procedure_definition").at("name") == "exposed", edge.dump());
+      const auto original = Read("out/" + row.at("reading").at("path").get<string>());
+      Require(original.find("incomplete_before(4)") != string::npos &&
+              original.find("unexpected_normal_return") == string::npos, original);
+      Require(!condition.at("binding_verified") && chain.at("endpoint_offset") == 8 &&
+              chain.at("hops") == (prefer || name == "internal_root" ? 3 : relay ? 2 : 1) &&
+              chain.value("local_tail_hops", 0) == int(relay) &&
+              chain.value("assumed_local_bindings", 0) == (prefer ? 0 : relay ? 2 : 1) &&
+              chain.at(imported ? "import" : "definition").at("name") == "abort" &&
+              (text.find("this image's definitions") != string::npos) == !prefer &&
+              text.find("unexpected_normal_return(0)") != string::npos, row.dump());
+      ++additional;
+      continue;
+    }
     if (name == "forward" || name == "again" || name == "abrupt_root" ||
         name == "fallthrough_root" || name == "disabled_root" || name == "outside_root" ||
         name == "outside_again" || name == "cuts_root" ||
@@ -394,7 +439,7 @@ void CheckChains(const string& cli, const string& clang, const string& linker, b
     else Require(chain.at("soname") == "libc.so", row.dump());
     ++accepted;
   }
-  Require(accepted == depth + 1 && rejected == 30 && additional == 28, "missing chain cases");
+  Require(accepted == depth + 1 && rejected == 33 && additional == 34, "missing chain cases");
 }
 
 void CheckDefinition(const string& cli, const string& clang, const string& linker) {

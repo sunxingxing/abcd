@@ -3056,7 +3056,7 @@ std::vector<artifact::ReadingCall> CallIndex::RequiredResumeCalls(std::size_t in
   if (index >= functions_.size() || model_ == AddressModel::kSections) return {};
   const auto& fn = functions_[index];
   const auto* start = std::get_if<artifact::VirtualAddress>(&fn.start);
-  if (!start || fn.preemptible || !fn.refusal.empty() || !fn.calls.empty() ||
+  if (!start || !fn.refusal.empty() || !fn.calls.empty() ||
       fn.exceptions || fn.fragmented_instructions || fn.code.size() > UINT64_MAX - start->value)
     return {};
   const CodeBase base = model_ == AddressModel::kFixed ? CodeBase{*start} : CodeBase{FunctionBase{index}};

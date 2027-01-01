@@ -1548,8 +1548,8 @@ class CallIndex {
                         std::span<const std::size_t> checked,
                         std::span<const artifact::DispatchProposal> additional = {}) const;
   std::optional<artifact::CodeLocation> LocateCode(artifact::VirtualAddress address) const;
-  // Direct transfers required by every normal exit, in physical order.
-  // No assumption about whether the reply occurs is made here.
+  // Direct transfers required by every normal exit of this physical
+  // implementation. The consumer must account for interposition on entry.
   std::vector<artifact::ReadingCall> RequiredResumeCalls(std::size_t index) const;
   std::vector<std::size_t> InitialFunctionTable(const artifact::DataWindow& object) const;
 

@@ -1256,6 +1256,8 @@ struct RecoveryEvidence {
                      std::reference_wrapper<const VersionedSymbol>> declaration;
         std::size_t local_tail_hops = 0;
         bool endpoint_tail = false;
+        // Includes the edge into the first local body, never the declaration.
+        std::size_t assumed_local_bindings = 0;
       };
       std::optional<LocalChain> local_chain{};
     };
