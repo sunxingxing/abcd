@@ -859,7 +859,7 @@ struct ReadingCall {
     Kind kind;
     std::uint8_t reg = 0;  // observed register for entry or response
     std::uint8_t alignment_shift = 0;  // align the producer PC before adding value
-    std::uint64_t value = 0;  // absolute constant or modular addend to PC, entry or normal response
+    std::uint64_t value = 0;  // absolute constant or modular addend to PC, entry, load or normal response
     LoadPart part = LoadPart::kSingle;  // kLoad only
   };
   std::optional<BaseSource> target_base_source{};

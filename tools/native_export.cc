@@ -249,6 +249,7 @@ Json DescribeBaseSource(const artifact::ReadingCall::BaseSource& base) {
     case kLoad: {
       Json node{{"kind", "load"}, {"byte_offset", base.offset}};
       DescribeLoadPart(node, base.part);
+      if (base.value) node["addend"] = std::bit_cast<std::int64_t>(base.value);
       return node;
     }
     case kNormalResponse: {
@@ -287,6 +288,7 @@ void WriteBaseSource(std::ostream& out, const Json& base) {
   else if (base.at("kind") == "load") {
     out << "load at +" << base.at("byte_offset");
     if (base.contains("pair_element")) out << " element " << base.at("pair_element");
+    WriteAddressAddend(out, base);
   }
   else if (base.at("kind") == "pc_relative") out << PcBaseText(base);
   else if (base.at("kind") == "constant")

@@ -407,6 +407,47 @@ void PairBases(const string& cli, const string& clang, const string& linker, boo
           text.find("base from load at +0 element 0") != string::npos, text);
 }
 
+void AdjustedPointer(const string& cli, const string& clang, const string& linker, bool big) {
+  cli_fixture::Workspace workspace;
+  const auto row = Export(cli, clang, linker,
+      "ldp x8,x10,[x0,#16]; sub x11,x10,#32; ldr x6,[x11,#8]; "
+      "add x12,x11,#48; ldr x19,[x12,#8]; blr x19; blr x19; ret", big);
+  const Json base{{"kind", "load"}, {"byte_offset", 0}, {"pair_element", 1}, {"addend", 16}};
+  const auto text = Read("out/" + row.at("reading").at("path").get<string>());
+  const auto& nodes = row.at("call_summary").at("target_base_loads");
+  Require(!row.at("reading").contains("target_base_loads") &&
+          nodes.size() == 1 && nodes[0].at("pair_element") == 1 &&
+          nodes[0].at("displacement") == 24 && nodes[0].at("pointee_sites").size() == 2 &&
+          nodes[0].at("pointee_accesses") == Json::array({Field(-24, 64), Field(24, 64)}), nodes.dump());
+  for (const auto* view : {"call_summary", "reading"}) {
+    const auto& calls = row.at(view).at("calls");
+    Require(calls.size() == 2 && calls[0].at("target_base_source") == base &&
+            calls[0].at("target_load").at("displacement") == 8 &&
+            calls[1].at("conditional_target_load").at("base_source") == base &&
+            !calls[1].contains("target_root") && !calls[1].contains("target_base_source") &&
+            !calls[0].contains("target_slot_import") && !row.contains("source"), calls.dump());
+    CheckRoot(calls[0], text, 0, {0});
+  }
+  Require(text.find("base from load at +0 element 1 + 16") != string::npos, text);
+}
+
+void AdjustedChain(const string& cli, const string& clang, const string& linker, unsigned count) {
+  cli_fixture::Workspace workspace;
+  string body = "ldr x8,[x0]; ";
+  for (unsigned i = 1; i < count; ++i) body += "add x8,x8,#24; ldur x8,[x8,#-8]; ";
+  const auto row = Export(cli, clang, linker, body + "ldr x9,[x8]; blr x9; ret");
+  const auto& nodes = row.at("call_summary").at("target_base_loads");
+  Require(nodes.size() == count, "adjusted chain size");
+  auto field = Field(16, 64);
+  field["uses"]["address"] = true;
+  for (unsigned i = 1; i < count; ++i) {
+    const auto& node = nodes[count - i - 1];
+    Require(node.at("byte_offset") == 8 * i && node.at("displacement") == -8 &&
+            node.at("base_source") == Json{{"kind", "load"}, {"byte_offset", 8 * (i - 1)}, {"addend", 24}} &&
+            nodes[count - i].at("pointee_accesses") == Json::array({field}), node.dump());
+  }
+}
+
 void NestedPair(const string& cli, const string& clang, const string& linker, unsigned part) {
   cli_fixture::Workspace workspace;
   const auto row = Export(cli, clang, linker, string("ldr x4,[sp,#8]; ldp x5,x6,[x4,#16]; ") +
@@ -2260,6 +2301,7 @@ int main(int argc, char** argv) try {
     Pointee(argv[1], argv[2], argv[3], setup, Json::array({target}));
   for (auto overlap : {"ldr w4,[x8,#16]", "ldr w4,[x8,#20]"})
     Pointee(argv[1], argv[2], argv[3], overlap, nullptr, 2);
+  Pointee(argv[1], argv[2], argv[3], "add x5,x8,#12; ldr w4,[x5,#8]", nullptr, 2);
   // A copy advances independently. The access that updates it still
   // consumes the old pointer, the next use of the updated copy does not.
   Pointee(argv[1], argv[2], argv[3], "mov x5,x8; ldr w4,[x5,#-4]!; ldr w6,[x5,#32]",
@@ -2277,6 +2319,7 @@ int main(int argc, char** argv) try {
   for (bool scaled : {false, true}) IndexedBase(argv[1], argv[2], argv[3], scaled);
   for (bool big : {false, true}) PhysicalTargets(argv[1], argv[2], argv[3], big);
   for (bool big : {false, true}) PairBases(argv[1], argv[2], argv[3], big);
+  for (bool big : {false, true}) AdjustedPointer(argv[1], argv[2], argv[3], big);
   for (unsigned part : {0u, 1u}) NestedPair(argv[1], argv[2], argv[3], part);
   for (bool big : {false, true}) UpdatingChain(argv[1], argv[2], argv[3], big);
   for (bool big : {false, true}) ReadingExtensions(argv[1], argv[2], argv[3], big);
@@ -2362,8 +2405,12 @@ int main(int argc, char** argv) try {
   for (auto setup : {"ldp x4,x5,[x0]; mov x8,x4; cbz x1,1f; mov x8,x5; 1: ",
                      "ldp x4,x5,[x0],#16; mov x8,x0; ", "ldr x4,[x0,#8]!; mov x8,x0; ",
                      "ldr x4,[x0]; mov w8,w4; ", "ldr x8,[x0]; cbz x2,1f; ldr x8,[x0]; 1: ",
-                     "ldr x19,[x0]; blr x1; mov x8,x19; ", "ldr x8,[x0]; add x8,x8,#8; "})
+                     "ldr x19,[x0]; blr x1; mov x8,x19; ", "ldr x8,[x0]; add w8,w8,#8; ",
+                     "ldr x8,[x0]; add x8,x8,x2; ", "ldr x8,[x0]; 1: add x8,x8,#8; cbnz x1,1b; ",
+                     "ldp x4,x5,[x0]; mov x8,x4; cbz x1,1f; mov x8,x5; 1: add x8,x8,#8; "})
     BaseSource(argv[1], argv[2], argv[3], setup, nullptr);
+  BaseSource(argv[1], argv[2], argv[3], "ldr x8,[x0]; add x8,x8,#8; ",
+             {{"kind", "load"}, {"byte_offset", 0}, {"addend", 8}}, "load at +0 + 8");
   for (auto body : {"blr x1; ldr x19,[x3]; blr x19; ret",
                     "blr x1; ldr x19,[x3,w2,uxtw]; blr x19; ret",
                     "svc #0; ldr x19,[x3]; blr x19; ret",
@@ -2403,6 +2450,7 @@ int main(int argc, char** argv) try {
     for (unsigned i = 0; i < count; ++i) copies += "mov w3,w3\n";
     GuardedIndex(argv[1], argv[2], argv[3], copies, 9);
     LoadChain(argv[1], argv[2], argv[3], count);
+    AdjustedChain(argv[1], argv[2], argv[3], count);
     ManyPaths(argv[1], argv[2], argv[3], count);
     RepeatedResponses(argv[1], argv[2], argv[3], count);
     SharedConditionalBase(argv[1], argv[2], argv[3], count);

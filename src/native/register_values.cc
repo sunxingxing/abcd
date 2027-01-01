@@ -4313,11 +4313,18 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       // Phi/copy search stops at each adjustment. Follow only a unique
       // input definition and retain the original PC and alignment. A
       // pending entry is also a negative result on a loop backedge.
-      std::pmr::map<Id, std::optional<Source>> adjusted(&memory_);
+      // Keep the projection site separate from the exported byte offset.
+      // Resolving a field use must not enqueue a new historical load.
+      struct Adjustment {
+        std::optional<Source> source;
+        Id load_site = absent;
+      };
+      std::pmr::map<Id, Adjustment> adjusted(&memory_);
       std::pmr::vector<decltype(adjusted)::iterator> steps(&memory_);
-      const auto adjusted_base = [&](Id id) -> std::optional<Source> {
+      const auto adjusted_base = [&](Id id) {
         steps.clear();
-        std::optional<Source> base;
+        Adjustment result;
+        auto& base = result.source;
         while (id != absent) {
           const auto& value = info[id];
           if (value.count) {
@@ -4333,6 +4340,11 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
           if (value.first >= plan.size()) break;
           const auto& point = flow_.graph[value.first];
           const auto& op = *point.operation;
+          if (auto part = value.pointer_result) {
+            result.load_site = value.first;
+            base = Source{point.Word(value.first) * 4, Source::Kind::kLoad, 0, 0, 0, *part};
+            break;
+          }
           if (op.op == Op::kCall) {
             base = Source{point.Word(value.first) * 4, Source::Kind::kNormalResponse,
                           value.auxiliary_response.value_or(layout->reading_register)};
@@ -4345,7 +4357,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
           }
           auto [it, inserted] = adjusted.try_emplace(id);
           if (!inserted) {
-            base = it->second;
+            result = it->second;
             break;
           }
           steps.push_back(it);
@@ -4357,10 +4369,10 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
             const auto& point = flow_.graph[site];
             base->value = ScalarTransfer::Evaluate(*point.operation, base->value, 0);
             if (base->kind == Source::Kind::kConstant) base->offset = point.Word(site) * 4;
-            (*it)->second = base;
+            (*it)->second = result;
           }
         }
-        return base;
+        return result;
       };
       const auto base_source = [&](std::size_t site) -> std::optional<Source> {
         if (!flow_.graph[site].operation || flow_.graph[site].operation->memory.stack ||
@@ -4368,17 +4380,17 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
         if (!search) search.emplace(bases, &memory_);
         const auto origin = (*search)(bases.Origin(plan[site].right));
         if (origin == absent) return {};
-        const auto& value = info[origin];
-        if (!value.count && value.first == site) return {};
-        if (!value.pointer_result) return adjusted_base(origin);
-        const auto part = *value.pointer_result;
+        const auto [source, producer] = adjusted_base(origin);
+        if (producer == absent) return source;
+        if (producer == site) return {};
+        const auto part = source->part;
         if (load_index.empty()) load_index.resize(plan.size(), {absent, absent});
-        auto& index = index_of(value.first, part);
+        auto& index = index_of(producer, part);
         if (index == absent) {
           index = static_cast<Id>(loads.size());
-          loads.push_back({value.first, part});
+          loads.push_back({producer, part});
         }
-        return Source{flow_.graph[value.first].Word(value.first) * 4, Source::Kind::kLoad, 0, 0, 0, part};
+        return source;
       };
       for (std::size_t i = 0; i < layout->reading_calls.size(); ++i) {
         const auto& load = layout->reading_calls[i].HistoricalTargetLoad();
@@ -4452,11 +4464,9 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
           const auto& op = *flow_.graph[site].operation;
           if (!op.ReadingFieldAccess() && !WritebackField(op)) continue;
           const auto origin = (*search)(bases.Origin(plan[site].right));
-          if (origin == absent || info[origin].count) continue;
-          const auto producer = info[origin].first;
-          const auto part = info[origin].pointer_result;
-          if (!part || producer >= load_index.size() || index_of(producer, *part) == absent) continue;
-          auto& load = loads[index_of(producer, *part)];
+          const auto [source, producer] = adjusted_base(origin);
+          if (producer >= load_index.size() || index_of(producer, source->part) == absent) continue;
+          auto& load = loads[index_of(producer, source->part)];
           const auto index = detail::PhysicalIndex(op, roles_);
           if (!index) continue;
           const auto definition = flow_.graph[producer].Word(producer) * 4;
@@ -4468,7 +4478,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
               [&](const artifact::AddressMember& field) {
                 load.accesses.push_back({definition, offset, field, *index});
                 if (!index->width) load.pointee.push_back(field);
-              });
+              }, std::bit_cast<std::int64_t>(source->value));
           if (!valid && !index->width) load.valid = false;
         }
         for (auto& load : loads)

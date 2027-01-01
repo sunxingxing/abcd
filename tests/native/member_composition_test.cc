@@ -42,6 +42,30 @@ ParameterLayout Forwarded(std::int64_t anchor, std::initializer_list<AddressMemb
   return layout;
 }
 
+void CheckAdjustedReadingPair() {
+  using namespace abcd::native;
+  using Limit = std::numeric_limits<std::int64_t>;
+  Operation op{};
+  op.op = Op::kLoad;
+  op.bits = op.memory.bits = 64;
+  op.memory.pair = true;
+  op.displacement = 8;
+  AddressMembers fields;
+  auto visit = [&](std::int64_t delta) {
+    return detail::VisitReadingMembers(op, {false, true},
+        [&](const auto& field) { fields.push_back(field); }, delta);
+  };
+  Check(!visit(Limit::max()) && fields.empty());
+  Check(!visit(Limit::max() - 23) && fields.empty());
+  Check(visit(Limit::max() - 24) && fields.size() == 2);
+  Check(fields[0].displacement == Limit::max() - 16 && !fields[0].uses.address);
+  Check(fields[1].displacement == Limit::max() - 8 && fields[1].uses.address);
+  fields.clear();
+  op.displacement = -8;
+  Check(!visit(Limit::min()) && fields.empty());
+  Check(visit(Limit::min() + 8) && fields.front().displacement == Limit::min());
+}
+
 void CheckShiftedViews() {
   using namespace abcd::native;
   auto project = [](std::int64_t anchor, std::int64_t argument, std::size_t first = 0) {
@@ -641,6 +665,7 @@ void CheckInvalid() {
 }  // namespace
 
 int main() {
+  CheckAdjustedReadingPair();
   CheckUnion();
   CheckBorrowedRuns();
   CheckUseBounds();

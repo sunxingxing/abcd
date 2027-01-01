@@ -64,8 +64,12 @@ inline artifact::AddressMember ReadingMember(const Operation& op) {
 // Both lanes come from the same original memory event. Validate the
 // complete footprint before publishing either interval.
 template<class Visit>
-bool VisitReadingMembers(const Operation& op, std::array<bool, 2> addresses, Visit visit) {
+bool VisitReadingMembers(const Operation& op, std::array<bool, 2> addresses, Visit visit,
+                         std::int64_t base_delta = 0) {
   auto field = ReadingMember(op);
+  const auto displacement = ir::MemoryRange::Shift(field.displacement, base_delta);
+  if (!displacement) return false;
+  field.displacement = *displacement;
   field.uses.address = addresses[0] || addresses[1];
   if (!ValidUses(field) || !ir::MemoryRange::Project(field.displacement, op.TransferSequence()))
     return false;
