@@ -41,11 +41,14 @@ struct Encoding {
   std::string_view rest;
   enum class Kind {
     kName, kBuiltin, kFunction, kDestructor, kLiteral, kStandard, kQualified, kPointer, kReference,
-    kTemplate, kStandardTemplate, kArgument, kInstance, kValue, kCast, kPack,
+    kTemplate, kStandardTemplate, kArgument, kInstance, kValue, kCast, kPack, kArray,
     kConstructorTemplate, kOperatorTemplate, kFunctionInstance, kParameter, kSignature, kCSignature
   };
   static bool Signature(Kind kind) {
     return kind == Kind::kSignature || kind == Kind::kCSignature;
+  }
+  static bool Postfix(Kind kind) {
+    return Signature(kind) || kind == Kind::kArray;
   }
   using Id = std::size_t;
   static constexpr Id none = std::string_view::npos;
@@ -55,7 +58,7 @@ struct Encoding {
     std::string_view text;
     std::string_view tags;
     Id child;
-    bool function_declarator;
+    bool postfix_declarator;
     auto operator<=>(const Part&) const = default;
   };
   std::vector<Part> parts;
@@ -65,15 +68,15 @@ struct Encoding {
   Id conversion = none;
 
   Id Add(Id parent, Kind kind, std::string_view text, std::string_view tags = {}, Id child = none) {
-    const bool declarator = Signature(kind) ||
-        (kind == Kind::kParameter && parts[child].function_declarator) ||
+    const bool declarator = Postfix(kind) ||
+        (kind == Kind::kParameter && parts[child].postfix_declarator) ||
         ((kind == Kind::kPointer || kind == Kind::kReference || kind == Kind::kQualified) &&
-         parts[parent].function_declarator);
+         parts[parent].postfix_declarator);
     const Part part{parent, kind, text, tags, child, declarator};
     const auto [it, added] = identities.try_emplace(part, parts.size());
     if (added) {
       parts.push_back(part);
-      if ((Signature(kind) && parent != none) || kind == Kind::kName ||
+      if ((Postfix(kind) && parent != none) || kind == Kind::kName ||
           kind == Kind::kQualified || kind == Kind::kPointer ||
           kind == Kind::kReference || kind == Kind::kTemplate || kind == Kind::kInstance ||
           kind == Kind::kConstructorTemplate || kind == Kind::kOperatorTemplate || kind == Kind::kParameter)
@@ -125,25 +128,51 @@ struct Encoding {
     std::deque<Visit> plan;
     if (!name.empty()) plan.push_back({none, false, name});
     bool group = false;
-    while (parts[id].function_declarator) {
+    bool array_suffix = false;
+    // Qualifying an array qualifies its element, through every dimension.
+    // Keep the original type graph intact for numbered substitutions.
+    std::string_view element_cv;
+    auto qualify = [&](std::string_view cv) {
+      element_cv = element_cv.empty() || element_cv == cv ? cv : " const volatile";
+    };
+    while (parts[id].postfix_declarator) {
       const auto& part = parts[id];
       if (part.kind == Kind::kParameter) {
         id = part.child;
         continue;
       }
-      if (Signature(part.kind)) {
+      if (part.kind == Kind::kQualified &&
+          (!element_cv.empty() || parts[Resolved(part.parent)].kind == Kind::kArray)) {
+        qualify(part.text);
+        id = part.parent;
+        continue;
+      }
+      if (Postfix(part.kind)) {
         if (group) {
           plan.push_front({none, false, "("});
           plan.push_back({none, false, ")"});
         }
-        plan.push_back({none, false, "("});
-        if (part.child != none) plan.push_back({part.child, false});
-        plan.push_back({none, false, ")"});
-        if (!part.text.empty()) plan.push_back({none, false, part.text});
+        if (part.kind == Kind::kArray) {
+          plan.push_back({none, false, group ? " [" : "["});
+          if (part.child != none) plan.push_back({part.child, false});
+          else if (!part.text.empty()) plan.push_back({none, false, part.text});
+          plan.push_back({none, false, "]"});
+        } else {
+          plan.push_back({none, false, "("});
+          if (part.child != none) plan.push_back({part.child, false});
+          plan.push_back({none, false, ")"});
+          if (!part.text.empty()) plan.push_back({none, false, part.text});
+        }
+        array_suffix = part.kind == Kind::kArray;
         group = false;
       } else {
-        if (part.kind == Kind::kQualified && !name.empty() && plan.size() == 1)
+        if (array_suffix || (part.kind == Kind::kQualified && !name.empty() && plan.size() == 1))
           plan.push_front({none, false, " "});
+        array_suffix = false;
+        if (!element_cv.empty()) {
+          plan.push_front({none, false, element_cv});
+          element_cv = {};
+        }
         plan.push_front({none, false, part.text});
         group = true;
       }
@@ -151,6 +180,13 @@ struct Encoding {
     }
     path.insert(path.end(), plan.rbegin(), plan.rend());
     path.push_back({none, false, " "});
+    if (!element_cv.empty()) {
+      if (parts[id].kind == Kind::kQualified) {
+        qualify(parts[id].text);
+        id = parts[id].parent;
+      }
+      path.push_back({none, false, element_cv});
+    }
     path.push_back({id, false});
   }
 
@@ -176,7 +212,7 @@ struct Encoding {
         path.push_back({part.child, false});
         continue;
       }
-      if (part.function_declarator) {
+      if (part.postfix_declarator) {
         Declarator(current, name, path);
         name = {};
         continue;
@@ -427,9 +463,34 @@ struct Encoding {
     Id return_type = none;
   };
 
-  bool BareFunction(Id type) const {
+  Id Resolved(Id type) const {
     if (parts[type].kind == Kind::kParameter) type = parts[type].child;
-    return Signature(parts[type].kind);
+    return type;
+  }
+
+  bool InvalidResult(Id type) const {
+    type = Resolved(type);
+    if (parts[type].kind == Kind::kQualified) type = Resolved(parts[type].parent);
+    return Postfix(parts[type].kind);
+  }
+
+  Id ArrayBound() {
+    const auto start = rest;
+    Id value = none;
+    if (Take("T")) {
+      const auto index = Index(function_arguments.size(), 10);
+      if (index == none || parts[function_arguments[index]].kind != Kind::kValue) return none;
+      value = function_arguments[index];
+      for (auto id = value; id != none && parts[id].kind == Kind::kValue; id = parts[id].parent)
+        if (parts[id].text == "-") return none;
+    } else {
+      const auto digits = rest.find_first_not_of("0123456789");
+      if (digits == rest.npos || (digits > 1 && rest.front() == '0')) return none;
+      rest.remove_prefix(digits);
+    }
+    const auto bound = start.substr(0, start.size() - rest.size());
+    if (!Take("_")) return none;
+    return Add(none, Kind::kArray, bound, {}, value);
   }
 
   Id StartType(Frame& frame, bool allow_top_qualifiers_and_void) {
@@ -449,6 +510,7 @@ struct Encoding {
     if (rest.empty() || (rest.front() == 'v' && !allow_void)) return none;
     frame.prefix = start.substr(0, start.size() - rest.size());
     const bool qualified_base = !frame.prefix.empty() && frame.prefix.back() != 'P';
+    if (Take("A")) return ArrayBound();
     const bool no_throw = Take("Do");
     if (Take("F")) {
       if (qualified_base) return none;
@@ -463,7 +525,7 @@ struct Encoding {
     if (const auto abbreviated = ShortType(); abbreviated != none) return abbreviated;
     if (rest.starts_with('T') || (rest.starts_with('S') && !rest.starts_with("St"))) {
       const auto type = rest.starts_with('T') ? ParameterType() : SubstitutedType();
-      if (type == none || (qualified_base && BareFunction(type))) return none;
+      if (type == none || (qualified_base && Signature(parts[Resolved(type)].kind))) return none;
       if (parts[type].kind == Kind::kParameter) {
         const auto& bound = parts[parts[type].child];
         const auto& base = bound.kind == Kind::kQualified ? parts[bound.parent] : bound;
@@ -547,7 +609,7 @@ struct Encoding {
         type = parts[type].parent;
       }
       if ((parts[type].kind == Kind::kBuiltin && parts[type].text == "void") ||
-          (!frame.prefix.empty() && BareFunction(type))) return false;
+          (!frame.prefix.empty() && Signature(parts[Resolved(type)].kind))) return false;
       parameters.push_back(FinishType(frame, type));
     }
     std::reverse(parameters.begin() + first, parameters.end());
@@ -561,7 +623,7 @@ struct Encoding {
     std::vector<Frame> pending;
     auto type = frame.function ? Name(frame.nested, true, frame.qualified) : StartType(frame, frame.result);
     while (type != none) {
-      if (Signature(parts[type].kind) && parts[type].parent == none) {
+      if (Postfix(parts[type].kind) && parts[type].parent == none) {
         frame.primary = type;
         pending.push_back(frame);
         frame = {};
@@ -583,10 +645,23 @@ struct Encoding {
         }
         if (pending.empty()) return type;
         auto& outer = pending.back();
+        if (parts[outer.primary].kind == Kind::kArray) {
+          auto base = Resolved(type);
+          if (parts[base].kind == Kind::kQualified) base = Resolved(parts[base].parent);
+          const auto& element = parts[base];
+          if (Signature(element.kind) || element.kind == Kind::kReference ||
+              (element.kind == Kind::kArray && element.text.empty()) ||
+              (element.kind == Kind::kBuiltin && element.text == "void")) return none;
+          frame = outer;
+          pending.pop_back();
+          const auto bound = parts[frame.primary];
+          type = Add(type, Kind::kArray, bound.text, {}, bound.child);
+          continue;
+        }
         if (Signature(parts[outer.primary].kind)) {
           bool done = false;
           if (outer.return_type == none) {
-            if (BareFunction(type)) return none;
+            if (InvalidResult(type)) return none;
             outer.return_type = type;
             if (Take("v")) {
               if (!Take("E")) return none;
@@ -692,7 +767,7 @@ std::optional<std::string> ItaniumFunctionSpelling(std::string_view symbol) {
   if (input.parts[name].kind == Encoding::Kind::kFunctionInstance &&
       input.parts[input.parts[name].parent].kind != Encoding::Kind::kConstructorTemplate) {
     result = input.Parse({.result = true});
-    if (result == Encoding::none || input.BareFunction(result) || input.rest.empty()) return {};
+    if (result == Encoding::none || input.InvalidResult(result) || input.rest.empty()) return {};
   }
   std::vector<Encoding::Id> parameters;
   if (input.rest != "v") {
@@ -712,10 +787,10 @@ std::optional<std::string> ItaniumFunctionSpelling(std::string_view symbol) {
       if (input.rest.empty()) break;
     }
   }
-  const bool callback = result != Encoding::none && input.parts[result].function_declarator;
-  std::string out(callback ? std::string_view{} : thunk);
+  const bool wrap_name = result != Encoding::none && input.parts[result].postfix_declarator;
+  std::string out(wrap_name ? std::string_view{} : thunk);
   std::vector<Encoding::Visit> path;
-  if (result != Encoding::none && !callback) {
+  if (result != Encoding::none && !wrap_name) {
     input.Append(out, result, path);
     out += ' ';
   }
@@ -730,7 +805,7 @@ std::optional<std::string> ItaniumFunctionSpelling(std::string_view symbol) {
   if (is_const) out += " const";
   if (is_volatile) out += " volatile";
   out += reference;
-  if (callback) {
+  if (wrap_name) {
     std::string declaration(thunk);
     input.Append(declaration, result, path, out);
     return declaration;

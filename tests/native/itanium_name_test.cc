@@ -16,6 +16,26 @@ void Check(std::string_view input, std::string_view expected = {}) {
 
 int main() try {
   Check("_Z4walkv", "walk()");
+  Check("_Z1fRA3_A4_i", "f(int (&) [3][4])");
+  Check("_Z1fPA3_Ki", "f(int const (*) [3])");
+  Check("_Z1fRA_i", "f(int (&) [])");
+  Check("_Z1fRA3_iS0_", "f(int (&) [3], int (&) [3])");
+  Check("_Z1fIA3_cEvRT_", "void f<char [3]>(char (&) [3])");
+  Check("_Z1fILm3EEvRAT__i", "void f<3ul>(int (&) [3ul])");
+  Check("_Z1fILi2ELi7EEvRAT0__Kc", "void f<2, 7>(char const (&) [7])");
+  Check("_Z1fIiERA2_T_v", "int (&f<int>()) [2]");
+  Check("_Z1fRA2_PFivES2_", "f(int (* (&) [2])(), int (* (&) [2])())");
+  Check("_Z1fA3_PFivE", "f(int (* [3])())");
+  Check("_Z1fIJA4_iA3_PiEEvDpRKT_", "void f<int [4], int* [3]>(int const (&) [4], int* const (&) [3])");
+  Check("_Z1fIA3_KcEvRKT_", "void f<char const [3]>(char const (&) [3])");
+  Check("_Z1fRA3_PiRKS0_", "f(int* (&) [3], int* const (&) [3])");
+  Check("_Z1fIA3_PFivEEvRKT_", "void f<int (* [3])()>(int (* const (&) [3])())");
+  Check("_Z1fRA3_PA4_i", "f(int (* (&) [3]) [4])");
+  for (auto name : {"_Z1fRA", "_Z1fRA3", "_Z1fRA3_", "_Z1fRA03_i", "_Z1fRA2_v",
+                    "_Z1fRA2_Kv", "_Z1fRA2_Ri", "_Z1fRA2_FivE", "_Z1fRA2_A_i", "_Z1fIiEA3_iv",
+                    "_Z1fIiEvRAT__c", "_Z1fILi2EEvRAT0__i", "_Z1fILi2EEvRAT_i",
+                    "_Z1fPFA3_ivE", "_Z1fIA2_iET_v", "_Z1fILin2EEvRAT__i",
+                    "_Z1fIA2_iEKT_v", "_Z1fPFKA2_ivE"}) Check(name);
   Check("_Z1fPFivES0_", "f(int (*)(), int (*)())");
   Check("_Z1fPFivERS_", "f(int (*)(), int (&)())");
   Check("_Z1fOFviE", "f(void (&&)(int))");
@@ -167,6 +187,13 @@ int main() try {
                     "_Z3a\nbv", "_Z3a/bv", "_Z3a\"bv", "_ZN2io3Boxv"})
     Check(name);
   for (auto n : {200, 201, 402, 804, 65536}) {
+    std::string array = "_Z1fR", dimensions = "f(int (&) ";
+    for (int i = 0; i < n; ++i) {
+      array += "A2_";
+      dimensions += "[2]";
+    }
+    Check(array);
+    Check(array + "i", dimensions + ")");
     std::string values = "_Z1fIL4Mode0E", displayed = "void f<(Mode)0";
     for (int i = 1; i < n; ++i) {
       values += "LS0_n1E";
