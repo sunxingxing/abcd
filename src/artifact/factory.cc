@@ -184,9 +184,12 @@ class NativeBackend final : public Backend {
   Result Recover(std::size_t index, std::vector<FunctionArgument>* arguments,
                  RecoveryEvidence* evidence) const override {
     auto result = Calls().Recover(index, arguments, Policy::scalar.inputs, image_.data_windows, evidence);
-    if (auto* source = std::get_if<Source>(&result))
+    if (auto* source = std::get_if<Source>(&result)) {
       DefineFunction(*source, index);
-    else if (evidence && ((decoder_ && (std::get<Failure>(result).feature_disabled ||
+      if (evidence && !inferred_ranges_ && unbound_.empty() && model_ == native::AddressModel::kRebased &&
+          !evidence->summary.calls.empty())
+        Calls().VerifyOpenCaller(index, *evidence);
+    } else if (evidence && ((decoder_ && (std::get<Failure>(result).feature_disabled ||
                                          !evidence->reading_stops.empty())) ||
              (index < unbound_.size() && !unbound_[index].code.empty() && unbound_[index].refusal.empty())))
       ReadAlternative(index, *evidence);

@@ -1461,6 +1461,86 @@ int main(){
   RunChecked({"./relay"});
 }
 
+void StrictMachineCallers(const Tools& tools, bool big) {
+  using floating_guest::Function;
+  const string name = big ? "bound-be" : "bound-le";
+  const string order = big ? "be" : "le";
+  floating_guest::Assemble(name, Function("invoke",
+      "str x30,[sp,#-16]!\nbl inner\nldr x30,[sp],#16\nadd x0,x0,#3\nret") +
+      Function("forward", "b inner") + ".hidden inner\n" + Function("inner", "add x0,x0,#1\nret"), big);
+  RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", name + ".o", "-o", name});
+  const auto dir = name + "-out";
+  const auto rows = Export(tools, name, dir, 0);
+  for (unsigned i = 0; i < 2; ++i) {
+    const auto& row = rows.at(i);
+    Require(row.contains("source") && row.contains("open_adapter") &&
+            row.at("semantic_verification").at("strict") &&
+            row.at("semantic_verification").at("call_boundary").at("modular_relation").contains("binding"),
+            row.dump());
+  }
+  const auto manifest = Json::parse(Read(dir + "/manifest.json"));
+  const auto& table = manifest.at("loaded_dispatch");
+  Require(table.at("entries")==2 && table.at("requires_explicit_resume") &&
+          !rows.at(2).contains("open_adapter"), table.dump());
+  Write("bound.cc", "using u64=unsigned long long;\nconstexpr u64 invoke=" + rows.at(0).at("va").dump() +
+      "ull, forward=" + rows.at(1).at("va").dump() + "ull, inner=" + rows.at(2).at("va").dump() + R"cpp(ull;
+struct RegisterState {
+  u64 x0=4,x30=77,sp=64,slot=0;
+  template<unsigned Bits> void store_)cpp" + order + R"cpp((u64 a,u64 v,bool stack,bool tag){
+    if(Bits!=64 || a!=48 || v!=77 || !stack || !tag)throw 1;
+    slot=v;
+  }
+  template<unsigned Bits> u64 load_)cpp" + order + R"cpp((u64 a,bool stack,bool tag){
+    if(Bits!=64 || a!=48 || !stack || !tag)throw 2;
+    return slot;
+  }
+};
+struct Host {
+  u64 bias,exit=0;
+  unsigned mode,calls=0;
+  Host(u64 base,unsigned m):bias(base),mode(m){}
+  u64 image_load_bias(){return bias;}
+  struct Reply {bool resumed;u64 destination;};
+  Reply call_with_resume(RegisterState& s,u64 pc,u64 target){
+    if(++calls!=1 || pc!=bias+invoke+4 || target!=bias+inner || s.x30!=pc+4 ||
+       s.sp!=48 || s.slot!=77 || s.x0!=4)throw 3;
+    s.x0=90;s.slot=88;
+    return {mode!=1,mode==2?123:pc+4};
+  }
+  void redirect(RegisterState&,u64 pc,u64 dest){
+    if(pc!=bias+invoke+4 || dest!=123 || mode!=2)throw 4;
+    exit=dest;
+  }
+  void return_to(RegisterState&,u64 dest){if(mode!=0)throw 5;exit=dest;}
+  void tail(RegisterState& s,u64 pc,u64 target){
+    if(pc!=bias+forward || target!=bias+inner || s.x30!=77)throw 6;
+    exit=target;
+  }
+};
+)cpp" + "#include \"" + dir + "/" + table.at("path").get<string>() + "\"\n" + R"cpp(
+int main(){
+  constexpr u64 bases[]{0,0x300000000ull};
+  for(auto base:bases){
+    LoadedInstance<Host> env{base,0};
+    RegisterState s;
+    if(env.try_entry(s,base+inner) || env.try_entry(s,base+invoke+4) ||
+       !env.try_entry(s,base+forward) || env.exit!=base+inner || env.calls || s.x0!=4)return 1;
+    for(unsigned mode=0;mode<3;++mode){
+      LoadedInstance<Host> caller{base,mode};
+      RegisterState state;
+      if(!caller.try_entry(state,base+invoke) || caller.calls!=1)return 2;
+      if(mode==0){
+        if(state.sp!=64 || state.x30!=88 || state.x0!=93 || caller.exit!=88)return 3;
+      }else if(state.sp!=48 || state.x0!=90 || caller.exit!=(mode==2?123:0))return 4;
+    }
+  }
+}
+)cpp");
+  RunChecked({"ccache", tools.compiler, "-std=c++20", "-c", "bound.cc", "-o", "bound.o"});
+  RunChecked({tools.compiler, "bound.o", "-o", "bound"});
+  RunChecked({"./bound"});
+}
+
 void StrictMachineLeaves(const Tools& tools, bool big) {
   const string name = big ? "strict-be" : "strict-le";
   floating_guest::Assemble(name, floating_guest::Function("read_value",
@@ -2609,6 +2689,7 @@ int main(int argc, char** argv) try {
     DeclaredRequestValues(tools, big);
     ProcedureCaller(tools, big);
     StrictMachineLeaves(tools, big);
+    StrictMachineCallers(tools, big);
     if (!big) FixedProcedureLookup(tools);
     CalledRanges(tools, big);
     UnsizedProcedures(tools, big);

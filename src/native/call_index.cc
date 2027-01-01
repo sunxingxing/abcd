@@ -2563,6 +2563,41 @@ std::optional<artifact::OpenTailLeaf> CallIndex::RecoverOpenLeaf(std::size_t ind
                                 rebased ? proof.binding : std::nullopt};
 }
 
+void CallIndex::VerifyOpenCaller(std::size_t index, artifact::RecoveryEvidence& strict) const {
+  if (model_ != AddressModel::kRebased || index >= functions_.size() || !strict.verification.closed ||
+      !strict.summary.decoded || strict.summary.calls.empty()) return;
+  const auto& fn = functions_[index];
+  if (fn.exceptions || fn.fragmented_instructions || !fn.calls.empty() || !fn.refusal.empty() ||
+      !std::holds_alternative<artifact::VirtualAddress>(fn.start)) return;
+
+  // A bound solve can prune continuations and replace register targets.
+  // Reconstruct the physical graph without consulting any callee contract.
+  Flow flow;
+  if (DecodeFlow(fn.code, target_.decode, flow, FunctionCodeBase(fn, index, model_), {}, fn.embedded_data) ||
+      flow.has_register_jumps || flow.has_authenticated_calls) return;
+  artifact::RecoveryEvidence physical;
+  physical.summary = DescribeCalls(index, flow, CallResolution::kProvisional);
+  const auto& summary = physical.summary;
+  if (!summary.reading_control_available || summary.reading_explicit_return ||
+      summary.open_control != strict.summary.open_control ||
+      summary.has_return_site != strict.summary.has_return_site ||
+      summary.calls.size() != strict.summary.calls.size()) return;
+  for (std::size_t i = 0; i < summary.calls.size(); ++i) {
+    const auto& site = summary.calls[i];
+    const auto& bound = strict.summary.calls[i];
+    if (site.offset != bound.offset || site.tail != bound.tail || site.target_register != bound.target_register ||
+        !bound.image_relative || bound.relocation || bound.section_target ||
+        (!site.target_register && (!site.address || !bound.address || site.address->value != bound.address->value)))
+      return;
+  }
+  physical.verification = strict.verification;
+  ReadControl(index, flow, physical);
+  const auto relation = physical.VisitCalls([](const auto&) {});
+  if (!relation.modular || !relation.maximum_bias) return;
+  strict.verification = std::move(physical.verification);
+  strict.open_body = std::move(physical.open_body);
+}
+
 void CallIndex::ReadControl(std::size_t index, Flow& flow,
                             artifact::RecoveryEvidence& evidence,
                             std::optional<std::size_t> resume_point) const {
@@ -2706,6 +2741,8 @@ void CallIndex::ReadControl(std::size_t index, Flow& flow,
     layout.open_call_base.reset();
     layout.open_image_function.reset();
   }
+  // Strict callers retain their own source and ABI summary.
+  if (evidence.verification.closed) return;
   // No call signatures or preserved registers are assumed. A nonempty
   // call set and empty summaries select state regions in the shared SSA
   // planner. Each opaque call observes the old state and kills all names.
