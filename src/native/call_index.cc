@@ -120,12 +120,29 @@ std::map<std::size_t, ProfileDefinition> ProfileDependencies::ReleaseUsed() && {
   return output;
 }
 
-std::optional<ProcedureEntries::Entry> ProcedureEntries::Find(const ProcedureDefinition& definition) {
+std::optional<CodeLocation> ProcedureEntries::Locate(VirtualAddress address) {
   // Cache physical misses too, but never share a name or version between
   // aliases at one address. Do not ask for a callee solve during export.
-  auto [where, fresh] = locations_.try_emplace(definition.definition.value);
-  if (fresh) where->second = backend_.LocateCode(definition.definition);
-  const auto& location = where->second;
+  auto [where, fresh] = locations_.try_emplace(address.value);
+  if (fresh) where->second = backend_.LocateCode(address);
+  return where->second;
+}
+
+std::optional<ProcedureEntries::InitialPointer> ProcedureEntries::FindInitialPointer(VirtualAddress slot) {
+  if (slot.value % 8) return {};
+  auto [where, fresh] = initial_.try_emplace(slot.value);
+  if (fresh) {
+    const auto values = backend_.InitialCodeSlots(slot, 8, 0);
+    if (values.size() == 1 && !values.front().index) {
+      const auto target = values.front().target;
+      where->second = InitialPointer{target, Locate(target)};
+    }
+  }
+  return where->second;
+}
+
+std::optional<ProcedureEntries::Entry> ProcedureEntries::Find(const ProcedureDefinition& definition) {
+  const auto location = Locate(definition.definition);
   if (!location || location->offset) return {};
   const auto functions = backend_.Functions();
   if (location->function >= functions.size()) return {};

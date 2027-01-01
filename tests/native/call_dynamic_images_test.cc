@@ -333,6 +333,61 @@ slots:
   }
 }
 
+void InitialPointerLoads(const Tools& tools, bool big) {
+  const string name = big ? "initial-be" : "initial-le";
+  const string base = "adrp x8,slots\nadd x8,x8,:lo12:slots\n";
+  floating_guest::Assemble(name, floating_guest::Function("leaf", "nop\nret") +
+      floating_guest::Function("jump", base + "ldr x9,[x8]\nbr x9") +
+      floating_guest::Function("invoke", base + "ldp x10,x9,[x8]\nblr x9\nret") +
+      floating_guest::Function("resumed", "blr x1\n" + base + "ldr x9,[x8]\nblr x9\nret") +
+      floating_guest::Function("expired", base + "blr x1\nldr x9,[x8]\nblr x9\nret") +
+      floating_guest::Function("data", base + "ldr x9,[x8,#16]\nbr x9") +
+      floating_guest::Function("indexed", base + "ldr x9,[x8,x0,lsl #3]\nbr x9") +
+      floating_guest::Function("copied", base + "ldr x9,[x8]\nmov x12,x9\nbr x12") +
+      floating_guest::Function("first", base + "ldp x8,x10,[x8]\nbr x8") +
+      floating_guest::Function("changed", base + "mov x8,x0\nldp x9,x11,[x8]\nbr x11") +
+      ".data\n.balign 8\nslots:\n.quad .text,.text+4,slots\n", big);
+  for (bool packed : {false, true}) {
+    const auto linked = name + (packed ? "-relr" : "-rela");
+    RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", "-z",
+                packed ? "pack-relative-relocs" : "nopack-relative-relocs", name + ".o", "-o", linked});
+    Image image{Read(linked), big};
+    for (bool bare : {false, true}) {
+      if (bare) image.RemoveSections();
+      const auto path = linked + (bare ? "-bare" : "-full");
+      Write(path, image.bytes);
+      const auto rows = Export(tools, path, path + "-out", 3);
+      Require(rows.size() == 10, rows.dump());
+      const auto leaf = rows.at(0).at("va").get<uint64_t>();
+      for (unsigned i = 1; i < rows.size(); ++i) {
+        const auto& row = rows.at(i);
+        const bool call = i >= 2 && i <= 4;
+        const auto& transfer = call ? row.at("call_summary").at("calls").back()
+                                    : row.at("entry_region").at("transfers").front();
+        const auto& load = transfer.at("target_load");
+        const bool initial = i <= 3 || i == 7 || i == 8;
+        Require(load.contains("initial_code_slot") == initial && !row.contains("source") &&
+                !transfer.contains("target_va") && !transfer.contains("function") &&
+                !load.contains("slot_definition") && !load.contains("slot_import"), row.dump());
+        if (!initial) continue;
+        const auto& slot = load.at("initial_code_slot");
+        Require(slot.at("image_range") == rows.at(0).at("id") && !slot.at("value_known") &&
+                slot.at("byte_offset") == (i == 2 ? 4 : 0) &&
+                slot.at("linked_target_va") == leaf + (i == 2 ? 4 : 0) &&
+                slot.at("requires_bias_multiple_of") == 4096, row.dump());
+        if (i == 2)
+          Require(row.at("entry_region").at("transfers").front().at("target_load").at("initial_code_slot") == slot,
+                  row.dump());
+        const auto view = i == 1 || i == 8 ? "entry_region" : "reading";
+        Require(row.contains(view), path + row.dump());
+        const auto body = Read(std::filesystem::path(path + "-out") / row.at(view).at("path").get<string>());
+        Require(body.find("initial code address ") != string::npos &&
+                body.find("runtime value unknown") != string::npos, body);
+      }
+    }
+  }
+}
+
 void ImportedPointerLoads(const Tools& tools, bool big) {
   const string name = big ? "pointer-be" : "pointer-le";
   const string page = "adrp x12,:got:request\n";
@@ -3858,6 +3913,7 @@ int main(int argc, char** argv) try {
     PackedImages(tools, big);
     IndexedJumps(tools, big);
     SymbolicTableSlots(tools, big);
+    InitialPointerLoads(tools, big);
   }
   return 0;
 } catch (const std::exception& error) {

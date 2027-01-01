@@ -2459,7 +2459,8 @@ std::vector<artifact::RelativeCodeSlot> Object::InitialCodeSlots(
   Parser::RelrCursor cursor{&stream, point.position, point.base};
   const bool big = image.data_order == artifact::ByteOrder::kBig;
   const Reader reader{relative_words, big};
-  auto data = relative_data.begin();
+  auto data = std::ranges::upper_bound(relative_data, start.value, {}, &artifact::DataWindow::address);
+  if (data != relative_data.begin()) --data;
   while (cursor.Next(reader) && cursor.address) {
     const auto at = *cursor.address;
     if (at > limit) break;

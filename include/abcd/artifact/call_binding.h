@@ -96,10 +96,18 @@ class ProcedureEntries {
   };
   explicit ProcedureEntries(const Backend& backend) : backend_(backend) {}
   std::optional<Entry> Find(const ProcedureDefinition& definition);
+  struct InitialPointer {
+    VirtualAddress target;
+    std::optional<CodeLocation> location;
+  };
+  // Initial contents only. A runtime load may yield a different target.
+  std::optional<InitialPointer> FindInitialPointer(VirtualAddress slot);
 
  private:
+  std::optional<CodeLocation> Locate(VirtualAddress address);
   const Backend& backend_;
   std::map<std::uint64_t, std::optional<CodeLocation>> locations_;
+  std::map<std::uint64_t, std::optional<InitialPointer>> initial_;
 };
 
 // Export-local dependency schedule. Only previously rejected exact local

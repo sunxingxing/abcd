@@ -1491,6 +1491,10 @@ void WriteCallbackObservation(std::ostream& out, const Json& group, bool forward
 }
 
 std::string SlotNote(const Json& slot) {
+  if (slot.contains("linked_target_va"))
+    return "initial code address " + slot.at("linked_target_va").dump() + " from slot " +
+           slot.at("slot_va").dump() + " if load bias is a multiple of " +
+           slot.at("requires_bias_multiple_of").dump() + " (runtime value unknown)";
   const auto label = slot.contains("definition_va") ? "declared slot definition " : slot.contains("untyped")
       ? (slot.at("weak").get<bool>() ? "weak untyped pointer import " : "untyped pointer import ")
       : "declared slot import ";
@@ -1515,6 +1519,8 @@ void WriteTargetLoad(std::ostream& out, const Json& edge, const Json& load) {
     out << ", " << SlotNote(*pointer);
   else if (const auto definition = load.find("slot_definition"); definition != load.end())
     out << ", " << SlotNote(*definition);
+  else if (const auto initial = load.find("initial_code_slot"); initial != load.end())
+    out << ", " << SlotNote(*initial);
 }
 
 enum class DeclarationKind { kNone, kUnnamedImport, kImport, kDefinition, kResolver, kPreemptible };
@@ -1782,6 +1788,7 @@ bool WriteReading(const std::filesystem::path& directory, Json& entries, const R
       auto slot = load->find("slot_import");
       if (slot == load->end()) slot = load->find("untyped_import");
       if (slot == load->end()) slot = load->find("slot_definition");
+      if (slot == load->end()) slot = load->find("initial_code_slot");
       if (slot == load->end()) continue;
       out << "// Entry path before any call, +" << stop.at("byte_offset")
           << " via load at +" << load->at("byte_offset") << ", " << SlotNote(*slot) << '\n';
@@ -1970,10 +1977,11 @@ Json DescribeSlotDefinition(const artifact::ProcedureDefinition& definition, art
 }
 
 struct TargetSlot {
-  enum class Kind { kImport, kUntyped, kDefinition };
+  enum class Kind { kImport, kUntyped, kDefinition, kInitial };
   Kind kind;
   Json declaration;
   const char* Key() const {
+    if (kind == Kind::kInitial) return "initial_code_slot";
     if (kind == Kind::kDefinition) return "slot_definition";
     return kind == Kind::kUntyped ? "untyped_import" : "slot_import";
   }
@@ -1992,7 +2000,17 @@ std::optional<TargetSlot> DescribeTargetSlot(const artifact::ModuleInfo& module,
     return TargetSlot{TargetSlot::Kind::kDefinition, std::move(slot)};
   }
   const auto* write = module.FindPointerSlot({base->address});
-  if (!write) return {};
+  if (!write) {
+    const auto initial = entries.FindInitialPointer({base->address});
+    if (!initial) return {};
+    Json slot{{"slot_va", base->address}, {"requires_bias_multiple_of", base->bias_alignment},
+              {"linked_target_va", initial->target.value}, {"value_known", false}};
+    if (const auto& location = initial->location) {
+      slot["image_range"] = "function_" + std::to_string(location->function);
+      slot["byte_offset"] = location->offset;
+    }
+    return TargetSlot{TargetSlot::Kind::kInitial, std::move(slot)};
+  }
   const auto* declaration = module.FindUndefined(write->symbol_index);
   using enum artifact::SymbolKind;
   if (!declaration || (declaration->kind != kFunction && declaration->kind != kUntyped)) return {};

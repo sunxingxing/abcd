@@ -249,6 +249,19 @@ void CheckProcedureEntries() {
   struct Image final : Backend {
     Function body{VirtualAddress{32}, Evidence::kDefinedFunction, "primary", {}, {}};
     mutable unsigned queries = 0;
+    mutable unsigned reads = 0;
+    std::uint64_t target = 32;
+    std::vector<RelativeCodeSlot> InitialCodeSlots(VirtualAddress slot, unsigned stride,
+                                                   std::uint64_t upper) const override {
+      CHECK(stride == 8 && !upper);
+      ++reads;
+      if (slot.value == 512) return {{0, {target}}};
+      if (slot.value == 520) return {{0, {36}}};
+      if (slot.value == 528) return {{0, {40}}};
+      if (slot.value == 536) return {{1, {32}}};
+      if (slot.value == 544) return {{0, {32}}, {0, {36}}};
+      return {};
+    }
     Description Describe() const override { return {}; }
     std::span<const Function> Functions() const override { return {&body, 1}; }
     Result Recover(std::size_t, std::vector<FunctionArgument>*, RecoveryEvidence*) const override {
@@ -284,10 +297,23 @@ void CheckProcedureEntries() {
     CHECK(!entries.Find(slot));
   }
   CHECK(image.queries == 3);
+  for (unsigned i = 0; i < 2; ++i) {
+    const auto initial = entries.FindInitialPointer({512});
+    const auto interior = entries.FindInitialPointer({520});
+    const auto unknown = entries.FindInitialPointer({528});
+    CHECK(initial && initial->target.value == 32 && initial->location && !initial->location->offset);
+    CHECK(interior && interior->location && interior->location->offset == 4);
+    CHECK(unknown && unknown->target.value == 40 && !unknown->location);
+    for (auto at : {513u, 536u, 544u, 552u}) CHECK(!entries.FindInitialPointer({at}));
+  }
+  CHECK(image.queries == 3 && image.reads == 6);
   Image other;
   other.body.name = "different";
   slot.definition = {32};
   CHECK(!ProcedureEntries(other).Find(slot) && other.queries == 1);
+  other.target = 36;
+  const auto changed = ProcedureEntries(other).FindInitialPointer({512});
+  CHECK(changed && changed->target.value == 36 && other.reads == 1 && other.queries == 2);
 
   for (unsigned count : {200u, 201u, 402u, 804u}) {
     Image many;

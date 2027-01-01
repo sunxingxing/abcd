@@ -1439,13 +1439,13 @@ class RegisterValues {
     for (const auto& point : flow_.graph) {
       if (!point.operation) continue;
       const auto& op = *point.operation;
-      if (TrackTableOperands(op)) {
-        dependencies[op.dst].Add(op.left);
+      VisitTableResults(op, [&](unsigned reg) {
+        dependencies[reg].Add(op.left);
         if (op.memory.Indexed() && op.right != roles_.zero) {
-          dependencies[op.dst].Add(op.right);
-          if (flow_.entry_targets) dependencies[op.dst].Add(flags);
+          dependencies[reg].Add(op.right);
+          if (flow_.entry_targets) dependencies[reg].Add(flags);
         }
-      }
+      });
       if (flow_.TrackExpressions() || calls_) {
         if (flow_.track_bases && op.DerivesFrameAddress() && !op.StackRegisterOffset() &&
             op.dst < roles_.size && op.dst != roles_.zero)
@@ -1683,12 +1683,22 @@ class RegisterValues {
     return bounds;
   }
 
-  bool TrackTableOperands(const Operation& op) const {
-    if (flow_.entry_targets && OffsetElement(op)) return true;
+  template<class Visit>
+  void VisitTableResults(const Operation& op, Visit visit) const {
+    // Only the entry projection carries the selected pair element through
+    // TargetOperand. Both elements read the same pre-load base.
+    if (op.memory.pair) {
+      if (!flow_.entry_targets || op.memory.stack || op.memory.mode != AddressMode::kOffset ||
+          !op.HasPairedResult()) return;
+      for (const unsigned reg : {unsigned(op.dst), unsigned(op.SecondResult())})
+        if (detail::PointerResult(op, reg, roles_)) visit(reg);
+      return;
+    }
     // Byte offsets can select overlapping pointers. Keep their definition
     // identity without publishing slot, table or index-bound candidates.
-    return ((calls_ && calls_->collect_arguments) || flow_.entry_targets) &&
-           PlainPointerRead(op) && (!op.memory.Indexed() || op.distance == 3);
+    if ((flow_.entry_targets && OffsetElement(op)) ||
+        (((calls_ && calls_->collect_arguments) || flow_.entry_targets) &&
+         PlainPointerRead(op) && (!op.memory.Indexed() || op.distance == 3))) visit(op.dst);
   }
 
   bool OffsetElement(const Operation& op) const {
@@ -2279,7 +2289,8 @@ class RegisterValues {
         // A base register can denote a frame address at another site. Record
         // the pre-load operands independently of speculative slot lifting,
         // especially when the destination overwrites the base itself.
-        const bool pointer = TrackTableOperands(op) && tracked_.Has(op.dst);
+        bool pointer = false;
+        VisitTableResults(op, [&](unsigned reg) { pointer |= tracked_.Has(reg); });
         if (pointer) {
           reads_.push_back({i, ReadValue(block, op.left), Purpose::kPointerSlot});
           if (op.memory.Indexed())
