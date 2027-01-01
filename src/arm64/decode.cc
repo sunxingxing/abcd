@@ -1023,6 +1023,14 @@ void FoldScalarInputs(Operation& op) {
         if (left_zero) return constant(0);
         op.op = Op::kRor;
         op.immediate = true;
+      } else if (op.value && (left_zero || right_zero)) {
+        // A zero high half leaves the top bits of the low operand.
+        // A zero low half moves the low bits of the high operand to the top.
+        const auto shift = static_cast<std::uint8_t>(op.value);
+        const auto remaining = static_cast<std::uint8_t>(op.bits - shift);
+        op = Operation{Op::kUnsignedField, op.bits, op.dst, left_zero ? op.right : op.left};
+        op.field = left_zero ? native::BitField{shift, 0, remaining}
+                             : native::BitField{0, remaining, shift};
       }
       break;
     case Op::kMinUnsigned:

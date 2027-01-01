@@ -2587,6 +2587,22 @@ void TestOpenOperandEvidence() {
         const auto raw = decode(word);
         auto lifted = std::get<native::Operation>(lift_extract(word, 0));
         CHECK(MatchesStateStep(word, raw) && MatchesStateStep(word, lifted));
+        if (shift && (high == 31) != (low == 31)) {
+          CHECK(lifted.op == native::Op::kUnsignedField && lifted.left == (high == 31 ? low : high));
+          CHECK(lifted.field.source == (high == 31 ? shift : 0) &&
+                lifted.field.destination == (low == 31 ? width - shift : 0) &&
+                lifted.field.width == (high == 31 ? width - shift : shift));
+          auto wrong = lifted;
+          wrong.field.width--;
+          CHECK(!MatchesStateStep(word, wrong));
+          wrong = lifted;
+          wrong.left ^= 1;
+          CHECK(!MatchesStateStep(word, wrong));
+          wrong = lifted;
+          std::swap(wrong.field.source, wrong.field.destination);
+          CHECK(!MatchesStateStep(word, wrong));
+          CHECK(!MatchesStateStep(word ^ (1u << (high == 31 ? 5 : 16)), lifted));
+        }
         for (unsigned bit = 0; bit < 32; ++bit)
           CHECK(!MatchesStateStep(word ^ (1u << bit), raw));
         CHECK(!MatchesStateStep(word ^ (1u << 22), lifted));

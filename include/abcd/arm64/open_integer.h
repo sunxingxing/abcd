@@ -225,6 +225,15 @@ inline bool MatchesExtract(std::uint32_t word, const native::Operation& op) {
   if (op.op == Op::kConstant)
     return shift && high == kRegisters.zero && low == kRegisters.zero &&
            !op.immediate && !op.value;
+  if (op.op == Op::kUnsignedField) {
+    // Check both ends of the surviving slice against the original pair.
+    if (!shift || op.immediate || op.value || (high == kRegisters.zero) == (low == kRegisters.zero))
+      return false;
+    const auto [source, destination, width] = op.field;
+    if (high == kRegisters.zero)
+      return op.left == low && source == shift && !destination && width + shift == op.bits;
+    return op.left == high && !source && destination + shift == op.bits && width == shift;
+  }
   if (op.value != shift || op.left != high || op.right != low) return false;
   if (op.op == Op::kRor) return op.immediate && shift && high == low;
   return op.op == Op::kExtractPair && !op.immediate;

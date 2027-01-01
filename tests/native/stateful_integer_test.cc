@@ -169,6 +169,14 @@ std::vector<Probe> IntegerProbes() {
                       {"std::rotr(", ", " + distance + ")"}, {" << "}});
     result.push_back({"extr " + operands + reg + "1,#7" + consume,
                       {" << ", " >> 7)"}, {"std::rotr("}});
+    for (unsigned shift : {1u, 7u, reg == "w" ? 31u : 63u}) {
+      const auto amount = to_string(shift);
+      const auto complement = to_string((reg == "w" ? 32u : 64u) - shift);
+      result.push_back({"extr " + operands + reg + "zr,#" + amount + consume,
+                        {" << " + complement + ")"}, {" >> ", " | ", "std::rotr("}});
+      result.push_back({"extr " + reg + "9," + reg + "zr," + reg + "0,#" + amount + consume,
+                        {" >> " + amount + ")"}, {" << ", " | ", "std::rotr("}});
+    }
     result.push_back({"extr " + operands + reg + "1,#0" + consume,
                       {"add_flags("}, {"std::rotr(", " >> 0)", " << "}});
     result.push_back({"ror " + reg + "0," + reg + "0,#1\nadds x0,x0,x1",
