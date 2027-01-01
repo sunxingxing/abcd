@@ -175,6 +175,17 @@ Examples Mixed() {
       {"raw_partial", save_link + "ldr x4,[x5]\nbl raw_split\n" + restore_link,
        unproven, {30}, "raw_split", 8},
       {"raw_split", "stp w1,w2,[x3],#8\nstrb w1,[x4,#2]\nret"},
+      {"raw_local", save_link + "add x3,sp,#8\nbl raw_split\n" + restore_link,
+       unproven, {30}, "raw_split", 8},
+      {"raw_local_join", save_link + "add x4,sp,#8\ncbz x0,1f\nadd x4,sp,#13\n"
+                                    "1: bl raw_split\n" + restore_link, unproven, {30}, "raw_split", 16},
+      {"raw_local_overrun", save_link + "add x3,sp,#9\nbl raw_split\n" + restore_link,
+       unproven, {}, "raw_split", 8},
+      {"raw_join_overrun", save_link + "add x4,sp,#8\ncbz x0,1f\nadd x4,sp,#14\n"
+                                      "1: bl raw_split\n" + restore_link, unproven, {}, "raw_split", 16},
+      {"raw_backward", "stp w1,w2,[x3],#8\nsturb w1,[x4,#-1]\nret"},
+      {"raw_hits_save", save_link + "add x4,sp,#8\nbl raw_backward\n" + restore_link,
+       unproven, {}, "raw_backward", 8},
       {"raw_join", save_link + "add x4,x3,#10\nbl raw_split\n" + restore_link,
        unproven, {30}, "raw_split", 8},
       {"partial_save", save_link + "add x3,sp,#7\nbl writer\n" + restore_link,
@@ -257,6 +268,17 @@ Examples Mixed() {
       {"known_structure", save_link + "mov x3,sp\nst1 {v0.2s},[x3]\n" + restore_link, link_modified},
       {"vector_known_alias", save_link + "mov x9,sp\nmov x10,#0\nstr d0,[x9,x10]\n" + restore_link,
        link_modified},
+      {"indexed_local", save_link + "add x3,sp,#8\nstr w1,[x3,w2,sxtw #2]\n" + restore_link,
+       link_modified, {30}},
+      {"indexed_vector", save_link + "add x3,sp,#8\nstr s0,[x3,x2,lsl #2]\n" + restore_link,
+       link_modified, {30}},
+      {"indexed_zero", save_link + "mov x3,sp\nstr w1,[x3,xzr]\n" + restore_link, link_modified},
+      {"indexed_constant", save_link + "add x3,sp,#8\nmov w2,#-1\nstr w1,[x3,w2,sxtw #2]\n" +
+                           restore_link, link_modified},
+      {"indexed_past", save_link + "add x3,sp,#8\nmov w2,#2\nstr w1,[x3,w2,sxtw #2]\n" +
+                       restore_link, link_modified},
+      {"indexed_outside_base", save_link + "add x3,sp,#16\nstr w1,[x3,w2,sxtw #2]\n" +
+                               restore_link, link_modified},
       {"vector_partial", "str d8,[sp,#-16]!\nstr w1,[x3]\nldr s8,[sp],#16\nret", saved_modified},
       {"release_store", save_link + "stlr w1,[x3]\n" + restore_link, link_modified, {30}},
       {"release_wide", save_link + "stlr x1,[x3]\n" + restore_link, link_modified, {30}},
@@ -325,6 +347,12 @@ void CheckObservations(const Example& test, const Json& row) {
       Require(write.at("input") == 3 && write.at("begin") == 4 && write.at("end") == 8 &&
               write.at("conflicting_input_minus_sp").at(0) == Json::array({-23, -12}), alias.dump());
     }
+  }
+  if (test.name == "raw_local" || test.name == "raw_local_join") {
+    const auto& alias = facts.at("stack_aliases").at(0);
+    Require(alias.at("through_call") == true && alias.at("offset") == test.stop_offset &&
+            alias.at("local_frame_arguments") == Json::array({test.name == "raw_local" ? 3 : 4}) &&
+            alias.at("known_footprint") == false && !alias.contains("writes"), alias.dump());
   }
   if (test.name == "raw_partial" || test.name == "raw_join") {
     const auto& alias = facts.at("stack_aliases").at(0);
@@ -457,7 +485,7 @@ void CheckBody(const Example& test, const Json& row, const Rows& rows, const fs:
   const auto instructions = 1 + std::ranges::count(test.body, '\n');
   CheckObservations(test, row);
   auto checked = row.at("checked_return");
-  if (test.name == "vector_index" ||
+  if (test.name == "indexed_local" || test.name == "indexed_vector" || test.name == "vector_index" ||
       test.name == "vector_signed" || test.name == "vector_full") {
     const auto& alias = checked.at("observations").at("stack_aliases").at(0);
     Require(!alias.at("known_footprint").get<bool>() && !alias.contains("writes") &&
@@ -557,11 +585,12 @@ struct Fault {};
 struct RegisterState {
   static constexpr u64 link = 0x12345678abcdull;
   u64 sp = 96, x30 = link, x1 = 17, x2 = 23, x3 = 16;
-  u64 x0 = 0, x8 = 0;
+  u64 x0 = 0, x4 = 0, x8 = 0;
   std::array<u64, 2> vectors[32]{};
   unsigned char bytes[128]{};
   bool fault = false;
   bool fault_choice = false;
+  u64 fault_address = ~u64{0};
   unsigned loads = 0;
   unsigned releases = 0;
   template<int Bits> void store_release_le(u64 p, u64 v, bool stack, bool tagged) {
@@ -572,7 +601,7 @@ struct RegisterState {
   }
   template<int Bits> void store_le(u64 p, u64 v, bool, bool) {
     if (fault_choice && (p == 80 || p == 88)) throw Fault{};
-    if (fault && p == 40) throw Fault{};
+    if ((fault && p == 40) || p == fault_address) throw Fault{};
     for (int i = 0; i < Bits / 8; ++i) bytes[p+i] = v >> (8*i);
   }
   template<int Bits> u64 load_le(u64 p, bool, bool) {
@@ -588,7 +617,7 @@ struct RegisterState {
   }
 };
 )cpp";
-  for (const auto* name : {"single", "single_index", "writer", "reader"})
+  for (const auto* name : {"single", "single_index", "writer", "reader", "raw_split"})
     source << Read(directory / rows.at(name).at("source").get<string>()) << '\n';
   for (const auto* name : {"choice", "choice_register"}) {
     const auto& row = rows.at(name);
@@ -598,7 +627,8 @@ struct RegisterState {
   }
   for (const auto* name : {"release_store", "checked_local", "single_call", "single_register", "single_dynamic",
                            "pair_store", "wide_pair", "pair_update", "pair_guard", "vector_save", "vector_writer",
-                           "vector_index", "vector_signed", "structure_list", "structure_interleave",
+                           "vector_index", "vector_signed", "indexed_local", "indexed_vector",
+                           "raw_local", "raw_local_join", "structure_list", "structure_interleave",
                            "structure_lane", "tail_exit", "tail_bypass"}) {
     const auto& checked = rows.at(name).at("checked_return");
     source << Read(directory / checked.at("path").get<string>()) << '\n'
@@ -699,6 +729,51 @@ int main() {
     if (run == structure_interleave && (s.bytes[44] != 0x22 || s.bytes[48] != 0x44)) return 16;
     s.x3 = 80;
     if (run(s) || s.x30 != words || s.x3 != 80 + delta || s.sp != 96 || s.loads != 2) return 17;
+  }
+  for (bool overlap : {false, true}) {
+    RegisterState s;
+    s.x4 = overlap ? 78 : 38;
+    if (raw_local(s) == overlap || s.loads != 1 || s.bytes[88] != 17 || s.bytes[92] != 23 ||
+        s.x30 != (overlap ? ((s.link & ~255ull) | 17) : s.link) || s.sp != 96) return 57;
+    RegisterState joined;
+    joined.x0 = overlap;
+    joined.x3 = overlap ? 80 : 16;
+    if (raw_local_join(joined) == overlap || joined.loads != 1 ||
+        joined.bytes[overlap ? 95 : 90] != 17 || joined.sp != 96 ||
+        joined.x30 != (overlap ? ((23ull << 32) | 17) : joined.link)) return 58;
+  }
+  for (u64 address : {92, 40}) {
+    RegisterState raw_fault;
+    raw_fault.x4 = 38;
+    raw_fault.fault_address = address;
+    try { (void)raw_local(raw_fault); return 59; }
+    catch (const Fault&) {
+      if (raw_fault.loads || raw_fault.sp != 80 || raw_fault.bytes[88] != 17 ||
+          raw_fault.bytes[92] != (address == 92 ? 0 : 23) || raw_fault.bytes[40] ||
+          raw_fault.x3 != (address == 92 ? 88 : 96)) return 60;
+    }
+  }
+  for (auto run : {indexed_local, indexed_vector}) {
+    for (int index : {-2, -1, 0, 1}) {
+      RegisterState s;
+      s.x2 = run == indexed_local ? u32(index) : u64(index);
+      s.vectors[0][0] = 17;
+      const auto expected = index == -2 ? ((s.link >> 32) << 32 | 17) :
+                            index == -1 ? ((17ull << 32) | u32(s.link)) : s.link;
+      if (run(s) != (index >= 0) || s.loads != 1 || s.sp != 96 || s.x30 != expected ||
+          s.bytes[88 + 4 * index] != 17) return 53;
+    }
+    RegisterState same;
+    same.x2 = u64(-2);
+    same.x1 = same.vectors[0][0] = u32(same.link);
+    if (!run(same) || same.x30 != same.link || same.loads != 1) return 54;
+    RegisterState fault;
+    fault.x2 = 0;
+    fault.fault_address = 88;
+    try { (void)run(fault); return 55; }
+    catch (const Fault&) {
+      if (fault.loads || fault.sp != 80 || fault.bytes[88] || fault.x30 != fault.link) return 56;
+    }
   }
   for (auto run : {vector_index, vector_signed}) {
     RegisterState s;

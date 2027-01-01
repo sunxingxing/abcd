@@ -16,6 +16,7 @@
 #include "abcd/graph/block_flow.h"
 #include "abcd/ir/exception_routes.h"
 #include "abcd/ir/call_contract.h"
+#include "abcd/native/address_projection.h"
 #include "abcd/native/control_layout.h"
 namespace abcd::native {
 // Physical sites, monotone during reachable discovery. A return instruction
@@ -149,7 +150,7 @@ struct RegisterFacts {
         if (!upper) return {};
         last = std::bit_cast<std::int64_t>(*upper);
       }
-      if (first > last || last >= 0 || !accept({first, last + 1})) return {};
+      if (first > last || last >= 0 || !accept(it->argument, {first, last + 1})) return {};
       found |= 1u << it->argument;
     }
     return found;
@@ -411,7 +412,7 @@ struct CallEffects {
     std::size_t site;
     // Possible argument bases, never a no-alias or frame-preservation fact.
     std::uint32_t inputs = UINT32_MAX;
-    // Borrowed from the closed record for checked diagnostics only.
+    // Borrowed from the closed record for checked local ranges and diagnostics.
     std::span<const ParameterWriteRanges> raw_writes{};
   };
   std::vector<ExternalWrite> external_write_sites;
@@ -630,12 +631,25 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
     bool external_writer = writer_site != writers.end() && writer_site->site == i;
     std::uint32_t local_frame_arguments = 0;
     if (external_writer && possible_frame_inputs) {
-      // Only a bound state adapter can resume after an arbitrary write
-      // through a local argument. Keep the full external writer barrier.
+      // A checked child can write through any verified local base. For a
+      // closed raw writer also prove every local range, keeping the full
+      // alias barrier for writes through the other arguments.
+      const auto ranges = writer_site->raw_writes;
       const auto bases = reads.LocalFrameBases(i, possible_frame_inputs & writer_site->inputs,
-          [&](ir::MemoryRange locations) { return Policy::AllowsFrameWrites(state, locations); });
-      if (!bases || (*bases && (!effects.entry_region || !effects.return_checks ||
-          !std::ranges::binary_search(effects.checked_dependencies, flow.graph[i].target))))
+          [&](unsigned slot, ir::MemoryRange locations) {
+            if (!Policy::AllowsFrameWrites(state, locations)) return false;
+            if (ranges.empty())
+              return effects.entry_region && effects.return_checks &&
+                  std::ranges::binary_search(effects.checked_dependencies, flow.graph[i].target);
+            const auto group = std::ranges::find(ranges, slot, &ParameterWriteRanges::slot);
+            if (group == ranges.end() || group->bytes.empty()) return false;
+            for (auto relative : group->bytes) {
+              const auto written = relative.Translated(locations.begin, locations.end - 1);
+              if (!written || !Policy::AllowsFrameWrites(state, *written)) return false;
+            }
+            return true;
+          });
+      if (!bases)
         return std::string_view{"unproven_callee"};
       local_frame_arguments = *bases;
     }
@@ -688,7 +702,8 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
     const auto index = op.NeedsStackIndex(base.has_value())
                            ? reads.At(i, Purpose::kStackIndex)
                            : std::nullopt;
-    if (effects.checked && (external_writer || (!base && op.CheckableFieldStore()))) {
+    if (effects.checked && (external_writer || AddressProjection::CheckableAlias(
+            op, target.roles, base, index, state.offset))) {
       auto [it, fresh] = effects.checked->sites.try_emplace(i, CheckedReturns::Site{
           {flow.graph[i].Word(i) * 4, external_writer}, state.entry_inputs});
       // Save identities only disappear at merges. Retain the first
@@ -803,13 +818,9 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
         }
         if (!origin || !last || ranges.empty()) return false;
         for (const auto relative : ranges) {
-          auto written = relative.Translated(std::bit_cast<std::int64_t>(*origin));
+          const auto written = relative.Translated(std::bit_cast<std::int64_t>(*origin),
+                                                   std::bit_cast<std::int64_t>(*last));
           if (!written) return false;
-          if (*last != *origin) {
-            const auto high = relative.Translated(std::bit_cast<std::int64_t>(*last));
-            if (!high || high->end < written->end) return false;
-            written->end = high->end;
-          }
           if (!(definite ? Policy::ApplyFrameStore(state, *written)
                          : Policy::AllowsFrameWrites(state, *written)))
             return false;

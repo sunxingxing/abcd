@@ -17,6 +17,19 @@ struct AddressProjection {
   std::optional<Offset> adjusted;
   std::optional<ir::MemoryRange> bytes;
 
+  // A register offset can make a frame-derived address as uncertain as
+  // an external pointer. Never reinterpret a known offset or the zero
+  // register as dynamic when a fixed frame projection fails.
+  static bool CheckableAlias(const Operation& op, const RegisterRoles& roles,
+                             std::optional<std::uint64_t> base,
+                             std::optional<std::uint64_t> index, Offset stack) {
+    if (!op.CheckableFieldStore()) return false;
+    if (!base) return true;
+    const auto origin = std::bit_cast<Offset>(*base);
+    return op.memory.mode == AddressMode::kRegisterOffset && !index &&
+           op.right != roles.zero && stack <= origin && origin < 0;
+  }
+
   // For an aligned but unknown entry address, only the low offset bits
   // are known. Any mask that touches a higher bit loses the frame proof.
   static std::optional<std::uint64_t> MaskedStackOffset(

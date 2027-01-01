@@ -51,9 +51,14 @@ struct MemoryRange {
     return MemoryRange{start, *end};
   }
   constexpr std::optional<MemoryRange> Translated(Offset displacement) const {
-    if (begin >= end) return {};
-    const auto first = Shift(begin, displacement);
-    const auto last = Shift(end, displacement);
+    return Translated(displacement, displacement);
+  }
+  // Envelope over inclusive displacement bounds. Gaps are possible,
+  // so this does not establish that any particular byte was written.
+  constexpr std::optional<MemoryRange> Translated(Offset minimum, Offset maximum) const {
+    if (begin >= end || minimum > maximum) return {};
+    const auto first = Shift(begin, minimum);
+    const auto last = Shift(end, maximum);
     if (!first || !last) return {};
     return MemoryRange{*first, *last};
   }

@@ -28,6 +28,11 @@ static_assert(!Range{0, 1}.Translated(INT64_MAX));
 static_assert(Range{0, 1}.Translated(INT64_MIN)->begin == INT64_MIN);
 static_assert(Range{-1, 0}.Translated(INT64_MAX)->end == INT64_MAX);
 static_assert(Range{-2, 2}.Translated(7)->Translated(-8)->begin == -3);
+static_assert(Range{-2, 2}.Translated(-8, -3)->begin == -10);
+static_assert(Range{-2, 2}.Translated(-8, -3)->end == -1);
+static_assert(!Range{0, 4}.Translated(1, 0));
+static_assert(!Range{-1, 0}.Translated(INT64_MIN, 0));
+static_assert(!Range{0, 1}.Translated(0, INT64_MAX));
 
 bool CheckDefinedBytes() {
   // An independent byte mask checks holes, adjacent fragments, idempotent
