@@ -496,6 +496,14 @@ ELF 前端在已有动态符号遍历中记录函数定义所属的符号节点�
 
 `instance.try_entry(s, pc)` 接收实际程序计数器，核对减法下溢、精确入口和该入口的偏移上界及对齐。未命中返回 `false` 并保留状态。命中只执行一个适配器或叶函数，正常交还控制后返回 `true`。返回值不表示被调用函数正常返回，宿主仍需分别处理停止、重定向、尾调用及实际返回目标。故障原样传播。实例表不按名字、版本或链接地址在不同映像间选取实现，不授权全局分派，也不提供符号绑定证明。
 
+### 从普通或尾调用进入同一映像的叶函数
+
+存在 `loaded_leaves` 时，清单提供可选的 `loaded_leaf_relay`。依次包含 `loaded-leaf-relay.inc` 和 `loaded-dispatch.inc`，使用 `LoadedInstance<LoadedLeafRelay<Host>>`。前者已经包含 `loaded-leaves.inc`。同一接口也可供 `LoadedPrefixes` 使用。只在同一已加载映像中选择实现，实例缓存一次加载偏移，不依据符号名、文件初值或历史命中推断本次目标。
+
+调用点按原指令求出实际目标并保留链接寄存器效果。实例在叶函数表中二分查找，只有精确入口及偏移上界、对齐都匹配才请求 `enter_loaded_leaf(s, pc, target, tail)`。宿主确认映射、分支保护及分支执行条件。拒绝时必须保留当前调用点状态，未命中或拒绝都交回原 `call_with_resume` 或 `tail`。已经进入叶函数后发生的故障直接传播，不重放调用。
+
+普通调用捕获实际返回地址并交给 `resume_loaded_leaf(s, pc, actual_return)`。回复使用与宿主普通调用相同的值类型，仍由原调用点检查是否恢复到下一条指令。尾调用直接向宿主 `return_to` 传递实际返回地址。没有发生返回的普通调用回复 `{false, 0}`。普通入口与跳板入口共用按调用创建的返回记录，嵌套调用不会覆盖前一层记录。该接口不证明调用约定、目标绑定或无条件返回。
+
 ### 从跳板进入同一映像的叶函数
 
 同时存在 `procedure_prefixes` 和 `loaded_leaves` 时，清单提供可选的 `procedure_leaf_relay`。在该映像的命名空间依次包含 `procedure-leaf-relay.inc` 和 `loaded-dispatch.inc`，构造 `LoadedInstance<ProcedureLeafRelay<Host>>`。前者已经包含独立的跳板和叶函数表，避免重复包含。实例只向宿主查询一次加载偏移，映射和表的有效期与开放入口相同。
