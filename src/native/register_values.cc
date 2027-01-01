@@ -1373,6 +1373,14 @@ class RegisterValues {
         result.reads.push_back({read.instruction, fact.origin, Purpose::kEntryTarget});
         continue;
       }
+      if (fact.kind == Kind::kUnknown && !masks.empty() && masks[read.value] &&
+          ((flow_.track_bases && read.purpose == Purpose::kForwardedAddress) ||
+           (read.purpose == Purpose::kStackIndex &&
+            flow_.graph[read.instruction].operation->op == Op::kStore))) {
+        result.reads.push_back({read.instruction, result.partial_indices.size(),
+                                Purpose::kPartialIndex, read.argument});
+        result.partial_indices.push_back(Contribution{fact, masks[read.value]}.Integer());
+      }
       if (read.purpose == Purpose::kForwardedAddress || read.purpose == Purpose::kStoredInput ||
           read.purpose == Purpose::kEntryTarget) {
         if (read.purpose == Purpose::kForwardedAddress && fact.kind == Kind::kExact) {
@@ -1380,11 +1388,6 @@ class RegisterValues {
           continue;
         }
         if (flow_.track_bases && fact.kind == Kind::kUnknown && read.purpose == Purpose::kForwardedAddress) {
-          if (!masks.empty() && masks[read.value]) {
-            result.reads.push_back({read.instruction, result.partial_indices.size(),
-                                    Purpose::kPartialIndex, read.argument});
-            result.partial_indices.push_back(Contribution{fact, masks[read.value]}.Integer());
-          }
           ProjectFrameJoin(read, origins, frame_work, frame_seen, result);
           continue;
         }

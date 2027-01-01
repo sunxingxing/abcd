@@ -85,7 +85,7 @@ FramePlan PlanFrameSlots(std::span<const Point> graph, const RegisterRoles& role
       const auto& access = op.memory;
       stack_view &= access.stack && !access.Writeback() && !access.Indexed() &&
                     op.PlainScalarTransfer();
-      if (use.range.begin != range.begin || use.range.end != range.end ||
+      if (use.possible_store || use.range.begin != range.begin || use.range.end != range.end ||
           access.bits != bytes * 8 || access.Authenticated() || access.discard_result ||
           !candidate(op) || access.exclusive ||
           access.unprivileged_request || access.order != MemoryOrder::kPlain ||
@@ -131,7 +131,7 @@ FramePlan PlanFrameSlots(std::span<const Point> graph, const RegisterRoles& role
       plan.isolated_stores.push_back(use.site);
       continue;
     }
-    if (op.op != Op::kStore || !op.PlainDataTransfer() || op.memory.Writeback() ||
+    if (use.possible_store || op.op != Op::kStore || !op.PlainDataTransfer() || op.memory.Writeback() ||
         use.range.end > 0) continue;
     const auto written = ir::MemoryRange::Project(use.range.begin, op.TransferSequence());
     if (written && written->end == use.range.end)

@@ -6641,6 +6641,18 @@ void TestFrameSlots() {
     return native::PlanFrameSlots(graph, roles, {{0, first}, {1, first}, {2, other}, {3, other}});
   };
   CHECK(pair(second).slots.size() == 2);
+  // Even an envelope exactly one slot wide is not a definite store.
+  // Its other alternative must not authorize ignoring the whole site.
+  native::FrameAccess possible{0, first};
+  possible.possible_store = true;
+  const auto uncertain = native::PlanFrameSlots(
+      graph, roles, {possible, {1, first}, {2, second}, {3, second}});
+  CHECK(uncertain.slots.size() == 1 && uncertain.slots.front().offset == second.begin);
+  CHECK(uncertain.isolated_stores.empty());
+  const auto both = native::PlanFrameSlots(
+      graph, roles, {possible, {1, first}, {.site = 0, .range = second, .possible_store = true},
+                     {2, second}, {3, second}});
+  CHECK(both.slots.empty() && both.isolated_stores.empty());
   // Address order is the reverse of site order. A write-only frame has
   // no retained origins and therefore no exclusion index to query.
   const auto stores = native::PlanFrameSlots(graph, roles, {{0, second}, {2, first}});

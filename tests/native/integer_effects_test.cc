@@ -353,7 +353,7 @@ void CheckIndexOffsets() {
   using U = std::uint64_t;
   using S = std::int64_t;
   for (unsigned width : {32u, 64u}) for (bool sign : {false, true}) {
-    for (unsigned shift = 0; shift <= 3; ++shift) {
+    for (unsigned shift = 0; shift <= 4; ++shift) {
       const unsigned word = width * 16 + sign * 8 + shift;
       for (U unknown : {U{0}, U{5}, U{0x80000007}, U{0x100000000}, U{0xf000000000000005},
                         U{0xe000000000000000}}) {

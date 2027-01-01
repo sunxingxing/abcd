@@ -179,6 +179,11 @@ struct RegisterFacts {
     if (const auto* read = Find(instruction, purpose, argument)) return read->value;
     return {};
   }
+  std::optional<ir::KnownBits> PartialIndex(std::size_t site, unsigned argument = 0) const {
+    const auto ref = At(site, Purpose::kPartialIndex, argument);
+    if (ref && *ref < partial_indices.size()) return partial_indices[*ref];
+    return {};
+  }
 };
 struct Flow : FlowStorage<std::vector<Point>> {
   // Only the final, unexecuted supervisor boundary may request a selector.
@@ -606,6 +611,13 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
   bool environment_access = false, combines_lanes = false;
   std::vector<FrameAccess> frame_accesses;
   std::vector<bool> observed;
+  const auto first_frame_visit = [&](std::size_t site) {
+    if (flow.leaders <= 1) return true;
+    if (observed.empty()) observed.resize(flow.graph.size());
+    if (observed[site]) return false;
+    observed[site] = true;
+    return true;
+  };
   auto transfer = [&](std::size_t i, const Operation& op,
                       typename Policy::State& state) {
     using Purpose = RegisterFacts::Purpose;
@@ -734,7 +746,23 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
     const auto index = op.NeedsStackIndex(base.has_value())
                            ? reads.At(i, Purpose::kStackIndex)
                            : std::nullopt;
-    if (effects.checked && (external_writer || AddressProjection::CheckableAlias(
+    bool bounded_store = false;
+    if (!index && !external_writer && !effects.cleanup && op.op == Op::kStore &&
+        op.memory.mode == AddressMode::kRegisterOffset &&
+        (op.memory.stack ? state.offset % Policy::entry_stack_alignment == 0 : base.has_value())) {
+      if (const auto bits = reads.PartialIndex(i)) {
+        const auto origin = op.memory.stack ? state.offset : std::bit_cast<std::int64_t>(*base);
+        const auto prior = frame_accesses.size();
+        bounded_store = AddressProjection::CheckIndexedStore(
+            op, target.roles, origin, *bits, [&](ir::MemoryRange range) {
+              if (!Policy::AllowsFrameWrites(state, range)) return false;
+              frame_accesses.push_back({.site = i, .range = range, .possible_store = true});
+              return true;
+            });
+        if (!bounded_store || !first_frame_visit(i)) frame_accesses.resize(prior);
+      }
+    }
+    if (!bounded_store && effects.checked && (external_writer || AddressProjection::CheckableAlias(
             op, target.roles, base, index, state.offset))) {
       auto [it, fresh] = effects.checked->sites.try_emplace(i, CheckedReturns::Site{
           {flow.graph[i].Word(i) * 4, external_writer}, state.entry_inputs});
@@ -822,6 +850,9 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
         }
       }
     }
+    // Plain non-writeback stores disjoint from every save leave ABI state
+    // unchanged. Keep the fault above and never initialize a possible slot.
+    if (bounded_store) return std::string_view{};
     auto apply = [&](ir::MemoryRange* range = nullptr,
                      std::optional<std::uint64_t> link_site = {}) {
       return Policy::Transfer(op, target.roles, state, &effects.private_writes,
@@ -867,9 +898,8 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
           ir::KnownBits index_bits;
           if (const auto value = reads.At(i, Purpose::kForwardedConstant, writer->index_input))
             index_bits = ir::KnownBits::Exact(*value);
-          else if (const auto ref = reads.At(i, Purpose::kPartialIndex, writer->index_input);
-                   ref && *ref < reads.partial_indices.size())
-            index_bits = reads.partial_indices[*ref];
+          else if (const auto bits = reads.PartialIndex(i, writer->index_input))
+            index_bits = *bits;
           else
             return std::string_view{"unproven_callee"};
           const auto accept = [&](std::int64_t low, std::int64_t high, bool exact) {
@@ -915,11 +945,7 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
     if (range.begin < 0) {
       // Sealed address facts and equal SP at joins make the footprint stable.
       // Recheck the ABI on replay, but record each memory site only once.
-      if (flow.leaders > 1) {
-        if (observed.empty()) observed.resize(flow.graph.size());
-        if (observed[i]) return failure;
-        observed[i] = true;
-      }
+      if (!first_frame_visit(i)) return failure;
       FrameAccess access{i, range};
       // A successful non-writeback frame projection starts at or above
       // the current SP. Its upper bound must also exclude incoming slots.

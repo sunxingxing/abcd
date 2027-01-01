@@ -490,6 +490,8 @@ struct FrameAccess {
   // The ABI located this entire store in the active frame. Valid only
   // until SP changes, independently of the register used for addressing.
   bool active_frame_store : 1 = false;
+  // One of several possible addresses. Only participates in overlap checks.
+  bool possible_store : 1 = false;
   // Multiple loads of this exact, non-overlapping frame interval.
   bool repeated_load : 1 = false;
   // Presentation only. The storage identity survives a may-write, the value does not.

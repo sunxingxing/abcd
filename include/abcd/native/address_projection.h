@@ -98,7 +98,7 @@ struct AddressProjection {
   template<class Accept>
   static bool CheckIndexOffsets(ir::KnownBits index, unsigned width, bool sign, unsigned shift,
                                 Accept accept) {
-    if ((width != 32 && width != 64) || shift > 3) return false;
+    if ((width != 32 && width != 64) || shift > 4) return false;
     const auto live = (UINT64_MAX >> (64 - width)) & (UINT64_MAX >> shift);
     const auto varying = live & ~index.known;
     const auto split = std::bit_floor(varying);
@@ -110,6 +110,24 @@ struct AddressProjection {
     const auto last = fixed | (varying ^ split);
     return accept(offset(fixed), offset(last), false) &&
            accept(offset(fixed | split), offset(last | split), false);
+  }
+
+  // Each interval is a may-write, even if its width equals one transfer.
+  template<class Accept>
+  static bool CheckIndexedStore(const Operation& op, const RegisterRoles& roles,
+                                Offset base, ir::KnownBits index, Accept accept) {
+    if (op.op != Op::kStore || op.memory.mode != AddressMode::kRegisterOffset ||
+        op.memory.pair || op.memory.register_post_index || op.destination_stack ||
+        op.right >= roles.size || op.right == roles.zero ||
+        op.distance > (op.memory.bits == 128 ? 4u : 3u) ||
+        !(op.PlainScalarTransfer() || op.PlainVectorDataTransfer())) return false;
+    const auto bytes = ir::MemoryRange::Project(base, op.TransferSequence());
+    if (!bytes) return false;
+    return CheckIndexOffsets(index, op.right_extension.width, op.right_extension.sign,
+                             op.distance, [&](Offset low, Offset high, bool) {
+      const auto range = bytes->Translated(low, high);
+      return range && accept(*range);
+    });
   }
 
   static bool IndexOffset(const Operation& op, const RegisterRoles& roles,

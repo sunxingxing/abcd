@@ -150,6 +150,13 @@ Examples Mixed() {
                         "mov x2,#0\ncbnz x0,2b\n" + restore_link, unproven, {}, "single_index", 12},
       {"constant_scale", save_link + "add x3,sp,#4\nmov x2,#1\nbl single_index\n" + restore_link},
       {"split_index", gap + "mov x3,sp\nmov x2,#0\ncbz x0,1f\nmov x2,#4\n1: bl single_index\n" + restore_gap},
+      {"direct_masked", gap + "mov x4,#5\nand x2,x0,x4\nstr w1,[sp,x2,lsl #2]\n" + restore_gap},
+      {"derived_masked", gap + "mov x3,sp\nmov x4,#5\nand x2,x0,x4\nstr w1,[x3,x2,lsl #2]\n" + restore_gap},
+      {"derived_negative", gap + "add x3,sp,#24\norr w2,w0,#0xfffffffe\nstr w1,[x3,w2,sxtw #2]\n" + restore_gap},
+      {"direct_overlap", gap + "and x2,x0,#7\nstr w1,[sp,x2,lsl #2]\n" + restore_gap,
+                         "unproven_stack_index"},
+      {"direct_escape", gap + "and x2,x0,#8\nstr w1,[sp,x2,lsl #2]\n" + restore_gap,
+                        "unproven_stack_index"},
       {"masked_index", gap + "mov x3,sp\nmov x4,#5\nand x2,x0,x4\nbl single_index\n" + restore_gap},
       {"masked_register", gap + "mov x3,sp\nmov x4,#5\nand x2,x0,x4\nadr x30,single_index\nblr x30\n" + restore_gap},
       {"negative_index", gap + "add x3,sp,#24\norr w2,w0,#0xfffffffe\nbl single_signed\n" + restore_gap},
@@ -680,6 +687,7 @@ struct RegisterState {
     source << Read(directory / rows.at(name).at("source").get<string>()) << '\n';
   for (const auto* name : {"choice", "choice_register", "constant_scale", "constant_signed", "constant_bytes",
                            "constant_computed", "constant_register", "constant_join", "split_index",
+                           "direct_masked", "derived_masked", "derived_negative",
                            "masked_index", "masked_register", "negative_index"}) {
     const auto& row = rows.at(name);
     Require(row.contains("source"), row.dump());
@@ -736,10 +744,13 @@ int main() {
       if (s.sp != 80 || s.x30 == s.link || s.loads != 1 || s.bytes[88] != 5) return 89;
     }
   }
-  for (auto run : {split_index, masked_index, masked_register, negative_index}) {
+  for (auto run : {split_index, masked_index, masked_register, negative_index,
+                   direct_masked, derived_masked, derived_negative}) {
+    const bool local = run == direct_masked || run == derived_masked || run == derived_negative;
+    const bool negative = run == negative_index || run == derived_negative;
     for (unsigned input = 0; input < 8; ++input) {
       const unsigned expected = run == split_index ? (input ? 80 : 64) :
-                                run == negative_index ? 80 + 4 * (input & 1) : 64 + 4 * (input & 5);
+                                negative ? 80 + 4 * (input & 1) : 64 + 4 * (input & 5);
       RegisterState s;
       s.x0 = input;
       run(s);
@@ -748,7 +759,7 @@ int main() {
       s.bytes[expected] = 5;
       try { run(s); return 91; }
       catch (const Fault&) {
-        if (s.sp != 64 || s.x30 == s.link || s.loads != 1 || s.bytes[expected] != 5) return 92;
+        if (s.sp != 64 || (s.x30 == s.link) != local || s.loads != 1 || s.bytes[expected] != 5) return 92;
       }
     }
   }
