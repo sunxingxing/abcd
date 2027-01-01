@@ -351,7 +351,6 @@ struct JumpSource {
   std::size_t function, offset;
   unsigned reg;
   std::uint64_t upper;
-  bool stops_or_faults_only;
 };
 
 struct LocalJumps {
@@ -475,13 +474,26 @@ class JumpLandings {
 
   // Include each body once. Separate lambda scopes isolate function-local
   // labels. The host commits a branch only after selecting an eligible body.
-  static std::string Prefixes(std::span<const JumpSource> sites) {
-    std::string text;
-    std::optional<std::size_t> previous;
+  std::string Prefixes(std::span<const JumpSource> sites,
+                       std::span<const std::uint8_t> eligible) const {
+    std::set<std::size_t> functions;
+    std::uint64_t upper = 0;
     for (const auto& site : sites) {
-      if (!site.stops_or_faults_only || previous == site.function) continue;
-      previous = site.function;
-      const auto id = std::to_string(site.function);
+      upper = std::max(upper, site.upper);
+      if (eligible[site.function]) functions.insert(site.function);
+    }
+    // Every source is already included if eligible. A different entry
+    // need only occur in the union of the restored sites' index domains.
+    // SiteLookup still checks the particular source before any transfer.
+    for (const auto& [address, landing] : first_) {
+      const auto& target = landing.location;
+      if (target && !target->offset && landing.first <= upper &&
+          target->function < eligible.size() && eligible[target->function])
+        functions.insert(target->function);
+    }
+    std::string text;
+    for (const auto function : functions) {
+      const auto id = std::to_string(function);
       text += "case " + id + "ull: {\n"
               "  if (!enter()) return Step::declined;\n"
               "  const auto result = [&]() {\n"
@@ -4235,6 +4247,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
           std::vector<JumpSource> restored;
         };
         std::map<artifact::DispatchTableKey, TableGroup> dispatch_ids;
+        std::vector<std::uint8_t> prefix_eligible(functions.size());
         auto dispatch_tables = Json::array();
         std::map<artifact::RelativeTableKey, std::size_t> relative_ids;
         struct RelativeGroup {
@@ -4858,8 +4871,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                           if (fresh) relative_tables.push_back({*view, {}});
                           auto& group = relative_tables[it->second];
                           if (view->upper > group.view.upper) group.view = *view;
-                          group.sites.push_back({entries.size(), stop.offset, reg.number, view->upper,
-                                                 region->stops_or_faults_only});
+                          group.sites.push_back({entries.size(), stop.offset, reg.number, view->upper});
                           relative["table"] = it->second;
                         }
                       }
@@ -4892,8 +4904,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                           if (!call && !reg.authenticated) {
                             jump_upper = std::max(jump_upper, examined);
                             if (reg.frame == artifact::ExitFrame::kRestored && !f.exceptions)
-                              restored.push_back({entries.size(), stop.offset, reg.number, *examined,
-                                                   region->stops_or_faults_only});
+                              restored.push_back({entries.size(), stop.offset, reg.number, *examined});
                           }
                         }
                         if (fresh) {
@@ -4936,6 +4947,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                 }
                 header += region->text;
                 if (!Write(*output / path, header)) return fail("write_entry_region");
+                prefix_eligible[entries.size()] = !window && !f.exceptions && region->stops_or_faults_only;
                 row["entry_region"] = {{"path", path}, {"instructions", region->instructions},
                                        {"stop_offsets", std::move(offsets)},
                                        {"transfers", std::move(transfers)}};
@@ -5251,7 +5263,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                   table["entry_follow"] = {{"entry", "jump_table_" + std::to_string(group) + "_follow"},
                       {"start", "verified_entry_stop"}, {"advance", "host_branch_and_prefix"},
                       {"scope", "same_image_and_table"}, {"termination", "unproved"}};
-                  const auto prefixes = JumpLandings::Prefixes(demand.restored);
+                  const auto prefixes = landings.Prefixes(demand.restored, prefix_eligible);
                   if (!prefixes.empty()) {
                     const auto include = "jump_table_" + std::to_string(group) + ".prefixes.inc";
                     if (!Write(*output / include, prefixes)) return fail("write_jump_prefixes");

@@ -125,7 +125,10 @@ void IndexedJumps(const Tools& tools, bool big) {
                                              "ldr x8,[x8,:lo12:object_slot]\nldr x9,[x8,x1,lsl #3]\nbr x9") +
       floating_guest::Function("self_first", "adrp x8,self_slot\nldr x8,[x8,:lo12:self_slot]\n"
                                              "cbz x0,1f\nand x1,x1,#1\nldr x9,[x8,x1,lsl #3]\nbr x9\n"
-                                             "1: and x1,x1,#3\nldr x9,[x8,x1,lsl #3]\nbr x9") + R"(
+                                             "1: and x1,x1,#3\nldr x9,[x8,x1,lsl #3]\nbr x9") +
+      floating_guest::Function("other_source", "adrp x8,other_table\nadd x8,x8,:lo12:other_table\n"
+                                              "and x1,x1,#3\nldr x9,[x8,x1,lsl #3]\nbr x9") +
+      floating_guest::Function("other_target", "mov x0,x1\nbr x8") + R"(
 .data
 .balign 8
 .rept 4095
@@ -141,6 +144,7 @@ base_slot: .quad slots
 object_slot: .quad observed
 self_slot: .quad self_table
 self_table: .quad self_first,self_first,leaf,leaf
+other_table: .quad other_target,other_target,mixed_return,leaf
 )");
   RunChecked({"ccache", "aarch64-linux-gnu-gcc", big ? "-mbig-endian" : "-mlittle-endian",
               "-c", name + ".S", "-o", name + ".o"});
@@ -149,7 +153,7 @@ self_table: .quad self_first,self_first,leaf,leaf
   const auto rows = Export(tools, name, name + "-out", 3);
   const auto manifest = Json::parse(Read(name + "-out/manifest.json"));
   const auto& tables = manifest.at("dispatch_tables");
-  Require(tables.size() == 2 && rows.size() == 14, tables.dump());
+  Require(tables.size() == 3 && rows.size() == 16, tables.dump());
   const auto& group = tables.at(0);
   // Index zero is bit 63 of the 65th bitmap (after the first direct
   // relocation). Verify the fixture exercises this restart boundary.
@@ -186,15 +190,23 @@ self_table: .quad self_first,self_first,leaf,leaf
   Require(!self.contains("initial_code_slots") && self.at("definition_slots").size() == 4 &&
           self.at("jump_landings").size() == 2 && self.at("entry_handoff").at("sources") == 1,
           self.dump());
+  const auto& other = tables.at(2);
   const auto code = Read(std::filesystem::path(name + "-out") / lookup.at("path").get<string>()) +
-      Read(std::filesystem::path(name + "-out") / self.at("jump_lookup").at("path").get<string>());
+      Read(std::filesystem::path(name + "-out") / self.at("jump_lookup").at("path").get<string>()) +
+      Read(std::filesystem::path(name + "-out") / other.at("jump_lookup").at("path").get<string>());
+  const auto targets = Read(std::filesystem::path(name + "-out") /
+                            other.at("entry_follow").at("prefix_cases").get<string>());
+  Require(targets.find("function_15.entry.inc") != string::npos &&
+          targets.find("function_8.entry.inc") == string::npos &&
+          targets.find("function_0.entry.inc") == string::npos, targets);
   const auto cases = Read(std::filesystem::path(name + "-out") /
                           group.at("entry_follow").at("prefix_cases").get<string>());
   Require(cases.find("function_8.entry.inc") == string::npos &&
           cases.find("function_3.entry.inc") == string::npos, cases);
   Require(group.at("entry_follow").at("entry") == "jump_table_0_follow" &&
           group.at("entry_follow").at("termination") == "unproved", group.dump());
-  Write(name + ".cc", code + "\nconstexpr auto table = " + group.at("linked_base_va").dump() +
+  Write(name + ".cc", code + "\nconstexpr auto destination = " + rows.at(15).at("va").dump() +
+      "ull, table = " + group.at("linked_base_va").dump() +
       "ull, leaf = " + std::to_string(leaf) + R"(ull;
 using u64 = unsigned long long;
 constexpr u64 base = 0x78000000ull;
@@ -225,6 +237,32 @@ Step prefix(State& s, u64 id, u64& offset, Enter enter) {
 }
 int main() {
   constexpr auto bias = 0x78000000ull;
+  {
+    using Step = jump_table_2_step;
+    State s;
+    jump_table_2_stop current{14, 16};
+    unsigned transfers = 0;
+    bool allow = false;
+    auto observe = [&](unsigned reg) { return reg == 9 ? destination + bias : 0ull; };
+    auto advance = [&](auto from, u64 loaded, u64 next, u64& offset) {
+      auto enter = [&] {
+        if (!allow) return false;
+        ++transfers;
+        s.pc = loaded;
+        return true;
+      };
+      switch (next) {
+#include ")" + name + R"(-out/jump_table_2.prefixes.inc"
+        default: return Step::declined;
+      }
+    };
+    if (jump_table_2_follow(current, bias, observe, advance) != Step::declined ||
+        current.function != 14 || current.byte_offset != 16 || transfers || s.x0) return 19;
+    allow = true;
+    if (jump_table_2_follow(current, bias, observe, advance) != Step::stopped ||
+        current.function != 15 || current.byte_offset != 4 || transfers != 1 ||
+        s.pc != destination + bias || s.x0 != s.x1 || s.loads) return 20;
+  }
   auto first = jump_table_0(leaf + bias, bias, 0);
   auto second = jump_table_0(leaf + bias + 4, bias, 7);
   if (!first.known || first.function || first.byte_offset ||
