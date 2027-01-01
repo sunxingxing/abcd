@@ -240,6 +240,10 @@ ELF 解析器提供未定义符号、版本请求及依赖名。arm64 的 System
 
 依据为容器中 libc6 和 libc6-dev arm64 2.43-2ubuntu2.8 的动态符号表及 stdlib.h、unistd.h、assert.h、err.h、pthread.h、setjmp.h 和 bits/setjmp2.h 的不返回声明，栈检查失败沿用已有接口语义。版本匹配只为条件阅读提供前提。longjmp 可转移到另一处，pthread_exit 可仅结束调用线程。这里仅排除沿本次调用的正常续执行边返回。
 
+glibc 的强化检查失败入口 `__chk_fail` 按 [glibc 2.39 的声明](https://github.com/bminor/glibc/blob/glibc-2.39/include/sys/cdefs.h)与 [arm64 导出表](https://github.com/bminor/glibc/blob/glibc-2.39/sysdeps/unix/sysv/linux/aarch64/libc.abilist)匹配 `libc.so.6` 的 `GLIBC_2.17`。私有版本和其他提供方不沿用这条声明。
+
+GNU Fortran 运行库沿用相同的版本化声明查询。依据 GCC 12.2.0 的[运行库头文件](https://github.com/gcc-mirror/gcc/blob/releases/gcc-12.2.0/libgfortran/libgfortran.h)、[停止操作声明](https://github.com/gcc-mirror/gcc/blob/releases/gcc-12.2.0/libgfortran/runtime/stop.c)、[库主版本](https://github.com/gcc-mirror/gcc/blob/releases/gcc-12.2.0/libgfortran/libtool-version)及[符号版本表](https://github.com/gcc-mirror/gcc/blob/releases/gcc-12.2.0/libgfortran/gfortran.map)，仅对 `libgfortran.so.5` 匹配明确声明为 `_Noreturn` 的错误与停止接口。`GFORTRAN_8` 包含运行时错误、操作系统错误和数字或字符串形式的 STOP 与 ERROR STOP。`_gfortran_os_error_at` 单独属于 `GFORTRAN_10`。普通警告可以正常返回。版本和名称均要求完全匹配。策略只读既有符号记录，不引入运行库依赖、额外遍历或缓存。
+
 本映像内的版本化定义也能提供同一条件前提。按动态表的共享对象名（DT_SONAME）、符号版本和名称查询同一份调用约定声明，不从文件名猜测提供方。过程链接表（PLT）路径沿用 `ProcedureEntries` 的物理入口和动态符号序号核对，同址别名不能借用另一符号的版本。直接调用可被替换的定义时没有重定位序号，要求精确命中无别名的入口且只有一条同名版本记录。弱符号、缺失版本、已绑定的局部调用、寄存器目标及需要额外寄存器保持假设的调用均不提供这条证据。
 
 每个候选只查询末尾调用。物理入口、别名和版本按已有有序索引查找，固定集合匹配的开销受最长声明长度约束。保留调用续执行位置的唯一性、正文位置、异常路径与版本完整性检查。条件正文由本次恢复结果持有，按阅读文本、调用位置与输入的实际大小复制。`ConditionalBody::nonreturning_call` 保存调用偏移，定义路径还借用当前映像的版本记录，随映像失效。清单在 `requires_no_normal_return` 中为定义路径增加 `soname` 和 `definition`，导入路径格式不变。不会修改严格调用摘要、原始拒绝或原有片段。相同名称的替代提供方可以正常返回，输出继续标明绑定未验证和意外返回路径。

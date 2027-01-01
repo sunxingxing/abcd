@@ -36,9 +36,21 @@ constexpr bool CxxNoNormalReturn(std::string_view name, std::string_view version
   return false;
 }
 
+// GCC 12.2 libgfortran.h and runtime/stop.c declare these entry points
+// _Noreturn. gfortran.map assigns os_error_at to a separate ABI version.
+constexpr bool FortranNoNormalReturn(std::string_view name, std::string_view version) {
+  if (version == "GFORTRAN_10") return name == "_gfortran_os_error_at";
+  if (version != "GFORTRAN_8") return false;
+  return name == "_gfortran_os_error" || name == "_gfortran_runtime_error" ||
+         name == "_gfortran_runtime_error_at" || name == "_gfortran_stop_numeric" ||
+         name == "_gfortran_stop_string" || name == "_gfortran_error_stop_numeric" ||
+         name == "_gfortran_error_stop_string";
+}
+
 constexpr bool NoNormalReturn(std::string_view name, std::string_view version,
                               std::string_view provider) {
   if (provider == "libstdc++.so.6") return CxxNoNormalReturn(name, version);
+  if (provider == "libgfortran.so.5") return FortranNoNormalReturn(name, version);
   // Continue an existing unwind. Raising or rethrowing can report failure.
   if (provider == "libgcc_s.so.1")
     return version == "GCC_3.0" && name == "_Unwind_Resume";
@@ -51,7 +63,7 @@ constexpr bool NoNormalReturn(std::string_view name, std::string_view version,
   if (version == "GLIBC_2.24") return name == "quick_exit";
   if (version != "GLIBC_2.17") return false;
   return common || name == "quick_exit" || name == "pthread_exit" ||
-         name == "__assert_fail" || name == "__assert_perror_fail" ||
+         name == "__assert_fail" || name == "__assert_perror_fail" || name == "__chk_fail" ||
          name == "err" || name == "errx" || name == "verr" || name == "verrx" ||
          name == "longjmp" || name == "_longjmp" || name == "siglongjmp" ||
          name == "__longjmp_chk";
