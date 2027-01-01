@@ -1236,12 +1236,16 @@ void DescribeReplyCopy(Json& value, const artifact::ReadingInput& input) {
                              {"register", input.reply_source - 1}};
 }
 
+const char* ReadingInterface(const Json& callee) {
+  return callee.contains("stateful_interface") ? "stateful_interface" :
+         callee.contains("reader_interface") ? "reader_interface" :
+         callee.contains("register_projection") ? "register_projection" : "scalar_projection";
+}
+
 std::string ReadingArguments(const Json& edge, Json& notes, const Json& callee,
                              const EntryAddressUses& uses,
                              std::span<const artifact::ReadingInput> origins) {
-  const auto key = callee.contains("stateful_interface") ? "stateful_interface" :
-                   callee.contains("reader_interface") ? "reader_interface" :
-                   callee.contains("register_projection") ? "register_projection" : "scalar_projection";
+  const auto key = ReadingInterface(callee);
   if (!callee.contains(key)) return {};
   notes["entry_interface"] = key;
   // Helper widths describe the local computation, never the ABI slot or
@@ -1567,6 +1571,9 @@ std::string ReadingState(const Json& edge, Json& notes, std::span<const artifact
 
 // Hold only forward references until the last required entry has arrived.
 // Positions come from the backend, never from parsing the reading text.
+struct ImageReference {
+  std::size_t call_index, function;
+};
 struct ReadingBody {
   std::size_t caller;
   std::string text;
@@ -1574,6 +1581,7 @@ struct ReadingBody {
   std::vector<artifact::ReadingCallPosition> positions;
   std::vector<artifact::ReadingStackWrite> stack_writes;
   std::shared_ptr<const artifact::RecoveryEvidence::LandingReading> handlers;
+  std::vector<ImageReference> definitions, handler_definitions;
 };
 
 void WriteRegisterResult(std::ostream& out, const Json& shape) {
@@ -1705,6 +1713,26 @@ void WriteDeclaration(std::ostream& out, const Json& edge, DeclarationKind kind)
   }
 }
 
+// A PLT stub can change the state before entering any implementation.
+// Describe the image's own slots without substituting caller expressions.
+void WriteImageInterface(std::ostream& out, Json& notes, const Json& implementation) {
+  const auto key = ReadingInterface(implementation);
+  if (!implementation.contains(key)) return;
+  const auto& shape = implementation.at(key);
+  notes["image_interface"] = {{"entry", implementation.at("id")}, {"projection", key},
+                              {"binding_verified", false}};
+  out << ", image implementation only (";
+  bool first = true;
+  for (const auto& input : shape.at("inputs")) {
+    if (!first) out << ", ";
+    first = false;
+    if (input.value("aliases_state_slot", false)) out << '&';
+    out << "reg[" << input.at("register") << "]:" << input.at("bits");
+  }
+  out << ") -> ";
+  WriteRegisterResult(out, shape);
+}
+
 // A normal reading borrows transfer facts from its summary. The nested
 // exception projection has a distinct incoming state and owns its own facts.
 bool WriteProjection(std::ostream& out, const Json& entries, Json& view,
@@ -1712,7 +1740,8 @@ bool WriteProjection(std::ostream& out, const Json& entries, Json& view,
                      const Json& transfers, std::string_view text,
                      std::span<const artifact::ReadingInput> origins,
                      std::span<const artifact::ReadingCallPosition> positions,
-                     std::span<const artifact::ReadingStackWrite> writes, const Json* caller = nullptr) {
+                     std::span<const artifact::ReadingStackWrite> writes, const Json* caller = nullptr,
+                     std::span<const ImageReference> images = {}) {
   std::size_t cursor = 0, first_input = 0;
   StackViews views;
   // Conditional projections have no corresponding primary callee facts.
@@ -1819,6 +1848,14 @@ bool WriteProjection(std::ostream& out, const Json& entries, Json& view,
       if (named) {
         out << " // ";
         WriteDeclaration(out, edge, declaration);
+        if (!images.empty() && images.front().call_index == site.call_index) {
+          if (declaration != DeclarationKind::kDefinition || images.front().function >= entries.size())
+            return false;
+          const auto& implementation = entries.at(images.front().function);
+          if (edge.at("procedure_definition").at("image_entry") != implementation.at("id")) return false;
+          WriteImageInterface(out, notes, implementation);
+          images = images.subspan(1);
+        }
       }
       if (load != edge.end()) {
         out << (named ? "; " : " // ");
@@ -1871,7 +1908,7 @@ bool WriteProjection(std::ostream& out, const Json& entries, Json& view,
     WriteRegisterResult(out, shape);
     cursor = site.end;
   }
-  if (first_input != origins.size() || !writes.empty()) return false;
+  if (first_input != origins.size() || !writes.empty() || !images.empty()) return false;
   if (calls.empty())
     out << "// Machine-state view. The return target and preserved registers are not ABI guarantees.\n";
   else if (!cursor) header(false);
@@ -1907,7 +1944,8 @@ void WriteReadingRoutes(std::ostream& out, const Json& transfers, const Json& ca
 
 bool WriteLandingReading(std::ostream& out, const Json& entries, Json& reading,
                          const artifact::MappingEffects& mappings,
-                         const artifact::RecoveryEvidence::LandingReading* handlers, bool verified_routes) {
+                         const artifact::RecoveryEvidence::LandingReading* handlers, bool verified_routes,
+                         std::span<const ImageReference> images = {}) {
   if (handlers) {
     out << (verified_routes
             ? "\n// Separate landing paths. Table offsets verified, unwind state and handler execution unverified.\n"
@@ -1935,7 +1973,7 @@ bool WriteLandingReading(std::ostream& out, const Json& entries, Json& reading,
     WriteReadingRoutes(out, region.at("calls"), region.at("calls"), verified_routes);
     out << name << "(landing, s) {\n";
     if (!WriteProjection(out, entries, region, mappings, region.at("calls"), handlers->text,
-                         handlers->origins, handlers->positions, handlers->stack_writes)) return false;
+                         handlers->origins, handlers->positions, handlers->stack_writes, nullptr, images)) return false;
     out << "}\n";
   }
   return true;
@@ -2058,8 +2096,9 @@ bool WriteReading(const std::filesystem::path& directory, Json& entries, const R
     }
   }
   if (!WriteProjection(out, entries, reading, mappings, transfers, body.text, body.origins, body.positions,
-                       body.stack_writes, &caller)) return false;
-  if (!WriteLandingReading(out, entries, reading, mappings, body.handlers.get(), verified_routes)) return false;
+                       body.stack_writes, &caller, body.definitions)) return false;
+  if (!WriteLandingReading(out, entries, reading, mappings, body.handlers.get(), verified_routes,
+                           body.handler_definitions)) return false;
   out.close();
   return !out.fail();
 }
@@ -5523,15 +5562,26 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
           entries.push_back(std::move(row));
           if (facts.HasReading()) {
             auto ready = index;
-            const auto wait_for_targets = [&](const auto& positions) {
-              for (const auto& site : positions)
-                if (site.local_entry != SIZE_MAX) ready = std::max(ready, site.local_entry);
-            };
-            wait_for_targets(facts.reading_positions);
-            if (facts.candidate_handlers) wait_for_targets(facts.candidate_handlers->positions);
             ReadingBody body{index, std::move(facts.reading), std::move(facts.reading_inputs),
                              std::move(facts.reading_positions), std::move(facts.reading_stack_writes),
-                             std::move(facts.candidate_handlers)};
+                             std::move(facts.candidate_handlers), {}, {}};
+            const auto wait_for_targets = [&](const auto& positions, const auto& calls, auto& images) {
+              for (const auto& site : positions) {
+                if (site.local_entry != SIZE_MAX) {
+                  ready = std::max(ready, site.local_entry);
+                  continue;
+                }
+                const auto& call = calls.at(site.call_index);
+                if (!call.procedure_definition || artifact::DescribeBinding(call).conflicting) continue;
+                if (const auto entry = procedure_entries.Find(*call.procedure_definition)) {
+                  ready = std::max(ready, entry->function);
+                  images.push_back(ImageReference{site.call_index, entry->function});
+                }
+              }
+            };
+            wait_for_targets(body.positions, summary.calls, body.definitions);
+            if (body.handlers)
+              wait_for_targets(body.handlers->positions, body.handlers->calls, body.handler_definitions);
             if (ready >= functions.size()) return fail("invalid_reading_target");
             // Only these bodies depend on observations from later callers.
             if (callback_inputs.contains(index)) callback_bodies.push_back(std::move(body));

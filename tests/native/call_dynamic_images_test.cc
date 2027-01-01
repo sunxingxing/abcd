@@ -3274,6 +3274,28 @@ int main(){
 
 void DefinedProcedures(const Tools& tools, bool big) {
   const string name = big ? "defined-be" : "defined-le";
+  {
+    const string path = name + "-handlers";
+    Write(path + ".S", floating_guest::Function("earlier", "add w0,w1,#2\nret") +
+        floating_guest::Function("dispatch", ".cfi_startproc\n.cfi_personality 0x1b,__gxx_personality_v0\n"
+            ".cfi_lsda 0x1b,.Ltable\nbl earlier\nret\nbl later\nret\n.cfi_endproc") +
+        floating_guest::Function("later", "add x0,x2,#3\nret") +
+        floating_guest::Function("__gxx_personality_v0", "ret") + ".hidden __gxx_personality_v0\n"
+        ".section .gcc_except_table,\"a\",%progbits\n.Ltable: .byte 255,255,1,4,0,4,8,0\n");
+    RunChecked({"ccache", "aarch64-linux-gnu-gcc", big ? "-mbig-endian" : "-mlittle-endian",
+                "-c", path + ".S", "-o", path + ".o"});
+    RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", path + ".o", "-o", path});
+    const auto rows = Export(tools, path, path + "-out", 3);
+    const auto& view = rows.at(1).at("reading");
+    const auto& landing = view.at("exception_boundary").at("landing_paths").at("calls").at(0);
+    Require(view.at("calls").at(0).at("image_interface").at("entry") == rows.at(0).at("id") &&
+            landing.at("image_interface").at("entry") == rows.at(2).at("id") &&
+            !landing.contains("entry_interface") && !landing.contains("function"), rows.dump());
+    const auto body = Read(path + "-out/" + view.at("path").get<string>());
+    const auto section = body.find("landing_paths(landing, s)");
+    Require(section != string::npos && body.find("image implementation only (reg[1]:32)") < section &&
+            body.find("image implementation only (reg[2]:64)", section) != string::npos, body);
+  }
   Write(name + ".S", floating_guest::Function("caller", "bl service\nb service") +
       floating_guest::Function("service", "add x0,x0,#3\nret") +
       ".weak alternate\n.set alternate,service\n.data\n.balign 8\n.quad caller\n");
@@ -3315,6 +3337,21 @@ void DefinedProcedures(const Tools& tools, bool big) {
     }
     const auto body = Read(std::filesystem::path(path + "-out") / rows[0].at("reading").at("path").get<string>());
     const string note = "PLT definition \"" + symbol_name + "\" (runtime implementation unknown)";
+    const auto& observations = rows[0].at("reading").at("calls");
+    Require(observations.size() == 2, rows.dump());
+    for (const auto& observation : observations) {
+      Require(!observation.contains("entry_interface") &&
+              observation.contains("image_interface") == (valid && linked), rows.dump());
+      if (valid && linked) {
+        const auto& candidate = observation.at("image_interface");
+        Require(candidate.at("entry") == rows[1].at("id") &&
+                candidate.at("projection") == "scalar_projection" &&
+                candidate.at("binding_verified") == false, rows.dump());
+      }
+    }
+    const string shape = "image implementation only (reg[0]:64) -> reg[0]:64";
+    Require((body.find(shape) != string::npos) == (valid && linked) &&
+            (!valid || !linked || body.find(shape) != body.rfind(shape)), body);
     Require((body.find("image entry function_1") != string::npos) == (valid && linked) &&
             (body.find("weak definition") != string::npos) == (symbol_name == "alternate") &&
             (body.find("non-default") != string::npos) == non_default &&
