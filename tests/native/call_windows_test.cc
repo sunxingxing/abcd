@@ -253,6 +253,82 @@ void SparseOffsets(const Tools& tools, bool big) {
   }
 }
 
+void BoundedOwners(const Tools& tools, bool big) {
+  const string stem = big ? "owners-be" : "owners-le";
+  struct Case {
+    const char* tag;
+    unsigned length, extra_objects;
+    bool before, after;
+    bool resolver = false, unsized_alias = false;
+  };
+  constexpr Case cases[]{
+      {"object", 12, 0, true, true}, {"resolver", 12, 0, true, true, true},
+      {"unsized_alias", 12, 0, true, false, true, true}, {"partial", 5, 0, true, true},
+      {"empty", 0, 0, false, false}, {"outside", 4096, 0, false, false},
+      {"200", 12, 200, true, true}, {"201", 12, 201, true, true}, {"402", 12, 402, true, true}};
+  for (const auto& test : cases) {
+    const auto name = stem + "-" + test.tag;
+    const string owner = test.resolver ? "%gnu_indirect_function" : "%object";
+    const string label = test.unsized_alias ? ".global declared\n.type declared,%function\ndeclared:\n" : "";
+    string declarations;
+    for (unsigned i = 0; i < test.extra_objects; ++i) {
+      const auto id = "block" + std::to_string(i);
+      declarations += ".global " + id + "\n.type " + id + ",%object\n" + id +
+                      ":\nnop\n.size " + id + ",4\n";
+    }
+    // All three destinations decode as returning code. Only the middle
+    // target belongs to a symbol, including its longer same-address alias.
+    Assemble(name, R"(.text
+.global caller
+.type caller,%function
+caller:
+str x30,[sp,#-16]!
+bl .Lbefore
+bl .Linside
+bl .Lafter
+ldr x30,[sp],#16
+ret
+.size caller,.-caller
+.Lbefore:
+add x0,x0,#1
+ret
+.global reserved
+.type reserved,)" + owner + R"(
+reserved:
+)" + label + R"(
+.global shorter
+.type shorter,%object
+shorter:
+ret
+.size shorter,4
+.Linside:
+add x0,x0,#2
+ret
+.size reserved,)" + std::to_string(test.length) + "\n" + declarations + R"(
+.Lafter:
+add x0,x0,#3
+ret
+)", big);
+    RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", "-s",
+                "-o", name, name + ".o"});
+    const auto rows = Export(tools, name, name + "-out", 3);
+    const auto& caller = rows.at(0);
+    Require(caller.at("symbol") == "caller" && caller.at("refused") == "unresolved_call_target",
+            rows.dump());
+    const auto& calls = caller.at("call_summary").at("calls");
+    Require(calls.size() == 3 && !calls[1].contains("function") &&
+            !calls[1].contains("called_prefix"), rows.dump());
+    for (auto index : {0u, 2u}) {
+      const bool bounded = index == 0 ? test.before : test.after;
+      Require(calls[index].contains("function") == bounded, rows.dump());
+      if (!bounded) continue;
+      const auto& target = rows.at(calls[index].at("function").get<unsigned>());
+      Require(target.at("evidence") == "direct_call" && target.at("size") == 8 &&
+              target.contains("source"), rows.dump());
+    }
+  }
+}
+
 void EntryRanges(const Tools& tools, bool big) {
   struct Case {
     const char* tag;
@@ -316,6 +392,7 @@ int main(int argc, char** argv) try {
     }
   }
   cli_fixture::Workspace workspace;
+  for (bool big : {false, true}) BoundedOwners(tools, big);
   for (bool big : {false, true}) ExecutionWindows(tools, big);
   for (bool big : {false, true}) SparseOffsets(tools, big);
   for (bool big : {false, true}) EntryRanges(tools, big);

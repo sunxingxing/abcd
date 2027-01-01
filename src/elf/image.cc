@@ -149,6 +149,7 @@ struct Symbol {
   bool framed = false;
   bool named_dynamic = false;
   bool ambiguous_dynamic_binding = false;
+  bool bounded_resolver = false;
   artifact::DynamicEntry dynamic_entry = artifact::DynamicEntry::kNone;
 };
 struct Parser {
@@ -249,6 +250,9 @@ struct Parser {
   // across symbol tables. A size-less alias carries PCS evidence too.
   std::set<Key> variant_pcs{};
   std::set<U32> ambiguous_code_sections{};
+  // Section-relative exclusive ends for sized owners outside the function
+  // index. A reservation excludes bytes, but never establishes an entry.
+  std::map<Key, U64> code_reservations{};
   Key PcsKey(U32 section, U64 address) const {
     return {Relative() ? section : 0, address};
   }
@@ -1610,7 +1614,17 @@ struct Parser {
       // below. An object, resolver or other unclassified symbol in code
       // can own bytes even when it supplies no callable declaration.
       const bool unclassified = !marker && type != 2 && type != 3 && (type || !local || length);
-      if (unclassified && !sections.empty()) ambiguous_code_sections.insert(index);
+      constexpr unsigned object = 1, gnu_ifunc = 10;
+      if (unclassified && !sections.empty() && !Relative()) {
+        if ((type == object || type == gnu_ifunc) && length && value >= base &&
+            Contains(sections[index].size, value - base, length)) {
+          const auto offset = value - base;
+          auto& end = code_reservations[{index, offset}];
+          end = std::max(end, offset + length);
+        } else {
+          ambiguous_code_sections.insert(index);
+        }
+      }
       // Even a zero-sized definition (or an indirect resolver) prevents
       // entry discovery from assuming local, unambiguous code ownership.
       if (!has_code_symbol && type != 3 &&
@@ -1621,7 +1635,6 @@ struct Parser {
         variant_pcs.insert(PcsKey(index, value));
       // STT_GNU_IFUNC identifies a resolver, not an ordinary exported
       // body. Never enter it into dynamic_functions or bind a PLT to it.
-      constexpr unsigned gnu_ifunc = 10;
       const auto binding = info >> 4;
       const bool visible = visibility == default_visibility || visibility == protected_visibility;
       if (type == gnu_ifunc && dynamic && dynamic_header &&
@@ -2232,17 +2245,33 @@ struct Parser {
     };
     const auto checkpoint = out.call_windows.size();
     U64 occupied = 0;
+    // Merge the two ordered sets before aligning the remaining gaps.
+    // A nested or overlapping owner cannot reopen an earlier reservation.
+    auto owner = code_reservations.lower_bound({id, 0});
+    auto reserve_through = [&](U64 offset) {
+      while (owner != code_reservations.end() && owner->first.first == id &&
+             owner->first.second <= offset) {
+        append(occupied, owner->first.second);
+        occupied = std::max(occupied, owner->second);
+        ++owner;
+      }
+    };
     for (auto it = first; it != last; ++it) {
       const auto& sym = it->second;
       if (sym.conflict || !Contains(section.size, sym.offset, sym.size)) {
         out.call_windows.resize(checkpoint);
         return;
       }
+      reserve_through(sym.offset);
+      // This synthetic entry is already covered by the IFUNC reservation.
+      // An independent unsized declaration still owns up to the next bound.
+      if (sym.bounded_resolver) continue;
       append(occupied, sym.offset);
       const auto next = std::next(it);
       const auto limit = next == last ? section.size : next->second.offset;
       occupied = std::max(occupied, sym.size ? sym.offset + sym.size : limit);
     }
+    reserve_through(section.size);
     append(occupied, section.size);
   }
 
@@ -2310,7 +2339,10 @@ struct Parser {
         if (!target || !*target || *target % 4 || *target < section.addr ||
             *target - section.addr >= section.size || UsesVariantPcs(id, *target)) return;
         const auto offset = *target - section.addr;
-        auto& sym = definitions[{id, offset}];
+        auto [position, inserted] = definitions.try_emplace({id, offset});
+        auto& sym = position->second;
+        if (inserted && evidence == Evidence::kResolverControlFlow && resolver_limits.contains(*target))
+          sym.bounded_resolver = true;
         sym.section = id;
         sym.offset = offset;
         if (role != DynamicEntry::kNone)
