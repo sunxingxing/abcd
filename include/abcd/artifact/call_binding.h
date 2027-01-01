@@ -96,6 +96,8 @@ class ProcedureEntries {
   };
   explicit ProcedureEntries(const Backend& backend) : backend_(backend) {}
   std::optional<Entry> Find(const ProcedureDefinition& definition);
+  // Image implementation only. This does not resolve runtime interposition.
+  std::optional<std::size_t> FindPreemptible(const ReadingCall& call);
   struct InitialPointer {
     VirtualAddress target;
     std::optional<CodeLocation> location;

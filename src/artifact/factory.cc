@@ -156,13 +156,10 @@ const VersionedSymbol* TerminalDefinition(const Backend& backend, const ReadingC
   }
   // A direct branch has only a physical destination. Do not choose a
   // symbol by name from multiple definitions or infer a version by order.
-  if (!call.preemptible || call.symbol.empty()) return nullptr;
-  const auto location = backend.LocateCode(*call.address);
-  const auto functions = backend.Functions();
-  if (!location || location->offset || location->function >= functions.size()) return nullptr;
-  const auto& fn = functions[location->function];
-  if (!fn.preemptible || fn.name != call.symbol || !fn.aliases.empty() ||
-      fn.versioned_symbols.size() != 1) return nullptr;
+  const auto entry = ProcedureEntries(backend).FindPreemptible(call);
+  if (!entry) return nullptr;
+  const auto& fn = backend.Functions()[*entry];
+  if (!fn.aliases.empty() || fn.versioned_symbols.size() != 1) return nullptr;
   const auto& version = fn.versioned_symbols.front();
   return version.name == call.symbol ? &version : nullptr;
 }

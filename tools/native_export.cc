@@ -1569,11 +1569,20 @@ std::string ReadingState(const Json& edge, Json& notes, std::span<const artifact
   return text;
 }
 
-// Hold only forward references until the last required entry has arrived.
-// Positions come from the backend, never from parsing the reading text.
-struct ImageReference {
-  std::size_t call_index, function;
+// Populate while describing the physical transfer. Positions may later
+// render in a different order. Never retain a pointer into the JSON tree.
+using ImageReferences = std::vector<std::size_t>;
+struct ImageSite {
+  ImageReferences* entries = nullptr;
+  std::size_t call_index = 0;
+  void Observe(std::size_t function) const {
+    if (!entries) return;
+    if (entries->size() <= call_index) entries->resize(call_index + 1, SIZE_MAX);
+    entries->at(call_index) = function;
+  }
 };
+
+// Hold only forward references until the last required entry has arrived.
 struct ReadingBody {
   std::size_t caller;
   std::string text;
@@ -1581,7 +1590,7 @@ struct ReadingBody {
   std::vector<artifact::ReadingCallPosition> positions;
   std::vector<artifact::ReadingStackWrite> stack_writes;
   std::shared_ptr<const artifact::RecoveryEvidence::LandingReading> handlers;
-  std::vector<ImageReference> definitions, handler_definitions;
+  ImageReferences definitions, handler_definitions;
 };
 
 void WriteRegisterResult(std::ostream& out, const Json& shape) {
@@ -1713,7 +1722,7 @@ void WriteDeclaration(std::ostream& out, const Json& edge, DeclarationKind kind)
   }
 }
 
-// A PLT stub can change the state before entering any implementation.
+// Interposition, stub effects and mutable slots can change the transfer.
 // Describe the image's own slots without substituting caller expressions.
 void WriteImageInterface(std::ostream& out, Json& notes, const Json& implementation) {
   const auto key = ReadingInterface(implementation);
@@ -1741,7 +1750,7 @@ bool WriteProjection(std::ostream& out, const Json& entries, Json& view,
                      std::span<const artifact::ReadingInput> origins,
                      std::span<const artifact::ReadingCallPosition> positions,
                      std::span<const artifact::ReadingStackWrite> writes, const Json* caller = nullptr,
-                     std::span<const ImageReference> images = {}) {
+                     std::span<const std::size_t> images = {}) {
   std::size_t cursor = 0, first_input = 0;
   StackViews views;
   // Conditional projections have no corresponding primary callee facts.
@@ -1848,18 +1857,29 @@ bool WriteProjection(std::ostream& out, const Json& entries, Json& view,
       if (named) {
         out << " // ";
         WriteDeclaration(out, edge, declaration);
-        if (!images.empty() && images.front().call_index == site.call_index) {
-          if (declaration != DeclarationKind::kDefinition || images.front().function >= entries.size())
-            return false;
-          const auto& implementation = entries.at(images.front().function);
-          if (edge.at("procedure_definition").at("image_entry") != implementation.at("id")) return false;
-          WriteImageInterface(out, notes, implementation);
-          images = images.subspan(1);
-        }
       }
       if (load != edge.end()) {
         out << (named ? "; " : " // ");
         WriteTargetLoad(out, edge, *load);
+      }
+      if (site.call_index < images.size() && images[site.call_index] != SIZE_MAX) {
+        const auto function = images[site.call_index];
+        if (local || function >= entries.size()) return false;
+        const auto& implementation = entries.at(function);
+        const auto& id = implementation.at("id");
+        if (declaration == DeclarationKind::kDefinition) {
+          if (edge.at("procedure_definition").at("image_entry") != id) return false;
+        } else if (declaration == DeclarationKind::kPreemptible) {
+          if (edge.at("target_va") != implementation.at("va")) return false;
+        } else if (load == edge.end()) {
+          return false;
+        } else if (load->contains("slot_definition")) {
+          if (load->at("slot_definition").at("image_entry") != id) return false;
+        } else {
+          const auto& slot = load->at("initial_code_slot");
+          if (slot.at("image_range") != id || slot.at("byte_offset") != 0) return false;
+        }
+        WriteImageInterface(out, notes, implementation);
       }
       if (!state.empty()) out << (named || load != edge.end() ? "; " : " // ")
                               << "pre-transfer state only: " << state;
@@ -1908,7 +1928,7 @@ bool WriteProjection(std::ostream& out, const Json& entries, Json& view,
     WriteRegisterResult(out, shape);
     cursor = site.end;
   }
-  if (first_input != origins.size() || !writes.empty() || !images.empty()) return false;
+  if (first_input != origins.size() || !writes.empty()) return false;
   if (calls.empty())
     out << "// Machine-state view. The return target and preserved registers are not ABI guarantees.\n";
   else if (!cursor) header(false);
@@ -1945,7 +1965,7 @@ void WriteReadingRoutes(std::ostream& out, const Json& transfers, const Json& ca
 bool WriteLandingReading(std::ostream& out, const Json& entries, Json& reading,
                          const artifact::MappingEffects& mappings,
                          const artifact::RecoveryEvidence::LandingReading* handlers, bool verified_routes,
-                         std::span<const ImageReference> images = {}) {
+                         std::span<const std::size_t> images = {}) {
   if (handlers) {
     out << (verified_routes
             ? "\n// Separate landing paths. Table offsets verified, unwind state and handler execution unverified.\n"
@@ -2281,11 +2301,13 @@ class ProviderLinks {
   std::map<std::uint64_t, Json> groups_;
 };
 
-Json DescribeSlotDefinition(const artifact::ProcedureDefinition& definition, artifact::ProcedureEntries& entries) {
+Json DescribeSlotDefinition(const artifact::ProcedureDefinition& definition, artifact::ProcedureEntries& entries,
+                            ImageSite image = {}) {
   Json declaration{{"table", "dynamic"}, {"index", definition.symbol_index},
                    {"slot_va", definition.destination.value}, {"name", definition.name},
                    {"definition_va", definition.definition.value}, {"weak", definition.weak}};
   if (const auto entry = entries.Find(definition)) {
+    image.Observe(entry->function);
     declaration["image_entry"] = "function_" + std::to_string(entry->function);
     if (const auto* version = entry->version) {
       declaration["non_default"] = version->non_default;
@@ -2307,11 +2329,12 @@ struct TargetSlot {
 };
 
 std::optional<TargetSlot> DescribeLinkedSlot(const artifact::ModuleInfo* module, artifact::LoadCoordinate base,
-                                             artifact::ProcedureEntries& entries, const auto& site)
+                                             artifact::ProcedureEntries& entries, const auto& site,
+                                             ImageSite image = {})
     requires requires(const artifact::ImportWrite& write) { site.Observe(write, base.bias_alignment); }
 {
   if (const auto* definition = module ? module->FindPointerDefinition({base.address}) : nullptr) {
-    auto slot = DescribeSlotDefinition(*definition, entries);
+    auto slot = DescribeSlotDefinition(*definition, entries, image);
     slot["requires_bias_multiple_of"] = base.bias_alignment;
     slot["value_known"] = false;
     return TargetSlot{TargetSlot::Kind::kDefinition, std::move(slot)};
@@ -2323,6 +2346,7 @@ std::optional<TargetSlot> DescribeLinkedSlot(const artifact::ModuleInfo* module,
     Json slot{{"slot_va", base.address}, {"requires_bias_multiple_of", base.bias_alignment},
               {"linked_target_va", initial->target.value}, {"value_known", false}};
     if (const auto& location = initial->location) {
+      if (!location->offset) image.Observe(location->function);
       slot["image_range"] = "function_" + std::to_string(location->function);
       slot["byte_offset"] = location->offset;
     }
@@ -2347,10 +2371,11 @@ std::optional<TargetSlot> DescribeLinkedSlot(const artifact::ModuleInfo* module,
 std::optional<TargetSlot> DescribeTargetSlot(const artifact::ModuleInfo& module, const artifact::Address& start,
                                              const artifact::TargetLoadOperand& load,
                                              const artifact::TargetLoad::TableBase& address,
-                                             artifact::ProcedureEntries& entries, ProviderLinks::Site site) {
+                                             artifact::ProcedureEntries& entries, ProviderLinks::Site site,
+                                             ImageSite image = {}) {
   const auto base = LinkedLoad(start, load, address);
   if (!base) return {};
-  return DescribeLinkedSlot(&module, *base, entries, site);
+  return DescribeLinkedSlot(&module, *base, entries, site, image);
 }
 
 Json DescribeSymbol(const artifact::VersionedSymbol& symbol) {
@@ -4058,9 +4083,10 @@ struct ProcedureRelay : Host {
 
 Json DescribeTransfer(const artifact::Address& start, const artifact::ReadingCall& call,
                       const artifact::Description& description, artifact::ProcedureEntries& procedure_entries,
-                      ProcedurePrefixes* prefixes = nullptr, ProviderLinks::Site site = {}) {
+                      ProcedurePrefixes* prefixes = nullptr, ProviderLinks::Site site = {},
+                      ImageSite image = {}) {
   const auto describe_definition = [&](const artifact::ProcedureDefinition& definition) {
-    auto declaration = DescribeSlotDefinition(definition, procedure_entries);
+    auto declaration = DescribeSlotDefinition(definition, procedure_entries, image);
     declaration["evidence"] = "procedure_linkage_table";
     if (description.module && description.module->signed_procedure_slots)
       declaration["signed_slot"] = true;
@@ -4079,6 +4105,9 @@ Json DescribeTransfer(const artifact::Address& start, const artifact::ReadingCal
     return edge;
   }
   if (!call.symbol.empty()) edge["entry_symbol"] = call.symbol;
+  if (image.entries && call.preemptible) {
+    if (const auto entry = procedure_entries.FindPreemptible(call)) image.Observe(*entry);
+  }
   if (prefixes) prefixes->Describe(call, edge);
   if (call.procedure_definition)
     edge["procedure_definition"] = describe_definition(*call.procedure_definition);
@@ -4120,7 +4149,11 @@ Json DescribeTransfer(const artifact::Address& start, const artifact::ReadingCal
       // Keep loader metadata separate from transfer binding.
       if (base->kind == Kind::kPcRelative && description.module) {
         const artifact::TargetLoad::TableBase address{base->value, base->offset, base->alignment_shift};
-        if (auto slot = DescribeTargetSlot(*description.module, start, *call.target_load, address, procedure_entries, site)) {
+        // An exact or conditional address already describes the transfer.
+        // Historical slot contents must never override that observation.
+        const bool unresolved = call.target_register && !call.address && !call.section_target;
+        if (auto slot = DescribeTargetSlot(*description.module, start, *call.target_load, address,
+                                           procedure_entries, site, unresolved ? image : ImageSite{})) {
           if (slot->kind != TargetSlot::Kind::kImport)
             load[slot->Key()] = std::move(slot->declaration);
           else
@@ -4186,7 +4219,7 @@ bool DescribeReadingExceptions(Json& view, const artifact::Function& f,
                                const artifact::RecoveryEvidence& facts, const std::string& id,
                                const MachineOutput& output, const artifact::Backend& backend,
                                artifact::ProcedureEntries& entries, ProcedurePrefixes* prefixes = nullptr,
-                               ProviderLinks::ExceptionUses uses = {}) {
+                               ProviderLinks::ExceptionUses uses = {}, ImageReferences* images = nullptr) {
   const auto description = backend.Describe();
   auto& boundary = view["exception_boundary"];
   boundary = ExceptionBoundary();
@@ -4277,7 +4310,8 @@ bool DescribeReadingExceptions(Json& view, const artifact::Function& f,
       }
       auto& nested = region.at("calls");
       for (const auto& call : handlers->calls)
-        nested.push_back(DescribeTransfer(f.start, call, description, entries, prefixes, uses.Landing(call)));
+        nested.push_back(DescribeTransfer(f.start, call, description, entries, prefixes, uses.Landing(call),
+                                          {images, nested.size()}));
       layout->VisitWithFrames(handlers->calls, [&](auto index, const auto* route, const auto* frame) {
         if (!layout->candidate) selection.Include(handlers->calls[index], route, true);
         describe(nested.at(index), route, frame);
@@ -4984,13 +5018,15 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
           LoadedEntry loaded_entry = LoadedEntry::kNone;
           const auto& summary = facts.summary;
           artifact::RecoveryEvidence::OpenRelation open;
+          ImageReferences definitions, handler_definitions;
           if (summary.decoded) {
             Json calls = Json::array();
             open = facts.VisitCalls([&](const artifact::ReadingCall& call) {
               using enum ProviderLinks::Transfer;
               const ProviderLinks::Site site{&links, entries.size(), call.offset, call.tail ? kTail : kCall};
               called_prefixes.Observe(call, entries.size(), calls.size());
-              calls.push_back(DescribeTransfer(f.start, call, description, procedure_entries, &procedure_prefixes, site));
+              calls.push_back(DescribeTransfer(f.start, call, description, procedure_entries, &procedure_prefixes,
+                                               site, {facts.HasReading() ? &definitions : nullptr, calls.size()}));
             });
             row["call_summary"] = {{"entry_guarantees", DescribeGuarantees(summary.entry_guarantees)},
                                    {"local_read", summary.reads_memory},
@@ -5358,7 +5394,8 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                 row["reading"]["continuation"] = "bounded_paths";
               if (summary.reading_omits_handlers) {
                 if (!DescribeReadingExceptions(row["reading"], f, facts, id, *output, backend,
-                                               procedure_entries, &procedure_prefixes, {&links, entries.size()}))
+                                               procedure_entries, &procedure_prefixes, {&links, entries.size()},
+                                               &handler_definitions))
                   return fail("write_exception_selection");
               }
               if (summary.incomplete_continuation) {
@@ -5564,24 +5601,17 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
             auto ready = index;
             ReadingBody body{index, std::move(facts.reading), std::move(facts.reading_inputs),
                              std::move(facts.reading_positions), std::move(facts.reading_stack_writes),
-                             std::move(facts.candidate_handlers), {}, {}};
-            const auto wait_for_targets = [&](const auto& positions, const auto& calls, auto& images) {
+                             std::move(facts.candidate_handlers), std::move(definitions),
+                             std::move(handler_definitions)};
+            const auto wait_for_targets = [&](const auto& positions, const ImageReferences& images) {
               for (const auto& site : positions) {
-                if (site.local_entry != SIZE_MAX) {
-                  ready = std::max(ready, site.local_entry);
-                  continue;
-                }
-                const auto& call = calls.at(site.call_index);
-                if (!call.procedure_definition || artifact::DescribeBinding(call).conflicting) continue;
-                if (const auto entry = procedure_entries.Find(*call.procedure_definition)) {
-                  ready = std::max(ready, entry->function);
-                  images.push_back(ImageReference{site.call_index, entry->function});
-                }
+                if (site.local_entry != SIZE_MAX) ready = std::max(ready, site.local_entry);
+                if (site.call_index < images.size() && images[site.call_index] != SIZE_MAX)
+                  ready = std::max(ready, images[site.call_index]);
               }
             };
-            wait_for_targets(body.positions, summary.calls, body.definitions);
-            if (body.handlers)
-              wait_for_targets(body.handlers->positions, body.handlers->calls, body.handler_definitions);
+            wait_for_targets(body.positions, body.definitions);
+            if (body.handlers) wait_for_targets(body.handlers->positions, body.handler_definitions);
             if (ready >= functions.size()) return fail("invalid_reading_target");
             // Only these bodies depend on observations from later callers.
             if (callback_inputs.contains(index)) callback_bodies.push_back(std::move(body));

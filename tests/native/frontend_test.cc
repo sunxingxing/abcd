@@ -275,6 +275,7 @@ void CheckProcedureEntries() {
     }
   } image;
   image.body.aliases = {"alternate"};
+  image.body.preemptible = true;
   image.body.versioned_symbols = {{3, "alternate", "V1", true, true},
                                   {5, "alternate", "V2", false, true}};
   ProcedureEntries entries(image);
@@ -307,7 +308,28 @@ void CheckProcedureEntries() {
     for (auto at : {513u, 536u, 544u, 552u}) CHECK(!entries.FindInitialPointer({at}));
   }
   CHECK(image.queries == 3 && image.reads == 6);
+  ReadingCall direct{0, false};
+  direct.address = VirtualAddress{32};
+  direct.symbol = "primary";
+  CHECK(!entries.FindPreemptible(direct));
+  direct.preemptible = true;
+  CHECK(entries.FindPreemptible(direct) == 0);
+  direct.symbol = "alternate";
+  CHECK(!entries.FindPreemptible(direct));
+  direct.symbol = "primary";
+  direct.address = VirtualAddress{36};
+  CHECK(!entries.FindPreemptible(direct));
+  direct.address = VirtualAddress{32};
+  direct.function = 0;
+  CHECK(!entries.FindPreemptible(direct));
+  direct.function.reset();
+  direct.requires_preservation = true;
+  CHECK(!entries.FindPreemptible(direct));
+  direct.requires_preservation = false;
+  CHECK(entries.FindPreemptible(direct) == 0 && image.queries == 3);
   Image other;
+  CHECK(!ProcedureEntries(other).FindPreemptible(direct));
+  other.queries = 0;
   other.body.name = "different";
   slot.definition = {32};
   CHECK(!ProcedureEntries(other).Find(slot) && other.queries == 1);

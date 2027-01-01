@@ -565,6 +565,42 @@ void InitialDataLoads(const Tools& tools, bool big) {
 void InitialPointerLoads(const Tools& tools, bool big) {
   const string name = big ? "initial-be" : "initial-le";
   const string base = "adrp x8,slots\nadd x8,x8,:lo12:slots\n";
+  for (bool direct : {false, true}) {
+    const auto path = name + (direct ? "-preemptible" : "-pointers");
+    floating_guest::Assemble(path,
+        floating_guest::Function("route", direct ? "bl compute\nret" :
+            "adrp x9,:got:compute\nldr x9,[x9,:got_lo12:compute]\nblr x9\nret") +
+        floating_guest::Function("initial", base + "ldr x10,[x8]\nblr x10\nret") +
+        floating_guest::Function("interior", base + "ldr x10,[x8,#8]\nblr x10\nret") +
+        floating_guest::Function("compute", ".Lcompute:\nadd x0,x3,#5\nret") +
+        ".data\n.balign 8\nslots:\n.quad .Lcompute,.Lcompute+4\n", big);
+    RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared",
+                direct ? "-Bsymbolic-functions" : "--no-relax", path + ".o", "-o", path});
+    const auto rows = Export(tools, path, path + "-out", 3);
+    Require(rows.size() == 4 && rows.at(3).contains("scalar_projection"), rows.dump());
+    for (unsigned i = 0; i < 3; ++i) {
+      const auto& row = rows.at(i);
+      const auto& edge = row.at("call_summary").at("calls").at(0);
+      const auto& reading = row.at("reading");
+      const auto& note = reading.at("calls").at(0);
+      Require(!edge.contains("function") && !note.contains("entry_interface") &&
+              note.contains("image_interface") == (i != 2), row.dump());
+      if (!i && direct) Require(edge.at("implementation") == "preemptible", edge.dump());
+      else {
+        const auto& slot = edge.at("target_load").at(i ? "initial_code_slot" : "slot_definition");
+        Require(!slot.at("value_known") && !edge.contains("target_va") &&
+                (!i || slot.at("byte_offset") == (i == 1 ? 0 : 4)), edge.dump());
+      }
+      if (i != 2) {
+        const auto& shape = note.at("image_interface");
+        Require(shape.at("entry") == rows.at(3).at("id") && !shape.at("binding_verified") &&
+                shape.at("projection") == "scalar_projection", row.dump());
+      }
+      const auto body = Read(path + "-out/" + reading.at("path").get<string>());
+      Require((body.find("image implementation only (reg[3]:64) -> reg[0]:64") != string::npos) ==
+              (i != 2), body);
+    }
+  }
   floating_guest::Assemble(name, floating_guest::Function("leaf", "nop\nret") +
       floating_guest::Function("jump", base + "ldr x9,[x8]\nbr x9") +
       floating_guest::Function("invoke", base + "ldp x10,x9,[x8]\nblr x9\nret") +

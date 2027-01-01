@@ -141,6 +141,17 @@ std::optional<ProcedureEntries::InitialPointer> ProcedureEntries::FindInitialPoi
   return where->second;
 }
 
+std::optional<std::size_t> ProcedureEntries::FindPreemptible(const ReadingCall& call) {
+  if (!call.preemptible || !call.address || call.symbol.empty() || call.requires_preservation ||
+      DescribeBinding(call).conflicting) return {};
+  const auto location = Locate(*call.address);
+  const auto functions = backend_.Functions();
+  if (!location || location->offset || location->function >= functions.size()) return {};
+  const auto& function = functions[location->function];
+  if (!function.preemptible || function.name != call.symbol) return {};
+  return location->function;
+}
+
 std::optional<ProcedureEntries::Entry> ProcedureEntries::Find(const ProcedureDefinition& definition) {
   const auto location = Locate(definition.definition);
   if (!location || location->offset) return {};
