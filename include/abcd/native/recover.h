@@ -1428,7 +1428,10 @@ class CallIndex {
   std::optional<artifact::EntryRegion> RecoverEntry(std::size_t index) const;
   std::optional<artifact::JumpRegion> RecoverJumpRegion(
       std::size_t index, std::span<const std::size_t> offsets) const;
-  std::optional<artifact::OpenTailLeaf> RecoverOpenLeaf(std::size_t index) const;
+  std::optional<artifact::OpenTailLeaf> RecoverOpenLeaf(std::size_t index) const {
+    return RecoverOpenLeaf(index, target_);
+  }
+  std::optional<artifact::OpenTailLeaf> RecoverOpenLeaf(std::size_t index, const Target& target) const;
   void VerifyOpenCaller(std::size_t index, artifact::RecoveryEvidence& strict) const;
   std::optional<artifact::GuardedDispatch> RecoverDispatch(
       std::size_t index, std::span<const std::size_t> candidates,

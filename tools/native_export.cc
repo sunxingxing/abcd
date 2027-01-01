@@ -39,6 +39,8 @@ void DescribeEventSites(Json& record, const artifact::OpenPathEvidence& paths) {
   if (paths.execution_hints) record["execution_hints"] = paths.execution_hints;
   if (paths.wait_sites) record["wait_sites"] = paths.wait_sites;
   if (paths.scalable_count_sites) record["scalable_count_sites"] = paths.scalable_count_sites;
+  if (paths.scalable_vector_sites) record["scalable_vector_sites"] = paths.scalable_vector_sites;
+  if (paths.predicated_memory_sites) record["predicated_memory_sites"] = paths.predicated_memory_sites;
 }
 
 void DescribeEventRequirements(Json& relation, const artifact::OpenPathEvidence& paths) {
@@ -50,8 +52,10 @@ void DescribeEventRequirements(Json& relation, const artifact::OpenPathEvidence&
     relation["requires"].push_back("same_scheduling_and_event_delivery_each_visit");
   if (paths.wait_sites)
     relation["requires"].push_back("same_wait_state_deadline_block_wakeup_or_trap_each_visit");
-  if (paths.scalable_count_sites)
+  if (paths.scalable_count_sites || paths.scalable_vector_sites)
     relation["requires"].push_back("same_scalable_length_or_access_trap_each_visit");
+  if (paths.predicated_memory_sites)
+    relation["requires"].push_back("same_active_lanes_in_address_order_store_prefix_and_load_commit_after_success");
 }
 
 void DescribeSystemRequirements(Json& relation, const artifact::OpenPathEvidence& paths) {
@@ -85,6 +89,8 @@ void DescribeMemoryRequirements(Json& relation, const artifact::OpenPathEvidence
     relation["requires"].push_back("same_memory_order_and_external_interleaving");
   if (paths.atomic_updates)
     relation["requires"].push_back("same_indivisible_update_order_interleaving_and_fault_before_commit");
+  if (paths.compare_exchanges)
+    relation["requires"].push_back("compare_at_access_width_write_only_on_match_return_old_value");
   if (paths.monitor_steps)
     relation["requires"].push_back("same_monitor_state_interference_and_exclusive_outcomes");
 }
@@ -116,6 +122,8 @@ void DescribeAccessSites(Json& record, const artifact::OpenPathEvidence& paths) 
     record["ordered_accesses"] = paths.ordered_accesses;
   if (paths.atomic_updates)
     record["atomic_updates"] = paths.atomic_updates;
+  if (paths.compare_exchanges)
+    record["compare_exchanges"] = paths.compare_exchanges;
   if (paths.monitor_steps)
     record["monitor_steps"] = paths.monitor_steps;
   if (paths.landing_checks)
@@ -2089,11 +2097,33 @@ constexpr auto entry_lookup_end = R"cpp(  };
 }
 )cpp";
 
+void DescribeLoadedLeaf(Json& proof, const artifact::OpenTailLeaf& leaf, const std::string& file) {
+  const auto& binding = *leaf.binding;
+  const auto& paths = leaf.paths;
+  proof = {{"path", file}, {"scope", "leaf_machine_state"}, {"global_dispatch", false},
+           {"steps", paths.matched}, {"return_sites", paths.returns},
+           {"ordered_memory_steps", paths.ordered_fault_steps},
+           {"requires", {"same_loaded_instance_and_valid_bias", "equal_entry_state",
+                         "faithful_local_primitives", "same_ordered_memory_replies",
+                         "synchronous_fault_before_step_commit", "nonmutating_observer"}},
+           {"binding", {{"linked_entry", binding.entry}, {"extent_bytes", binding.bytes},
+                        {"bias_alignment", binding.stride},
+                        {"maximum_bias", binding.ExtentBiasLimit()}}}};
+  if (paths.returns) proof["requires"].push_back("return_to");
+  if (leaf.requires_supervisor) {
+    proof["supervisor_sites"] = paths.supervisor_sites;
+    proof["requires"].push_back("supervisor_with_resume");
+  }
+  if (paths.vector_access_sites) proof["vector_access_sites"] = paths.vector_access_sites;
+  DescribeAccessSites(proof, paths);
+  DescribeAccessRequirements(proof, paths);
+}
+
 // Keep the three physical entry tables separate. A prefix cannot replace
 // a body, and a strict ABI definition alone cannot serve as a state leaf.
 class LoadedDispatch {
  public:
-  enum class Scope { kBody, kPrefix, kStrictLeaf };
+  enum class Scope { kBody, kPrefix, kLeaf };
   explicit LoadedDispatch(Scope scope) : scope_(scope) {}
 
   bool Include(const artifact::RecoveryEvidence::OpenRelation& relation,
@@ -2101,7 +2131,7 @@ class LoadedDispatch {
     const bool body = relation.modular || relation.state_leaf;
     const bool prefix = relation.range_prefix || relation.unwind_prefix || relation.jump_prefix ||
                         relation.instruction_prefix || relation.state_prefix;
-    if (scope_ == Scope::kStrictLeaf || body == prefix || prefix != (scope_ == Scope::kPrefix) ||
+    if (scope_ == Scope::kLeaf || body == prefix || prefix != (scope_ == Scope::kPrefix) ||
         !relation.maximum_bias || !binding.Valid() ||
         binding.model != artifact::OpenImageBinding::Model::kRebased) return false;
     if (!entries_.try_emplace(binding.entry, *relation.maximum_bias, binding.stride, path).second)
@@ -2111,8 +2141,8 @@ class LoadedDispatch {
     return true;
   }
 
-  bool IncludeStrictLeaf(const artifact::OpenTailLeaf& leaf, const std::string& path) {
-    if (scope_ != Scope::kStrictLeaf || !leaf.binding || !leaf.binding->Valid() ||
+  bool IncludeLeaf(const artifact::OpenTailLeaf& leaf, const std::string& path) {
+    if (scope_ != Scope::kLeaf || !leaf.binding || !leaf.binding->Valid() ||
         leaf.binding->model != artifact::OpenImageBinding::Model::kRebased ||
         !leaf.paths.CoversLoadedLeaf()) return false;
     const auto& binding = *leaf.binding;
@@ -2120,11 +2150,14 @@ class LoadedDispatch {
                                 binding.stride, path).second;
   }
 
-  bool Publish(const std::filesystem::path& directory, Json& manifest) const {
+  bool Publish(const std::filesystem::path& directory, Json& manifest,
+               const std::string& profile = {}, std::size_t ordinal = 0) const {
     if (entries_.empty()) return true;
     const bool prefix = scope_ == Scope::kPrefix;
-    const bool leaf = scope_ == Scope::kStrictLeaf;
-    const auto type = leaf ? "LoadedLeaves" : prefix ? "LoadedPrefixes" : "LoadedInstance";
+    const bool leaf = scope_ == Scope::kLeaf;
+    if (!profile.empty() && !leaf) return false;
+    const std::string type = !profile.empty() ? "LoadedProfileLeaves" + std::to_string(ordinal) :
+                             leaf ? "LoadedLeaves" : prefix ? "LoadedPrefixes" : "LoadedInstance";
     const auto method = leaf ? "try_leaf" : prefix ? "try_prefix" : "try_entry";
     std::ostringstream source;
     source << "// One immutable loaded image. The host selects the instance before entry.\n";
@@ -2138,6 +2171,8 @@ class LoadedDispatch {
   if (pc < bias) return false;
   auto& context = *this;
 )cpp";
+    if (!profile.empty())
+      source << "  if (!context.supports_target_profile(" << Json(profile).dump() << ")) return false;\n";
     if (ordinary_)
       source << "  static_assert(requires { context.call_with_resume(s, pc, pc); });\n";
     source << R"cpp(  struct Entry {
@@ -2152,15 +2187,21 @@ class LoadedDispatch {
              << "\"\n    }},\n";
     }
     source << entry_lookup_end << "};\n";
-    const auto file = leaf ? "loaded-leaves.inc" : prefix ? "loaded-prefixes.inc" : "loaded-dispatch.inc";
+    const std::string file = !profile.empty() ? "loaded-profile-leaves-" + std::to_string(ordinal) + ".inc" :
+                             leaf ? "loaded-leaves.inc" : prefix ? "loaded-prefixes.inc" : "loaded-dispatch.inc";
     if (!Write(directory / file, std::move(source).str())) return false;
-    auto& table = manifest[leaf ? "loaded_leaves" : prefix ? "loaded_prefixes" : "loaded_dispatch"];
+    auto& table = !profile.empty() ? manifest["loaded_profile_leaves"][profile] :
+                  manifest[leaf ? "loaded_leaves" : prefix ? "loaded_prefixes" : "loaded_dispatch"];
     table = {{"path", file}, {"entries", entries_.size()},
         {"type", type}, {"method", method}, {"scope", "one_loaded_image"},
         {"global_dispatch", false}, {"binding_verified", false},
         {"miss", "unchanged_state"}, {"requires_explicit_resume", ordinary_}};
     if (leaf) {
       table["hit"] = "one_verified_leaf_state";
+      if (!profile.empty()) {
+        table["target_profile"] = profile;
+        table["requires"] = {"supports_target_profile"};
+      }
     } else if (prefix) {
       table["hit"] = "until_first_abrupt_completion_or_handoff";
       table["handlers_verified"] = false;
@@ -2816,7 +2857,8 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
         OpenDispatch open_dispatch;
         LoadedDispatch loaded_dispatch(LoadedDispatch::Scope::kBody);
         LoadedDispatch loaded_prefixes(LoadedDispatch::Scope::kPrefix);
-        LoadedDispatch loaded_leaves(LoadedDispatch::Scope::kStrictLeaf);
+        LoadedDispatch loaded_leaves(LoadedDispatch::Scope::kLeaf);
+        std::map<std::string, LoadedDispatch> profile_leaves;
         std::set<std::size_t> tail_destinations;
         artifact::ProcedureEntries procedure_entries(backend);
         ProcedurePrefixes procedure_prefixes(backend);
@@ -3159,6 +3201,8 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                     relation["observes"].push_back("wait_pc_word_and_completion_before_successor");
                   if (paths.scalable_count_sites)
                     relation["observes"].push_back("scalable_count_pc_word_and_access_before_destination");
+                  if (paths.scalable_vector_sites)
+                    relation["observes"].push_back("scalable_vector_pc_word_and_access_before_effects");
                   if (paths.system_register_sites)
                     relation["observes"].push_back("system_register_pc_selector_rt_and_fault_before_commit");
                   if (paths.system_instruction_sites)
@@ -3263,28 +3307,9 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
             if (facts.verification.closed && summary.calls.empty()) {
               if (auto leaf = backend.RecoverOpenLeaf(entries.size(), artifact::OpenImageBinding::Model::kRebased)) {
                 const auto file = id + ".loaded-leaf.inc";
-                if (!loaded_leaves.IncludeStrictLeaf(*leaf, file)) return fail("invalid_loaded_leaf");
+                if (!loaded_leaves.IncludeLeaf(*leaf, file)) return fail("invalid_loaded_leaf");
                 if (!Write(*output / file, leaf->body)) return fail("write_loaded_leaf");
-                const auto& binding = *leaf->binding;
-                const auto& paths = leaf->paths;
-                auto& proof = row["semantic_verification"]["loaded_leaf"];
-                proof = {{"path", file}, {"scope", "leaf_machine_state"}, {"global_dispatch", false},
-                         {"steps", paths.matched}, {"return_sites", paths.returns},
-                         {"ordered_memory_steps", paths.ordered_fault_steps},
-                         {"requires", {"same_loaded_instance_and_valid_bias", "equal_entry_state",
-                                       "faithful_local_primitives", "same_ordered_memory_replies",
-                                       "synchronous_fault_before_step_commit", "nonmutating_observer"}},
-                         {"binding", {{"linked_entry", binding.entry}, {"extent_bytes", binding.bytes},
-                                      {"bias_alignment", binding.stride},
-                                      {"maximum_bias", binding.ExtentBiasLimit()}}}};
-                if (paths.returns) proof["requires"].push_back("return_to");
-                if (leaf->requires_supervisor) {
-                  proof["supervisor_sites"] = paths.supervisor_sites;
-                  proof["requires"].push_back("supervisor_with_resume");
-                }
-                if (paths.vector_access_sites) proof["vector_access_sites"] = paths.vector_access_sites;
-                DescribeAccessSites(proof, paths);
-                DescribeAccessRequirements(proof, paths);
+                DescribeLoadedLeaf(row["semantic_verification"]["loaded_leaf"], *leaf, file);
               }
             }
             const auto& scalar = source->scalar;
@@ -3448,6 +3473,17 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                 proof = {
                     {"path", path}, {"target_profile", profile},
                     {"scope", calls ? "closed_dependencies" : "independent_leaf"}, {"global_dispatch", false}};
+                if (!guard && !local && body->profile_machine_leaf) {
+                  const auto& machine = *body->profile_machine_leaf;
+                  auto& table = profile_leaves.try_emplace(profile, LoadedDispatch::Scope::kLeaf).first->second;
+                  const auto file = id + ".profile-machine.inc";
+                  if (!table.IncludeLeaf(machine, file)) return fail("invalid_profile_machine_leaf");
+                  if (!Write(*output / file, machine.body)) return fail("write_profile_machine_leaf");
+                  auto& state = proof["machine_state"];
+                  DescribeLoadedLeaf(state, machine, file);
+                  state["target_profile"] = profile;
+                  state["requires"].push_back("supports_target_profile");
+                }
                 if (calls) proof["targets"] = calls->targets;
                 if (local) proof["requires_local_definitions"] = true;
                 if (const auto reg = body->caller_saved_platform_register)
@@ -4401,6 +4437,9 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
         if (!loaded_dispatch.Publish(*output, manifest)) return fail("write_loaded_dispatch");
         if (!loaded_prefixes.Publish(*output, manifest)) return fail("write_loaded_prefixes");
         if (!loaded_leaves.Publish(*output, manifest)) return fail("write_loaded_leaves");
+        std::size_t profile_ordinal = 0;
+        for (const auto& [profile, table] : profile_leaves)
+          if (!table.Publish(*output, manifest, profile, profile_ordinal++)) return fail("write_profile_leaves");
         auto composition = open_dispatch.Composition();
         if (const auto count = composition.Entries()) {
           const bool chainable = composition.Chainable();

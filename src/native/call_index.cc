@@ -2505,7 +2505,7 @@ static std::optional<Failure> DecodeFragmented(const artifact::Function& fn, con
   return {};
 }
 
-std::optional<artifact::OpenTailLeaf> CallIndex::RecoverOpenLeaf(std::size_t index) const {
+std::optional<artifact::OpenTailLeaf> CallIndex::RecoverOpenLeaf(std::size_t index, const Target& target) const {
   const bool rebased = model_ == AddressModel::kRebased;
   if ((!rebased && model_ != AddressModel::kFixed) || index >= functions_.size()) return {};
   const auto& fn = functions_[index];
@@ -2519,7 +2519,7 @@ std::optional<artifact::OpenTailLeaf> CallIndex::RecoverOpenLeaf(std::size_t ind
   // An explicit reply may resume outside the extent. Only the local
   // projection ends here. No termination fact enters the ABI solver.
   const Decoder bounded = [&](std::uint32_t word, std::size_t offset) {
-    auto decoded = target_.decode(word, offset);
+    auto decoded = target.decode(word, offset);
     if (auto* op = std::get_if<Operation>(&decoded); op && op->op == Op::kSupervisorCall) {
       supervisor = true;
       if (fn.code.size() - offset == 4) op->op = Op::kRegionExit;
@@ -2529,20 +2529,20 @@ std::optional<artifact::OpenTailLeaf> CallIndex::RecoverOpenLeaf(std::size_t ind
   Flow flow;
   const auto code_base = FunctionCodeBase(fn, index, model_);
   if (fn.fragmented_instructions) {
-    if (DecodeFragmented(fn, code_base, target_, flow) || flow.boundaries.environment_transfer) return {};
+    if (DecodeFragmented(fn, code_base, target, flow) || flow.boundaries.environment_transfer) return {};
   } else if (DecodeFlow(fn.code, bounded, flow, code_base, {}, fn.embedded_data)) return {};
   if (!flow.calls.empty() || flow.has_register_jumps || flow.has_authenticated_calls) return {};
-  auto layout = PlanControl(flow.graph, target_.roles.link);
+  auto layout = PlanControl(flow.graph, target.roles.link);
   layout.open_call_base = base->value;
   if (rebased) {
     layout.open_image_function = index;
     PlanOpenProgress(flow.graph, layout);
   }
-  if (!VerifyOpenControl(flow.graph, layout, target_.roles.link)) return {};
+  if (!VerifyOpenControl(flow.graph, layout, target.roles.link)) return {};
   OpenLowering proof{fn.code};
   proof.fragmented_instructions = fn.fragmented_instructions;
   proof.supervisor_events = supervisor;
-  auto result = target_.render({flow.graph, layout, flow.instructions, target_.data_order,
+  auto result = target.render({flow.graph, layout, flow.instructions, target.data_order,
                                 nullptr, nullptr, &proof});
   auto* source = std::get_if<Source>(&result);
   const auto& paths = proof.paths;

@@ -507,7 +507,14 @@ class NativeBackend final : public Backend {
     auto independent = native::Recover<Policy>(fn.code, target, native::FunctionCodeBase(fn, index, model_));
     if (auto* leaf = std::get_if<Source>(&independent); leaf && leaf->instructions == instructions) {
       DefineFunction(*leaf, index);
-      if (leaf->text == view.text) view.verified_leaf_profile = std::move(profile);
+      if (leaf->text != view.text) return;
+      view.verified_leaf_profile = std::move(profile);
+      // Keep the original image's ownership index. Replay the exact ISA
+      // decoder, never the permissive decoder that collected extensions.
+      if (model_ == native::AddressModel::kRebased && !view.extensions.empty()) {
+        if (auto machine = Calls().RecoverOpenLeaf(index, target))
+          view.profile_machine_leaf = std::make_shared<const OpenTailLeaf>(std::move(*machine));
+      }
     }
   }
 

@@ -473,8 +473,20 @@ bool CheckNative() {
   scalar_update.memory.pair = false;
   scalar_update.memory.order = modify.order;
   if (ir::ProjectOrderedFaults(native::ProjectEffects(scalar_update), modify)) return false;
+  const ir::TransferProtocol compare{modify.order, false, true, false, true};
+  const auto conditional = native::NativePhase::ProjectBoth(scalar_update);
+  const auto compare_faults = ir::ProjectOrderedFaults(conditional, compare);
+  if (!compare_faults || compare_faults->CommittedBytes(0) != 0 || compare_faults->CommittedBytes(1) ||
+      ir::ProjectOrderedFaults(conditional, {modify.order, true, true, false, true}) ||
+      ir::ProjectOrderedFaults(conditional, {modify.order, false, false, false, true})) return false;
+  for (bool normal : {false, true}) {
+    ir::Effects changed{conditional.Normal(), conditional.BeforeAbrupt(), conditional.abrupt};
+    (normal ? changed.normal : changed.before_abrupt).memory.conditional = false;
+    if (ir::ProjectOrderedFaults(changed, compare) || ir::ProjectOrderedFaults(changed, modify)) return false;
+  }
   scalar_update.memory.action = native::AtomicAction::kExchange;
   const auto view = native::ProjectEffects(scalar_update);
+  if (ir::ProjectOrderedFaults(view, compare)) return false;
   if (!CheckFootprint(view) ||
       !ir::ProjectOrderedFaults(native::NativePhase::ProjectBoth(scalar_update), modify)) return false;
   const auto ordered = ir::ProjectOrderedFaults(view, modify);

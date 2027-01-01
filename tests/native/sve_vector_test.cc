@@ -3,6 +3,7 @@
 
 #include "sve_predicate_guest.h"
 #include "abcd/arm64/decode.h"
+#include "abcd/arm64/open_state.h"
 
 #include <sstream>
 
@@ -80,9 +81,7 @@ _start:
   return out.str();
 }
 
-string Host(const Target& target, const Json& rows, const std::vector<Probe>& probes) {
-  std::ostringstream out;
-  out << R"cpp(
+constexpr auto vector_state = R"cpp(
 #include "abcd/arm64/scalable_vector.h"
 #include <cstdio>
 #include <cstdlib>
@@ -90,28 +89,33 @@ using u64 = std::uint64_t;
 using u32 = std::uint32_t;
 using namespace abcd::arm64;
 struct RegisterState {
-  u64 x1 = 0, x2 = 0xfedc543298761234ull;
+  u64 x0=3, x1=0, x2=0xfedc543298761234ull, x30=99;
+  bool n=false,z=false,c=false,v=false;
   unsigned vl, reads = 0, writes = 0, accesses = 0, fault = 0;
-  ScalableBytes data{}, z{};
+  ScalableBytes data{}, vector_data{};
   std::array<std::uint8_t,32> mask{};
   explicit RegisterState(unsigned bits) : vl(bits) {
     constexpr unsigned pattern[]{0x93,0x55,0xaa,0x81,0,0xff,3,0x18};
     for (unsigned i=0;i<32;++i) mask[i]=pattern[i%8];
-    for (unsigned i=0;i<256;++i) data[i]=z[i]=i*37+251;
+    for (unsigned i=0;i<256;++i) data[i]=vector_data[i]=i*37+251;
   }
   unsigned sve_vector_bits() { ++reads; return vl; }
+  void write_sve_predicate(unsigned reg,const ScalablePredicate& value) {
+    if(reg!=3 || value.Bytes().size()!=vl/64)std::abort();
+    std::ranges::copy(value.Bytes(),mask.begin());
+  }
   std::span<const std::uint8_t> read_sve_predicate(unsigned reg,unsigned bits) {
     if(reg!=3||bits!=vl)std::abort();
     return {mask.data(),vl/64};
   }
   std::span<const std::uint8_t> read_sve_vector(unsigned reg,unsigned bits) {
     if(reg!=6||bits!=vl)std::abort();
-    return {z.data(),vl/8};
+    return {vector_data.data(),vl/8};
   }
   void write_sve_vector(unsigned reg,std::span<const std::uint8_t> bytes) {
     if(reg!=6||bytes.size()!=vl/8)std::abort();
     ++writes;
-    std::ranges::copy(bytes,z.begin());
+    std::ranges::copy(bytes,vector_data.begin());
   }
   ScalableVectorAddress begin_sve_vector_memory(ScalableVectorAddress a) {
     if(a.stack||!a.TagChecked()||a.base+a.byte_offset!=0)std::abort();
@@ -136,6 +140,9 @@ struct RegisterState {
   }
 };
 )cpp";
+string Host(const Target& target, const Json& rows, const std::vector<Probe>& probes) {
+  std::ostringstream out;
+  out << vector_state;
   for (const auto& row : rows) out << target.Source(row) << '\n';
   out << "int main(int argc,char** argv){unsigned vl=std::atoi(argv[1]);\n";
   for (std::size_t i = 0; i < probes.size(); ++i) {
@@ -144,19 +151,19 @@ struct RegisterState {
     out << "{ RegisterState s(vl); s.x1=u64(" << -p.scale << ")*(vl >> " << 3 + p.shift << ");\n";
     if (store) out << "s.data.fill(101);\n";
     out << rows.at(i).at("id").get<string>() << "(s); if(s.reads!=1||s.writes!=" << !store
-        << ")std::abort(); std::fwrite(s." << (store ? "data" : "z") << ".data(),1,vl/8,stdout);}\n";
+        << ")std::abort(); std::fwrite(s." << (store ? "data" : "vector_data") << ".data(),1,vl/8,stdout);}\n";
   }
   out << R"cpp(
   RegisterState s(vl);
   s.mask.fill(0);
   s.mask[0]=0x11;
   s.fault=2;
-  auto old=s.z;
+  auto old=s.vector_data;
   try {LoadScalableVector(s,vl,6,3,32,16,0,0,false,false);std::abort();}
-  catch(unsigned at){if(at!=2||s.writes||s.z!=old)std::abort();}
+  catch(unsigned at){if(at!=2||s.writes||s.vector_data!=old)std::abort();}
   s.accesses=0;
   try {LoadScalableVector<true>(s,vl,6,3,32,16,0,0,false,false);std::abort();}
-  catch(unsigned at){if(at!=2||s.writes||s.z!=old)std::abort();}
+  catch(unsigned at){if(at!=2||s.writes||s.vector_data!=old)std::abort();}
   s.accesses=0;
   s.mask[0]=0x05;
   s.data.fill(0);
@@ -166,7 +173,7 @@ struct RegisterState {
   s.mask.fill(0);
   StoreScalableVector(s,vl,6,3,8,8,0,0,false,false);
   LoadScalableVector(s,vl,6,3,8,8,0,0,false,false);
-  if(s.accesses||s.writes!=1||!std::all_of(s.z.begin(),s.z.begin()+vl/8,[](auto b){return b==0;}))std::abort();
+  if(s.accesses||s.writes!=1||!std::all_of(s.vector_data.begin(),s.vector_data.begin()+vl/8,[](auto b){return b==0;}))std::abort();
 }
 )cpp";
   return out.str();
@@ -186,12 +193,25 @@ void CheckEffects() {
       Require(!other || !other->ScalableVectorMemory(), p.instruction);
     }
     const auto& op = std::get<native::Operation>(decoded);
+    Require(arm64::MatchesScalableVector(p.word, op), p.instruction);
+    for (unsigned bit=0; bit<32; ++bit)
+      Require(!arm64::MatchesScalableVector(p.word ^ (1u << bit), op), p.instruction);
     const auto effect = native::ProjectEffects(op);
     const bool load = p.kind == Kind::Load, store = p.kind == Kind::Store;
     Require(op.HasFixedDataResult() == !store && !op.GeneralData() &&
             op.ReadsMemory() == load && op.WritesMemory() == store && op.memory.sign == p.sign &&
             effect.Normal().reads_execution_state, p.instruction);
     if (!load && !store) continue;
+    Require(ir::MatchesPredicatedTransfer(effect, load, op.memory.bits / 8), p.instruction);
+    for (bool normal : {false,true}) {
+      auto changed = native::NativePhase::ProjectBoth(op);
+      auto& phase = normal ? changed.normal : changed.before_abrupt;
+      phase.memory.sequence.predicated = false;
+      Require(!ir::MatchesPredicatedTransfer(changed, load, op.memory.bits / 8), p.instruction);
+      phase.memory.sequence.predicated = true;
+      phase.reads_execution_state = false;
+      Require(!ir::MatchesPredicatedTransfer(changed, load, op.memory.bits / 8), p.instruction);
+    }
     for (const auto& phase : {effect.Normal(), effect.BeforeAbrupt()}) {
       const auto& m = phase.memory;
       Require(phase.reads_execution_state && m.conditional && m.Reads() == load &&
@@ -230,7 +250,69 @@ void CheckBoundaries(const Target& target) {
   Require(stack.find("s.sp") != string::npos, stack);
 }
 
+void CheckLoadedVectors(const Target& target) {
+  const string name = "open-" + target.order;
+  Assemble(name, Function("read_mask", "ld1b {z6.b},p3/z,[x1]\nret") +
+                 Function("write_mask", "st1b {z6.b},p3,[x1]\nret") +
+                 Function("prepare", "whilelo p3.b,xzr,x0\ndup z6.b,w2\nret"), target.big);
+  RunChecked({"aarch64-linux-gnu-ld", target.big ? "-EB" : "-EL", "-shared",
+              name + ".o", "-o", name + ".so"});
+  const auto rows = Export(target.tools, name + ".so", name, 3, false);
+  const auto manifest = Json::parse(Read(name + "/manifest.json"));
+  const auto& table = manifest.at("loaded_profile_leaves").at("arm64+sve");
+  Require(table.at("entries")==3 && !manifest.contains("loaded_leaves"), manifest.dump());
+  std::ostringstream out;
+  out << vector_state << "\nconstexpr u64 base=0x400000000ull;\n";
+  for (unsigned i=0;i<3;++i) {
+    const auto& row = rows.at(i);
+    const auto& state = row.at("semantic_verification").at("profile_leaf").at("machine_state");
+    Require(state.at("scalable_vector_sites") == (i==2?2:1) && state.at("ordered_memory_steps")==0 &&
+            state.value("predicated_memory_sites",0)==(i==2?0:1), row.dump());
+    out << "constexpr u64 entry" << i << "=base+" << row.at("va") << "ull;\n";
+  }
+  out << "#include <string_view>\n#include \"" << name << "/" << table.at("path").get<string>() <<
+      "\"\nusing Machine=" << table.at("type").get<string>() << R"cpp(<struct Host>;
+struct Host {
+  u64 next,returned=0;
+  explicit Host(u64 pc):next(pc){}
+  bool supports_target_profile(std::string_view p){return p=="arm64+sve";}
+  u64 image_load_bias(){return base;}
+  void observe_scalable_vector_site(u64 pc,unsigned){if(pc!=next)std::abort();next+=4;}
+  void return_to(RegisterState&,u64 pc){returned=pc;}
+};
+int main(){
+  for(unsigned vl=128;vl<=2048;vl+=128){
+    RegisterState s(vl);
+    Machine prepare{entry2};
+    if(!prepare.try_leaf(s,entry2)||prepare.returned!=99||prepare.next!=entry2+8||
+       s.reads!=2||s.mask[0]!=7||s.vector_data[vl/8-1]!=0x34)return 1;
+    s.mask.fill(0);s.mask[0]=5;s.data.fill(0);s.fault=2;
+    Machine store{entry1};
+    try{(void)store.try_leaf(s,entry1);return 2;}catch(unsigned at){
+      if(at!=2||store.returned||s.data[0]!=0x34||s.data[1]||s.data[2])return 3;
+    }
+    s.accesses=0;s.data[0]=11;s.data[2]=22;
+    Machine load{entry0};
+    auto prior=s.vector_data;
+    try{(void)load.try_leaf(s,entry0);return 4;}catch(unsigned at){
+      if(at!=2||load.returned||s.vector_data!=prior)return 5;
+    }
+    s.accesses=0;s.fault=0;
+    Machine retry{entry0};
+    if(!retry.try_leaf(s,entry0)||retry.returned!=99||s.accesses!=2||
+       s.vector_data[0]!=11||s.vector_data[1]||s.vector_data[2]!=22||s.vector_data[vl/8-1])return 6;
+  }
+}
+)cpp";
+  Write(name + ".cc", out.str());
+  RunChecked({"ccache", target.tools.compiler, "-std=c++20", "-I", target.tools.include,
+              "-c", name + ".cc", "-o", name + "-host.o"});
+  RunChecked({target.tools.compiler, name + "-host.o", "-o", name + "-host"});
+  RunChecked({"./" + name + "-host"});
+}
+
 void Check(const Target& target) {
+  CheckLoadedVectors(target);
   CheckBoundaries(target);
   const auto probes = Probes();
   const auto rows = target.Recover("lanes", probes);

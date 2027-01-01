@@ -3089,6 +3089,31 @@ void TestOpenControlReplay() {
             op.memory.action = native::AtomicAction::kCompareExchange;
             CHECK(!arm64::MatchesStateStep(word, op) && !OpenMemoryOrder::Supports(op));
           }
+    for (unsigned size = 0; size < 4; ++size)
+      for (unsigned order = 0; order < 4; ++order)
+        for (unsigned expected : {0u, 4u, 31u})
+          for (unsigned replacement : {4u, 6u, 31u}) {
+            const unsigned word = 0x08a07c00u | (size << 30) | ((order & 2) << 21) |
+                                  ((order & 1) << 15) | (expected << 16) | (4u << 5) | replacement;
+            auto op = std::get<native::Operation>(lse(word, 0));
+            CHECK(arm64::MatchesStateStep(word, op));
+            for (unsigned bit = 0; bit < 32; ++bit)
+              CHECK(arm64::MatchesStateStep(word ^ (1u << bit), op) == (bit == 22 && expected == 31));
+            const auto& m = op.memory;
+            auto emit = [&](unsigned input, std::optional<unsigned> prior, unsigned output) {
+              OpenMemoryOrder request(op);
+              request.IssueAtomic(4, m.action, input, m.bits, m.order, prior);
+              if (output != 31) request.Publish(0, output);
+              return request.Ordered();
+            };
+            CHECK(emit(replacement, expected, expected));
+            CHECK(!emit(replacement, {}, expected));
+            CHECK(!emit(replacement, expected ^ 1, expected));
+            CHECK(!emit(replacement ^ 1, expected, expected));
+            CHECK(!emit(replacement, expected, expected ^ 1));
+            op.memory.pair = true;
+            CHECK(!arm64::MatchesStateStep(word, op) && !emit(replacement, expected, expected));
+          }
     // One 64-bit exclusive store and two 32-bit slots have the same
     // total byte count. Neither can witness the other's protocol.
     const auto conditional = decode(0xc804fc20u);

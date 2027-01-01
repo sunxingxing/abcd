@@ -10,18 +10,20 @@
 #include "abcd/arm64/open_integer.h"
 #include "abcd/arm64/open_transfer.h"
 #include "abcd/arm64/open_vector.h"
+#include "abcd/arm64/scalable_vector_length.h"
 #include "abcd/native/open_paths.h"
 
 namespace abcd::arm64 {
 // Check the operands of the direct machine-state lowering against the
 // original word. Unsupported forms end the evidence, never the rendering.
 // Memory callbacks must implement the same ordered accesses.
-// Only single-register integer updates. Compare-exchange consumes a second
-// input and may leave memory unchanged, so it needs a different protocol.
-inline bool ScalarAtomicUpdate(const native::Operation& op) {
+// Single-register integer updates. Only compare-exchange reads the old
+// destination as an additional input before the indivisible request.
+inline bool ScalarAtomicUpdate(const native::Operation& op, bool compare = false) {
   const auto& m = op.memory;
   return op.op == native::Op::kAtomic && op.GeneralData() &&
-         m.action <= native::AtomicAction::kExchange && !m.exclusive &&
+         (compare ? m.action == native::AtomicAction::kCompareExchange :
+                    m.action <= native::AtomicAction::kExchange) && !m.exclusive &&
          !m.pair && !m.combined_pair && !m.unprivileged_request &&
          m.mode == native::AddressMode::kOffset && m.layout == native::StructureLayout::kNone &&
          !m.Authenticated() && m.write_check == ir::WriteCheck::kNone &&
@@ -37,6 +39,15 @@ inline bool MatchesAtomicUpdate(std::uint32_t word, const native::Operation& op)
   constexpr native::AtomicAction actions[]{kAdd, kClear, kXor, kSet, kSignedMax, kSignedMin,
                                            kUnsignedMax, kUnsignedMin, kExchange};
   const unsigned action = (word >> 12) & 15, size = word >> 30;
+  if (op.memory.action == kCompareExchange) {
+    if ((word & 0x3fa07c00u) != 0x08a07c00u || !ScalarAtomicUpdate(op, true) ||
+        op.left != ((word >> 5) & 31) || op.dst != ((word >> 16) & 31) || op.right != (word & 31) ||
+        op.memory.bits != (8u << size) || op.bits != (size == 3 ? 64u : 32u)) return false;
+    const bool acquire = op.dst != kRegisters.zero && (word & (1u << 22));
+    const bool release = word & (1u << 15);
+    return op.memory.order == (acquire ? (release ? kAcquireRelease : kAcquire)
+                                       : (release ? kRelease : kPlain));
+  }
   if ((word & 0x3f200c00u) != 0x38200000u || action >= std::size(actions) ||
       !ScalarAtomicUpdate(op) || op.memory.action != actions[action] ||
       op.left != ((word >> 5) & 31) || op.right != ((word >> 16) & 31) || op.dst != (word & 31) ||
@@ -333,6 +344,44 @@ inline bool MatchesScalableCount(std::uint32_t word, const native::Operation& op
   return word == (opcode | (size << 22) | ((multiplier - 1) << 16) | (op.value << 5) | op.dst);
 }
 
+// Invert the normalized lane and memory widths. Signed widening loads
+// complement both fields. The mask does not change the address stride.
+inline bool MatchesScalableVector(std::uint32_t word, const native::Operation& op) {
+  using enum native::Op;
+  using enum native::RegisterView;
+  if (op.element_bits < 8 || op.element_bits > 64 || !std::has_single_bit(unsigned(op.element_bits)) ||
+      op.left > 31 || op.dst > 31 || op.left_view != kGeneral || op.destination_stack ||
+      op.right_stack || op.immediate || op.symbolic_pc || op.register_target) return false;
+  const auto lane = unsigned(std::countr_zero(unsigned(op.element_bits)) - 3);
+  const auto operands = (op.left << 5) | op.dst;
+  if (op.ScalableWhile()) {
+    if (op.dst >= 16 || op.right > 31 || op.left_stack || !op.flags ||
+        op.data_view != kScalablePredicate || (op.bits != 32 && op.bits != 64)) return false;
+    return word == (0x25200400u | (lane << 22) | (op.right << 16) |
+                    (op.bits == 64 ? 1u << 12 : 0) | (op.unsigned_integer ? 1u << 11 : 0) |
+                    (op.op == kScalableWhileLessEqual ? 16u : 0) | operands);
+  }
+  if (op.data_view != kScalableVector || op.flags || op.bits) return false;
+  if (op.op == kScalableBroadcast)
+    return op.left_stack == (op.left == kRegisters.zero) && word == (0x05203800u | (lane << 22) | operands);
+  const auto& m = op.memory;
+  if (!op.ScalableVectorMemory() || op.left_stack || op.right >= 8 ||
+      m.stack != (op.left == kRegisters.zero) || m.mode != native::AddressMode::kRuntimeScaled ||
+      m.pair || m.combined_pair || m.layout != native::StructureLayout::kNone || m.discard_result ||
+      m.non_temporal || m.register_post_index || op.displacement < -8 || op.displacement > 7 ||
+      m.bits < 8 || m.bits > op.element_bits || !std::has_single_bit(unsigned(m.bits)) ||
+      (m.sign && (op.WritesMemory() || m.bits == op.element_bits))) return false;
+  const auto memory = unsigned(std::countr_zero(unsigned(m.bits)) - 3);
+  const auto divisor = 8u << (lane - memory);
+  const auto limits = std::bit_cast<native::ScaledByteLimits>(op.value);
+  const auto encoding = (op.ReadsMemory() ? 0xa400a000u : 0xe400e000u) |
+                        (memory << 23) | (lane << 21) | ((unsigned(op.displacement) & 15) << 16) |
+                        (op.right << 10) | operands;
+  return word == (m.sign ? encoding ^ 0x01e00000u : encoding) &&
+         limits.minimum == kMinScalableVectorBits / divisor && limits.maximum == kMaxScalableVectorBits / divisor &&
+         ir::MatchesPredicatedTransfer(native::NativePhase::ProjectBoth(op), op.ReadsMemory(), m.bits / 8);
+}
+
 inline bool MatchesHintOrBarrier(std::uint32_t word, const native::Operation& op) {
   using native::Op;
   if (op.flags || op.register_target || !op.GeneralData() || op.element_bits) return false;
@@ -544,10 +593,12 @@ class OpenMemoryOrder {
     else ++next_;
   }
   void IssueAtomic(unsigned base, native::AtomicAction action, unsigned input,
-                   unsigned bits, native::MemoryOrder order) {
-    if (!ScalarAtomicUpdate(op_) || base != op_.left || input != op_.right ||
+                   unsigned bits, native::MemoryOrder order, std::optional<unsigned> expected = {}) {
+    const bool compare = expected.has_value();
+    if (!ScalarAtomicUpdate(op_, compare) || (compare && *expected != op_.dst) ||
+        base != op_.left || input != op_.right ||
         action != op_.memory.action || bits != op_.memory.bits || issued_ ||
-        native::VerifyMemoryRequest(op_, true, 1, bits / 8, {order, false, true}) !=
+        native::VerifyMemoryRequest(op_, true, 1, bits / 8, {order, false, true, false, compare}) !=
             native::MemoryWitness::kOrdered) {
       valid_ = false;
       return;
@@ -815,6 +866,16 @@ class OpenStateChecks {
   }
   struct SystemEvent { std::uint64_t pc; std::uint32_t word; };
   std::optional<SystemEvent> SystemRegisterAccess(std::size_t site);
+
+  std::optional<SystemEvent> ScalableVector(std::size_t site) {
+    if (!UnseenInstruction(site)) return {};
+    const auto word = Word(site);
+    const auto& op = *graph_[site].operation;
+    if (!MatchesScalableVector(word, op) || !order_.Consume(site)) return {};
+    MarkLocal(site, false, false, op.ScalableVectorMemory());
+    steps_[site].boundary = native::OpenStep::Boundary::kEnvironment;
+    return SystemEvent{Pc(site), word};
+  }
 
   std::optional<SystemEvent> ScalableCount(std::size_t site) {
     if (!UnseenInstruction(site)) return {};

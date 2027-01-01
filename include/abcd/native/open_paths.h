@@ -108,6 +108,8 @@ struct OpenStep {
       return !op.register_target && !op.immediate;
     if (op.op == Op::kBranchTargetIdentification) return boundary == Boundary::kLanding;
     if (op.SingleSystemInstruction()) return op.bits == 64 && boundary == Boundary::kEnvironment;
+    if (op.ScalableVectorMemory()) return boundary == Boundary::kEnvironment && ordered_memory;
+    if (op.ScalableWhile() || op.op == Op::kScalableBroadcast) return boundary == Boundary::kEnvironment;
     if (op.ScalarScalableCount() || op.Waits() ||
         op.op == Op::kSystemRead || op.op == Op::kSystemWrite ||
         op.op == Op::kSupervisorCall || op.op == Op::kRegionExit)
@@ -189,6 +191,9 @@ artifact::OpenPathEvidence VerifyOpenPaths(std::span<const Point> graph, std::sp
         if (op.op == Op::kTailCall) update(result.tails);
       } else if (step.boundary == kEnvironment && op.ScalarScalableCount()) {
         update(result.scalable_count_sites);
+      } else if (step.boundary == kEnvironment && op.ReadsScalableLength()) {
+        update(result.scalable_vector_sites);
+        if (op.ScalableVectorMemory()) update(result.predicated_memory_sites);
       } else if (step.boundary == kEnvironment && op.Waits()) {
         update(result.wait_sites);
       } else if (step.boundary == kEnvironment && op.SingleSystemInstruction()) {
@@ -214,7 +219,10 @@ artifact::OpenPathEvidence VerifyOpenPaths(std::span<const Point> graph, std::sp
         update(result.memory_steps, sequence.count);
         if (op.memory.order != MemoryOrder::kPlain) update(result.ordered_accesses);
         if (op.memory.exclusive) update(result.monitor_steps);
-        if (op.op == Op::kAtomic) update(result.atomic_updates);
+        if (op.op == Op::kAtomic) {
+          update(result.atomic_updates);
+          if (op.memory.action == AtomicAction::kCompareExchange) update(result.compare_exchanges);
+        }
         // Reuse the immutable lowering witness on both arrival and
         // withdrawal. A normal match alone says nothing about faults.
         if (!step.ordered_memory) {

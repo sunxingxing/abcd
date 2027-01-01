@@ -1800,6 +1800,95 @@ int main() {
   RunChecked({"./landing-host"});
 }
 
+void ProfileMachineLeaves(const string& cli, const string& compiler, bool big) {
+  const string name = big ? "profile_be" : "profile_le";
+  Assemble(name, Function("replace", "bti c\ncasal x0,x1,[x2]\nret") +
+                 Function("other", "bti c\nadd x0,x0,#1\nret"), big, "armv8.5-a+lse");
+  RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", name + ".o", "-o", name + ".so"});
+  const auto dir = name + "-out";
+  const auto rows = Export(cli, name + ".so", dir, 3);
+  const auto manifest = Json::parse(Read(dir + "/manifest.json"));
+  const auto& tables = manifest.at("loaded_profile_leaves");
+  const string profile = "arm64+lse+bti";
+  const auto& table = tables.at(profile);
+  const auto& other = tables.at("arm64+bti");
+  const auto& proof = rows.at(0).at("semantic_verification");
+  const auto& machine = proof.at("profile_leaf").at("machine_state");
+  Require(!rows.at(0).contains("source") && !proof.at("strict").get<bool>() &&
+          !proof.contains("loaded_leaf") && !manifest.contains("loaded_leaves") &&
+          !manifest.contains("loaded_dispatch") && tables.size()==2 && table.at("entries")==1 &&
+          other.at("entries")==1 && !table.at("global_dispatch").get<bool>() &&
+          machine.at("target_profile")==profile && machine.at("compare_exchanges")==1 &&
+          machine.at("atomic_updates")==1 && machine.at("ordered_memory_steps")==1, manifest.dump());
+  const auto selected = Export(cli, name + ".so", name + "-explicit", 0, profile);
+  const auto& exact = selected.at(0).at("semantic_verification").at("loaded_leaf");
+  Require(Read(fs::path(dir) / machine.at("path").get<string>()) ==
+          Read(fs::path(name + "-explicit") / exact.at("path").get<string>()), name);
+  const auto limited = Export(cli, name + ".so", name + "-base", 3, "arm64");
+  Require(!limited.at(0).at("semantic_verification").contains("profile_leaf") &&
+          !Json::parse(Read(name + "-base/manifest.json")).contains("loaded_profile_leaves"), name);
+  const auto include = [&](const Json& item) {
+    return "#include \"" + dir + "/" + item.at("path").get<string>() + "\"\n";
+  };
+  Write(name + ".cc", "#include <string_view>\nusing u64=unsigned long long;\nconstexpr u64 entry=" +
+      rows.at(0).at("va").dump() + "ull, second=" + rows.at(1).at("va").dump() + R"cpp(ull;
+enum class AtomicAction { CompareExchange };
+struct RegisterState {
+  u64 x0=7,x1=42,x2=128,x30=88,cell=7,pc=0;
+  unsigned accesses=0;
+  bool fault=false;
+  void branch_target_identification_at(u64 address,unsigned option){
+    if(option!=1 || pc)throw 1;
+    pc=address;
+  }
+  template<unsigned Bits> u64 atomic_acquire_release_)cpp" + (big ? "be" : "le") + R"cpp((
+      u64 address,AtomicAction action,u64 replacement,u64 expected,bool stack,bool tagged){
+    if(Bits!=64 || address!=128 || action!=AtomicAction::CompareExchange ||
+       replacement!=42 || expected!=7 || stack || !tagged || ++accesses!=1)throw 2;
+    if(fault)throw 3;
+    auto old=cell;
+    if(old==expected)cell=replacement;
+    return old;
+  }
+};
+struct Host {
+  std::string_view profile;
+  u64 bias,returned=0;
+  Host(std::string_view p,u64 b):profile(p),bias(b){}
+  u64 image_load_bias(){return bias;}
+  bool supports_target_profile(std::string_view required)const{return required==profile;}
+  void return_to(RegisterState&,u64 pc){returned=pc;}
+};
+)cpp" + include(table) + include(other) + "using Replace=" + table.at("type").get<string>() +
+      "<Host>;\nusing Other=" + other.at("type").get<string>() + R"cpp(<Host>;
+int main(){
+  constexpr u64 base=0x300000000ull;
+  RegisterState s;
+  Replace denied{"arm64+bti",base};
+  if(denied.try_leaf(s,base+entry) || s.pc || s.accesses || denied.returned)return 1;
+  Other other{"arm64+bti",base};
+  if(other.try_leaf(s,base+entry) || !other.try_leaf(s,base+second) || s.x0!=8 || other.returned!=88)return 2;
+  for(unsigned mode=0;mode<3;++mode){
+    RegisterState t;
+    t.cell=mode?9:7;
+    t.fault=mode==2;
+    Replace env{"arm64+lse+bti",base};
+    if(env.try_leaf(t,base+second) || env.try_leaf(t,base+entry+4))return 3;
+    try {
+      if(!env.try_leaf(t,base+entry) || t.fault || env.returned!=88 ||
+         t.x0!=(mode?9:7) || t.cell!=(mode?9:42))return 4;
+    }catch(int reason){
+      if(reason!=3 || !t.fault || env.returned || t.cell!=9 || t.x0!=7)return 5;
+    }
+    if(t.pc!=base+entry || t.accesses!=1)return 6;
+  }
+}
+)cpp");
+  RunChecked({"ccache", compiler, "-std=c++20", "-c", name + ".cc", "-o", name + "-host.o"});
+  RunChecked({compiler, name + "-host.o", "-o", name + "-host"});
+  RunChecked({"./" + name + "-host"});
+}
+
 void Profile(const string& cli, const string& compiler) {
   Assemble("probe", Function("probe", "cnt x0,x1\nret"), false, "armv8-a+cssc");
   fs::rename("probe.o", "probe.abc");
@@ -8187,6 +8276,7 @@ int main(int argc, char** argv) try {
   const auto cli = fs::canonical(argv[1]).string();
   cli_fixture::Workspace workspace;
   Profile(cli, argv[2]);
+  for (bool big : {false, true}) ProfileMachineLeaves(cli, argv[2], big);
   LandingPolicy(cli, argv[2]);
   WaitEvents(cli, argv[2]);
   ScalableCounts(cli, argv[2], argv[3]);

@@ -26,19 +26,22 @@ struct OrderedFaults {
 struct TransferProtocol {
   Ordering order = Ordering::kPlain;
   bool exclusive = false;
-  // Opt in only for an indivisible, unconditional read-modify-write.
+  // Opt in only for an indivisible read-modify-write.
   // The frontend still proves the action, operands and publication order.
   bool atomic_update = false;
   // Two load steps publish together. A conditional pair store issues
   // one full-width request and produces one success status.
   bool exclusive_pair = false;
+  // A failed comparison still reads and returns the old value. Only
+  // equality permits the write. No reservation or status register.
+  bool conditional_update = false;
 
   constexpr bool Matches(const MemoryEffect& m) const {
     if (m.atomic_update != atomic_update || m.order != order || m.exclusive != exclusive)
       return false;
-    if (exclusive_pair && (!exclusive || atomic_update)) return false;
+    if ((exclusive_pair && (!exclusive || atomic_update)) || (conditional_update && !atomic_update)) return false;
     if (atomic_update)
-      return !exclusive && !m.conditional && m.Reads() && m.reads == m.writes &&
+      return !exclusive && m.conditional == conditional_update && m.Reads() && m.reads == m.writes &&
              m.sequence.count == 1 && (order == Ordering::kPlain || order == Ordering::kAcquire ||
              order == Ordering::kRelease || order == Ordering::kAcquireRelease);
     if (m.Reads() == m.Writes() ||
@@ -70,5 +73,24 @@ constexpr std::optional<OrderedFaults> ProjectOrderedFaults(const EffectView<Pha
   if (a.reads != b.reads || a.writes != b.writes || a.sequence.count != b.sequence.count ||
       a.sequence.step_bytes != b.sequence.step_bytes) return {};
   return OrderedFaults{a.sequence, a.Writes()};
+}
+// The active mask and lane count are supplied on each execution. Never
+// flatten a sparse store prefix into a fixed count of committed bytes.
+template<class Phase>
+constexpr bool MatchesPredicatedTransfer(const EffectView<Phase>& effects, bool load, unsigned bytes) {
+  if (!bytes || effects.abrupt != Completion::kMayFault) return false;
+  const auto matches = [&](const EffectPhase& phase) {
+    const auto& m = phase.memory;
+    return phase.reads_execution_state && !phase.calls && !phase.other && !phase.barrier && !phase.prefetch &&
+           m.Reads() == load && m.Writes() != load && m.conditional && m.sequence.predicated &&
+           m.sequence.count_is_runtime && !m.sequence.count && m.sequence.step_bytes == bytes &&
+           m.order == Ordering::kPlain && !m.atomic_update && !m.exclusive && !m.atomic_transfer &&
+           !m.unprivileged_request && !m.highest_address_first && !m.authenticated_address && !m.guarded_stack &&
+           m.tags == AllocationTags::kNone && m.write_check == WriteCheck::kNone && m.bulk.action == BulkTransfer::Action::kNone;
+  };
+  const auto normal = effects.Normal();
+  const auto interrupted = effects.BeforeAbrupt();
+  return matches(normal) && matches(interrupted) && normal.memory.reads == interrupted.memory.reads &&
+         normal.memory.writes == interrupted.memory.writes;
 }
 }  // namespace abcd::ir

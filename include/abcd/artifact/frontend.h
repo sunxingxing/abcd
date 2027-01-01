@@ -898,9 +898,13 @@ struct OpenPathEvidence {
   std::size_t execution_hints = 0;
   std::size_t wait_sites = 0;
   std::size_t scalable_count_sites = 0;
+  std::size_t scalable_vector_sites = 0;
+  // Dynamic masked requests, excluded from the fixed memory step count.
+  std::size_t predicated_memory_sites = 0;
   std::size_t other_barriers = 0;
   std::size_t monitor_steps = 0;
   std::size_t atomic_updates = 0;
+  std::size_t compare_exchanges = 0;
   // Every reachable boundary was paired with an emitted primitive.
   // This depends on the current lowering, not just the decoded graph.
   bool interaction_closed = false;
@@ -1075,6 +1079,7 @@ struct ReadingCallPosition {
   // No entry means the transfer stays opaque, even if its first hop is known.
   std::size_t local_entry = SIZE_MAX;
 };
+struct OpenTailLeaf;
 struct RecoveryEvidence {
   // Unexecuted transfers in the reading projection, never call sites.
   struct JumpBoundary {
@@ -1154,6 +1159,9 @@ struct RecoveryEvidence {
     // An independent, call-free solve with this explicit ISA and ABI profile
     // reproduced the complete definition. No host feature claim.
     std::optional<std::string> verified_leaf_profile{};
+    // A separate physical replay under exactly that profile. Copies of
+    // the conditional view share the immutable emission, never the decoder.
+    std::shared_ptr<const OpenTailLeaf> profile_machine_leaf{};
   };
   std::optional<ConditionalBody> conditional_body;
   // The alternate convention reached a writer. Give the selected

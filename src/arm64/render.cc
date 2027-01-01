@@ -2519,6 +2519,7 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
       call += FieldName(plan, *pair_field) + ".address";
     else call += access.mode == native::AddressMode::kPostIndex ? base : adjusted;
   }
+  std::optional<unsigned> compare_input;
   if (atomic && !op.GeneralData()) {
     constexpr const char* updates[]{"Add", "Max", "Min", "MaxNumber", "MinNumber"};
     const bool bfloat = access.action >= native::AtomicAction::kBFloatAdd;
@@ -2543,7 +2544,8 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
             Reg(op.right, op.bits);
     if (access.pair) call += ", " + Reg(op.extra, op.bits);
     if (access.action == native::AtomicAction::kCompareExchange) {
-      call += ", " + Reg(op.dst, op.bits);
+      compare_input = op.dst;
+      call += ", " + Reg(*compare_input, op.bits);
       if (access.pair) call += ", " + Reg(access.second, op.bits);
     }
   } else if (!load) {
@@ -2599,7 +2601,7 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
   if (witness && !typed && !slot && !named && !binding && !pair_field &&
       !plan.stateful.Reads(site, op.left) && !plan.stateful.Reads(site, op.right)) {
     if (atomic)
-      witness->IssueAtomic(op.left, access.action, op.right, access.bits, memory.order);
+      witness->IssueAtomic(op.left, access.action, op.right, access.bits, memory.order, compare_input);
     else
       witness->Issue(load, access.bits, access.pair,
                      {memory.order, memory.exclusive, false, memory.exclusive && access.pair});
@@ -4217,6 +4219,7 @@ native::Result Render(const native::StructuredFunction& function) {
   bool system_observer = false;
   bool wait_observer = false;
   bool count_observer = false;
+  bool scalable_observer = false;
   const auto observe_site = [&](const OpenStateChecks::SystemEvent& event, bool& declared,
                                 const string& name) {
     if (!declared) {
@@ -5300,6 +5303,11 @@ native::Result Render(const native::StructuredFunction& function) {
       const auto destination = plan.stateful.Aliases(o.dst) ? "inout" + to_string(o.dst) : Reg(o.dst, 64);
       return destination + " = " + value + ";";
     };
+    if (open && plan.open_call_base && (o.ScalableWhile() || o.op == Op::kScalableBroadcast || o.ScalableVectorMemory())) {
+      const auto event = state_checks.ScalableVector(i);
+      if (!event) return Failure{point.Word(i) * 4, "unverified_scalable_vector", artifact::Stage::kRender};
+      observe_site(*event, scalable_observer, "scalable_vector_site");
+    }
     if (o.ScalableWhile()) {
       const auto width = to_string(o.element_bits);
       const auto type = string(o.unsigned_integer ? "std::uint" : "std::int") + to_string(o.bits) + "_t";
@@ -5736,7 +5744,7 @@ native::Result Render(const native::StructuredFunction& function) {
                             ? &uses.front()
                             : nullptr;
       OpenMemoryOrder memory(o);
-      if (open && plan.open_call_base && OpenMemoryOrder::Supports(o)) {
+      if (open && plan.open_call_base && (OpenMemoryOrder::Supports(o) || ScalarAtomicUpdate(o, true))) {
         // One observation per dynamic instruction, before either half.
         // The environment may consume it without touching machine state.
         if (!memory_observer) {
