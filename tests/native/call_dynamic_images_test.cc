@@ -1721,12 +1721,25 @@ void ItaniumDeclarations(const Tools& tools, bool big) {
   const auto folder = name + "-out";
   floating_guest::Assemble(name, Function("_ZNK3Box4readEi",
       "str x30,[sp,#-16]!\nbl _ZN2io5writeEPKcm\nldr x30,[sp],#16\nret") +
-      Function("_Z3badP", "ret") + Function("plain", "b _Z3badP"), big);
+      Function("_Z3badP", "ret") + Function("plain", "b _Z3badP") +
+      Function("_ZN2io3BoxC1ERKS0_", "b _Z4sendPKcS0_"), big);
   RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", "-s", name + ".o", "-o", name});
   const auto rows = Export(tools, name, folder, 3);
-  Require(rows.size() == 3, rows.dump());
-  bool found = false;
+  Require(rows.size() == 4, rows.dump());
+  bool found = false, repeated = false;
   for (const auto& row : rows) {
+    if (row.at("symbol") == "_ZN2io3BoxC1ERKS0_") {
+      repeated = true;
+      const auto& edge = row.at("call_summary").at("calls").at(0);
+      const auto& link = edge.at("link_symbol");
+      Require(row.at("itanium_spelling") == "io::Box::Box(io::Box const&)" &&
+              link.at("name") == "_Z4sendPKcS0_" && link.at("itanium_spelling") == "send(char const*, char const*)" &&
+              edge.at("tail") && !edge.contains("function") && edge.at("implementation") == "unknown", row.dump());
+      const auto body = Read(std::filesystem::path(folder) / row.at("reading").at("path").get<string>());
+      Require(body.find("send(char const*, char const*)") != string::npos &&
+              body.find("tail_transfer(") != string::npos, body);
+      continue;
+    }
     if (row.at("symbol") != "_ZNK3Box4readEi") {
       Require(!row.contains("itanium_spelling"), row.dump());
       continue;
@@ -1743,7 +1756,7 @@ void ItaniumDeclarations(const Tools& tools, bool big) {
     Require(body.find(R"note(declared import "_ZN2io5writeEPKcm" (Itanium "io::write(char const*, unsigned long)") (runtime implementation unknown))note")
                 != string::npos && body.find("normal_return_of(image_address(") != string::npos, body);
   }
-  Require(found, rows.dump());
+  Require(found && repeated, rows.dump());
 }
 
 void CalledInstructionStops(const Tools& tools, bool big) {
