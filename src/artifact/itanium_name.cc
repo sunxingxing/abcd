@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <charconv>
+#include <deque>
 #include <map>
 #include <vector>
 
@@ -41,8 +42,11 @@ struct Encoding {
   enum class Kind {
     kName, kBuiltin, kFunction, kDestructor, kLiteral, kStandard, kQualified, kPointer, kReference,
     kTemplate, kStandardTemplate, kArgument, kInstance, kValue,
-    kConstructorTemplate, kOperatorTemplate, kFunctionInstance, kParameter
+    kConstructorTemplate, kOperatorTemplate, kFunctionInstance, kParameter, kSignature, kCSignature
   };
+  static bool Signature(Kind kind) {
+    return kind == Kind::kSignature || kind == Kind::kCSignature;
+  }
   using Id = std::size_t;
   static constexpr Id none = std::string_view::npos;
   struct Part {
@@ -51,6 +55,7 @@ struct Encoding {
     std::string_view text;
     std::string_view tags;
     Id child;
+    bool function_declarator;
     auto operator<=>(const Part&) const = default;
   };
   std::vector<Part> parts;
@@ -60,11 +65,16 @@ struct Encoding {
   Id conversion = none;
 
   Id Add(Id parent, Kind kind, std::string_view text, std::string_view tags = {}, Id child = none) {
-    const Part part{parent, kind, text, tags, child};
+    const bool declarator = Signature(kind) ||
+        (kind == Kind::kParameter && parts[child].function_declarator) ||
+        ((kind == Kind::kPointer || kind == Kind::kReference || kind == Kind::kQualified) &&
+         parts[parent].function_declarator);
+    const Part part{parent, kind, text, tags, child, declarator};
     const auto [it, added] = identities.try_emplace(part, parts.size());
     if (added) {
       parts.push_back(part);
-      if (kind == Kind::kName || kind == Kind::kQualified || kind == Kind::kPointer ||
+      if ((Signature(kind) && parent != none) || kind == Kind::kName ||
+          kind == Kind::kQualified || kind == Kind::kPointer ||
           kind == Kind::kReference || kind == Kind::kTemplate || kind == Kind::kInstance ||
           kind == Kind::kConstructorTemplate || kind == Kind::kOperatorTemplate || kind == Kind::kParameter)
         substitutions.push_back(it->second);
@@ -105,20 +115,65 @@ struct Encoding {
   struct Visit {
     Id id;
     bool after_parent;
+    std::string_view token{};
   };
 
-  void Append(std::string& out, Id id, std::vector<Visit>& path) const {
+  // Build from the name outwards. A parameter list binds more tightly
+  // than a pointer, including when a callback returns another callback.
+  void Declarator(Id id, std::string_view name, std::vector<Visit>& path) const {
+    std::deque<Visit> plan;
+    if (!name.empty()) plan.push_back({none, false, name});
+    bool group = false;
+    while (parts[id].function_declarator) {
+      const auto& part = parts[id];
+      if (part.kind == Kind::kParameter) {
+        id = part.child;
+        continue;
+      }
+      if (Signature(part.kind)) {
+        if (group) {
+          plan.push_front({none, false, "("});
+          plan.push_back({none, false, ")"});
+        }
+        plan.push_back({none, false, "("});
+        if (part.child != none) plan.push_back({part.child, false});
+        plan.push_back({none, false, ")"});
+        if (!part.text.empty()) plan.push_back({none, false, part.text});
+        group = false;
+      } else {
+        if (part.kind == Kind::kQualified && !name.empty() && plan.size() == 1)
+          plan.push_front({none, false, " "});
+        plan.push_front({none, false, part.text});
+        group = true;
+      }
+      id = part.kind == Kind::kReference && part.child != none ? part.child : part.parent;
+    }
+    path.insert(path.end(), plan.rbegin(), plan.rend());
+    path.push_back({none, false, " "});
+    path.push_back({id, false});
+  }
+
+  void Append(std::string& out, Id id, std::vector<Visit>& path, std::string_view name = {}) const {
     path.clear();
     path.push_back({id, false});
     while (!path.empty()) {
-      const auto [current, after_parent] = path.back();
+      const auto [current, after_parent, token] = path.back();
       path.pop_back();
+      if (!token.empty()) {
+        out += token;
+        continue;
+      }
       if (current == none) {
         if (out.back() == '>') out += ' ';
         out += '>';
         continue;
       }
       const auto& part = parts[current];
+      if (part.function_declarator) {
+        Declarator(current, name, path);
+        name = {};
+        continue;
+      }
       if (part.kind == Kind::kParameter) {
         path.push_back({part.child, false});
         continue;
@@ -342,7 +397,13 @@ struct Encoding {
     std::string_view prefix{};
     Id primary = none;
     Id arguments = none;
+    Id return_type = none;
   };
+
+  bool BareFunction(Id type) const {
+    if (parts[type].kind == Kind::kParameter) type = parts[type].child;
+    return Signature(parts[type].kind);
+  }
 
   Id StartType(Frame& frame, bool allow_top_qualifiers_and_void) {
     frame.reference = Take("R") ? "&" : Take("O") ? "&&" : "";
@@ -360,6 +421,14 @@ struct Encoding {
     const bool allow_void = pointer || (allow_top_qualifiers_and_void && frame.reference.empty());
     if (rest.empty() || (rest.front() == 'v' && !allow_void)) return none;
     frame.prefix = start.substr(0, start.size() - rest.size());
+    const bool qualified_base = !frame.prefix.empty() && frame.prefix.back() != 'P';
+    const bool no_throw = Take("Do");
+    if (Take("F")) {
+      if (qualified_base) return none;
+      // The incomplete signature has no result and takes no substitution slot.
+      return Add(none, Take("Y") ? Kind::kCSignature : Kind::kSignature, no_throw ? " noexcept" : "");
+    }
+    if (no_throw) return none;
     if (const auto builtin = Builtin(rest.front()); !builtin.empty()) {
       rest.remove_prefix(1);
       return Add(none, Kind::kBuiltin, builtin);
@@ -367,7 +436,7 @@ struct Encoding {
     if (const auto abbreviated = ShortType(); abbreviated != none) return abbreviated;
     if (rest.starts_with('T') || (rest.starts_with('S') && !rest.starts_with("St"))) {
       const auto type = rest.starts_with('T') ? ParameterType() : SubstitutedType();
-      if (type == none) return none;
+      if (type == none || (qualified_base && BareFunction(type))) return none;
       if (parts[type].kind == Kind::kParameter) {
         const auto& bound = parts[parts[type].child];
         const auto& base = bound.kind == Kind::kQualified ? parts[bound.parent] : bound;
@@ -419,6 +488,13 @@ struct Encoding {
     std::vector<Frame> pending;
     auto type = frame.function ? Name(frame.nested, true, frame.qualified) : StartType(frame, frame.result);
     while (type != none) {
+      if (Signature(parts[type].kind) && parts[type].parent == none) {
+        frame.primary = type;
+        pending.push_back(frame);
+        frame = {};
+        type = StartType(frame, true);
+        continue;
+      }
       if (TemplatePrefix(type)) {
         frame.primary = type;
         frame.arguments = none;
@@ -427,6 +503,35 @@ struct Encoding {
         type = FinishType(frame, type);
         if (pending.empty()) return type;
         auto& outer = pending.back();
+        if (Signature(parts[outer.primary].kind)) {
+          bool done = false;
+          if (outer.return_type == none) {
+            if (BareFunction(type)) return none;
+            outer.return_type = type;
+            if (Take("v")) {
+              if (!Take("E")) return none;
+              done = true;
+            }
+          } else {
+            outer.arguments = Add(outer.arguments, Kind::kArgument, {}, {}, type);
+            done = Take("E");
+          }
+          if (!done && Take("z")) {
+            if (!Take("E")) return none;
+            outer.arguments = Add(outer.arguments, Kind::kArgument, {}, {}, Add(none, Kind::kBuiltin, "..."));
+            done = true;
+          }
+          if (!done) {
+            frame = {};
+            type = StartType(frame, false);
+            continue;
+          }
+          frame = outer;
+          pending.pop_back();
+          const auto signature = parts[frame.primary];
+          type = Add(frame.return_type, signature.kind, signature.text, {}, frame.arguments);
+          continue;
+        }
         outer.arguments = Add(outer.arguments, Kind::kArgument, {}, {}, type);
         if (Take("E")) {
           frame = outer;
@@ -476,7 +581,7 @@ std::optional<std::string> ItaniumFunctionSpelling(std::string_view symbol) {
   if (input.parts[name].kind == Encoding::Kind::kFunctionInstance &&
       input.parts[input.parts[name].parent].kind != Encoding::Kind::kConstructorTemplate) {
     result = input.Parse({.result = true});
-    if (result == Encoding::none || input.rest.empty()) return {};
+    if (result == Encoding::none || input.BareFunction(result) || input.rest.empty()) return {};
   }
   std::vector<Encoding::Id> parameters;
   if (input.rest != "v") {
@@ -492,9 +597,10 @@ std::optional<std::string> ItaniumFunctionSpelling(std::string_view symbol) {
       if (input.rest.empty()) break;
     }
   }
-  std::string out(thunk);
+  const bool callback = result != Encoding::none && input.parts[result].function_declarator;
+  std::string out(callback ? std::string_view{} : thunk);
   std::vector<Encoding::Visit> path;
-  if (result != Encoding::none) {
+  if (result != Encoding::none && !callback) {
     input.Append(out, result, path);
     out += ' ';
   }
@@ -509,6 +615,11 @@ std::optional<std::string> ItaniumFunctionSpelling(std::string_view symbol) {
   if (is_const) out += " const";
   if (is_volatile) out += " volatile";
   out += reference;
+  if (callback) {
+    std::string declaration(thunk);
+    input.Append(declaration, result, path, out);
+    return declaration;
+  }
   return out;
 }
 }  // namespace abcd::artifact

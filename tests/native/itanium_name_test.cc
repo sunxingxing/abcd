@@ -16,6 +16,25 @@ void Check(std::string_view input, std::string_view expected = {}) {
 
 int main() try {
   Check("_Z4walkv", "walk()");
+  Check("_Z1fPFivES0_", "f(int (*)(), int (*)())");
+  Check("_Z1fPFivERS_", "f(int (*)(), int (&)())");
+  Check("_Z1fOFviE", "f(void (&&)(int))");
+  Check("_Z1fRKPFiiE", "f(int (* const&)(int))");
+  Check("_Z1fPFvPFiiEE", "f(void (*)(int (*)(int)))");
+  Check("_Z1fPFvPKczE", "f(void (*)(char const*, ...))");
+  Check("_Z1fPFYviE", "f(void (*)(int))");
+  Check("_Z1fPDoFviE", "f(void (*)(int) noexcept)");
+  Check("_Z1fPFPFiiEdE", "f(int (*(*)(double))(int))");
+  Check("_Z1f3BoxIFviEE", "f(Box<void (int)>)");
+  Check("_Z1fPFPKcRiE", "f(char const* (*)(int&))");
+  Check("_Z1fIiEvPFT_S0_E", "void f<int>(int (*)(int))");
+  Check("_Z1fPFvvEPFS0_iE", "f(void (*)(), void (*(*)(int))())");
+  Check("_Z1fIPFivEET_v", "int (*f<int (*)()>())()");
+  Check("_Z1fIiEKPFivEv", "int (* const f<int>())()");
+  for (auto name : {"_Z1fPFvE", "_Z1fPFvv", "_Z1fPFvviE", "_Z1fPFvi", "_Z1fPFvzvE",
+                    "_Z1fPFivvE", "_Z1fPKFviE", "_Z1fPFviEPKS_", "_Z1fPFFviEvE",
+                    "_Z1fIFviEET_v", "_Z1fPFviRE", "_Z1fPDoivE"})
+    Check(name);
   Check("_Z1aIiEvi", "void a<int>(int)");
   Check("_ZN3BoxIiE4readIiEEiv", "int Box<int>::read<int>()");
   Check("_ZN3BoxIiEC1IdEET_", "Box<int>::Box<double>(double)");
@@ -115,6 +134,14 @@ int main() try {
                     "_Z3a\nbv", "_Z3a/bv", "_Z3a\"bv", "_ZN2io3Boxv"})
     Check(name);
   for (auto n : {200, 201, 402, 804, 65536}) {
+    std::string callback = "_Z1f", declaration = "f(";
+    for (int i = 0; i < n; ++i) {
+      callback += "PFv";
+      declaration += "void (*)(";
+    }
+    callback += "i" + std::string(n - 1, 'E');
+    Check(callback);
+    Check(callback + "E", declaration + "int" + std::string(n + 1, ')'));
     std::string signature = "_Z1fI" + std::string(n, 'i') + "dET" + std::to_string(n - 1) + "_v";
     std::string returned = "double f<";
     for (int i = 0; i < n; ++i) returned += "int, ";
