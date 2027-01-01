@@ -24,6 +24,18 @@ using U64 = std::uint64_t;
 using U32 = std::uint32_t;
 using Key = std::pair<U32, U64>;
 
+// The version tables use the System V ELF name hash even in images
+// whose dynamic symbol lookup uses only GNU hash buckets.
+constexpr U32 VersionNameHash(std::string_view text) {
+  U32 value = 0;
+  for (unsigned char byte : text) {
+    value = (value << 4) + byte;
+    const auto high = value & 0xf0000000u;
+    value = (value ^ (high >> 24)) & ~high;
+  }
+  return value;
+}
+
 // AAELF64 dynamic relocations. Model the loader's storage, never the
 // resulting value (including the result of an indirect resolver).
 enum class DynamicFixup : U32 {
@@ -600,10 +612,21 @@ struct Parser {
     auto valid_name = [&](U32 offset) {
       return offset && offset < length && r.Get(*strings + offset, 1);
     };
-    struct Requirement { U32 name, file; bool weak; };
-    std::map<U32, Requirement> imports;
+    std::map<U32, artifact::RequiredVersion> imports;
     std::map<U32, std::string_view> exports;
     const auto* names = reinterpret_cast<const char*>(r.bytes.data() + *strings);
+    // Only a validated offset in this string table identifies a name.
+    // Reuse its computation, but check each header's own recorded value.
+    struct VersionName { std::string_view text; U32 hash; };
+    std::map<U32, VersionName> version_names;
+    auto version_name = [&](U32 offset) -> const VersionName& {
+      auto [it, inserted] = version_names.try_emplace(offset);
+      if (inserted) {
+        const std::string_view text = names + offset;
+        it->second = {text, VersionNameHash(text)};
+      }
+      return it->second;
+    };
     constexpr U32 mask = 0x7fff;
     // Verdef and Verneed both use forward relative links. The first
     // Verdaux names its definition, later entries name parent versions.
@@ -656,6 +679,7 @@ struct Parser {
         const U64 limit = !defining && next ? next : available - cursor;
         const auto file = defining ? 0 : r.Word(p + 4);
         if (!defining && !valid_name(file)) return false;
+        const std::string_view dependency = names + file;
         U64 aux = first;
         for (U64 j = 0; j < entries; ++j) {
           if (!Contains(limit, aux, member) ||
@@ -665,16 +689,21 @@ struct Parser {
           if (!valid_name(name) || (step == 0) != (j + 1 == entries) ||
               (step && (step < member || step % 4))) return false;
           if (!defining) {
+            const auto& requested = version_name(name);
+            if (requested.hash != r.Word(a)) return false;
             const auto flags = r.Get(a + 4, 2);
             const auto index = static_cast<U32>(r.Get(a + 6, 2)) & mask;
             if (index < 2 || (flags & ~U64{2}) || exports.contains(index) ||
-                !imports.emplace(index, Requirement{name, file, bool(flags & 2)}).second)
+                !imports.emplace(index, artifact::RequiredVersion{
+                    requested.text, dependency, bool(flags & 2)}).second)
               return false;
           } else if (!j) {
+            const auto& declared = version_name(name);
+            if (declared.hash != r.Word(p + 8)) return false;
             const auto flags = r.Get(p + 2, 2);
             const auto index = static_cast<U32>(r.Get(p + 4, 2));
             if (!index || index > mask || (flags & ~U64{3}) ||
-                (index == 1) != bool(flags & 1) || !exports.emplace(index, names + name).second)
+                (index == 1) != bool(flags & 1) || !exports.emplace(index, declared.text).second)
               return false;
           }
           if (reused) break;
@@ -705,8 +734,7 @@ struct Parser {
     for (auto& symbol : module.undefined_symbols) {
       const auto id = version(symbol) & mask;
       if (id < 2) continue;
-      const auto& item = imports.at(id);
-      symbol.version = artifact::RequiredVersion{names + item.name, names + item.file, item.weak};
+      symbol.version = imports.at(id);
     }
     auto describe = [&](artifact::VersionedSymbol& symbol) {
       const auto raw = version(symbol), id = raw & mask;

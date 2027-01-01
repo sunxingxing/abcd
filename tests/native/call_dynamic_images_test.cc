@@ -700,6 +700,19 @@ void SymbolicLookup(const Tools& tools, bool big) {
               edge.at("implementation") == "preemptible", row.dump());
   };
   check("-both", base, true, true);
+  Write(name + ".map", "LONG_VERSION_FOR_LOOKUP_1 { global: target; };\n");
+  RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", "-Bsymbolic",
+              "--hash-style=gnu", "--version-script", name + ".map",
+              name + ".o", "-o", name + "-versioned"});
+  Image versioned{Read(name + "-versioned"), big};
+  check("-valid-version", versioned, true, true);
+  const auto definitions = versioned.Offset(versioned.Get(versioned.TagValues(true).at(DT_VERDEF)));
+  const auto target_version = definitions + versioned.Get(definitions + 16, 4);
+  Require(target_version > definitions, "missing target version");
+  versioned.Set(target_version + 8, versioned.Get(target_version + 8, 4) ^ 1, 4);
+  check("-bad-version", versioned, false, false);
+  versioned.RemoveSections();
+  check("-bad-version-bare", versioned, false, false);
   auto modern = base;
   modern.Set(legacy - 8, DT_DEBUG);
   modern.RemoveSections();
@@ -2087,6 +2100,9 @@ void VersionedSymbols(const Tools& tools, bool big) {
     shared.Set(base_def + 12, shared_aux - base_def, 4);
     shared.Set(base_def + 8, base.Get(first_def + 8, 4), 4);
     check("shared", shared, true);
+    auto stale = shared;
+    stale.Set(first_def + 8, base.Get(first_def + 8, 4) ^ 1, 4);
+    check("shared-mismatched-hash", stale, false);
     shared.Set(base_def + 6, 2, 2);
     check("inconsistent", shared, false);
     shared = base;
@@ -2095,6 +2111,12 @@ void VersionedSymbols(const Tools& tools, bool big) {
     shared.Set(base_def + 12, shared_aux - base_def - 4, 4);
     check("partial-alias", shared, false);
     auto broken = base;
+    broken.Set(last_def + 8, base.Get(last_def + 8, 4) ^ 1, 4);
+    check("definition-hash", broken, false);
+    broken = base;
+    broken.Set(last_aux, base.Get(shared_aux, 4), 4);
+    check("definition-renamed", broken, false);
+    broken = base;
     broken.Set(last_def + 4, base.Get(first_def + 4, 2), 2);
     check("duplicate", broken, false);
     broken = base;
@@ -2222,6 +2244,12 @@ void VersionedSymbols(const Tools& tools, bool big) {
     }
     check("weak", optional, true, true);
     auto broken = base;
+    broken.Set(second, base.Get(second, 4) ^ 1, 4);
+    check("requirement-hash", broken, false);
+    broken = optional;
+    broken.Set(first + 8, base.Get(second + 8, 4), 4);
+    check("weak-renamed", broken, false);
+    broken = base;
     broken.Set(second + 6, base.Get(first + 6, 2), 2);
     check("duplicate", broken, false);
     broken = base;
