@@ -707,11 +707,13 @@ void CallIndex::RecoverCalledPrefixes(std::span<const artifact::CodeWindow> wind
           return call.function || (!call.address && !call.target_register);
         })) continue;
     std::vector<artifact::EntryStop> stops;
+    std::vector<artifact::TargetLoad> prior_loads;
     if (flow.has_register_jumps) {
       if (!relation.jump_prefix || evidence.reading_jumps.empty()) continue;
       if (auto& region = evidence.prepared_entry; region && requests.empty()) {
         if (region->stops.size() != evidence.reading_jumps.size()) continue;
         stops = std::move(region->stops);
+        prior_loads = std::move(region->prior_loads);
       } else {
         // VisitCalls checked each physical stop against the lowering.
         // A reply can replace all incoming values, including the target.
@@ -727,7 +729,7 @@ void CallIndex::RecoverCalledPrefixes(std::span<const artifact::CodeWindow> wind
         evidence.verification.open_paths.fallthrough_exit)) continue;
     for (auto& call : requests) DescribeFirstHop(call);
     visit({std::move(evidence.open_body), *binding, std::move(stops), std::move(requests),
-           evidence.verification.open_paths, relation.maximum_bias});
+           evidence.verification.open_paths, relation.maximum_bias, std::move(prior_loads)});
   }
 }
 

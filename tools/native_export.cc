@@ -328,6 +328,10 @@ void DescribeIndex(Json& item, const artifact::AddressIndex& index);
 // Describe the operands at the original load, without rereading memory
 // or implying the observed index domain covers an array of that length.
 void DescribeLoad(Json& origin, std::string& header, const artifact::TargetLoad& load) {
+  if (load.base_read) {
+    origin["base_read"] = *load.base_read;
+    header += ", base from prior load #" + std::to_string(*load.base_read);
+  }
   if (load.table_base) {
     const auto& base = *load.table_base;
     auto& operand = origin[load.index_width ? "table_base" : "address_base"];
@@ -4274,6 +4278,35 @@ Json EnvironmentBoundary() {
 
 // Describe the physical stop in its own image. Dispatch tables and call
 // binding belong to the enclosing export, never to a borrowed fragment.
+std::optional<BaseSlotObservation> DescribeEntryRead(
+    Json& read, std::string& header, const artifact::TargetLoad& base,
+    const artifact::Address& start, const artifact::Backend& backend,
+    const artifact::ModuleInfo* module) {
+  DescribeLoad(read, header, base);
+  read["value_known"] = false;
+  if (!base.table_base) return {};
+  auto observation = DescribeBaseSlot(read, start, base, *base.table_base, backend, module);
+  std::ostringstream note;
+  WriteBaseSlot(note, read);
+  header += note.str();
+  return observation;
+}
+
+void DescribePriorLoads(Json& view, std::string& header, std::span<const artifact::TargetLoad> loads,
+                        const artifact::Address& start, const artifact::Backend& backend,
+                        const artifact::ModuleInfo* module) {
+  if (loads.empty()) return;
+  auto& rows = view["prior_loads"] = Json::array();
+  for (const auto& load : loads) {
+    auto read = DescribeTargetLoad(load);
+    header += "// prior load #" + std::to_string(rows.size()) + " at +" +
+              std::to_string(load.offset) + " from " + LoadAddressText(read);
+    DescribeEntryRead(read, header, load, start, backend, module);
+    header += ", value unknown\n";
+    rows.push_back(std::move(read));
+  }
+}
+
 std::optional<BaseSlotObservation> DescribeRegisterStop(
     const artifact::Backend& backend, Json& item, std::string& header, const artifact::EntryStop& stop,
     const artifact::RegisterDestination& reg, const artifact::Address& start,
@@ -4300,14 +4333,7 @@ std::optional<BaseSlotObservation> DescribeRegisterStop(
     auto& read = origin["base_load"] = DescribeTargetLoad(base);
     header += ", reg" + std::to_string(load.base) + " loaded at +" +
               std::to_string(base.offset) + " from " + LoadAddressText(read);
-    DescribeLoad(read, header, base);
-    read["value_known"] = false;
-    if (base.table_base) {
-      observation = DescribeBaseSlot(read, start, base, *base.table_base, backend, description.module);
-      std::ostringstream note;
-      WriteBaseSlot(note, read);
-      header += note.str();
-    }
+    observation = DescribeEntryRead(read, header, base, start, backend, description.module);
     if (load.table_base) {
       read["value_source"] = "frame_reload";
       header += ", base recovered from frame on normal load";
@@ -4491,6 +4517,8 @@ class CalledPrefixes {
         header += "// Requires call_with_resume and redirect. Only the exact link resumes locally.\n";
       if (paths.range_bytes)
         header += "// At the extent end redirect every resumed call, including the exact link.\n";
+      DescribePriorLoads(proof, header, prefix.prior_loads, artifact::VirtualAddress{binding.entry},
+                         backend, description.module);
       for (const auto& stop : prefix.stops) {
         const auto* reg = std::get_if<artifact::RegisterDestination>(&stop.destination);
         if (!reg || stop.kind != artifact::EntryStop::Kind::kJump) {
@@ -4556,6 +4584,7 @@ bool WriteEntryReading(const artifact::Backend& backend, std::ostream& out, Json
                        artifact::ProcedureEntries& entries) {
   if (region.text.empty() || region.stops.empty()) return false;
   std::string header;
+  DescribePriorLoads(view, header, region.prior_loads, f.start, backend, description.module);
   for (const auto& stop : region.stops) {
     const auto* reg = std::get_if<artifact::RegisterDestination>(&stop.destination);
     if (!reg || stop.kind != artifact::EntryStop::Kind::kJump) return false;
@@ -5465,12 +5494,13 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                   if (window) header += "\n";
                   transfers.push_back(std::move(item));
                 }
+                auto& entry = row["entry_region"];
+                entry = {{"path", path}, {"instructions", region->instructions},
+                         {"stop_offsets", std::move(offsets)}, {"transfers", std::move(transfers)}};
+                DescribePriorLoads(entry, header, region->prior_loads, f.start, backend, description.module);
                 header += region->text;
                 if (!Write(*output / path, header)) return fail("write_entry_region");
                 prefix_eligible[entries.size()] = !window && !f.exceptions && region->stops_or_faults_only;
-                row["entry_region"] = {{"path", path}, {"instructions", region->instructions},
-                                       {"stop_offsets", std::move(offsets)},
-                                       {"transfers", std::move(transfers)}};
                 if (window) row["entry_region"]["scope"] = "entry_window";
                 DescribeMappings(row["entry_region"], region->mapping_requests);
                 if (!window)

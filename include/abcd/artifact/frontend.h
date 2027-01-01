@@ -680,6 +680,9 @@ struct TargetLoad : TargetLoadOperand {
   std::optional<std::uint64_t> index_upper{};
   // Alternative to a known table base. Never a linked coordinate.
   std::optional<EntryAddress> entry_base{};
+  // Index in the owning entry projection's prior_loads. Identifies a
+  // historical read of the base, never a reusable value at that address.
+  std::optional<std::size_t> base_read{};
   bool operator==(const TargetLoad&) const = default;
 };
 // Entry-prefix evidence before a register jump, independent of destination
@@ -737,6 +740,8 @@ struct EntryRegion {
     std::size_t begin = 0, end = 0;
   };
   StopStatement stop_statement{};
+  // Shared by all stops beyond their immediate base_load.
+  std::vector<TargetLoad> prior_loads{};
 };
 struct Description {
   std::string_view format, machine, coverage, profile;
@@ -1528,6 +1533,7 @@ struct CalledPrefix {
   std::vector<ReadingCall> requests;
   OpenPathEvidence paths;
   std::optional<std::uint64_t> maximum_bias;
+  std::vector<TargetLoad> prior_loads{};
 };
 using VisitCalledPrefix = std::function<void(CalledPrefix&&)>;
 // All instructions in this interval preserve machine state on normal

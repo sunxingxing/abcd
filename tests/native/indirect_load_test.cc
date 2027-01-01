@@ -617,6 +617,52 @@ void LoadedBase(const string& cli, const string& clang, const string& linker, bo
   }
 }
 
+void SharedLoadChain(const string& cli, const string& clang, const string& linker, unsigned count) {
+  cli_fixture::Workspace workspace;
+  string body = "ldr x6,[x0,#24]\n";
+  for (unsigned i = 1; i < count; ++i) body += "ldr x6,[x6,#8]\n";
+  const auto row = Export(cli, clang, linker, body +
+      "ldr x5,[x6,#16]; cbz x1,1f; ldr x7,[x5]; br x7; 1: ldr x8,[x5,#8]; br x8");
+  const auto& region = row.at("entry_region");
+  Require(region.contains("prior_loads") && region.at("transfers").size() == 2 &&
+          !row.contains("source"), row.dump());
+  const auto& loads = region.at("prior_loads");
+  Require(loads.size() == count, region.dump());
+  for (const auto& stop : region.at("transfers")) {
+    const auto& base = stop.at("target_load").at("base_load");
+    Require(base.at("byte_offset") == count * 4 && base.at("base_read") == 0 &&
+            !base.at("value_known") && !stop.contains("target_va"), stop.dump());
+  }
+  for (unsigned i = 0; i < count; ++i) {
+    const auto& load = loads.at(i);
+    Require(load.at("byte_offset") == (count - i - 1) * 4 && !load.at("value_known") &&
+            load.at("displacement") == (i + 1 == count ? 24 : 8), load.dump());
+    if (i + 1 < count) Require(load.at("base_read") == i + 1, load.dump());
+    else Require(!load.contains("base_read") && load.at("base_source").at("register") == 0, load.dump());
+  }
+  const auto text = Read("out/" + region.at("path").get<string>());
+  Require(text.find("prior load #0") != string::npos, text);
+}
+
+void JoinedLoadChain(const string& cli, const string& clang, const string& linker, bool big) {
+  for (const string setup : {"mov x6,x5", "mov x6,x4", "ldr x6,[x0,#8]", "mov w6,w5"}) {
+    cli_fixture::Workspace workspace;
+    const auto row = Export(cli, clang, linker,
+        "ldp x4,x5,[x0]; mov x6,x5; cbz x1,1f; " + setup +
+        "; 1: ldr x7,[x6]; ldrh w4,[x7,w3,uxtw #1]; adr x8,.; add x8,x8,w4,uxtw #2; br x8", big);
+    const auto& region = row.at("entry_region");
+    const auto& base = region.at("transfers").at(0).at("relative_target").at("load").at("base_load");
+    const bool shared = setup == "mov x6,x5";
+    Require(region.contains("prior_loads") == shared && base.contains("base_read") == shared &&
+            !base.at("value_known"), row.dump());
+    if (shared) {
+      const auto& read = region.at("prior_loads").at(0);
+      Require(read.at("pair_element") == 1 && read.at("displacement") == 8 &&
+              read.at("base_source").at("register") == 0, read.dump());
+    }
+  }
+}
+
 void EntryLoadBase(const string& cli, const string& clang, const string& linker, bool big) {
   struct Case { string setup; std::optional<unsigned> input; int delta = 0; bool indexed = false; };
   const Case cases[] = {
@@ -1614,6 +1660,7 @@ int main(int argc, char** argv) try {
     JumpBindings(argv[1], argv[2], argv[3], big);
     JumpInputs(argv[1], argv[2], argv[3], big);
     JumpState(argv[1], argv[2], argv[3], big);
+    JoinedLoadChain(argv[1], argv[2], argv[3], big);
     EntryLoadBase(argv[1], argv[2], argv[3], big);
     SpilledTable(argv[1], argv[2], argv[3], big);
     LoadedIndexTable(argv[1], argv[2], argv[3], big);
@@ -1885,6 +1932,7 @@ int main(int argc, char** argv) try {
                     "blr x1; ldr x19,[x3]; mov w19,w19; blr x19; ret"})
     Resumption(argv[1], argv[2], argv[3], body, std::nullopt);
   for (unsigned count : {2u, 200u, 201u, 400u, 800u}) {
+    SharedLoadChain(argv[1], argv[2], argv[3], count);
     string guards;
     for (unsigned i = 1; i <= count; ++i)
       guards += "cmp w3,#" + std::to_string(i) + "; b.ls 2f\n";

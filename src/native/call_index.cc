@@ -2089,6 +2089,7 @@ std::optional<artifact::EntryRegion> CallIndex::SolveEntry(
   effects.entry_stops = stops;
   if (target_registers && flow.leaders > 1) ProveNonzeroTargets(flow, target_.roles, stops);
   artifact::EntryRegion::StopStatement statement;
+  std::vector<artifact::TargetLoad> prior_loads;
   if (stops.size() == 1 && stops.front().kind == artifact::EntryStop::Kind::kSupervisor &&
       flow.boundaries.return_site && std::ranges::all_of(flow.graph, [](const auto& point) {
         if (!point.operation) return true;
@@ -2124,6 +2125,22 @@ std::optional<artifact::EntryRegion> CallIndex::SolveEntry(
         load.entry_base = facts.entry_addresses[*id];
       return load;
     };
+    // Intern by physical result, not by address. Publish the ID before
+    // following its input so shared tails are expanded at most once.
+    using Result = std::pair<std::size_t, artifact::LoadPart>;
+    PhaseArena scratch;
+    std::pmr::map<Result, std::size_t> ids(&scratch);
+    std::pmr::vector<Result> pending(&scratch);
+    const auto base_operand = [&](std::size_t site, artifact::LoadPart part) {
+      auto load = operand(site, part);
+      if (const auto* prior = facts.Find(site, Purpose::kTableBaseLoad)) {
+        const Result key{prior->value, prior->part};
+        const auto [it, fresh] = ids.try_emplace(key, pending.size());
+        if (fresh) pending.push_back(key);
+        load.base_read = it->second;
+      }
+      return load;
+    };
     for (auto& stop : stops) {
       if (auto* supervisor = std::get_if<artifact::SupervisorDestination>(&stop.destination)) {
         if (flow.stop_selector)
@@ -2135,7 +2152,7 @@ std::optional<artifact::EntryRegion> CallIndex::SolveEntry(
       if (!reg || reg->authenticated) continue;
       const auto target_load = [&](std::size_t site, artifact::LoadPart part = artifact::LoadPart::kSingle) {
         if (const auto* base = facts.Find(site, Purpose::kTableBaseLoad))
-          reg->base_load = operand(base->value, base->part);
+          reg->base_load = base_operand(base->value, base->part);
         return operand(site, part);
       };
       if (const auto origin = facts.At(stop.offset / 4, RegisterFacts::Purpose::kEntryTarget)) {
@@ -2156,13 +2173,17 @@ std::optional<artifact::EntryRegion> CallIndex::SolveEntry(
             point.Word(add_site) * 4, memory.bits, add.distance, sign});
       }
     }
+    for (std::size_t i = 0; i < pending.size(); ++i) {
+      const auto [site, part] = pending[i];
+      prior_loads.push_back(base_operand(site, part));
+    }
   }
   auto result = solve_(flow, target_, effects);
   auto* source = std::get_if<Source>(&result);
   if (!source) return {};
   return artifact::EntryRegion{std::move(source->text), flow.instructions - stops.size(),
                                std::move(stops), std::move(source->mapping_requests),
-                               !effects.other_terminal, statement};
+                               !effects.other_terminal, statement, std::move(prior_loads)};
 }
 
 static bool SupportsCheckedReturn(const Operation& op, bool allow_tail) {
