@@ -41,7 +41,7 @@ struct Encoding {
   std::string_view rest;
   enum class Kind {
     kName, kBuiltin, kFunction, kDestructor, kLiteral, kStandard, kQualified, kPointer, kReference,
-    kTemplate, kStandardTemplate, kArgument, kInstance, kValue,
+    kTemplate, kStandardTemplate, kArgument, kInstance, kValue, kPack,
     kConstructorTemplate, kOperatorTemplate, kFunctionInstance, kParameter, kSignature, kCSignature
   };
   static bool Signature(Kind kind) {
@@ -106,7 +106,8 @@ struct Encoding {
     const auto start = rest;
     if (!Take("T")) return none;
     const auto index = Index(function_arguments.size(), 10);
-    if (index == none || parts[function_arguments[index]].kind == Kind::kValue) return none;
+    if (index == none || parts[function_arguments[index]].kind == Kind::kValue ||
+        parts[function_arguments[index]].kind == Kind::kPack) return none;
     // Keep the encoded identity even when two parameters expand to the
     // same type. Each parameter can acquire its own substitution number.
     return Add(none, Kind::kParameter, start.substr(0, start.size() - rest.size()), {}, function_arguments[index]);
@@ -174,6 +175,10 @@ struct Encoding {
         name = {};
         continue;
       }
+      if (part.kind == Kind::kPack) {
+        if (part.child != none) path.push_back({part.child, false});
+        continue;
+      }
       if (part.kind == Kind::kParameter) {
         path.push_back({part.child, false});
         continue;
@@ -189,7 +194,8 @@ struct Encoding {
           if (out.back() == '<') out += ' ';
           out += '<';
           path.push_back({none, false});
-        } else if (part.parent != none) out += ", ";
+        } else if (part.parent != none &&
+                   (parts[part.child].kind != Kind::kPack || parts[part.child].child != none)) out += ", ";
         path.push_back({part.child, false});
         continue;
       }
@@ -481,6 +487,52 @@ struct Encoding {
     return Add(type, Kind::kReference, frame.reference);
   }
 
+  // Only a terminal expansion can instantiate the element types directly:
+  // no later encoded substitution may observe the synthetic wrappers.
+  bool ExpandParameters(std::vector<Id>& parameters) {
+    Frame pattern;
+    pattern.reference = Take("R") ? "&" : Take("O") ? "&&" : "";
+    if (!pattern.reference.empty()) {
+      const auto start = rest;
+      Take("V");
+      Take("K");
+      pattern.prefix = start.substr(0, start.size() - rest.size());
+    }
+    if (!Take("T")) return false;
+    const auto index = Index(function_arguments.size(), 10);
+    if (index == none || !rest.empty()) return false;
+    const auto pack = function_arguments[index];
+    if (parts[pack].kind != Kind::kPack) return false;
+    const auto first = parameters.size();
+    for (auto list = parts[pack].child; list != none; list = parts[list].parent) {
+      auto type = parts[list].child;
+      auto frame = pattern;
+      if (parts[type].kind == Kind::kValue) return false;
+      if (parts[type].kind == Kind::kReference) {
+        if (frame.reference.empty()) {
+          parameters.push_back(type);
+          continue;
+        }
+        frame.prefix = {};
+        if (parts[type].text == "&") frame.reference = "&";
+        type = parts[type].parent;
+      }
+      if (parts[type].kind == Kind::kQualified) {
+        const auto existing = parts[type].text;
+        const bool cv = existing == " const volatile" || frame.prefix == "VK" ||
+            (existing == " const" && frame.prefix == "V") ||
+            (existing == " volatile" && frame.prefix == "K");
+        frame.prefix = cv ? "VK" : existing == " const" ? "K" : "V";
+        type = parts[type].parent;
+      }
+      if ((parts[type].kind == Kind::kBuiltin && parts[type].text == "void") ||
+          (!frame.prefix.empty() && BareFunction(type))) return false;
+      parameters.push_back(FinishType(frame, type));
+    }
+    std::reverse(parameters.begin() + first, parameters.end());
+    return true;
+  }
+
   // Suspend the containing name at a template prefix. Each completed
   // argument links to the preceding list without copying it. Only the
   // completed class type gets a new substitution number.
@@ -536,6 +588,13 @@ struct Encoding {
         if (Take("E")) {
           frame = outer;
           pending.pop_back();
+          // A pack is one binding even when it prints many arguments.
+          // Its element list shares the ordinary argument representation.
+          if (parts[frame.primary].kind == Kind::kPack) {
+            type = Add(none, Kind::kPack, {}, {}, frame.arguments);
+            frame = {};
+            continue;
+          }
           const bool final = !frame.nested || Take("E");
           if (frame.nested && final && parts[frame.primary].parent == none) return none;
           if (frame.function && final) {
@@ -554,6 +613,16 @@ struct Encoding {
         }
       }
       frame = {};
+      if (Take("J")) {
+        if (parts[pending.back().primary].kind == Kind::kPack) return none;
+        const auto pack = Add(none, Kind::kPack, {});
+        if (Take("E")) {
+          if (!rest.starts_with('E')) return none;
+          type = pack;
+          continue;
+        }
+        pending.push_back({.primary = pack});
+      }
       type = Take("L") ? IntegralArgument() : StartType(frame, true);
     }
     return none;
@@ -586,6 +655,10 @@ std::optional<std::string> ItaniumFunctionSpelling(std::string_view symbol) {
   std::vector<Encoding::Id> parameters;
   if (input.rest != "v") {
     for (;;) {
+      if (input.Take("Dp")) {
+        if (!input.ExpandParameters(parameters)) return {};
+        break;
+      }
       if (input.Take("z")) {
         if (!input.rest.empty()) return {};
         parameters.push_back(input.Add(Encoding::none, Encoding::Kind::kBuiltin, "..."));

@@ -1723,6 +1723,8 @@ void ItaniumDeclarations(const Tools& tools, bool big) {
     string spelling, target, target_spelling;
   };
   std::map<string, Tail> tails{
+      {"_Z4passIJRiOdEEvDpOT_", {"void pass<int&, double&&>(int&, double&&)",
+                                "_Z4takeIiJcdEEvT_DpRKT0_", "void take<int, char, double>(int, char const&, double const&)"}},
       {"_Z5routePFivE", {"route(int (*)())", "_Z4sendPFvPKczE", "send(void (*)(char const*, ...))"}},
       {"_ZN2io3BoxC1ERKS0_", {"io::Box::Box(io::Box const&)", "_Z4sendPKcS0_", "send(char const*, char const*)"}},
       {"_ZThn8_NK3BoxclB2v2Ei", {"non-virtual thunk to Box::operator()[abi:v2](int) const",

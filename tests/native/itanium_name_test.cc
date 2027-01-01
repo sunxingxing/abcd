@@ -47,6 +47,20 @@ int main() try {
   Check("_Z1fIvET_v", "void f<void>()");
   Check("_Z1fIRiEvOT_", "void f<int&>(int&)");
   Check("_Z1fIOiEvRT_", "void f<int&&>(int&)");
+  Check("_Z1fIJEEvDpT_", "void f<>()");
+  Check("_Z1fIiJEEvT_DpT0_", "void f<int>(int)");
+  Check("_Z1fIJidEcEvT0_DpT_", "void f<int, double, char>(char, int, double)");
+  Check("_Z1fIJRiOiEEvDpRT_", "void f<int&, int&&>(int&, int&)");
+  Check("_Z1fIJKiEEvDpRKT_", "void f<int const>(int const&)");
+  Check("_Z1fIJRiOiPKcEEvDpOT_", "void f<int&, int&&, char const*>(int&, int&&, char const*&&)");
+  Check("_Z1fIJidEEvDpRKT_", "void f<int, double>(int const&, double const&)");
+  Check("_Z1fIJPFivEEEvDpOT_", "void f<int (*)()>(int (*&&)())");
+  Check("_Z1fIJLi1ELi2EEEvv", "void f<1, 2>()");
+  Check("_Z1f3BoxIJidEE", "f(Box<int, double>)");
+  Check("_Z1fIJ3BoxIJidEES1_EEvDpT_", "void f<Box<int, double>, Box<int, double> >(Box<int, double>, Box<int, double>)");
+  for (auto name : {"_Z1fIJiEvDpT_", "_Z1fIJiEEvT_", "_Z1fIiEvDpT_", "_Z1fIJiEEvDpT0_",
+                    "_Z1fIJiEEvDp", "_Z1fIJvEEvDpT_", "_Z1fIJLi1EEEvDpT_", "_Z1fIJJiEEEvDpT_"})
+    Check(name);
   Check("_ZplI3BoxET_RKS1_S3_", "Box operator+<Box>(Box const&, Box const&)");
   Check("_Z1fIiiiiiiiiiiidET10_v", "double f<int, int, int, int, int, int, int, int, int, int, int, double>()");
   Check("_Z1fIKvEvT_");
@@ -134,6 +148,14 @@ int main() try {
                     "_Z3a\nbv", "_Z3a/bv", "_Z3a\"bv", "_ZN2io3Boxv"})
     Check(name);
   for (auto n : {200, 201, 402, 804, 65536}) {
+    std::string packed = "_Z1fIJ" + std::string(n, 'i');
+    std::string arguments = "int", references = "int&&";
+    for (int i = 1; i < n; ++i) {
+      arguments += ", int";
+      references += ", int&&";
+    }
+    Check(packed + "EvDpOT_");
+    Check(packed + "EEvDpOT_", "void f<" + arguments + ">(" + references + ")");
     std::string callback = "_Z1f", declaration = "f(";
     for (int i = 0; i < n; ++i) {
       callback += "PFv";
