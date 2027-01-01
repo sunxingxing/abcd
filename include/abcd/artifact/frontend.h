@@ -1555,6 +1555,9 @@ class Backend {
   // Borrowed until Visit returns. Initial bytes in one readable, non-writable
   // mapping, ending before any fixup or unbacked byte. Never a live read.
   virtual Bytes ReadOnlyData(VirtualAddress) const { return {}; }
+  // Initial linked address of a byte in readable non-code memory.
+  // Neither the pointer value at runtime nor the extent of an object is known.
+  virtual std::optional<VirtualAddress> InitialDataPointer(VirtualAddress) const { return {}; }
   // Sparse, non-exhaustive file observations up to an inclusive index.
   virtual std::vector<RelativeCodeSlot> InitialCodeSlots(
       VirtualAddress, unsigned /*stride*/, std::uint64_t /*upper*/) const { return {}; }

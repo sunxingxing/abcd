@@ -56,6 +56,14 @@ struct Object {
     artifact::VirtualAddress target;
   };
   std::vector<RelativeWrite> relative_writes{};
+  // Keep non-code addends out of sparse code table walks. Compressed
+  // writes use the same restart points and file windows as code pointers.
+  std::vector<RelativeWrite> data_writes{};
+  struct DataExtent {
+    std::uint64_t address, size;
+  };
+  std::vector<DataExtent> data_extents{};
+  std::optional<artifact::VirtualAddress> InitialDataPointer(artifact::VirtualAddress slot) const;
   std::vector<artifact::RelativeCodeSlot> InitialCodeSlots(
       artifact::VirtualAddress base, unsigned stride, std::uint64_t upper) const;
   // Linked-image declarations, independent of the host and loader.

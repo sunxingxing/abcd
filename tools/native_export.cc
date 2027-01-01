@@ -280,6 +280,8 @@ void WriteBaseLoads(std::ostream& out, const Json& view) {
               << object->at("name").dump(-1, ' ', true, Json::error_handler_t::replace)
               << " at linked address " << object->at("definition_va")
               << " (" << object->at("bytes") << " bytes)";
+        } else if (const auto initial = load.find("initial_data_va"); initial != load.end()) {
+          out << ", initial linked data address " << *initial;
         }
       }
       if (const auto fields = load.find("pointee_accesses"); fields != load.end()) {
@@ -1905,7 +1907,8 @@ Json DescribeObjectSlot(const artifact::ObjectDefinition& object) {
 }
 
 void DescribeBaseLoads(Json& view, std::span<const artifact::TargetBaseLoad> loads,
-                       const artifact::Address& start, const artifact::ModuleInfo* module) {
+                       const artifact::Address& start, const artifact::Backend& backend,
+                       const artifact::ModuleInfo* module) {
   if (loads.empty()) return;
   auto& table = view["target_base_loads"] = Json::array();
   for (const auto& load : loads) {
@@ -1926,6 +1929,9 @@ void DescribeBaseLoads(Json& view, std::span<const artifact::TargetBaseLoad> loa
             node["slot_import"]["table"] = "dynamic";
           } else if (const auto* object = module ? module->FindObjectSlot({base->address}) : nullptr) {
             node["object_definition"] = DescribeObjectSlot(*object);
+          } else if (module && !write) {
+            if (const auto initial = backend.InitialDataPointer({base->address}))
+              node["initial_data_va"] = initial->value;
           }
         }
       }
@@ -3228,7 +3234,7 @@ void ProviderSources::Recover(const artifact::Backend& provider, const std::set<
       calls.push_back(DescribeTransfer(f.start, call, description, entries));
     });
     DescribeAddressInputs(view, "entry_bases", facts.reading_addresses.bases, &facts.reading_addresses);
-    DescribeBaseLoads(view, summary.target_base_loads, f.start, description.module);
+    DescribeBaseLoads(view, summary.target_base_loads, f.start, provider, description.module);
     std::ostringstream out;
     out << "// Reading only. Effects unknown. Strict recovery refused at +" << failure.offset
         << " (" << failure.reason << ").\n";
@@ -3527,7 +3533,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                                    {"has_return_site", summary.has_return_site},
                                    {"open_control", summary.open_control},
                                    {"calls", std::move(calls)}};
-            DescribeBaseLoads(row["call_summary"], summary.target_base_loads, f.start, description.module);
+            DescribeBaseLoads(row["call_summary"], summary.target_base_loads, f.start, backend, description.module);
             if (summary.incomplete_continuation)
               row["call_summary"]["incomplete_continuation"] = true;
             if (summary.open_control && summary.reading_control_available)
@@ -4082,7 +4088,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                 for (const auto& call : body->calls) calls.push_back(describe_call(f, call));
                 std::ofstream out(*output / path, std::ios::binary);
                 out << header;
-                DescribeBaseLoads(view, body->target_base_loads, f.start,
+                DescribeBaseLoads(view, body->target_base_loads, f.start, backend,
                                   body->unverified_linkage ? nullptr : description.module);
                 WriteBaseLoads(out, view);
                 if (!WriteProjection(out, nullptr, view, {}, calls, body->text, body->inputs,
@@ -4525,7 +4531,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
           }
           if (!region->requests.empty()) {
             auto& continuation = entries.at(function)["relative_continuation"];
-            DescribeBaseLoads(continuation, region->target_base_loads, functions[function].start,
+            DescribeBaseLoads(continuation, region->target_base_loads, functions[function].start, backend,
                               description.module);
             WriteBaseLoads(notes, continuation);
             auto remaining = std::span<const artifact::ReadingInput>(region->inputs);

@@ -665,6 +665,33 @@ void CheckRelativeStreams(SharedObject image) {
     if (result.index() != 0 || std::get<int>(result)) std::abort();
   };
   check_slots(true);
+  {
+    auto data = image;
+    // Only the ordinary RELR direct and bitmap entries own these words.
+    // Identical literals in the authenticated stream and holes are not evidence.
+    for (unsigned i = 3; i <= 7; ++i) data.Put(slots + i * 8, 8, slots + 1);
+    data.Put(slots + 48, 8, SharedObject::end - 1);
+    data.Put(slots, 8, SharedObject::code);
+    data.Put(SharedObject::rela + 16, 8, slots + 3);
+    data.Expect(1027, slots, {}, __LINE__);
+    const auto verify = [&](bool valid) {
+      const auto result = SelectFrontend(data.bytes)->Visit(data.bytes, [&](const Backend& backend) {
+        for (unsigned i = 0; i <= 7; ++i) {
+          const auto pointer = backend.InitialDataPointer({slots + i * 8});
+          CHECK(bool(pointer) == (valid && (i == 4 || i == 6 || (!data.jump && !i))));
+          if (pointer)
+            CHECK(pointer->value == (i == 6 ? SharedObject::end - 1 : i == 4 ? slots + 1 : slots + 3));
+        }
+        CHECK(!backend.InitialDataPointer({slots + 33}));
+        CHECK(backend.InitialCodeSlots({slots}, 8, 7).empty());
+        return 0;
+      });
+      CHECK(result.index() == 0 && !std::get<int>(result));
+    };
+    verify(true);
+    data.Put(auth + 8, 8, 3);
+    verify(false);
+  }
   if (!image.jump) {
     // The RELA addend, not the old word, supplies the linked target.
     for (unsigned position : {1u, 7u}) {

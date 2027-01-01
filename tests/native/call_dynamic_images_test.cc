@@ -395,6 +395,57 @@ void ObjectPointerLoads(const Tools& tools, bool big) {
   }
 }
 
+void InitialDataLoads(const Tools& tools, bool big) {
+  const string name = big ? "base-be" : "base-le";
+  const string base = "blr x1\nadrp x8,slots\nadd x8,x8,:lo12:slots\n";
+  const string use = "\nldr x10,[x9,#8]\nblr x10\nret";
+  floating_guest::Assemble(name,
+      floating_guest::Function("direct", base + "ldr x9,[x8]" + use) +
+      floating_guest::Function("upper", base + "ldp x11,x9,[x8]" + use) +
+      floating_guest::Function("code", base + "ldr x9,[x8,#16]" + use) +
+      floating_guest::Function("literal", base + "ldr x9,[x8,#24]" + use) +
+      floating_guest::Function("indexed", base + "ldr x9,[x8,x2,lsl #3]" + use) +
+      ".data\n.balign 8\nslots: .quad slots+1,zero,.text,0\n.bss\n.balign 8\nzero: .zero 16\n", big);
+  for (bool packed : {false, true}) {
+    const auto linked = name + (packed ? "-relr" : "-rela");
+    RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", "-z",
+                packed ? "pack-relative-relocs" : "nopack-relative-relocs", name + ".o", "-o", linked});
+    Image image{Read(linked), big};
+    const auto tags = image.TagValues(true);
+    const auto table = image.Offset(image.Get(tags.at(packed ? DT_RELR : DT_RELA)));
+    const auto slots = image.Get(table);
+    const auto file = image.Offset(slots);
+    const auto zero = image.Get(packed ? file + 8 : table + 24 + 16);
+    image.Set(file + 24, slots + 1);
+    if (!packed) image.Set(file, 0);
+    for (bool bare : {false, true}) {
+      if (bare) image.RemoveSections();
+      const auto path = linked + (bare ? "-bare" : "-full");
+      Write(path, image.bytes);
+      const auto rows = Export(tools, path, path + "-out", 3);
+      Require(rows.size() == 5, rows.dump());
+      for (unsigned i = 0; i < rows.size(); ++i) {
+        const auto& row = rows.at(i);
+        const auto& summary = row.at("call_summary");
+        const auto& node = summary.at("target_base_loads").at(0);
+        const auto& edge = summary.at("calls").back();
+        Require(node.contains("initial_data_va") == (i < 2) && !node.at("value_known") &&
+                !node.contains("slot_import") && !node.contains("object_definition") &&
+                !edge.contains("function") && !edge.contains("target_va") && !row.contains("source") &&
+                !edge.at("target_load").contains("initial_code_slot") &&
+                !edge.at("target_load").contains("initial_data_va"), row.dump());
+        if (i >= 2) continue;
+        const auto& address = node.at("linked_address");
+        Require(address.at("va") == slots + i * 8 && address.at("requires_bias_multiple_of") == 4096 &&
+                node.at("initial_data_va") == (i ? zero : slots + 1), node.dump());
+        const auto body = Read(std::filesystem::path(path + "-out") / row.at("reading").at("path").get<string>());
+        Require(body.find("initial linked data address ") != string::npos &&
+                body.find("Loaded value unknown") != string::npos, body);
+      }
+    }
+  }
+}
+
 void InitialPointerLoads(const Tools& tools, bool big) {
   const string name = big ? "initial-be" : "initial-le";
   const string base = "adrp x8,slots\nadd x8,x8,:lo12:slots\n";
@@ -3977,6 +4028,7 @@ int main(int argc, char** argv) try {
     SymbolicTableSlots(tools, big);
     InitialPointerLoads(tools, big);
     ObjectPointerLoads(tools, big);
+    InitialDataLoads(tools, big);
   }
   return 0;
 } catch (const std::exception& error) {

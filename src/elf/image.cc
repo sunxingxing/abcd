@@ -127,6 +127,10 @@ struct Section {
 struct Segment {
   U64 file, filesz, memsz;
   U32 flags;
+  bool ContainsCode(U64 offset, U64 size) const {
+    return (flags & 3) == 1 && Contains(filesz, offset, size);
+  }
+  bool ReadableData() const { return (flags & 5) == 4; }
 };
 struct DirectoryError {
   enum class Ranges { kFrames, kVerifiedDynamicSymbols };
@@ -227,6 +231,7 @@ struct Parser {
   using Resolver = artifact::ResolverReference;
   std::vector<Resolver> resolvers{};
   std::vector<Object::RelativeWrite> relative_writes{};
+  std::vector<Object::RelativeWrite> data_writes{};
   std::map<U64, U64> resolver_limits{};
 
   void RecordSlot(U64 at, Slot::Encoding encoding, U64 addend = 0) {
@@ -1038,8 +1043,16 @@ struct Parser {
       if (!procedure && fixup == DynamicFixup::kRelative) {
         const auto target = std::bit_cast<U64>(addend);
         if (!lifecycle_arrays.empty()) RecordSlot(at, Slot::Encoding::kRela, target);
-        if (out.kind == Kind::kShared && !(at % 8) && target && !(target % 4) && !Code(target, 4).empty())
-          relative_writes.push_back({at, {target}});
+        if (out.kind == Kind::kShared && !(at % 8) && target) {
+          const auto next = loads.upper_bound(target);
+          if (next != loads.begin()) {
+            const auto& [base, segment] = *std::prev(next);
+            if (segment.ReadableData() && target - base < segment.memsz)
+              data_writes.push_back({at, {target}});
+            else if (!(target % 4) && segment.ContainsCode(target - base, 4))
+              relative_writes.push_back({at, {target}});
+          }
+        }
       }
       if (detached_symbols.contains(index))
         return checked_data_table && verified_symbols && fixup == DynamicFixup::kGlobalData;
@@ -1247,9 +1260,12 @@ struct Parser {
     // Section fixups or the loader tables supplied every ordinary write.
     // Reject partial overlaps and duplicates even for symbol-free writes.
     const auto ambiguous = [&](U64 address) { return SlotCoverage(address) != Coverage::kFull; };
-    std::erase_if(relative_writes, [&](const auto& write) { return ambiguous(write.address); });
-    std::ranges::sort(relative_writes, {}, &Object::RelativeWrite::address);
+    for (auto* index : {&relative_writes, &data_writes}) {
+      std::erase_if(*index, [&](const auto& write) { return ambiguous(write.address); });
+      std::ranges::sort(*index, {}, &Object::RelativeWrite::address);
+    }
     out.relative_writes = std::move(relative_writes);
+    out.data_writes = std::move(data_writes);
     auto& objects = out.module->object_slots;
     std::erase_if(objects, [&](const auto& d) { return ambiguous(d.destination.value); });
     std::ranges::sort(objects, {}, [](const auto& d) { return d.destination.value; });
@@ -1286,6 +1302,8 @@ struct Parser {
   void IndexPointerWindows() {
     const bool linkage = out.HasProcedureSlots() || !out.relative_words.empty();
     for (const auto& [address, segment] : loads) {
+      if (!out.relative_words.empty() && segment.ReadableData())
+        out.data_extents.push_back({address, segment.memsz});
       if (!segment.filesz) continue;
       // Packed loader writes have already been confined to writable
       // segments. Exclude section fixups too, including partial overlaps.
@@ -1463,7 +1481,7 @@ struct Parser {
     auto it = loads.upper_bound(va);
     if (it == loads.begin()) return {};
     auto [base, seg] = *--it;
-    if ((seg.flags & 3) != 1 || !Contains(seg.filesz, va - base, size))
+    if (!seg.ContainsCode(va - base, size))
       return {};
     return r.Range(seg.file + (va - base), size);
   }
@@ -1484,7 +1502,7 @@ struct Parser {
     auto it = loads.upper_bound(value);
     if (it == loads.begin()) return false;
     const auto& [base, segment] = *--it;
-    if ((segment.flags & 5) != 4 || !Contains(segment.memsz, value - base, size)) return false;
+    if (!segment.ReadableData() || !Contains(segment.memsz, value - base, size)) return false;
     if (sections.empty()) return true;
     if (index >= sections.size()) return false;
     const auto& section = sections[index];
@@ -2476,6 +2494,48 @@ struct Parser {
 };
 }  // namespace
 
+template<class Visit>
+static void VisitPackedPointers(const Object& object, U64 start, U64 limit, Visit visit) {
+  const auto& checkpoints = object.checkpoints;
+  const auto& relative_data = object.relative_data;
+  const auto relative_words = object.relative_words;
+  const auto after = std::ranges::upper_bound(checkpoints, start, {}, &Object::Checkpoint::base);
+  if (after == checkpoints.begin()) return;
+  const auto& point = *std::prev(after);
+  const Section stream{.file = 0, .size = relative_words.size()};
+  Parser::RelrCursor cursor{&stream, point.position, point.base};
+  const bool big = object.image.data_order == artifact::ByteOrder::kBig;
+  const Reader reader{relative_words, big};
+  auto data = std::ranges::upper_bound(relative_data, start, {}, &artifact::DataWindow::address);
+  if (data != relative_data.begin()) --data;
+  while (cursor.Next(reader) && cursor.address) {
+    const auto at = *cursor.address;
+    if (at > limit) break;
+    if (at < start || at % 8) continue;
+    while (data != relative_data.end() && at >= data->address &&
+           at - data->address >= data->bytes.size()) ++data;
+    if (data == relative_data.end()) break;
+    if (at < data->address || !Contains(data->bytes.size(), at - data->address, 8)) continue;
+    const auto target = Reader{data->bytes, big}.Get(at - data->address, 8);
+    visit(at, target);
+  }
+}
+
+std::optional<artifact::VirtualAddress> Object::InitialDataPointer(artifact::VirtualAddress slot) const {
+  if (slot.value % 8) return {};
+  const auto it = std::ranges::lower_bound(data_writes, slot.value, {}, &RelativeWrite::address);
+  if (it != data_writes.end() && it->address == slot.value) return it->target;
+  std::optional<artifact::VirtualAddress> result;
+  VisitPackedPointers(*this, slot.value, slot.value, [&](U64, U64 target) {
+    if (!target) return;
+    const auto next = std::ranges::upper_bound(data_extents, target, {}, &DataExtent::address);
+    if (next == data_extents.begin()) return;
+    const auto& extent = *std::prev(next);
+    if (target - extent.address < extent.size) result = artifact::VirtualAddress{target};
+  });
+  return result;
+}
+
 std::vector<artifact::RelativeCodeSlot> Object::InitialCodeSlots(
     artifact::VirtualAddress start, unsigned stride, U64 upper) const {
   std::vector<artifact::RelativeCodeSlot> slots;
@@ -2491,34 +2551,14 @@ std::vector<artifact::RelativeCodeSlot> Object::InitialCodeSlots(
       ++write;
     }
   };
-  const auto after = std::ranges::upper_bound(checkpoints, start.value, {}, &Checkpoint::base);
-  if (after == checkpoints.begin()) {
-    append(limit);
-    return slots;
-  }
-  const auto& point = *std::prev(after);
-  const Section stream{.file = 0, .size = relative_words.size()};
-  Parser::RelrCursor cursor{&stream, point.position, point.base};
-  const bool big = image.data_order == artifact::ByteOrder::kBig;
-  const Reader reader{relative_words, big};
-  auto data = std::ranges::upper_bound(relative_data, start.value, {}, &artifact::DataWindow::address);
-  if (data != relative_data.begin()) --data;
-  while (cursor.Next(reader) && cursor.address) {
-    const auto at = *cursor.address;
-    if (at > limit) break;
-    if (at < start.value || at % stride) continue;
-    while (data != relative_data.end() && at >= data->address &&
-           at - data->address >= data->bytes.size()) ++data;
-    if (data == relative_data.end()) break;
-    if (at < data->address || !Contains(data->bytes.size(), at - data->address, 8)) continue;
-    const auto target = Reader{data->bytes, big}.Get(at - data->address, 8);
+  VisitPackedPointers(*this, start.value, limit, [&](U64 at, U64 target) {
     // Record a linked coordinate only. No assumption about runtime
     // immutability, ABI entry, or ownership of the destination block.
     if (!(target % 4) && CodeAt(target).size() >= 4) {
       append(at);
       slots.push_back({(at - start.value) / stride, {target}});
     }
-  }
+  });
   append(limit);
   return slots;
 }

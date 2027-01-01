@@ -365,6 +365,9 @@ class NativeBackend final : public Backend {
   Bytes ReadOnlyData(VirtualAddress address) const override {
     return linkage_.object.ReadOnlyData(address);
   }
+  std::optional<VirtualAddress> InitialDataPointer(VirtualAddress slot) const override {
+    return linkage_.object.InitialDataPointer(slot);
+  }
   std::vector<RelativeCodeSlot> InitialCodeSlots(
       VirtualAddress base, unsigned stride, std::uint64_t upper) const override {
     return linkage_.InitialCodeSlots(base, stride, upper);
