@@ -4287,7 +4287,12 @@ std::optional<BaseSlotObservation> DescribeRegisterStop(
       WriteBaseSlot(note, read);
       header += note.str();
     }
-    header += ", loaded base value unknown";
+    if (load.table_base) {
+      read["value_source"] = "frame_reload";
+      header += ", base recovered from frame on normal load";
+    } else {
+      header += ", loaded base value unknown";
+    }
   };
   if (reg.relative_target) {
     const auto& target = *reg.relative_target;

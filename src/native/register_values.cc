@@ -1067,7 +1067,9 @@ class RegisterValues {
               result.reads.push_back({read.instruction, fact.bits, Purpose::kTableBase});
             if (fact.kind == Kind::kAnchored)
               result.reads.push_back({read.instruction, fact.index, Purpose::kTableAnchor});
-            if (fact.kind == Kind::kUnknown) {
+            // Recovering a symbolic address does not erase the physical
+            // reload. A unique producer and a common value are distinct.
+            if (fact.kind == Kind::kUnknown || fact.kind == Kind::kAnchored) {
               const auto id = unique(origins.Origin(read.value));
               if (id != absent && values_[id].pointer_result)
                 result.reads.push_back({read.instruction, values_[id].site, Purpose::kTableBaseLoad,
@@ -1133,7 +1135,7 @@ class RegisterValues {
         continue;
       }
       if ((read.purpose == Purpose::kEntryTarget || read.purpose == Purpose::kCallTarget) &&
-          fact.kind == Kind::kUnknown) {
+          (fact.kind == Kind::kUnknown || fact.kind == Kind::kAnchored)) {
         const auto definition = read.purpose == Purpose::kEntryTarget
             ? unique(origins.Origin(read.value))
             : read.inherited_after_resume ? absent : fresh_origin(fresh.Origin(read.value));
@@ -1403,7 +1405,10 @@ class RegisterValues {
         if (flow_.track_bases && ScalarTransfer::Copy(op, roles_) &&
             op.right < roles_.size && op.dst < roles_.size && op.dst != roles_.zero)
           indirect[op.right].copies |= std::uint32_t{1} << op.dst;
-        if (SpillOperand(op)) {
+        if (EntryPairStore(op)) {
+          for (auto reg : {op.dst, static_cast<unsigned>(op.memory.second)})
+            if (reg < roles_.size && reg != roles_.zero) stores.Add(reg);
+        } else if (SpillOperand(op)) {
           if (op.memory.stack) {
             (op.op == Op::kStore ? stores : loads).Add(op.dst);
           } else if (flow_.track_bases) {
@@ -1519,7 +1524,7 @@ class RegisterValues {
     // Call resolution precedes publication of callee summaries. Only a
     // tracked reload needs an SP witness; calls still kill all reaching stores.
     target_spills_ = calls_ && demanded;
-    if (target_spills_) tracked_.Add(stack_pointer);
+    if (target_spills_ || (flow_.entry_targets && demanded)) tracked_.Add(stack_pointer);
     return true;
   }
 
@@ -1842,6 +1847,14 @@ class RegisterValues {
     return detail::PlainPointerRead(op, roles_);
   }
 
+  // Entry analysis needs values only. Call summaries also require an
+  // unambiguous source operand at the physical store site.
+  bool EntryPairStore(const Operation& op) const {
+    return flow_.entry_targets && op.op == Op::kStore && op.memory.stack && op.memory.pair &&
+           op.memory.mode == AddressMode::kOffset && !op.memory.Indexed() &&
+           op.PlainIntegerTransfer() && op.memory.bits == 64;
+  }
+
   bool SpillOperand(const Operation& op) const {
     const auto& access = op.memory;
     return (op.op == Op::kStore || op.op == Op::kLoad) && !access.Authenticated() &&
@@ -1882,6 +1895,7 @@ class RegisterValues {
     Id value;  // Store operand or reload definition. Absent is a barrier.
     Id base = zero, stack = zero, alias = absent;
     std::size_t read = SIZE_MAX;
+    Id second = absent;
   };
   using FrameSources = RegisterFacts::FrameSources;
   using Origin = FrameSources::Origin;
@@ -1946,7 +1960,8 @@ class RegisterValues {
 
   Id Reload(Id block, std::size_t site, Id source) {
     const auto& op = *flow_.graph[site].operation;
-    const bool full = target_spills_ && op.memory.bits == 64 && op.bits == 64;
+    const bool address = target_spills_ || (flow_.entry_targets && tracked_.Has(stack_pointer));
+    const bool full = address && op.memory.bits == 64 && op.bits == 64;
     const auto extra = full ? (op.memory.stack ? 1u : 2u) : 0u;
     if (uses_.size() >= absent - extra)
       throw std::length_error("register use overflow");
@@ -1970,7 +1985,8 @@ class RegisterValues {
     // Narrow and zero-register stores need no value node. Their physical
     // footprint still kills exactly the covered bytes, including across a
     // block boundary. Never attach a reusable value or a defining site.
-    if (op.op == Op::kStore && op.memory.stack && op.PlainScalarTransfer() &&
+    if (op.op == Op::kStore && op.memory.stack &&
+        (flow_.entry_targets ? op.PlainIntegerTransfer() : op.PlainScalarTransfer()) &&
         op.memory.mode == AddressMode::kOffset && !op.memory.Indexed()) {
       if (const auto range = SpillRange(op, 0)) {
         slots.Store(*range, unknown);
@@ -2027,12 +2043,36 @@ class RegisterValues {
     }
   }
 
+  static void StorePair(SpillState& slots, const Operation& op, const SpillEvent& event) {
+    const auto range = SpillRange(op, 0);
+    const auto second = op.TransferSequence().At(1);
+    if (!range || !second) {
+      slots.Barrier();
+      return;
+    }
+    // Register order follows increasing addresses on both byte orders.
+    const auto middle = range->begin + second->offset;
+    slots.Store({range->begin, middle}, event.value);
+    slots.Store({middle, range->end}, event.second);
+  }
+
   // Reserve a normal-edge value dependency only. Both physical accesses
   // stay in the effect stream, including a load that can fault.
   bool LiftSpill(Id block, std::size_t site, const Operation& op, std::size_t resumed,
                  std::pmr::vector<Id>& pending) {
     const bool barrier = op.op == Op::kCall || op.UnknownStorageEffect() ||
                          op.AdjustsStack() || (op.memory.stack && op.memory.Writeback());
+    if (!barrier && EntryPairStore(op)) {
+      auto source = [&](unsigned reg) {
+        return reg < roles_.size && reg != roles_.zero && tracked_.Has(reg)
+            ? ReadValue(block, reg) : unknown;
+      };
+      SpillEvent event{site, block, source(op.dst)};
+      event.second = source(op.memory.second);
+      if (cross_spills_) spill_events_.push_back(event);
+      else StorePair(local_spills_, op, event);
+      return false;
+    }
     if (barrier || !SpillOperand(op) ||
         (!op.memory.stack && !frame_candidates_.Has(op.left))) {
       if (barrier || op.WritesMemory()) {
@@ -2238,6 +2278,10 @@ class RegisterValues {
       const auto writes = [&]() -> auto& {
         return exits.try_emplace(event.block, memory_).first->second;
       };
+      if (event.second != absent) {
+        StorePair(writes(), op, event);
+        continue;
+      }
       if (event.value == absent) {
         ApplySpillBarrier(writes(), event.site, op);
         continue;
@@ -2697,7 +2741,9 @@ class RegisterValues {
       // The slot solver already proved exact byte identity, including
       // predecessor coverage and write barriers. For a possible code address
       // also require a complete private slot on every incoming path.
-      if (node.input_count > 1 && (source.kind == Kind::kExact || source.kind == Kind::kRelative)) {
+      const bool address = (target_spills_ && (source.kind == Kind::kExact || source.kind == Kind::kRelative)) ||
+                           (flow_.entry_targets && source.kind == Kind::kAnchored);
+      if (node.input_count > 1 && address) {
         const auto stack = values_[uses_[node.first_use + 1].definition].fact;
         const auto base = values_[uses_[node.first_use + node.input_count - 1].definition].fact;
         if (stack.kind == Kind::kPending || base.kind == Kind::kPending) return {};

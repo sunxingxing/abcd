@@ -613,6 +613,56 @@ void LoadedBase(const string& cli, const string& clang, const string& linker, bo
   }
 }
 
+void SpilledTable(const string& cli, const string& clang, const string& linker, bool big) {
+  struct Case { string writes; bool proven; unsigned offset = 8; };
+  const Case cases[] = {
+      {"str x8,[sp,#8]", true},
+      {"stp x1,x8,[sp]", true},
+      {"stp x8,x1,[sp,#8]; str xzr,[sp,#16]", true},
+      {"stp x8,xzr,[sp]", false},
+      {"str x8,[sp,#32]", false, 32},
+      {"str w8,[sp,#8]", false},
+      {"str x8,[sp,#8]; stp w1,w2,[sp,#16]", true},
+      {"cbz x0,1f; str x8,[sp,#8]; b 2f; 1: str x8,[sp,#8]; 2:", true},
+      {"str x8,[sp,#8]; 1: cbnz x0,1b", true},
+      {"cbz x0,1f; str x8,[sp,#8]; 1:", false},
+      {"str x8,[sp,#8]; cbz x0,1f; str x1,[sp,#8]; 1:", false},
+      {"str x8,[sp,#8]; stp w1,w2,[sp,#12]", false},
+      {"str x8,[sp,#8]; strb w1,[sp,#15]", false},
+      {"str x8,[sp,#8]; str x1,[x0]", false},
+      {"str x8,[sp,#8]; add sp,sp,#32; sub sp,sp,#32", false},
+      {"str x8,[sp,#8]; 1: cbz x0,2f; str x2,[sp,#8]; b 1b; 2:", false},
+      {"str x8,[sp,#8]; sub sp,sp,#16; add sp,sp,#16", false},
+  };
+  for (const auto& [writes, proven, offset] : cases) {
+    cli_fixture::Workspace workspace;
+    const auto row = Export(cli, clang, linker,
+        ".pushsection .rodata\n.balign 2\nslots: .hword 0,2,0\n.popsection\n"
+        "sub sp,sp,#32; adr x8,slots\n" + writes +
+        "\nmov x8,x0; cmp w3,#2; b.hi done; ldr x9,[sp,#" + std::to_string(offset) +
+        "]; ldrh w6,[x9,w3,uxtw #1]\n"
+        "adr x7,first; add x7,x7,w6,uxtw #2; br x7\n"
+        "first: add x0,x0,#1; b done; sub x0,x0,#1; done: add sp,sp,#32; ret", big);
+    Require(row.contains("entry_region"), writes + row.dump());
+    const auto& stop = row.at("entry_region").at("transfers").at(0);
+    const auto& target = stop.at("relative_target");
+    const auto& load = target.at("load");
+    const auto& reload = load.at("base_load");
+    Require(reload.at("stack_base") && reload.at("displacement") == offset &&
+            reload.at("byte_offset").get<unsigned>() + 4 == load.at("byte_offset") &&
+            load.contains("table_base") == proven && reload.contains("value_source") == proven,
+            writes + row.dump());
+    Require(target.contains("table") == proven && row.contains("relative_continuation") == proven &&
+            !row.contains("source") && !stop.contains("target_va"), row.dump());
+    if (proven) {
+      const auto& region = row.at("relative_continuation");
+      Require(reload.at("value_source") == "frame_reload" && load.at("table_base").at("pc_offset") == 4 &&
+              region.at("offsets").size() == 2 && region.at("instructions") == 5 &&
+              !region.at("exhaustive"), row.dump());
+    }
+  }
+}
+
 void LoadedIndexTable(const string& cli, const string& clang, const string& linker, bool big) {
   enum class Transfer { kFull, kWord, kReload, kWrapped, kJoined };
   for (auto transfer : {Transfer::kFull, Transfer::kWord, Transfer::kReload, Transfer::kWrapped,
@@ -1525,6 +1575,7 @@ int main(int argc, char** argv) try {
     JumpBindings(argv[1], argv[2], argv[3], big);
     JumpInputs(argv[1], argv[2], argv[3], big);
     JumpState(argv[1], argv[2], argv[3], big);
+    SpilledTable(argv[1], argv[2], argv[3], big);
     LoadedIndexTable(argv[1], argv[2], argv[3], big);
     LoadedBase(argv[1], argv[2], argv[3], big);
     InitialBaseTable(argv[1], argv[2], argv[3], big);
