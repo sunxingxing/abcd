@@ -22,6 +22,7 @@ constexpr unsigned VectorLowId(unsigned reg) {
   return 32u + (reg + 32u - 8u) % 32u;
 }
 static_assert(VectorLowId(8) == 32 && VectorLowId(15) == 39 && VectorLowId(7) == 63);
+constexpr unsigned VectorHighId(unsigned reg) { return 64u + reg; }
 }  // namespace
 
 Aapcs64::State Aapcs64::Entry(bool track_stack_reads) {
@@ -662,20 +663,29 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
   // Capture the source before killing the destination. Signed links require
   // their own modifier proof and remain confined to the stack-save path.
   auto copied = CopiedOrigin(op, roles, entry_origin);
-  // Only the low word has an origin. Upper halves may differ, including
-  // when a destructive select takes one input from the old destination.
+  // Each half needs its own proof, even for a destructive select with
+  // one input from the old destination. Capture both before any writes.
+  std::optional<Origin> upper;
   if (op.data_view == native::RegisterView::kVectorFull &&
       op.left_view == native::RegisterView::kVectorFull &&
       (op.bits == 64 || op.bits == 128) && op.left < 32 && op.right < 32 &&
       PreservesEqualLanes(op)) {
     const auto left = entry_origin(VectorLowId(op.left));
     if (left && left == entry_origin(VectorLowId(op.right))) copied = left;
+    if (op.bits == 128) {
+      const auto high = entry_origin(VectorHighId(op.left));
+      if (high && high == entry_origin(VectorHighId(op.right))) upper = high;
+    }
   }
   if (op.CopiesAddressWord() && op.left < 32) {
     if (op.left_view == native::RegisterView::kGeneral)
       copied = entry_origin(op.left);
-    else if (op.left_view != native::RegisterView::kVectorHigh && !op.source_lane)
-      copied = entry_origin(VectorLowId(op.left));
+    else
+      copied = entry_origin(op.left_view == native::RegisterView::kVectorHigh || op.source_lane
+                                ? VectorHighId(op.left) : VectorLowId(op.left));
+    if (op.data_view == native::RegisterView::kVectorHigh ||
+        (op.op == Op::kBroadcast && op.bits == 128))
+      upper = copied;
   }
   auto write = [&](unsigned id, Offset from, bool reload) -> std::string_view {
     if (id >= untracked) return {};
@@ -806,6 +816,16 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
     if (auto error = write(access.status, 0, false); !error.empty())
       return error;
   } else if (op.HasFixedDataResult() && !op.AdjustsStack()) {
+    // Scalar results clear the upper half. Lane inserts only kill the
+    // bytes they touch. Pair and structure loads can overwrite several
+    // carriers, including a structure that wraps from V31 to V0.
+    if (vector_access.Touches(1)) {
+      for (unsigned i = 0; i < count; ++i)
+        state.register_saves[VectorHighId((op.dst + i) % 32)] =
+            !i && upper && !upper->link ? upper->id + 1 : 0;
+      if (op.HasPairedResult() && op.SecondResult() < 32)
+        state.register_saves[VectorHighId(op.SecondResult())] = 0;
+    }
     for (unsigned i = 0; i < count; ++i)
       if (auto error =
               write(data_register(i), slot + i * stride,

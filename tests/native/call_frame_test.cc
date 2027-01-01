@@ -64,6 +64,12 @@ constexpr FrameCase accepted[]{
     {"vector_join", "fmov d1,x22\ncbz x0,1f\nfmov d1,x22\n1: mov x22,x1\nfmov x22,d1"},
     {"vector_lanes", "dup v2.2d,x24\nins v3.d[0],v2.d[0]\nmov x24,x1\numov x24,v3.d[0]"},
     {"vector_insert", "ins v1.d[0],x22\nmov x22,x0\nins v1.d[1],x2\nfmov x22,d1"},
+    {"upper_lane", "fmov v8.d[1],x22\nmov x22,x0\nfmov x22,v8.d[1]"},
+    {"upper_chain", "ins v31.d[1],v9.d[0]\nfmov d9,x0\nins v9.d[0],v31.d[1]"},
+    {"upper_join", "dup v3.2d,x21\ncbz x0,1f\nins v3.d[1],x21\n1: mov x21,x2\numov x21,v3.d[1]"},
+    {"upper_same", "fmov v3.d[1],x24\nmov x24,x0\ndup d3,v3.d[1]\nfmov x24,d3"},
+    {"upper_select", "fmov v1.d[1],x22\nfmov v2.d[1],x22\nmov x22,x0\n"
+                     "bsl v3.16b,v1.16b,v2.16b\nshadd v3.4s,v3.4s,v2.4s\numov x22,v3.d[1]"},
     {"register_save", "mov x8,x19\nmov x19,x0\nadd x0,x19,#1\nmov x19,x8"},
     {"register_chain", "mov x9,x24\nmov x24,x1\nmov x10,x9\nmov x9,x0\nmov x24,x10"},
     {"register_join", "mov x8,x20\ncbz x0,1f\nmov x8,x20\n1: mov x20,x1\nmov x20,x8"},
@@ -116,6 +122,16 @@ constexpr FrameCase unsafe_saves[]{
     {"vector_conflict", "fmov d6,x20\ncbz x0,1f\nfmov d6,x21\n1: mov x20,x1\nfmov x20,d6", modified},
     {"vector_volatile", "fmov d16,x19\nbl leaf\nmov x19,x1\nfmov x19,d16", modified},
     {"vector_high", "fmov d7,x19\nmov x19,x1\nfmov x19,v7.d[1]", "unrestored_register"},
+    {"upper_call", "fmov v8.d[1],x21\nbl leaf\nmov x21,x1\nfmov x21,v8.d[1]", modified},
+    {"upper_mask", "dup v1.2d,x19\ndup v2.2d,x19\nins v2.d[1],x20\nmov x19,x0\n"
+                   "bsl v3.16b,v1.16b,v2.16b\numov x19,v3.d[1]", "unrestored_register"},
+    {"upper_short", "ins v1.d[1],x22\nmov v1.8b,v1.8b\nmov x22,x0\numov x22,v1.d[1]", modified},
+    {"upper_partial", "fmov v3.d[1],x19\nins v3.b[13],w1\nmov x19,x0\nfmov x19,v3.d[1]", modified},
+    {"upper_scalar", "fmov v4.d[1],x21\nfmov d4,x0\nmov x21,x1\nfmov x21,v4.d[1]", modified},
+    {"upper_pair", "ins v2.d[1],x19\nldp d1,d2,[sp]\nmov x19,x0\numov x19,v2.d[1]", modified},
+    {"upper_structure", "fmov v0.d[1],x19\nld1 {v31.8b,v0.8b},[sp]\nmov x19,x1\nfmov x19,v0.d[1]", modified},
+    {"upper_conflict", "fmov v6.d[1],x19\ncbz x0,1f\nins v6.d[1],x20\n1: mov x19,x2\nfmov x19,v6.d[1]", modified},
+    {"upper_loop", "fmov v2.d[1],x20\n1: mov x20,x1\nfmov x20,v2.d[1]\nins v2.d[1],x1\ncbnz x0,1b", modified},
     {"vector_wrong", "fmov x8,d8\nfmov d8,x0\nfmov d8,x1", "unrestored_register"},
     {"vector_mask", "fmov d1,x19\nfmov d2,x20\nmov x19,x0\nbsl v0.8b,v1.8b,v2.8b\nfmov x19,d0", "unrestored_register"},
     {"vector_xor", "mov v0.16b,v8.16b\neor v8.16b,v0.16b,v0.16b", "unrestored_register"},
@@ -345,6 +361,14 @@ int main() {
     Require(host == Snapshot{18, second, 11, 1ll << 48}, image + " host=" + Json(host).dump());
   };
   compare(name, floating_guest::Source(folder, rows.front()));
+  const auto upper = name + "-upper";
+  Link(upper, start + Function("probe",
+      "fmov v31.d[1],x19\ndup v2.2d,x30\nmov x19,#7\nmov x30,#11\n"
+      "ins v31.d[0],x19\nins v2.d[0],x30\nadd x0,x19,x30\nmov x1,x19\nmov x2,x30\n"
+      "ins v2.d[0],v31.d[1]\numov x19,v2.d[0]\nfmov x30,v2.d[1]\nmov x3,x19\nret"), big);
+  const auto upper_rows = floating_guest::Export(tools, upper, upper + "-out", 0);
+  Require(upper_rows.size() == 1 && upper_rows.front().contains("source"), upper_rows.dump());
+  compare(upper, floating_guest::Source(upper + "-out", upper_rows.front()));
   const auto masked = name + "-masked";
   Link(masked, start + Function("probe",
       "fmov d0,x19\nmov v1.16b,v0.16b\nmov v31.8b,v1.8b\nfmov d0,x30\n"

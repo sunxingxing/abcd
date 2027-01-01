@@ -35,10 +35,11 @@ struct Aapcs64 {
     std::shared_ptr<Saves> slots;
     native::StackDefinitions initialized;
     std::uint64_t dirty = 0;
-    // GPR or vector low half -> protected entry value plus one, or zero.
+    // GPR or vector half -> protected entry value plus one, or zero.
+    // High halves are volatile carriers only, never preservation obligations.
     // A protected carrier must independently restore its own value.
     // Never substitutes for a stack slot in an unwind description.
-    std::array<std::uint8_t, 64> register_saves{};
+    std::array<std::uint8_t, 96> register_saves{};
     // Zero is the plain incoming LR. A proof holds only at the entry SP
     // and is meaningful only while the link register is clean.
     std::uint64_t link_origin = 0;
