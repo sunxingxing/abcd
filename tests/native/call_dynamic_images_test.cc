@@ -1829,7 +1829,7 @@ int main(){
   RunChecked({tools.compiler, host_prefix + ".o", "-o", host_prefix});
   RunChecked({"./" + host_prefix});
   const auto tail = link("-handoff", Function("delegate", invoke(".Lhandoff")) +
-      ".Lhandoff:\ntbz w2,#5,1f\nb external_service\n1: ret\n", 3);
+      ".weak external_service\n.Lhandoff:\ntbz w2,#5,1f\nb external_service\n1: ret\n", 3);
   const auto tail_folder = name + "-handoff-out";
   const auto handoffs = Json::parse(Read(tail_folder + "/manifest.json"));
   Require(tail.size() == 1 && !tail[0].contains("source") && handoffs.contains("called_prefixes"),
@@ -1840,9 +1840,12 @@ int main(){
   Require(!direct.contains("function") && handoff.at("extent_bytes") == 12 &&
           handoff.at("global_dispatch") == false && handoff.at("return_sites") == 1 &&
           request.at("byte_offset") == 4 && request.at("tail") && !request.contains("function") &&
-          request.at("link_symbol").at("name") == "external_service" &&
+          request.at("link_symbol").at("name") == "external_service" && request.at("link_symbol").at("weak") &&
           handoffs.at("procedure_prefixes").at("entries").contains(request.at("procedure_prefix").get<string>()),
           handoff.dump());
+  const auto fragment_text = Read(tail_folder + "/" + handoff.at("path").get<string>());
+  Require(fragment_text.find("+4 tail declared import \"external_service\" (runtime implementation unknown), weak symbol")
+              != string::npos, fragment_text);
   const auto tail_host = name + "-tail-host";
   Write(tail_host + ".cc", "using u64=unsigned long long;using u32=unsigned;\n"
       "constexpr u64 entry=" + direct.at("target_va").dump() + "ull, target=" +
@@ -3804,6 +3807,55 @@ void VersionedSymbols(const Tools& tools, bool big) {
                 plain + ".o", "-o", plain + library});
   const auto client = plain + "-client";
   const string pointer = "adrp x10,.Lpointer\nldr x9,[x10,:lo12:.Lpointer]\n";
+  {
+    using floating_guest::Function;
+    const auto image = plain + "-fragments";
+    assemble(image, Function("one", "bl .Lshared\nret") + Function("two", "b .Lshared") +
+             Function("lookup", "bl .Llookup\nret") + Function("changed", "bl .Lchanged\nret") +
+             Function("resume", "blr x2") + "bl shared_value\nret\n"
+             ".Lshared:\nadd x0,x0,#1\nb shared_value\n"
+             ".Llookup:\n" + pointer + "br x9\n.Lchanged:\n" + pointer + "mov x9,x2\nbr x9\n"
+             ".data\n.balign 8\n.Lpointer: .quad shared_value\n");
+    RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", "-s", "--no-as-needed",
+                image + ".o", plain + dependency, plain + "another.abi", "-o", image});
+    const auto original = Export(tools, image, image + "-alone", 3);
+    const auto alone = Json::parse(Read(image + "-alone/manifest.json"));
+    RunChecked({tools.engine, "d", image, "-o", image + "-refs",
+                "--elf-provider", plain + dependency, "--elf-provider", plain + "another.abi"}, 3);
+    const auto joined = Json::parse(Read(image + "-refs/manifest.json"));
+    const auto& groups = joined.at("provider_links");
+    Require(!alone.contains("provider_links") && joined.at("entries") == original &&
+            joined.at("called_prefixes") == alone.at("called_prefixes") &&
+            joined.at("extent_prefixes") == alone.at("extent_prefixes") &&
+            groups.size() == 1 && groups.front().at("references").size() == 2 &&
+            groups.front().at("sites").empty() && !groups.front().at("binding_verified"), groups.dump());
+    const auto& group = groups.front();
+    unsigned calls = 0, tails = 0, jumps = 0;
+    for (const auto& site : group.at("prefix_sites")) {
+      const auto& prefix = joined.at(site.at("group").get<string>()).at(site.at("prefix").get<string>());
+      Require(!site.contains("function") && !prefix.at("binding_verified"), site.dump());
+      if (site.at("kind") == "jump") {
+        ++jumps;
+        const auto& slot = prefix.at("jump_boundaries").front().at("target_load").at("slot_import");
+        Require(site.at("group") == "called_prefixes" && site.at("byte_offset") == 8 &&
+                site.at("evidence") == "pointer_load" && site.at("requires_bias_multiple_of") == 4096 &&
+                slot.at("slot_va") == site.at("slot_va") && slot.at("index") == group.at("import_index"), site.dump());
+      } else {
+        const bool tail = site.at("kind") == "tail";
+        ++(tail ? tails : calls);
+        const auto& edge = prefix.at(tail ? "tail_requests" : "call_requests").front();
+        const auto text = Read(image + "-refs/" + prefix.at("path").get<string>());
+        Require(!edge.at("link_symbol").at("weak") && text.find("weak symbol") == string::npos &&
+                text.find(tail ? "+4 tail declared import \"shared_value\"" : "+0 call declared import \"shared_value\"")
+                    != string::npos, text);
+        Require(site.at("group") == (tail ? "called_prefixes" : "extent_prefixes") &&
+                site.at("byte_offset") == (tail ? 4 : 0) && site.at("evidence") == "procedure_linkage_table" &&
+                edge.at("link_symbol").at("slot_va") == site.at("slot_va") &&
+                edge.at("link_symbol").at("index") == group.at("import_index"), site.dump());
+      }
+    }
+    Require(calls == 1 && tails == 1 && jumps == 1, group.dump());
+  }
   assemble(client, floating_guest::Function("invoke", "b shared_value") +
                    floating_guest::Function("indirect", pointer + "blr x9\nret") +
                    floating_guest::Function("jump_pointer", pointer + "br x9") +

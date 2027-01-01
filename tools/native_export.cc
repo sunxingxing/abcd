@@ -1667,6 +1667,8 @@ void WriteDeclaration(std::ostream& out, const Json& edge, DeclarationKind kind)
         << edge.at("entry_symbol").dump(-1, ' ', true, Json::error_handler_t::replace);
   }
   out << " (runtime implementation unknown)";
+  if (kind == DeclarationKind::kImport && edge.at("link_symbol").value("weak", false))
+    out << ", weak symbol";
   if (kind == DeclarationKind::kDefinition) {
     const auto& definition = edge.at("procedure_definition");
     if (definition.at("weak").get<bool>()) out << ", weak definition";
@@ -2056,24 +2058,36 @@ void DescribeBaseLoads(Json& view, std::span<const artifact::TargetBaseLoad> loa
 
 // Keep the two sides of a many-to-many relation separate. Reference
 // coordinates point into provider_references, never into another image's
-// function table. Only the consumer's primary projection contributes sites.
+// function table. Physical prefixes have their own consumer coordinates.
 class ProviderLinks {
  public:
   enum class Transfer { kCall, kTail, kJump };
+  // Borrowed only during synchronous description. Observe copies the keys.
+  struct Prefix {
+    std::string_view group, name;
+  };
   struct Site {
     ProviderLinks* links;
-    std::size_t function, offset;
+    std::variant<std::size_t, Prefix> owner;
+    std::size_t offset;
     Transfer transfer;
 
     void Observe(const artifact::ImportWrite& write, std::optional<std::uint64_t> alignment = {}) const {
       if (!links) return;
       const auto it = links->groups_.find(write.symbol_index);
       if (it == links->groups_.end()) return;
-      Json site{{"function", function}, {"byte_offset", offset}, {"slot_va", write.destination.value},
+      Json site{{"byte_offset", offset}, {"slot_va", write.destination.value},
                 {"kind", transfer == Transfer::kJump ? "jump" : transfer == Transfer::kTail ? "tail" : "call"},
                 {"evidence", alignment ? "pointer_load" : "procedure_linkage_table"}};
       if (alignment) site["requires_bias_multiple_of"] = *alignment;
-      it->second["sites"].push_back(std::move(site));
+      if (const auto* prefix = std::get_if<Prefix>(&owner)) {
+        site["group"] = prefix->group;
+        site["prefix"] = prefix->name;
+        it->second["prefix_sites"].push_back(std::move(site));
+      } else {
+        site["function"] = std::get<std::size_t>(owner);
+        it->second["sites"].push_back(std::move(site));
+      }
     }
   };
 
@@ -2084,7 +2098,10 @@ class ProviderLinks {
   Json Release() && {
     auto rows = Json::array();
     for (auto& [symbol, group] : groups_) {
-      if (!group.contains("sites")) continue;
+      if (!group.contains("sites")) {
+        if (!group.contains("prefix_sites")) continue;
+        group["sites"] = Json::array();
+      }
       group["import_index"] = symbol;
       group["binding_verified"] = false;
       rows.push_back(std::move(group));
@@ -3850,6 +3867,7 @@ Json DescribeTransfer(const artifact::Address& start, const artifact::ReadingCal
                            {"linkage", binding.linkage}, {"evidence", "procedure_linkage_table"}};
     if (description.module) {
       const auto* declaration = description.module->FindUndefined(call.imported->symbol_index);
+      if (declaration) edge["link_symbol"]["weak"] = declaration->weak;
       if (declaration && !declaration->name.empty()) {
         edge["link_symbol"]["name"] = declaration->name;
         DescribeVersion(edge["link_symbol"], *declaration);
@@ -4009,7 +4027,8 @@ class CalledPrefixes {
 
   bool Publish(const artifact::Backend& backend, const std::filesystem::path& directory,
                Json& manifest, Json& entries, artifact::ProcedureEntries& procedures,
-               ProcedurePrefixes& stubs, std::span<const LoadedEntry> loaded, const LoadedDispatch& bodies,
+               ProcedurePrefixes& stubs, ProviderLinks& links, std::span<const LoadedEntry> loaded,
+               const LoadedDispatch& bodies,
                const LoadedDispatch& prefixes, const LoadedDispatch& leaves) const {
     if (sites_.empty()) return true;
     std::vector<artifact::VirtualAddress> targets;
@@ -4066,6 +4085,8 @@ class CalledPrefixes {
       const auto& paths = prefix.paths;
       const auto& sites = sites_.at(binding.entry);
       const auto name = (sites.calls.empty() ? "extent_" : "called_") + std::to_string(binding.entry);
+      const auto group = sites.calls.empty() ? "extent_prefixes" : "called_prefixes";
+      const ProviderLinks::Prefix owner{group, name};
       const auto file = name + ".prefix.inc";
       Json proof{{"path", file}, {"scope", "until_first_abrupt_completion_or_handoff"},
                  {"linked_entry", binding.entry}, {"extent_bytes", binding.bytes},
@@ -4092,8 +4113,22 @@ class CalledPrefixes {
                                     {"host_stop", "exit_without_reading_destination"}};
         if (paths.range_bytes) proof["requires"].push_back("redirect_on_extent_end");
       }
+      std::ostringstream notes;
       for (const auto& call : prefix.requests) {
-        auto edge = DescribeTransfer(artifact::VirtualAddress{binding.entry}, call, description, procedures, &stubs);
+        using enum ProviderLinks::Transfer;
+        const ProviderLinks::Site site{&links, owner, call.offset, call.tail ? kTail : kCall};
+        auto edge = DescribeTransfer(artifact::VirtualAddress{binding.entry}, call, description, procedures, &stubs, site);
+        const auto declaration = DeclarationOf(edge);
+        if (declaration != DeclarationKind::kNone && declaration != DeclarationKind::kUnnamedImport) {
+          notes << "// +" << call.offset << (call.tail ? " tail " : " call ");
+          WriteDeclaration(notes, edge, declaration);
+          notes << '\n';
+        }
+        if (const auto load = edge.find("target_load"); load != edge.end()) {
+          notes << "// +" << call.offset << (call.tail ? " tail " : " call ");
+          WriteTargetLoad(notes, edge, *load);
+          notes << '\n';
+        }
         if (!call.tail) {
           const auto resume = call.offset + binding.stride;
           edge["resume_offset"] = resume;
@@ -4115,15 +4150,19 @@ class CalledPrefixes {
         header += "// At the extent end redirect every resumed call, including the exact link.\n";
       for (const auto& stop : prefix.stops) {
         const auto* reg = std::get_if<artifact::RegisterDestination>(&stop.destination);
-        if (!reg || stop.kind != artifact::EntryStop::Kind::kJump) return;
+        if (!reg || stop.kind != artifact::EntryStop::Kind::kJump) {
+          ok = false;
+          return;
+        }
         Json item{{"byte_offset", stop.offset}};
-        DescribeRegisterStop(backend, item, header, stop, *reg, artifact::VirtualAddress{binding.entry}, description, procedures, false);
+        const ProviderLinks::Site site{&links, owner, stop.offset, ProviderLinks::Transfer::kJump};
+        DescribeRegisterStop(backend, item, header, stop, *reg, artifact::VirtualAddress{binding.entry},
+                             description, procedures, false, site);
         if (reg->load) header += "\n";
         proof["jump_boundaries"].push_back(std::move(item));
       }
-      ok = Write(directory / file, header + prefix.body);
+      ok = Write(directory / file, header + std::move(notes).str() + prefix.body);
       if (!ok) return;
-      const auto group = sites.calls.empty() ? "extent_prefixes" : "called_prefixes";
       manifest[group][name] = std::move(proof);
       for (const auto& site : sites.calls)
         entries.at(site.function).at("call_summary").at("calls").at(site.position)["called_prefix"] = name;
@@ -5691,12 +5730,12 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
         if (file.CheckUnchanged()) return fail("input_changed");
         const auto summary_text = json ? Dump(report) : std::string{};
         auto manifest = std::move(report);
-        if (!provider_sources.empty()) manifest["provider_links"] = std::move(links).Release();
         for (auto& sources : provider_sources)
           manifest["provider_sources"].push_back(std::move(sources.manifest));
         if (!called_prefixes.Publish(backend, *output, manifest, entries, procedure_entries, procedure_prefixes,
-                                     loaded_entries, loaded_dispatch, loaded_prefixes, loaded_leaves))
+                                     links, loaded_entries, loaded_dispatch, loaded_prefixes, loaded_leaves))
           return fail("write_called_prefixes");
+        if (!provider_sources.empty()) manifest["provider_links"] = std::move(links).Release();
         if (!procedure_prefixes.Publish(*output, manifest)) return fail("write_procedure_prefixes");
         for (bool local : {false, true}) {
           const auto& dependencies = local ? local_dependencies : profile_dependencies;
