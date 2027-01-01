@@ -632,7 +632,55 @@ void ComputedTargets(const string& cli, const string& clang, const string& linke
     if (load.contains("index"))
       Require(load.at("index").at("register") == 2 && load.at("index").at("scale") == 2, row.dump());
   }
-  for (const string code : {"madd x5,x5,x6,x7", "smsubl x5,w5,w6,x7",
+  struct ProductCase { string code, operation; unsigned bits; bool wide = false, sign = false; };
+  const ProductCase products[]{
+      {"madd x5,x5,x6,x7", "+", 64}, {"msub w5,w5,w6,w7", "-", 32},
+      {"smsubl x5,w5,w6,x7", "-", 64, true, true}, {"umaddl x5,w5,w6,x7", "+", 64, true},
+      {"mneg x5,x5,x6", "-", 64}};
+  for (const auto& example : products) {
+    cli_fixture::Workspace workspace;
+    const auto row = Export(cli, clang, linker, "ldr x5,[x0]; ldr x6,[x1]; " + example.code + "; br x5", big);
+    const auto& region = row.at("entry_region");
+    const auto& nodes = region.at("target_sources");
+    const auto& root = nodes.at(0);
+    const auto& accumulator = nodes.at(root.at("left").get<unsigned>());
+    const auto& product = nodes.at(root.at("right").get<unsigned>());
+    Require(nodes.size() == 5 && root.at("operator") == example.operation && root.at("bits") == example.bits &&
+            !root.contains("left_extension") && !root.contains("right_extension") &&
+            (example.code.starts_with("mneg") ? accumulator.at("expression").at("absolute") == 0
+                                              : accumulator.at("entry_register") == 7) &&
+            product.at("operator") == "*" && product.at("bits") == example.bits &&
+            region.at("prior_loads").size() == 2 && !row.contains("source") &&
+            !region.at("transfers").front().contains("target_load"), example.code + row.dump());
+    for (const string key : {"left", "right"}) {
+      const auto& input = nodes.at(product.at(key).get<unsigned>());
+      const auto& load = region.at("prior_loads").at(input.at("prior_load").get<unsigned>());
+      Require(load.at("base_register") == (key == "left" ? 0 : 1) &&
+              product.contains(key + "_extension") == example.wide &&
+              (!example.wide || product.at(key + "_extension") == Json{{"bits", 32}, {"signed", example.sign}}),
+              example.code + row.dump());
+    }
+  }
+  if (!big) for (unsigned count : {200, 201, 402, 804}) {
+    cli_fixture::Workspace workspace;
+    string body = "ldr x9,[x1]\n";
+    for (unsigned i = 0; i < count; ++i) body += "msub x9,x9,x9,x9\n";
+    const auto row = Export(cli, clang, linker, body + "br x9");
+    const auto& region = row.at("entry_region");
+    const auto& nodes = region.at("target_sources");
+    Require(region.at("prior_loads").size() == 1 && nodes.size() == 2 * count + 1,
+            "unexpected product growth at " + std::to_string(count));
+    unsigned id = region.at("transfers").front().at("target_source_index");
+    for (unsigned i = 0; i < count; ++i) {
+      const auto& difference = nodes.at(id);
+      const auto& product = nodes.at(difference.at("right").get<unsigned>());
+      id = difference.at("left");
+      Require(difference.at("operator") == "-" && product.at("operator") == "*" &&
+              product.at("left") == id && product.at("right") == id, difference.dump());
+    }
+    Require(nodes.at(id).at("prior_load") == 0, nodes.at(id).dump());
+  }
+  for (const string code : {"adc x7,x0,x1; madd x5,x5,x6,x7", "1: smsubl x5,w0,w6,x5; cbnz x2,1b",
                             "adc x5,x5,x6; add x5,x6,x5,lsl #3",
                             "adc x5,x5,x6", "1: add x5,x5,x6; cbnz x2,1b",
                             "1: sub x7,x5,x6; csel x5,x7,x6,eq; cbnz x2,1b"}) {

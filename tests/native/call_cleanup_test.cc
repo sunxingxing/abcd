@@ -602,6 +602,8 @@ void Suite::Slots() {
   // The payload is required at each resume, not in X0 at every step.
   Execute(Export("object_identity", pad("add x3,x0,#0\nmov x0,x1\nadd x2,x3,x0\neor x0,x3,xzr")),
           {.link = "40", .expected = normal});
+  Execute(Export("object_product", pad("smaddl x3,wzr,w1,x0\nmov x0,x1\nadd x2,x3,x0\nmsub x0,x1,xzr,x3")),
+          {.link = "40", .expected = normal});
   Export("object_select", pad("mov x3,x0\ncmp x1,#0\ncsel x0,x3,x0,ne\nadd x2,x0,x1"));
   Execute(Export("object_fields", pad("extr x3,x1,x0,#0\nbfxil x3,x0,#0,#17\nadd x2,x3,x1\nextr x0,x1,x3,#0")),
           {.link = "40", .expected = normal});
@@ -617,6 +619,8 @@ void Suite::Slots() {
                                      "mov x4,#8\nldr x0,[sp,x4]\nadd x2,x0,x1")),
           {.link = "48", .expected = normal, .saves = 1, .read_indexed = true, .saved_object = true});
   const Input lost_object[]{
+      {"object_nonzero_product", "msub x0,x1,x1,x0"},
+      {"object_word_product", "madd w0,w1,wzr,w0"},
       {"object_high", "extr x0,x0,x1,#0"},
       {"object_extract_shift", "extr x0,x1,x0,#1"},
       {"object_merge_shift", "mov x3,x0\nbfxil x0,x3,#1,#17"},

@@ -994,16 +994,18 @@ class RegisterValues {
       if (node.site == SIZE_MAX || node.reload || node.address_delta)
         return {};
       const auto& op = *flow.graph[node.site].operation;
-      if ((op.bits != 32 && op.bits != 64) || op.distance >= op.bits ||
-          node.input_count != (op.immediate ? 1 : 2)) return {};
+      if ((op.bits != 32 && op.bits != 64) || op.distance >= op.bits) return {};
+      // ScalarTransfer supplies the accumulator last, omitting only zero.
+      if (!op.immediate && (op.op == Op::kMultiplyAdd || op.op == Op::kMultiplySub) &&
+          (node.input_count == 2 || node.input_count == 3))
+        return Binary::Kind::kMultiply;
+      if (node.input_count != (op.immediate ? 1 : 2)) return {};
       switch (op.op) {
         case Op::kAdd: return Binary::Kind::kAdd;
         case Op::kSub: return Binary::Kind::kSubtract;
         case Op::kAnd: return Binary::Kind::kAnd;
         case Op::kOr: return Binary::Kind::kOr;
         case Op::kXor: return Binary::Kind::kXor;
-        // ScalarTransfer omits the accumulator only for the zero register.
-        case Op::kMultiplyAdd: return Binary::Kind::kMultiply;
         default: return {};
       }
     }
@@ -1019,7 +1021,7 @@ class RegisterValues {
     Id Next(Id id, Id edge) const {
       const auto& node = origins.values[id];
       if (node.site != SIZE_MAX)
-        return node.input_count == 2 && edge == node.first_use ? edge + 1 : absent;
+        return edge - node.first_use + 1 < node.input_count ? edge + 1 : absent;
       return edge + 1 < origins.uses.size() && origins.uses[edge + 1].consumer == id
           ? edge + 1 : absent;
     }
@@ -1093,6 +1095,11 @@ class RegisterValues {
           right = resolved[view.Target(first, node.first_use + 1)].source;
           if (right == absent) return publish(absent);
         }
+        Id accumulator = absent;
+        if (node.input_count == 3) {
+          accumulator = resolved[view.Target(first, node.first_use + 2)].source;
+          if (accumulator == absent) return publish(absent);
+        }
         const auto extension = [&](Extension ext) -> TargetInputs::Binary::Extension {
           return ext.width && ext.width < op.bits
               ? TargetInputs::Binary::Extension{ext.width, ext.sign}
@@ -1103,6 +1110,20 @@ class RegisterValues {
         nodes.emplace_back(TargetInputs::Binary{*kind, left, right, op.bits,
             extension(op.left_extension), extension(op.right_extension),
             op.right_extension.width ? Shift::kLeft : op.shift, op.immediate ? 0u : op.distance});
+        // Both stages wrap at the destination width. Only the factors
+        // are extended. A subtract with no accumulator negates the product.
+        if (accumulator != absent || op.op == Op::kMultiplySub) {
+          const auto product = next;
+          if (accumulator == absent) {
+            accumulator = next_id();
+            nodes.emplace_back(artifact::TargetLoad::TableBase{0});
+          }
+          next = next_id();
+          using Kind = TargetInputs::Binary::Kind;
+          nodes.emplace_back(TargetInputs::Binary{
+              op.op == Op::kMultiplySub ? Kind::kSubtract : Kind::kAdd,
+              accumulator, product, op.bits, {}, {}});
+        }
       } else {
         work.clear();
         for (auto id : members) {
