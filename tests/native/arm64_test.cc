@@ -11218,6 +11218,14 @@ void TestComparisonInputs() {
   shift.distance = 3;
   bindings[0].initialize = true;
   sub.distance = 1;
+  CHECK(comparison() == 2);
+  layout.open_call_base = 0;
+  CHECK(!comparison());
+  layout.open_call_base.reset();
+  sub.immediate = true;
+  CHECK(!comparison());
+  sub.immediate = false;
+  sub.distance = sub.bits;
   CHECK(!comparison());
   sub.distance = 0;
   shift.flags = true;

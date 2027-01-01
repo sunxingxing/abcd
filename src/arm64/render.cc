@@ -1228,6 +1228,27 @@ string PairValue(const native::StructuredFunction& function,
   return "u" + to_string(bits) + "(" + value + ")";
 }
 
+string ArithmeticRight(unsigned bits, const string& value, const string& distance) {
+  return (bits == 32 ? "u32(" : "u64(") + SignedView(bits, value) + " >> " + distance + ")";
+}
+
+// The producer and a proven consumer use the same unsigned word, even
+// when the comparison subsequently interprets that word as signed.
+string ShiftOperand(const Operation& op, string value) {
+  if (!op.distance) return value;
+  const auto distance = to_string(op.distance);
+  switch (op.shift) {
+    case native::Shift::kLeft:
+    case native::Shift::kRight:
+      return "(" + value + (op.shift == native::Shift::kLeft ? " << " : " >> ") + distance + ")";
+    case native::Shift::kArithmetic:
+      return ArithmeticRight(op.bits, value, distance);
+    case native::Shift::kRotate:
+      return "std::rotr(" + value + ", " + distance + ")";
+  }
+  return value;
+}
+
 enum class PredicateContext { kDirect, kLeaf };
 string ProvenPredicate(native::PredicateCursor& predicates, std::size_t site,
                        unsigned condition, PredicateContext context) {
@@ -1261,10 +1282,11 @@ string ProvenPredicate(native::PredicateCursor& predicates, std::size_t site,
         return reg == kRegisters.zero ? Constant(0, bits) : EntryValue(function.layout, reg, bits);
       };
       auto left = operand(producer.left, binding.left);
-      if (producer.op == Op::kAnd) {
+      auto right = producer.immediate ? Constant(producer.value, bits)
+                                      : ShiftOperand(producer, operand(producer.right, binding.right));
+      if (producer.op == Op::kAnd || producer.op == Op::kAndNot) {
         if (condition > 1) return {};
-        const auto right = producer.immediate ? Constant(producer.value, bits)
-                                               : operand(producer.right, binding.right);
+        if (producer.op == Op::kAndNot) right = "~" + right;
         return group("(" + left + " & " + right + ")" + relations[condition] + "0");
       }
       if (producer.op == Op::kAdd) {
@@ -1280,11 +1302,9 @@ string ProvenPredicate(native::PredicateCursor& predicates, std::size_t site,
           const auto limit = carry ? maximum - value : (-value & maximum);
           return group(left + comparison + Constant(limit, bits));
         }
-        const auto right = operand(producer.right, binding.right);
         const auto zero = Constant(0, bits);
         return group(left + comparison + "(" + (carry ? "~" : "") + zero + " - " + right + ")");
       }
-      auto right = producer.immediate ? Constant(producer.value, bits) : operand(producer.right, binding.right);
       if (condition >= 10) {
         left = SignedView(bits, left);
         right = SignedView(bits, right);
@@ -1367,10 +1387,6 @@ string FieldExpression(const Operation& op, const string& input,
     return "(" + previous + " & ~" +
            Constant(mask << destination, op.bits) + ") | " + field;
   return field;
-}
-
-string ArithmeticRight(unsigned bits, const string& value, const string& distance) {
-  return (bits == 32 ? "u32(" : "u64(") + SignedView(bits, value) + " >> " + distance + ")";
 }
 
 string Expression(const Operation& o, string left, const string& right,
@@ -3074,23 +3090,7 @@ string Assignment(const Operation& o, native::PredicateCursor& predicates,
   } else if (!o.immediate && o.distance && o.op != Op::kInsert &&
              o.op != Op::kConstant) {
     factor = binding.SelfScale(o);
-    if (!factor) {
-      // The shift is part of the operand. Keep its width and unsigned
-      // result even when the enclosing operation also consumes NZCV.
-      const auto distance = to_string(o.distance);
-      switch (o.shift) {
-        case native::Shift::kLeft:
-        case native::Shift::kRight:
-          right = "(" + right + (o.shift == native::Shift::kLeft ? " << " : " >> ") + distance + ")";
-          break;
-        case native::Shift::kArithmetic:
-          right = ArithmeticRight(o.bits, right, distance);
-          break;
-        case native::Shift::kRotate:
-          right = "std::rotr(" + right + ", " + distance + ")";
-          break;
-      }
-    }
+    if (!factor) right = ShiftOperand(o, std::move(right));
   }
   if (o.op == Op::kCompareAdd || o.op == Op::kCompareSub) {
     const auto compare = o.op == Op::kCompareSub ? "sub_flags" : "add_flags";

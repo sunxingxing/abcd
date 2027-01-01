@@ -4398,6 +4398,12 @@ void ReadingLocals(const string& cli, const string& compiler, const string& incl
                "cmp w1,w2\ncsel w0,w3,w4,lo\nret") +
       Function("compare_saved", "blr x3\nldr w8,[x6]\nsubs w8,w8,w9\nb.hs 1f\nmov x0,x4\n1: ret") +
       Function("mask_select", "blr x3\ntst w2,#3\nmov w1,#7\ncsel x0,x4,x5,ne\nret") +
+      Function("scaled_less", "blr x3\ncmp w2,w9,lsl #3\ncsel x0,x4,x5,lo\nret") +
+      Function("signed_less", "blr x3\ncmp w2,w9,asr #3\ncsel x0,x4,x5,lt\nret") +
+      Function("shift_carry", "blr x3\ncmn w2,w9,lsr #1\ncsel x0,x4,x5,hs\nret") +
+      Function("rotate_clear", "blr x3\nbics wzr,w2,w9,ror #7\ncsel x0,x4,x5,eq\nret") +
+      Function("shift_alias", "blr x3\ncmp x2,x9,lsl #2\nmov w9,#1\ncsel x0,x4,x5,lo\nret") +
+      Function("shift_mask", "blr x3\ntst x2,x9,lsr #1\ncsel x0,x4,x5,ne\nret") +
       Function("reply_flags", "mov x8,x30\nblr x3\nbics w2,w2,w9,lsl #1\nblr x3\n"
                "tst x2,x9,lsr #1\nmov x30,x8\nret") +
       Function("mask_overwrite", "blr x3\ntst x2,x5\nmov w5,#1\ncsel x0,x4,x5,ne\nret") +
@@ -4614,6 +4620,15 @@ int main() {
           saved.find("sub_flags(s, value2, u32(s.x9))") != string::npos &&
           saved.find("s.c") == string::npos, saved);
   const auto mask = read_view("mask_select");
+  const auto scaled = read_view("scaled_less"), sign = read_view("signed_less");
+  const auto carry = read_view("shift_carry"), clear = read_view("rotate_clear");
+  const auto shifted_mask = read_view("shift_mask");
+  Require(scaled.find("u32(s.x2) < (u32(s.x9) << 3)") != string::npos, scaled);
+  Require(sign.find("int(u32(s.x2)) < int(u32(int(u32(s.x9)) >> 3))") != string::npos, sign);
+  Require(carry.find("u32(s.x2) > (~0u - (u32(s.x9) >> 1))") != string::npos, carry);
+  Require(clear.find("& ~std::rotr(u32(s.x9), 7)) == 0") != string::npos, clear);
+  Require(shifted_mask.find("(s.x2 & (s.x9 >> 1)) != 0") != string::npos, shifted_mask);
+  Require(read_view("shift_alias").find("!s.c") != string::npos, read_view("shift_alias"));
   const auto& flags = rows.at("reply_flags");
   const auto& flags_boundary = flags.at("semantic_verification").at("call_boundary");
   Require(flags_boundary.contains("terminal_fault_relation") && flags_boundary.at("sites") == 2 &&
@@ -4737,6 +4752,21 @@ void test_mask(State s) {
   unsigned site;
 )" + mask + R"(
 }
+void scaled_less(State s) { unsigned site;
+)" + scaled + R"(
+}
+void signed_less(State s) { unsigned site;
+)" + sign + R"(
+}
+void shift_carry(State s) { unsigned site;
+)" + carry + R"(
+}
+void rotate_clear(State s) { unsigned site;
+)" + clear + R"(
+}
+void shift_mask(State s) { unsigned site;
+)" + shifted_mask + R"(
+}
 int main() {
   constexpr u32 words[] = {0,1,2,3,4,0x7fffffff,0x80000000,0xffffffff};
   for (u32 a : words) for (u32 b : words) {
@@ -4768,6 +4798,25 @@ int main() {
     test_mask({});
     if (!returns || loads || result.x0 != (a % 4 ? 41 : 51) ||
         result.x1 != 7 || result.z != (a % 4 == 0)) return 6;
+    returns = 0;
+    scaled_less({});
+    if (!returns || result.x0 != (a < b*8u ? 41 : 51) || result.c != (a >= b*8u)) return 16;
+    returns = 0;
+    signed_less({});
+    const bool less = int(a) < (int(b) >> 3);
+    if (!returns || result.x0 != (less ? 41 : 51) || (result.n != result.v) != less) return 17;
+    returns = 0;
+    shift_carry({});
+    const bool overflow = u64(a) + b/2 > 0xffffffffull;
+    if (!returns || result.x0 != (overflow ? 41 : 51) || result.c != overflow) return 18;
+    returns = 0;
+    rotate_clear({});
+    const bool empty = !(a & ~((b >> 7) | (b << 25)));
+    if (!returns || result.x0 != (empty ? 41 : 51) || result.z != empty) return 19;
+    returns = 0;
+    shift_mask({});
+    const bool hit = bits & ((0x100000000ull | b) / 2);
+    if (!returns || result.x0 != (hit ? 41 : 51) || result.z == hit) return 20;
   }
   fault = true; returns = loads = 0;
   try { compare({}); } catch (int e) { return e != 2 || returns || loads != 1; }

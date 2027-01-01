@@ -262,7 +262,15 @@ std::vector<Probe> IntegerProbes() {
     result.push_back({add + "csel x0,x0,x1,hi", {"s.c && !s.z"}, {" > (~"}});
     result.push_back({add + "csel x0,x0,x1,vs", {"s.v"}, {" > (~"}});
     result.push_back({"cmn " + reg + "0," + reg + "1,lsl #1\ncsel x0,x0,x1,hs",
-                      {"s.c"}, {" > (~"}});
+                      {"add_flags(s,", " > (~" + width + " - (", " << 1)"}, {"s.c"}});
+    result.push_back({"cbz x1,1f\ncmn " + reg + "0," + reg + "1,lsl #1\n1: csel x0,x0,x1,hs",
+                      {"add_flags(s,", "s.c"}, {" > (~"}, false});
+    result.push_back({"cmp " + reg + "0," + reg + "1,asr #7\ncsel x0,x0,x1,lt",
+                      {"sub_flags(s,", " < ", " >> 7)"}, {"s.n", "s.v"}});
+    result.push_back({"cmp " + reg + "0," + reg + "1,lsr #3\nadc x0,x0,x1",
+                      {"sub_flags(s,", " >= ", " >> 3)"}, {"s.c"}});
+    result.push_back({"bics " + reg + "zr," + reg + "0," + reg + "1,ror #5\ncsel x0,x0,x1,ne",
+                      {"logical_flags(s,", " & ~std::rotr(", ") != 0"}, {"s.z"}});
     result.push_back({"cbz x1,1f\n" + add + "1: csel x0,x0,x1,hs",
                       {"s.c"}, {" > (~"}, false});
     // Every path overwrites Rd, but the last NZCV update survives.
