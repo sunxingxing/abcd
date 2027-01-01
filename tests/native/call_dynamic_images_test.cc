@@ -1434,6 +1434,8 @@ void ExtentHandoffs(const Tools& tools, bool big) {
     Require(!entries.at(key).contains("extent_handoff"), entries.at(key).dump());
   const auto& shared = handoff("to_shared", "called_prefixes");
   const auto& tail = entries.at("tail").at("call_summary").at("calls").at(0);
+  const auto& direct = manifest.at("loaded_call_handoffs");
+  Require(direct.at("entries") == 1 && tail.at("call_handoff") && !direct.at("automatic"), direct.dump());
   Require(tail.at("tail") && !tail.contains("function") && tail.at("called_prefix") == shared.at("prefix"),
           tail.dump());
   const auto& gap = handoff("to_gap", "extent_prefixes");
@@ -1476,6 +1478,10 @@ struct Env {
     if(to!=from+(from==bias+to_prefix?8:4))throw 5;
     return accept;
   }
+  bool confirm_call_handoff(const RegisterState& s,u64 from,u64 to,bool is_tail){
+    if(!is_tail || s.x30!=87 || from!=bias+::tail || to!=bias+to_shared+4 || ++checks!=1)throw 9;
+    return true;
+  }
   struct Reply {bool resumed;u64 destination;};
   Reply call_with_resume(RegisterState& s,u64 pc,u64 target){
     if(pc!=bias+to_leaf||target!=33||s.x30!=pc+4)throw 6;
@@ -1487,7 +1493,8 @@ struct Env {
     ++redirects;
   }
 };
-)cpp" + "#include \"" + dir + "/" + module.at("path").get<string>() + "\"\n" + R"cpp(
+)cpp" + "#include \"" + dir + "/" + module.at("path").get<string>() + "\"\n" +
+      "#include \"" + dir + "/" + direct.at("path").get<string>() + "\"\n" + R"cpp(
 void gap(RegisterState& s,Env& env){
 )cpp" + Read(dir + "/" + proof.at("path").get<string>()) + "\n}\nvoid trap(RegisterState& s,Env& env){\n" +
       Read(dir + "/" + stopped.at("path").get<string>()) + R"cpp(
@@ -1505,6 +1512,11 @@ int main(){
   constexpr u64 biases[]{0x200000,0x180000000};
   for(u64 b:biases){
     RegisterState r;
+    LoadedCallHandoffs<Env> calls{b};
+    RegisterState t;
+    if(calls.try_call_handoff(t,b+tail,b+to_shared+4,false) || calls.checks ||
+       !calls.try_call_handoff(t,b+tail,b+to_shared+4,true) || calls.returns!=1 ||
+       t.x0!=8 || t.x30!=87 || calls.queries!=1)return 18;
     LoadedExtentHandoffs<Env> host{b};
     auto follow=[&](u64 source,u64 dest){return host.try_handoff(r,b+source,b+dest);};
     if(follow(to_prefix+4,to_leaf)||follow(to_prefix,known_leaf)||follow(to_invalid,to_invalid+4)||
@@ -1554,6 +1566,8 @@ void CalledPrefixReplies(const Tools& tools, bool big) {
   const auto catalog = Json::parse(Read(folder + "/manifest.json"));
   Require(rows.size() == 5 && catalog.contains("called_prefixes") &&
           catalog.at("called_prefixes").size() == 4, catalog.dump());
+  const auto& handoffs = catalog.at("loaded_call_handoffs");
+  Require(handoffs.at("requires_explicit_resume") && handoffs.at("entries")==4, handoffs.dump());
   string code = R"cpp(
 using u64=unsigned long long;
 using u32=unsigned;
@@ -1564,9 +1578,10 @@ struct Env {
   bool indirect;
   unsigned mode,requests=0,redirects=0,tails=0,returns=0,jumps=0;
   bool terminal=false;
+  u64 link=41;
   u64 image_load_bias(){return bias;}
   Reply call_with_resume(RegisterState& s,u64 pc,u64 target){
-    if(++requests!=1||pc!=entry+bias||s.x30!=pc+4||target!=(indirect?41:bias+service))throw 9;
+    if(++requests!=1||pc!=entry+bias||s.x30!=pc+4||target!=(indirect?link:bias+service))throw 9;
     s.x0=13;s.x2=mode;s.x3=109;s.x30=73;
     if(mode==4)throw 4;
     return {mode!=3,mode==2?pc+8:pc+4};
@@ -1613,12 +1628,21 @@ struct Env {
     }
     const auto& service = indirect && !terminal ? proof.at("tail_requests").at(0) : call;
     if (!(terminal && indirect)) Require(service.at("link_symbol").at("name") == "service", proof.dump());
+    code += "constexpr u64 " + symbol + "_site=" + row.at("va").dump() + "ull+" +
+            edge.at("byte_offset").dump() + "ull;\n";
     code += "constexpr u64 " + symbol + "_entry=" + edge.at("target_va").dump() + "ull," +
             symbol + "_service=" + (terminal && indirect ? "0" : service.at("target_va").dump()) + "ull;\n";
     code += "void " + symbol + "(RegisterState& s,Env& env){\n" +
             Read(std::filesystem::path(folder) / proof.at("path").get<string>()) + "\n}\n";
   }
+  code += "#include \"" + folder + "/" + handoffs.at("path").get<string>() + "\"\n";
   Write(name + ".cc", code + R"cpp(
+struct Bound : Env {
+  explicit Bound(Env initial):Env(initial){}
+  bool confirm_call_handoff(const RegisterState& s,u64 pc,u64 destination,bool is_tail){
+    return !is_tail && destination==bias+entry && s.x30==pc+4 && link==s.x30;
+  }
+};
 int main(){
   for(unsigned i=0;i<40;++i){
     bool reg=i%20>=10,terminal=i>=20;
@@ -1632,8 +1656,18 @@ int main(){
       env.entry=reg?last_reg_entry:missing_entry;
       env.service=reg?last_reg_service:missing_service;
     }
+    LoadedCallHandoffs<Bound> bound{env};
+    const auto pc=env.bias+(terminal?(reg?last_reg_site:missing_site):(reg?indirect_site:direct_site));
+    RegisterState other;
+    bound.link=other.x30=pc+4;
+    bool raised=false;
+    try{if(!bound.try_call_handoff(other,pc,env.bias+env.entry,false))return 3;}
+    catch(int code){if(code!=4)return 4;raised=true;}
     try{(terminal?(reg?last_reg:missing):(reg?indirect:direct))(s,env);}
     catch(int code){if(code!=4)return 1;fault=true;}
+    if(raised!=fault||other.x30!=s.x30||other.x0!=s.x0||bound.requests!=env.requests||
+       bound.redirects!=env.redirects||bound.tails!=env.tails||bound.returns!=env.returns||
+       bound.jumps!=env.jumps)return 5;
     if(fault!=(mode==4)||env.requests!=1||env.redirects!=(mode==2||(terminal&&mode<2))||
        env.tails!=(!terminal&&reg&&mode<2)||env.returns!=(!terminal&&!reg&&mode==0)||
        env.jumps!=(!terminal&&!reg&&mode==1)||s.x0!=(!terminal&&mode<2?17:13)||s.x30!=73)return 2;
@@ -1710,11 +1744,18 @@ int main() {
   Require(prefixes.size() == 5 && catalog.contains("called_prefixes") &&
           catalog.at("called_prefixes").size() == 1, catalog.dump());
   const auto& record = *catalog.at("called_prefixes").begin();
+  const auto& transfers = catalog.at("loaded_call_handoffs");
+  Require(transfers.at("entries")==2 && transfers.at("destinations")==1 &&
+          !transfers.at("binding_verified") && !transfers.at("global_dispatch"), transfers.dump());
+  string coordinates;
   for (const auto& row : prefixes) {
     const auto& call = row.at("call_summary").at("calls").at(0);
     Require(!row.contains("source") && !call.contains("function") &&
             call.at("implementation") == "unknown", row.dump());
     if (row.at("symbol") == "first" || row.at("symbol") == "second") {
+      Require(call.at("call_handoff") == true, call.dump());
+      coordinates += "constexpr u64 " + row.at("symbol").get<string>() + "=" +
+          row.at("va").dump() + "ull+" + call.at("byte_offset").dump() + "ull;\n";
       Require(call.at("called_prefix") == catalog.at("called_prefixes").begin().key() &&
               call.at("target_va") == record.at("linked_entry"), call.dump());
     } else Require(!call.contains("called_prefix"), call.dump());
@@ -1726,7 +1767,7 @@ int main() {
           jump.at("target_register") == 12 && jump.at("target_nonzero") == true, record.dump());
   const auto fragment = Read(std::filesystem::path(folder) / record.at("path").get<string>());
   const string host_prefix = name + "-prefix-host";
-  Write(host_prefix + ".cc", "using u64=unsigned long long;using u32=unsigned;\n"
+  Write(host_prefix + ".cc", "using u64=unsigned long long;using u32=unsigned;\n" + coordinates +
       "constexpr u64 start=" + record.at("linked_entry").dump() + "ull;\n" + R"cpp(
 struct RegisterState {
   u64 x1=40,x12=17,x30=39,value=0;
@@ -1747,7 +1788,14 @@ struct Env {
     if(++jumps!=1 || pc!=start+bias+12 || target!=s.value)throw 6;
   }
   void return_to(RegisterState&,u64 target){if(++returns!=1 || target!=39)throw 5;}
+  unsigned checks=0;
+  bool confirm_call_handoff(const RegisterState&,u64 pc,u64 dest,bool tail){
+    if(tail || dest!=bias+start || (pc!=bias+first && pc!=bias+second))throw 10;
+    return ++checks>1;
+  }
 };
+struct Bound : Env {explicit Bound(u64 b):Env{b}{}};
+)cpp" + "#include \"" + folder + "/" + transfers.at("path").get<string>() + "\"\n" + R"cpp(
 void run(RegisterState& s, Env& env){
 )cpp" + fragment + R"cpp(
 }
@@ -1760,7 +1808,21 @@ int main(){
     try{run(s,env);}catch(int code){if(code!=1)return 1;fault=true;}
     if(fault!=(s.value==2)||s.loads!=1||env.sites!=1||s.x12!=(fault?17:s.value)||
        env.returns!=(s.value==0)||env.jumps!=(s.value==1))return 2;
+    auto b=env.bias;
+    LoadedCallHandoffs<Bound> host{b};
+    RegisterState r;
+    r.value=s.value;
+    auto follow=[&](u64 pc,u64 dest,bool tail=false){return host.try_call_handoff(r,b+pc,b+dest,tail);};
+    if(follow(first,start+4)||follow(first+4,start)||follow(first,start,true)||host.checks||
+       follow(first,start)||host.checks!=1||r.loads||r.x12!=17)return 3;
+    bool failed=false;
+    try{if(!follow(i%2?first:second,start))return 4;}catch(int code){if(code!=1)return 5;failed=true;}
+    if(failed!=fault||host.checks!=2||r.loads!=1||host.sites!=1||r.x12!=s.x12||
+       host.returns!=env.returns||host.jumps!=env.jumps)return 6;
   }
+  LoadedCallHandoffs<Bound> misaligned{1};
+  RegisterState r;
+  if(misaligned.try_call_handoff(r,first+1,start+1,false)||misaligned.checks||r.loads)return 7;
 }
 )cpp");
   RunChecked({"ccache", tools.compiler, "-std=c++20", "-c", host_prefix + ".cc", "-o", host_prefix + ".o"});
