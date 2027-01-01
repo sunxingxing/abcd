@@ -1259,16 +1259,23 @@ void ProcedureCaller(const Tools& tools, bool big) {
       Function("alternate", "add x0,x0,#11\nmov x9,x30\nblr x1\nmov x30,x9\nret") +
       Function("leaf", "add x0,x0,#1\nret") +
       Function("change_saved", "mov x19,x0\nadd x0,x0,#5\nret") +
+      Function("request_end", "blr x1") +
       ".text\n.global split_saved\n.type split_saved,%function\nsplit_saved:\n"
       "b 1f\n.rept 201\n.inst 0xffffffff\n.endr\n1: mov x19,x0\nret\n", big);
   RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", provider + ".o", "-o", provider});
   const auto destinations = Export(tools, provider, provider + "-out", 3);
   const auto catalog = Json::parse(Read(provider + "-out/manifest.json"));
   const auto& dispatch = catalog.at("loaded_dispatch");
+  const auto& prefixes = catalog.at("loaded_prefixes");
+  Require(prefixes.at("entries") == 1 && prefixes.at("requires_explicit_resume") &&
+          prefixes.at("hit") == "until_first_abrupt_completion_or_handoff" &&
+          !prefixes.at("handlers_verified").get<bool>() && !prefixes.at("global_dispatch").get<bool>() &&
+          !prefixes.at("binding_verified").get<bool>() &&
+          destinations.at(4).at("semantic_verification").contains("range_prefix"), prefixes.dump());
   Require(dispatch.at("entries") == 4 && dispatch.at("requires_explicit_resume") &&
           dispatch.at("open_adapters") == 2 && dispatch.at("state_leaves") == 2 &&
-          destinations.at(4).at("reachable_instructions") == 3 && destinations.at(4).at("size") == 204*4 &&
-          destinations.at(4).at("semantic_verification").contains("state_leaf") &&
+          destinations.at(5).at("reachable_instructions") == 3 && destinations.at(5).at("size") == 204*4 &&
+          destinations.at(5).at("semantic_verification").contains("state_leaf") &&
           destinations.at(3).at("semantic_verification").contains("state_leaf") &&
           !dispatch.at("binding_verified").get<bool>() && !dispatch.at("global_dispatch").get<bool>() &&
           !catalog.contains("open_dispatch") && destinations.at(2).contains("source"), dispatch.dump());
@@ -1293,7 +1300,8 @@ void ProcedureCaller(const Tools& tools, bool big) {
       "ull, alternate=" + destinations.at(1).at("va").dump() +
       "ull, leaf=" + destinations.at(2).at("va").dump() +
       "ull, saved=" + destinations.at(3).at("va").dump() +
-      "ull, split=" + destinations.at(4).at("va").dump() + "ull;\n" + R"cpp(
+      "ull, request=" + destinations.at(4).at("va").dump() +
+      "ull, split=" + destinations.at(5).at("va").dump() + "ull;\n" + R"cpp(
 struct RegisterState {
   u64 x0=0,x1=56,x9=0,x16=0,x17=0,x19=0,x30=0;
   unsigned reads=0,mode=0;
@@ -1307,7 +1315,8 @@ struct RegisterState {
   }
 };
 struct Reply {bool resumed; u64 destination;};
-)cpp" + "#include \"" + provider + "-out/" + dispatch.at("path").get<string>() + "\"\n" + R"cpp(
+)cpp" + "#include \"" + provider + "-out/" + dispatch.at("path").get<string>() + "\"\n" +
+      "#include \"" + provider + "-out/" + prefixes.at("path").get<string>() + "\"\n" + R"cpp(
 struct Provider {
   u64 bias,returned=0;
   unsigned queries=0,visits=0;
@@ -1320,6 +1329,18 @@ struct Provider {
   }
   void redirect(RegisterState&,u64,u64){throw 10;}
   void return_to(RegisterState&,u64 address){returned=address;}
+};
+struct Boundary : Provider {
+  using Provider::Provider;
+  unsigned redirects=0;
+  Reply call_with_resume(RegisterState& s,u64 pc,u64 target){
+    if(++visits!=1 || pc!=bias+request || target!=56 || s.x30!=pc+4)throw 13;
+    s.x30=82;
+    return {true,pc+4};
+  }
+  void redirect(RegisterState& s,u64 pc,u64 target){
+    if(++redirects!=1 || pc!=bias+request || target!=bias+split || s.x30!=82)throw 14;
+  }
 };
 struct Host {
   LoadedInstance<Provider> provider{other};
@@ -1366,6 +1387,17 @@ struct Host {
       include(caller.at("open_adapter")) + R"cpp(}
 int main(){
   constexpr u64 biases[]{other,other+1,~3ull-service};
+  {
+    LoadedPrefixes<LoadedInstance<Boundary>> env{other};
+    RegisterState s;
+    s.x0=45;s.x30=73;
+    if(env.try_entry(s,other+request) || env.try_prefix(s,other+service) ||
+       env.try_prefix(s,other+split) || env.try_prefix(s,other-1) ||
+       env.visits || env.redirects || env.returned || s.x19 || s.x30!=73)return 12;
+    if(!env.try_prefix(s,other+request) || env.redirects!=1 || env.visits!=1 ||
+       env.returned || s.x19 || s.x30!=82 || env.queries!=1)return 13;
+    if(!env.try_entry(s,other+split) || s.x19!=45 || env.returned!=82)return 14;
+  }
   {
     LoadedInstance<Provider> provider{other};
     RegisterState s;

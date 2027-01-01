@@ -2085,13 +2085,19 @@ constexpr auto entry_lookup_end = R"cpp(  };
 }
 )cpp";
 
-// VisitCalls proves complete machine behavior separately for call adapters
-// and returning leaves. A bound prefix alone cannot authorize entry.
+// Both scopes use the same physical binding. Keep their entry domains
+// separate so a prefix can never be selected by a complete-body lookup.
 class LoadedDispatch {
  public:
+  enum class Scope { kBody, kPrefix };
+  explicit LoadedDispatch(Scope scope) : scope_(scope) {}
+
   bool Include(const artifact::RecoveryEvidence::OpenRelation& relation,
                const artifact::OpenImageBinding& binding, const std::string& path) {
-    if ((!relation.modular && !relation.state_leaf) || !relation.maximum_bias || !binding.Valid() ||
+    const bool body = relation.modular || relation.state_leaf;
+    const bool prefix = relation.range_prefix || relation.unwind_prefix || relation.jump_prefix ||
+                        relation.instruction_prefix || relation.state_prefix;
+    if (body == prefix || prefix != (scope_ == Scope::kPrefix) || !relation.maximum_bias || !binding.Valid() ||
         binding.model != artifact::OpenImageBinding::Model::kRebased) return false;
     if (!entries_.try_emplace(binding.entry, *relation.maximum_bias, binding.stride, path).second)
       return false;
@@ -2102,14 +2108,17 @@ class LoadedDispatch {
 
   bool Publish(const std::filesystem::path& directory, Json& manifest) const {
     if (entries_.empty()) return true;
+    const bool prefix = scope_ == Scope::kPrefix;
+    const auto type = prefix ? "LoadedPrefixes" : "LoadedInstance";
+    const auto method = prefix ? "try_prefix" : "try_entry";
     std::ostringstream source;
-    source << R"cpp(// One immutable loaded image. The host selects the instance before entry.
-template<class Host>
-struct LoadedInstance : Host {
+    source << "// One immutable loaded image. The host selects the instance before entry.\n";
+    if (prefix) source << "// Prefix only. Stop before local unwinding. A hit does not prove a return.\n";
+    source << "template<class Host>\nstruct " << type << R"cpp( : Host {
   using Host::Host;
   const u64 instance_bias_ = Host::image_load_bias();
   u64 image_load_bias() const { return instance_bias_; }
-  [[nodiscard]] bool try_entry(RegisterState& s, const u64 pc) {
+  [[nodiscard]] bool )cpp" << method << R"cpp((RegisterState& s, const u64 pc) {
   const u64 bias = instance_bias_;
   if (pc < bias) return false;
   auto& context = *this;
@@ -2118,24 +2127,31 @@ struct LoadedInstance : Host {
       source << "  static_assert(requires { context.call_with_resume(s, pc, pc); });\n";
     source << R"cpp(  struct Entry {
     u64 address, limit, alignment;
-    void (*invoke)(RegisterState&, LoadedInstance&);
+    void (*invoke)(RegisterState&, )cpp" << type << R"cpp(&);
   };
   static constexpr Entry entries[] = {
 )cpp";
     for (const auto& [address, entry] : entries_) {
       source << "    {" << address << "ull, " << entry.maximum_bias << "ull, " << entry.alignment
-             << "u, [](RegisterState& s, LoadedInstance& env) -> void {\n#include \"" << entry.path
+             << "u, [](RegisterState& s, " << type << "& env) -> void {\n#include \"" << entry.path
              << "\"\n    }},\n";
     }
     source << entry_lookup_end << "};\n";
-    constexpr auto file = "loaded-dispatch.inc";
+    const auto file = prefix ? "loaded-prefixes.inc" : "loaded-dispatch.inc";
     if (!Write(directory / file, std::move(source).str())) return false;
-    manifest["loaded_dispatch"] = {{"path", file}, {"entries", entries_.size()},
-        {"type", "LoadedInstance"}, {"method", "try_entry"}, {"scope", "one_loaded_image"},
+    auto& table = manifest[prefix ? "loaded_prefixes" : "loaded_dispatch"];
+    table = {{"path", file}, {"entries", entries_.size()},
+        {"type", type}, {"method", method}, {"scope", "one_loaded_image"},
         {"global_dispatch", false}, {"binding_verified", false},
-        {"open_adapters", entries_.size() - leaves_}, {"state_leaves", leaves_},
-        {"hit", leaves_ ? "one_machine_body" : "one_open_adapter"},
         {"miss", "unchanged_state"}, {"requires_explicit_resume", ordinary_}};
+    if (prefix) {
+      table["hit"] = "until_first_abrupt_completion_or_handoff";
+      table["handlers_verified"] = false;
+    } else {
+      table["open_adapters"] = entries_.size() - leaves_;
+      table["state_leaves"] = leaves_;
+      table["hit"] = leaves_ ? "one_machine_body" : "one_open_adapter";
+    }
     return true;
   }
 
@@ -2145,6 +2161,7 @@ struct LoadedInstance : Host {
     unsigned alignment;
     std::string path;
   };
+  const Scope scope_;
   std::map<std::uint64_t, Entry> entries_;
   std::size_t leaves_ = 0;
   bool ordinary_ = false;
@@ -2780,7 +2797,8 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
         };
         std::vector<TableCall> table_calls;
         OpenDispatch open_dispatch;
-        LoadedDispatch loaded_dispatch;
+        LoadedDispatch loaded_dispatch(LoadedDispatch::Scope::kBody);
+        LoadedDispatch loaded_prefixes(LoadedDispatch::Scope::kPrefix);
         std::set<std::size_t> tail_destinations;
         artifact::ProcedureEntries procedure_entries(backend);
         ProcedurePrefixes procedure_prefixes(backend);
@@ -2944,8 +2962,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
             row["semantic_verification"]["refusal"] = facts.verification.refusal->reason;
           if (open.state_leaf || open.unwind_prefix || open.range_prefix || open.jump_prefix ||
               open.instruction_prefix || open.state_prefix) {
-            // Only a complete returning leaf can enter an instance table.
-            // Prefixes stop at a boundary and carry no dispatch rights.
+            // Only a complete returning leaf can enter the body table.
             const auto path = id + (open.instruction_prefix ? ".instruction-prefix.inc" :
                                     open.state_prefix ? ".state-prefix.inc" :
                                     open.state_leaf ? ".state-leaf.inc" : open.range_prefix ? ".range-prefix.inc" :
@@ -3017,8 +3034,8 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
             }
             if (open.maximum_bias) {
               const auto& binding = *facts.verification.open_binding;
-              if (open.state_leaf && !loaded_dispatch.Include(open, binding, path))
-                return fail("invalid_loaded_entry");
+              auto& table = open.state_leaf ? loaded_dispatch : loaded_prefixes;
+              if (!table.Include(open, binding, path)) return fail("invalid_loaded_entry");
               prefix["binding"] = {{"linked_entry", binding.entry}, {"extent_bytes", binding.bytes},
                                    {"bias_alignment", binding.stride}, {"maximum_bias", *open.maximum_bias}};
               prefix["requires"].push_back("same_loaded_instance_and_valid_bias");
@@ -4335,6 +4352,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
         }
         open_dispatch.DescribeCoverage(manifest);
         if (!loaded_dispatch.Publish(*output, manifest)) return fail("write_loaded_dispatch");
+        if (!loaded_prefixes.Publish(*output, manifest)) return fail("write_loaded_prefixes");
         auto composition = open_dispatch.Composition();
         if (const auto count = composition.Entries()) {
           const bool chainable = composition.Chainable();

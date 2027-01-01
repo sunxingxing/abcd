@@ -88,6 +88,16 @@ Entries PartialExport(const string& cli, const string& image, const string& outp
   return entries;
 }
 
+string PrefixTable(const string& dir, bool loaded, unsigned count) {
+  const auto manifest = Json::parse(Read(fs::path(dir)/"manifest.json"));
+  Require(manifest.contains("loaded_prefixes")==loaded && !manifest.contains("loaded_dispatch"),dir);
+  if (!loaded) return {};
+  const auto& table = manifest.at("loaded_prefixes");
+  Require(table.at("entries")==count && table.at("method")=="try_prefix" &&
+          table.at("type")=="LoadedPrefixes" && table.at("requires_explicit_resume"),table.dump());
+  return "using RegisterState=State;\n#include \"" + dir + "/" + table.at("path").get<string>() + "\"\n";
+}
+
 void ExceptionSelection(const string& cli, const string& compiler, const string& include) {
   for (bool slot : {false, true}) {
     const string object = slot ? "select_slot" : "select_direct";
@@ -227,17 +237,28 @@ struct Env {
 void run(State& s,Env& env) {
 )" + body + R"(
 }
-int main() {
+)" + PrefixTable(output,loaded,1) + R"(
+template<class Environment>
+int check() {
   for (unsigned stop=1;stop<=3;++stop) {
     State s;
-    Env env{stop};
-    try { run(s,env); if (stop!=3 || env.visits!=3) return 1; }
+    Environment env{};
+    env.stop=stop;
+    try {
+      if constexpr (requires { env.try_prefix(s,base); }) {
+        if (!env.try_prefix(s,base)) return 3;
+      } else run(s,env);
+      if (stop!=3 || env.visits!=3) return 1;
+    }
     catch (unsigned thrown) {
       if (thrown!=stop || env.visits!=stop || s.x4!=23 || s.x30!=base+4*stop) return 2;
     }
   }
+  return 0;
 }
-)");
+int main() {
+  if (int result=check<Env>()) return result;
+)" + (loaded ? "  return check<LoadedPrefixes<Env>>();\n" : "") + "}\n");
     RunChecked({"ccache",compiler,"-std=c++20","-c","prefix-host.cc","-o","prefix-host.o"});
     RunChecked({compiler,"prefix-host.o","-o","prefix-host"});
     RunChecked({"./prefix-host"});
@@ -441,6 +462,7 @@ struct Env {
   unsigned kind,mode;
   u64 base,bias;
   unsigned visits=0,reads=0,redirects=0,jumps=0,queries=0;
+  Env(unsigned k,unsigned m,u64 b,u64 slide):kind(k),mode(m),base(b),bias(slide){}
   struct Destination {
     Env& env;
     u64 target;
@@ -494,8 +516,10 @@ struct Env {
       code += "void " + name + "(State& s,Env& env){\n" +
               Read(fs::path(output)/proof.at("path").get<string>()) + "}\n";
     }
-    Write("service-cuts.cc", code + R"(
-int main() {
+    code += PrefixTable(output,loaded,3);
+    code += R"(
+template<class Environment>
+int check() {
   constexpr u64 linked[]{call_end_va,service_end_va,jump_end_va};
   void (*run[])(State&,Env&)={call_end,service_end,jump_end};
   for (unsigned kind=0;kind<3;++kind) {
@@ -504,8 +528,13 @@ int main() {
       if (!loaded && bias) continue;
       for (unsigned mode=0;mode<7;++mode) {
         State s;
-        Env env{kind,mode,linked[kind]+bias,bias};
-        try { run[kind](s,env); if (mode>=5) return 1; }
+        Environment env{kind,mode,linked[kind]+bias,bias};
+        try {
+          if constexpr (requires { env.try_prefix(s,env.base); }) {
+            if (env.try_prefix(s,env.base+4) || !env.try_prefix(s,env.base)) return 4;
+          } else run[kind](s,env);
+          if (mode>=5) return 1;
+        }
         catch (int error) { if (error!=9 || mode<5) return 2; }
         const unsigned visits=mode%2 ? 1 : 2;
         if (env.visits!=visits || env.reads!=visits-(mode==1 || mode==2 || mode>=5) ||
@@ -514,8 +543,20 @@ int main() {
       }
     }
   }
+  return 0;
 }
-)");
+int main() {
+  if (int result=check<Env>()) return result;
+)";
+    if (loaded) code += R"(
+  for (u64 bias : {1ull,~3ull-call_end_va}) {
+    State s;
+    LoadedPrefixes<Env> env{0,0,call_end_va+bias,bias};
+    if (env.try_prefix(s,env.base) || env.visits || env.reads || s.x30!=43 || env.queries!=1)return 5;
+  }
+  return check<LoadedPrefixes<Env>>();
+)";
+    Write("service-cuts.cc", "#include <initializer_list>\n" + code + "}\n");
     RunChecked({"ccache",compiler,"-std=c++20","-c","service-cuts.cc","-o","service-cuts.o"});
     RunChecked({compiler,"service-cuts.o","-o","service-cuts"});
     RunChecked({"./service-cuts"});
@@ -7328,7 +7369,6 @@ void StatePrefixes(const string& cli, const string& compiler) {
   for (bool loaded : {false,true}) {
     const string dir = loaded ? "state-loaded" : "state-fixed";
     const auto rows = PartialExport(cli, loaded ? "state_prefix.so" : "state_prefix", dir);
-    Require(!Json::parse(Read(fs::path(dir)/"manifest.json")).contains("loaded_dispatch"),dir);
     string code = "using u64=unsigned long long; using u32=unsigned;\n";
     code += string("constexpr u64 bias=") + (loaded ? "0x400000000ull" : "0") + R"cpp(;
 struct State {
@@ -7373,19 +7413,31 @@ struct Env {
       code += "void " + name + "(State& s,Env& env){\n" +
               Read(fs::path(dir)/info.at("path").get<string>()) + "}\n";
     }
-    Write("state-host.cc",code + R"cpp(
-int main() {
+    Write("state-host.cc",code + PrefixTable(dir,loaded,2) + R"cpp(
+template<class Environment>
+int check() {
   for (unsigned mode=0;mode<4;++mode) {
-    State s; Env env{choose_va,mode}; choose(s,env);
+    State s; Environment env{}; env.base=choose_va; env.mode=mode;
+    if constexpr (requires { env.try_prefix(s,choose_va); }) {
+      if (!env.try_prefix(s,choose_va)) return 4;
+    } else choose(s,env);
     if (env.calls!=1 || env.returns!=(mode<2) || env.redirects!=(mode==3)) return 1;
   }
-  State s; Env env{poll_value_va,0};
-  try { poll_value(s,env); return 2; }
+  State s; Environment env{}; env.base=poll_value_va; env.mode=0;
+  try {
+    if constexpr (requires { env.try_prefix(s,poll_value_va); }) {
+      if (!env.try_prefix(s,poll_value_va)) return 5;
+    } else poll_value(s,env);
+    return 2;
+  }
   catch (int error) {
     if (error!=2 || s.x0!=32 || s.x7!=25 || env.returns || env.calls) return 3;
   }
+  return 0;
 }
-)cpp");
+int main() {
+  if (int result=check<Env>()) return result;
+)cpp" + (loaded ? "  return check<LoadedPrefixes<Env>>();\n" : "") + "}\n");
     RunChecked({"ccache",compiler,"-std=c++20","-O2","-c","state-host.cc","-o","state-host.o"});
     RunChecked({compiler,"state-host.o","-o","state-host"});
     RunChecked({"./state-host"});
@@ -7526,18 +7578,29 @@ void run(State& s,Env& env) {
 void branch(State& s,Env& env) {
 )cpp" + Read(fs::path(dir)/edge.at("path").get<string>()) + R"cpp(
 }
-int main() {
+)cpp" + PrefixTable(dir,loaded,2) + R"cpp(
+template<class Environment>
+int check() {
   for(unsigned mode=0;mode<3;++mode) {
-    State s; s.x0=mode; Env env{mode}; branch(s,env);
+    State s; s.x0=mode; Environment env{}; env.mode=mode;
+    if constexpr (requires { env.try_prefix(s,edge_base); }) {
+      if (!env.try_prefix(s,edge_base)) return 3;
+    } else branch(s,env);
     if (env.calls || env.stops!=1 || env.redirects || s.x30) return 2;
   }
   for(unsigned mode=0;mode<4;++mode) {
-    State s; Env env{mode}; run(s,env);
+    State s; Environment env{}; env.mode=mode;
+    if constexpr (requires { env.try_prefix(s,base); }) {
+      if (!env.try_prefix(s,base)) return 4;
+    } else run(s,env);
     if (env.calls!=1 || env.stops!=(mode<2) || env.redirects!=(mode==3) ||
         s.x1!=(mode==0 ? 26 : mode==1 ? 22 : 19)) return 1;
   }
+  return 0;
 }
-)cpp");
+int main() {
+  if (int result=check<Env>()) return result;
+)cpp" + (loaded ? "  return check<LoadedPrefixes<Env>>();\n" : "") + "}\n");
     RunChecked({"ccache",compiler,"-std=c++20","-O2","-c","cut-host.cc","-o","cut-host.o"});
     RunChecked({compiler,"cut-host.o","-o","cut-host"});
     RunChecked({"./cut-host"});
