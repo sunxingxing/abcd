@@ -172,12 +172,12 @@ struct Flow : FlowStorage<std::vector<Point>> {
   // register reads and call clobbers. No edge changes are legal afterwards.
   std::optional<RegisterFacts> sealed_reads;
   // Query only after Resolve has bound the exact SSA target to a local
-  // entry. The architectural target read and link write remain observable.
+  // entry. A movable target must also be independent of prior replies.
+  // The architectural target read and link write remain observable.
   bool BoundRegisterCall(const Point& point) const {
-    return !has_register_jumps && !has_authenticated_calls && point.HasFixedRegisterEntry();
+    return !has_register_jumps && !has_authenticated_calls && point.HasFrameRegisterEntry();
   }
-  // For completion only. On a movable image target resolution accepts
-  // only an image-relative SSA value. Frame proofs remain fixed-address.
+  // Completion requires independence even at a fixed address.
   bool IndependentRegisterCall(const Point& point) const {
     return !has_register_jumps && !has_authenticated_calls &&
            point.independent_target && point.HasBoundRegisterEntry();

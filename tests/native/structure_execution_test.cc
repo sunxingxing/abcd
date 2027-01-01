@@ -440,6 +440,95 @@ int main() {
   RunChecked({"./saves"});
 }
 
+void CheckRegisterWriters(const string& engine, bool big, const string& compiler,
+                          const string& include, const fs::path& state) {
+  const auto caller = [](string setup, string target = "pair") {
+    return "sub sp,sp,#32\nstr x30,[sp,#16]\n" + setup + "\nadr x30," + target +
+           "\nblr x30\nldr x30,[sp,#16]\nadd sp,sp,#32\nret";
+  };
+  const auto across_call = [](bool refresh) {
+    return string("sub sp,sp,#32\nstp x19,x30,[sp,#16]\n") +
+           (refresh ? "bl prior\nadr x19,pair\n" : "adr x19,pair\nbl prior\n") +
+           "mov x3,sp\nblr x19\nldp x19,x30,[sp,#16]\nadd sp,sp,#32\nret";
+  };
+  Assemble("indirect", ".hidden pair,typed,variable,prior\n" +
+      Function("safe", caller("add x3,sp,#8")) +
+      Function("pair", "stp w1,w2,[x3],#8\nret") +
+      Function("overlap", caller("add x3,sp,#12")) +
+      Function("escape", caller("add x3,sp,#28")) +
+      Function("external", caller("mov x3,x1")) +
+      Function("joined", caller("mov x3,sp\ncbz x0,1f\nadd x3,sp,#8\n1: nop")) +
+      Function("unsafe_join", caller("mov x3,sp\ncbz x0,1f\nadd x3,sp,#9\n1: nop")) +
+      Function("typed", "ldr w0,[x3]\nstr w1,[x3]\nret") +
+      Function("typed_safe", caller("add x3,sp,#12", "typed")) +
+      Function("typed_overlap", caller("add x3,sp,#13", "typed")) +
+      Function("variable", "str w1,[x3,x2]\nret") +
+      Function("unbounded", caller("mov x3,sp", "variable")) +
+      Function("interior", caller("mov x3,sp", "pair+4")) +
+      Function("conflicting", "sub sp,sp,#32\nstr x30,[sp,#16]\nmov x3,sp\nadr x9,pair\n"
+                              "cbz x0,1f\nadr x9,typed\n1: blr x9\nldr x30,[sp,#16]\nadd sp,sp,#32\nret") +
+      Function("mixed", caller("cbz x0,1f\nmov x3,sp\n1: nop")) +
+      Function("repeat", "sub sp,sp,#32\nstr x30,[sp,#16]\nmov x3,sp\nadr x9,pair\nblr x9\n"
+                         "add x3,sp,#8\nadr x10,pair\nblr x10\nldr x30,[sp,#16]\nadd sp,sp,#32\nret") +
+      Function("prior", "ret") + Function("inherited", across_call(false)) +
+      Function("refreshed", across_call(true)), big);
+  for (bool shared : {false, true}) {
+    const string dir = shared ? "movable" : "fixed";
+    const auto image = dir + ".elf";
+    RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", shared ? "-shared" : "-static",
+                "-e", "safe", "-o", image, "indirect.o"});
+    const auto rows = Export(engine, image, dir);
+    Require(rows.size() == 19, rows.dump());
+    for (auto id : {0, 1, 5, 7, 8, 10, 15, 16, 18})
+      Require(rows.at(id).contains("source"), dir + rows.at(id).dump());
+    const auto& inherited = rows.at(17);
+    Require(shared ? inherited.at("refused") == "unproven_callee" && inherited.at("byte_offset") == 20
+                   : inherited.contains("source"), dir + inherited.dump());
+    Require(rows.at(12).at("refused") == "unresolved_call_target" &&
+            rows.at(13).at("refused") == "unproven_register_target", dir + rows.at(13).dump());
+    for (auto id : {2, 3, 4, 6, 9, 11, 14}) {
+      const auto& row = rows.at(id);
+      Require(!row.contains("source") && row.at("refused") == "unproven_callee" &&
+              row.at("byte_offset") == (id == 6 ? 28 : id == 14 ? 24 : 16), dir + row.dump());
+    }
+    const auto& safe = rows.at(0);
+    Require(safe.at("call_summary").at("calls").at(0).at("target_register") == 30 &&
+            !safe.contains("scalar_projection"), safe.dump());
+    const auto body = [&](unsigned id) {
+      return Read(fs::path(dir) / rows.at(id).at("source").get<string>());
+    };
+    Write(dir + ".cc", Read(state) + "\n" + body(1) + "\n" + body(0) +
+        "\nconstexpr u64 entry = " + safe.at("va").dump() + "ull;\n" +
+        "constexpr bool shared = " + (shared ? "true" : "false") + R"cpp(;
+int main() {
+  for (u64 bias : {0ull, 0x100000000ull}) for (int fault = -1; fault < 4; ++fault) {
+    RegisterState s;
+    s.literal_pc = entry + (shared ? bias : 0);
+    s.x1 = 0x11223344;
+    s.x2 = 0x55667788;
+    s.fault = fault;
+    try {
+      function_0(s);
+      if (fault >= 0) return 1;
+    } catch (int) {
+      if (fault < 0) return 2;
+    }
+    if (s.accesses != unsigned(fault < 0 ? 4 : fault + 1) || s.sp != (fault < 0 ? 128u : 96u)) return 3;
+    if (s.x30 != (fault <= 0 ? 30u : s.literal_pc + 20)) return 4;
+    if (s.x3 != (fault == 0 ? 16u : fault == 1 || fault == 2 ? 104u : 112u)) return 5;
+    s.fault = -1;
+    const auto words = s.load_pair_)cpp" + (big ? "be" : "le") + R"cpp(<32>(104, false, true);
+    if (words[0] != (fault < 0 || fault > 1 ? s.x1 : 0) ||
+        words[1] != (fault < 0 || fault > 2 ? s.x2 : 0)) return 6;
+  }
+}
+)cpp");
+    RunChecked({"ccache", compiler, "-std=c++20", "-I", include, "-c", dir + ".cc", "-o", dir + ".o"});
+    RunChecked({compiler, dir + ".o", "-o", dir + "-host"});
+    RunChecked({"./" + dir + "-host"});
+  }
+}
+
 void CheckTransferWriters(const string& engine, bool big, const string& emulator,
                         const string& compiler, const string& include, const fs::path& state) {
   const auto caller = [](unsigned offset, string target = "relay") {
@@ -804,6 +893,7 @@ int main(int argc, char** argv) try {
     }
   }
   cli_fixture::Workspace workspace;
+  CheckRegisterWriters(engine, big, compiler, include, state);
   CheckTransferWriters(engine, big, emulator, compiler, include, state);
   const Matrix matrix;
   Assemble("structures", matrix.Assembly(), big);

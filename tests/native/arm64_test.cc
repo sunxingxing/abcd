@@ -12676,6 +12676,11 @@ void TestPrivateFrameIntegerUse() {
   CHECK(!bounded(true, true));
   call.symbolic_pc = true;
   CHECK(!bounded(true));
+  point.independent_target = true;
+  CHECK(bounded(true));
+  CHECK(!bounded(false));
+  CHECK(!bounded(true, true));
+  point.independent_target = false;
   call.symbolic_pc = false;
   call.relocated_call = true;
   CHECK(!bounded(true));

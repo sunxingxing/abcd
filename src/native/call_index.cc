@@ -828,8 +828,7 @@ std::optional<Failure> ResolveSealedCalls(Flow& flow,
   // A single BLR may pass an address inside this frame. Its target proof
   // and pre-clobber argument origins must come from the same SSA walk.
   const auto copies = flow.calls.size() > 1 ? flow.ArgumentDefinitions(UINT8_MAX) & UINT8_MAX
-                      : domain.fixed && flow.derives_stack ? flow.ArgumentDefinitions(0) & UINT8_MAX
-                                                          : 0u;
+                      : flow.derives_stack ? flow.ArgumentDefinitions(0) & UINT8_MAX : 0u;
   const auto environment = flow.boundaries.needs_selector ? target.environment.registers : 0u;
   domain.project_frame_candidate = observation && guard_inputs && domain.fixed &&
                                    (flow.calls.size() > 1 || flow.leaders > 1);
@@ -3617,7 +3616,7 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
     // save belongs to this caller afterwards. An enclosing BL still cannot
     // assume the destination is disjoint from its own stack.
     if (!op.PlainDirectCall() &&
-        (model_ != AddressModel::kFixed || !caller.flow.BoundRegisterCall(caller.flow.graph[site])))
+        (model_ == AddressModel::kSections || !caller.flow.BoundRegisterCall(caller.flow.graph[site])))
       return false;
     const bool stateful = proof.abi.Status() == Summary::kTailWriter;
     std::span<const ParameterWriteRanges> ranges;
@@ -3668,7 +3667,7 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
     if (!proof.abi.StateOnlyWriter()) return attach_store_effect(caller, site, proof);
     const auto& op = *caller.flow.graph[site].operation;
     if (proof.abi.Status() == Summary::kTailWriter && proof.record &&
-        !proof.record->parameter_writes.empty() && op.PlainDirectCall() && !caller.effects.return_checks)
+        !proof.record->parameter_writes.empty() && !caller.effects.return_checks)
       return attach_store_effect(caller, site, proof);
     if (proof.abi.Status() != Summary::kTailWriter || op.op != Op::kTailCall)
       return attach_leaf_writer(caller, site, false, proof.abi.StateWriteBases());
