@@ -1279,6 +1279,11 @@ void CheckEnvironment(const string& cli, bool reverse) {
       {"alternate_request", "cbz x0,1f\nsvc #3\nret\n1: " + save_link + "bl service\n" + restore_link},
       {"reply_loop", "1: " + save_link + "bl service\nldr x30,[sp],#16\nsvc #3\ncbnz x0,1b\nret"},
       {"reply_join", "cbz x0,1f\nsvc #3\n1: " + save_link + "bl service\n" + restore_link},
+      {"reply_writer", save_link + "svc #5\nbl write_first\n" + restore_link},
+      {"reply_bad_frame", "str x30,[sp,#-8]!\nsvc #5\nbl service\nldr x30,[sp],#8\nret"},
+      {"reply_other", save_link + "hvc #5\nbl service\n" + restore_link},
+      {"reply_depths", save_link + "svc #5\nbl service\nsub sp,sp,#16\nbl service\n"
+                       "add sp,sp,#16\n" + restore_link},
       {"last_hypervisor", save_link + "bl service\nldr x30,[sp],#16\nhvc #3\nret"},
       {"wrong_environment", "hvc #7\nret"},
       {"tail_wrong", "b wrong_environment"},
@@ -1346,9 +1351,22 @@ void CheckEnvironment(const string& cli, bool reverse) {
             checked.at("checked_dependencies") == Json::array({rows.at("raw_service").at("checked_return").at("entry")}),
             checked.dump());
   }
-  for (auto name : {"mixed_unbalanced", "mixed_wrong", "mixed_ordinary", "reply_loop",
-                    "reply_join", "last_hypervisor"})
+  for (auto name : {"mixed_unbalanced", "mixed_wrong", "reply_bad_frame",
+                    "reply_other", "last_hypervisor"})
     Require(!rows.at(name).contains("source") && !rows.at(name).contains("checked_return"), rows.at(name).dump());
+  for (auto name : {"mixed_ordinary", "reply_loop", "reply_join", "reply_writer", "reply_depths"}) {
+    const auto& row = rows.at(name);
+    Require(!row.contains("source") && row.contains("checked_return"), row.dump());
+    const auto& checked = row.at("checked_return");
+    const string symbol = name;
+    const int offset = symbol == "reply_loop" ? 4 : symbol == "reply_join" ? 12 : 8;
+    auto frames = Json::array({{{"byte_offset", offset}, {"stack_offset", -16}, {"platform_register", 18}}});
+    if (symbol == "reply_depths")
+      frames.push_back({{"byte_offset", 16}, {"stack_offset", -32}, {"platform_register", 18}});
+    Require(checked.at("call_frame_checks") == frames &&
+            checked.contains("checked_dependencies") == (symbol != "reply_writer") &&
+            checked.at("registers") == guard.at("registers"), row.dump());
+  }
   Require(guard.at("state_body") == service.at("source") &&
           guard.at("registers") == Json::array({18,19,20,21,22,23,24,25,26,27,28,29,30}) &&
           guard.at("vector_low64") == Json::array({8,9,10,11,12,13,14,15}), guard.dump());
@@ -1358,6 +1376,7 @@ void CheckEnvironment(const string& cli, bool reverse) {
     const auto& checked = row.at("checked_return");
     Require(checked.at("registers") == guard.at("registers") &&
             checked.at("vector_low64") == guard.at("vector_low64") &&
+            !checked.contains("call_frame_checks") &&
             checked.contains("checked_dependencies") == (name != string("after_write")), row.dump());
   }
   for (auto name : {"invoke", "twice", "last_request", "live_request", "alternate_request"}) {
@@ -1374,6 +1393,20 @@ void CheckEnvironment(const string& cli, bool reverse) {
   for (auto name : {"unused", "unbalanced", "other_exit", "ambiguous_exit", "only_stop"})
     Require(!rows.at(name).contains("checked_return"), rows.at(name).dump());
   if (reverse) return;
+  const auto scratch = fs::path(image + "-scratch");
+  RunChecked({cli, "d", "--json", image, "-o", scratch.string(), "--require-complete",
+              "--target-profile", "arm64+x18-scratch"}, 3);
+  const auto alternate = Json::parse(Read(scratch / "manifest.json"));
+  const auto& entries = alternate.at("entries");
+  const auto writer = std::ranges::find_if(entries, [](const auto& row) {
+    return row.at("symbol") == "reply_writer";
+  });
+  Require(writer != entries.end(), "missing caller-saved platform variant");
+  const auto& frame = writer->at("checked_return");
+  const auto body = Read(scratch / frame.at("path").get<string>());
+  Require(frame.at("call_frame_checks") ==
+              Json::array({{{"byte_offset", 8}, {"stack_offset", -16}}}) &&
+          body.find("entry_x18") == string::npos, frame.dump());
   std::ofstream out("environment.cc");
   out << R"cpp(
 #include <array>
@@ -1402,6 +1435,15 @@ struct RegisterState {
   [[noreturn]] void software_breakpoint(u32 immediate) { throw int(immediate); }
   [[noreturn]] void undefined_instruction(u32 immediate) { throw -int(immediate); }
   void supervisor_call(u32 immediate) {
+    if (immediate == 5) {
+      if (sp != 80 || loads || requests++) throw 5;
+      if (mode == 1) sp -= 16;
+      if (mode == 2) ++sp;
+      if (mode == 3) ++x18;
+      if (mode == 4) ++x20;
+      if (mode == 5) saved = 987;
+      return;
+    }
     if (immediate == 4) {
       if (sp != 80 || loads || requests != 1) throw 4;
       ++requests;
@@ -1449,7 +1491,7 @@ struct RegisterState {
                     "outer_service", "after_tail", "service", "invoke", "twice", "conditional", "resume",
                     "advance_post", "advance_pre", "last_request", "after_write",
                     "prepared_request", "invoke_prepared", "live_request",
-                    "writer_break", "writer_undefined"}) {
+                    "writer_break", "writer_undefined", "reply_writer", "reply_loop"}) {
     const auto& item = rows.at(name).at("checked_return");
     out << Read(directory / item.at("path").get<string>()) << "\nconstexpr auto run_" << name
         << " = &" << item.at("entry").get<string>() << ";\n";
@@ -1467,6 +1509,20 @@ int main() {
           state.x30 != (alias ? 876 : 123) || state.stored != (alias ? 0 : 876)) return 9;
     }
   }
+  for (unsigned mode = 0; mode <= 5; ++mode) {
+    RegisterState s;
+    s.x8 = 88;
+    s.x0 = 75;
+    s.mode = mode;
+    const bool stopped = mode >= 1 && mode <= 3;
+    if (run_reply_writer(s) != !mode || s.requests != 1 || s.loads != !stopped ||
+        s.stored != (stopped ? 0 : 75) || s.x30 != (mode == 5 ? 987 : 123) ||
+        s.sp != (stopped ? (mode == 1 ? 64 : mode == 2 ? 81 : 80) : 96)) return 43;
+  }
+  RegisterState loop;
+  loop.mode = 11;
+  if (run_reply_loop(loop) || loop.requests != 2 || loop.loads != 1 ||
+      loop.x30 != 123 || loop.sp != 80 || loop.x18 != 1) return 44;
   for (auto run : {run_writer_break, run_writer_undefined}) {
     for (bool trap : {false, true}) {
       for (bool overlap : {false, true}) {

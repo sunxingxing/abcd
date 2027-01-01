@@ -1174,7 +1174,7 @@ template std::optional<Failure> detail::ProveRegisterTargets(
     FlowStorage<detail::DiscoveryGraph>&, std::uint64_t, const CodeBase&,
     artifact::Bytes, const Target&);
 
-static bool SupportsSupervisorResumption(const Flow& flow, bool checked_tails);
+static bool SupportsSupervisorResumption(const Flow& flow, detail::CheckedReturns* checked = nullptr);
 
 namespace {
 // Resume only after the current transfer's completion contract is known.
@@ -1290,7 +1290,7 @@ struct CallFrame {
       if (!flow.boundaries.environment_transfer || !flow.boundaries.return_site) return false;
       // Closed helpers can prepare the request. The guard wraps the entire
       // body, so no helper may run on an unchecked environment reply.
-      if (!flow.calls.empty() && !SupportsSupervisorResumption(flow, false)) return false;
+      if (!flow.calls.empty() && !SupportsSupervisorResumption(flow)) return false;
     }
     return std::ranges::all_of(flow.graph, [&](const auto& point) {
       if (!point.operation) return true;
@@ -2496,17 +2496,23 @@ static void MarkEnvironmentResumptions(const Flow& flow, Mark mark) {
   }
 }
 
-static bool SupportsSupervisorResumption(const Flow& flow, bool checked_tails) {
+static bool SupportsSupervisorResumption(const Flow& flow, detail::CheckedReturns* checked) {
   if (std::ranges::any_of(flow.graph, [](const auto& point) {
         return point.operation && point.operation->EnvironmentTransfer() &&
                point.operation->op != Op::kSupervisorCall;
       })) return false;
-  const auto resumed = NormalClosure(flow, [&](auto mark) { MarkEnvironmentResumptions(flow, mark); });
-  // Only the checked tail renderer validates the entry state before
-  // handing it off. An ordinary call could observe an arbitrary SP.
-  return std::ranges::all_of(flow.calls, [&](auto site) {
-    return !resumed[site] || (checked_tails && flow.graph[site].operation->op == Op::kTailCall);
-  });
+  auto resumed = NormalClosure(flow, [&](auto mark) { MarkEnvironmentResumptions(flow, mark); });
+  bool needs_frames = false;
+  for (auto site : flow.calls) {
+    if (!resumed[site]) continue;
+    if (!checked) return false;
+    const auto& op = *flow.graph[site].operation;
+    if (!op.PlainDirectCall()) return false;
+    if (op.op == Op::kCall) needs_frames = true;
+    else if (checked->available.empty()) return false;
+  }
+  if (needs_frames) checked->pending_frames = std::move(resumed);
+  return true;
 }
 
 static std::vector<bool> AfterResumption(const Flow& flow) {
@@ -3274,6 +3280,7 @@ static std::optional<artifact::CheckedSource> FinishChecked(
   artifact::CheckedSource body{std::move(*source), checked.registers.general, std::move(checked.writes),
                                std::move(checked.dependencies), checked.registers.vector_low64};
   body.checks_closed_tail = checked.checks_closed_tail;
+  body.call_frame_checks = std::move(checked.call_frames);
   return body;
 }
 
@@ -3513,13 +3520,12 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
       // Only the root may use checked callees. The normal continuation
       // of such an edge requires a successful run-time return check.
       // Each tail must independently bind to an actual adapter in advance().
-      // Ordinary calls before a request or on a disjoint path cannot
-      // observe its reply. Keep the complete state for the exit check
-      // even when all those calls bind to strict implementations.
+      // Keep complete state for pre-call and exit checks even when
+      // all calls bind to strict implementations.
       const bool supervisor = frame.flow.boundaries.environment_transfer &&
           !frame.flow.calls.empty() && !frame.flow.has_register_targets &&
           !fn.fragmented_instructions && !fn.exceptions &&
-          SupportsSupervisorResumption(frame.flow, !checked->available.empty());
+          SupportsSupervisorResumption(frame.flow, checked);
       if (supervisor) frame.effects.entry_region = true;
       for (const auto& point : frame.flow.graph) {
         if (!point.operation) continue;
@@ -3748,7 +3754,7 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
           functions_[caller.id].fragmented_instructions) return false;
       // Check all call sites once, while the caller graph is immutable.
       if (!caller.forwards_supervisor && flow.boundaries.environment_transfer &&
-          !SupportsSupervisorResumption(flow, false)) return false;
+          !SupportsSupervisorResumption(flow)) return false;
       caller.forwards_supervisor = true;
     }
     caller.effects.guarantees = {};

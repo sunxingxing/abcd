@@ -734,6 +734,7 @@ struct ControlLayout {
   std::span<const GuardedCall> dispatch{};
   // Guard restored state before a tail transfers control to another body.
   ReturnChecks transfer_checks{};
+  std::span<const artifact::CallFrameCheck> call_frame_checks{};
   std::span<const std::size_t> checked_dependencies{};
   // Disjoint, in lexical order. Each consumes its predicate exactly once.
   std::vector<LocalSelection> local_selections;

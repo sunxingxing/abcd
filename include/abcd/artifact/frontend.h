@@ -638,6 +638,14 @@ struct DispatchStop {
   std::size_t begin, end;  // Half-open failure expression in the original fragment.
 };
 
+// Before an ordinary call reachable from an environment reply, verify
+// the actual SP relative to entry and the reserved platform register.
+struct CallFrameCheck {
+  std::size_t byte_offset;
+  std::int64_t stack_offset;
+  std::optional<unsigned> platform_register;
+};
+
 // A separate machine-state entry point. Its boolean result says whether
 // the final state satisfies the return contract. On false the caller must
 // consume the actual state, never resume the ordinary continuation.
@@ -652,6 +660,7 @@ struct CheckedSource {
   bool guarded_dispatch = false;
   // The body may stop before a closed tail even without a checked child.
   bool checks_closed_tail = false;
+  std::vector<CallFrameCheck> call_frame_checks{};
 };
 // An encoded operand, never evidence that the target is callable or bound.
 struct RelativeDestination {

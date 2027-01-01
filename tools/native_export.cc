@@ -5011,6 +5011,11 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
           row["checked_return"] = {{"path", path}, {"entry", "checked_" + id},
                                    {"instructions", checked.body.instructions}};
           describe_return_guard(row["checked_return"], checked.checked_registers, checked.checked_vector_low64);
+          for (const auto& frame : checked.call_frame_checks) {
+            Json check{{"byte_offset", frame.byte_offset}, {"stack_offset", frame.stack_offset}};
+            if (frame.platform_register) check["platform_register"] = *frame.platform_register;
+            row["checked_return"]["call_frame_checks"].push_back(std::move(check));
+          }
           if (checked.guarded_dispatch)
             row["checked_return"]["requires_target_match"] = true;
           if (checked.incomplete_before)

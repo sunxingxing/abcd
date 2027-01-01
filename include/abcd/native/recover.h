@@ -374,6 +374,8 @@ struct CheckedReturns {
   std::span<const std::size_t> available{};
   std::vector<std::size_t> dependencies;
   bool checks_closed_tail = false;
+  std::vector<bool> pending_frames;
+  std::vector<artifact::CallFrameCheck> call_frames;
   void Project(const Flow& flow, const RegisterFacts& reads, std::uint32_t inputs,
                std::span<const StateCall> calls, std::span<const artifact::AddressArgument> arguments);
 };
@@ -604,6 +606,15 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
         !SynchronousTrap(op.op))
       effects.other_terminal = true;
     const bool unknown_storage = op.UnknownStorageEffect();
+    if (op.op == Op::kCall && effects.checked && !effects.checked->pending_frames.empty() &&
+        effects.checked->pending_frames[i]) {
+      // The ABI join requires equal incoming SP offsets. Record the first
+      // visit only, and publish nothing if any later visit fails.
+      const auto& roles = target.roles;
+      effects.checked->call_frames.push_back({flow.graph[i].Word(i) * 4, state.offset,
+          roles.ReservesPlatform() ? std::optional{roles.platform} : std::nullopt});
+      effects.checked->pending_frames[i] = false;
+    }
     environment_access |= unknown_storage;
     combines_lanes |= op.op == Op::kInsertLane && op.element_bits == 32;
     // Observe before ABI transfer clears caller-saved registers. A replay
@@ -863,9 +874,18 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
   if (rejected_cleanup) return *rejected_cleanup;
   auto layout = PlanControl(flow.graph);
   const bool closed_tail = effects.checked && effects.checked->checks_closed_tail;
+  if (effects.checked && !effects.checked->pending_frames.empty()) {
+    auto& checked = *effects.checked;
+    for (auto site : flow.calls)
+      if (checked.pending_frames[site] && flow.graph[site].operation->op == Op::kCall)
+        return Failure{flow.graph[site].Word(site) * 4, "unverified_call_frame", artifact::Stage::kControl};
+    std::ranges::sort(checked.call_frames, {}, &artifact::CallFrameCheck::byte_offset);
+    layout.call_frame_checks = checked.call_frames;
+  }
   if (closed_tail && *effects.return_checks)
     effects.return_checks->general |= std::uint32_t{1} << target.roles.link;
-  if (!effects.dispatch.empty() || !effects.checked_dependencies.empty() || closed_tail) {
+  if (!effects.dispatch.empty() || !effects.checked_dependencies.empty() || closed_tail ||
+      !layout.call_frame_checks.empty()) {
     // An early return inside a local lambda would resume the enclosing body.
     for (const auto& range : layout.ranges)
       if (range.kind == LayoutRange::Kind::kBeginScope)

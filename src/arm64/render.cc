@@ -3635,9 +3635,11 @@ void VisitReturnRegisters(native::ReturnChecks registers, Capture capture) {
   }
 }
 
-string ReturnCondition(string* text, native::ReturnChecks registers) {
+string ReturnCondition(string* text, native::ReturnChecks registers, std::int64_t stack_offset = 0) {
   if (text) *text += "  const u64 entry_sp = s.sp;\n";
   string condition = "s.sp == entry_sp";
+  if (stack_offset < 0) condition += " - " + Constant(0 - std::uint64_t(stack_offset), 64);
+  if (stack_offset > 0) condition += " + " + Constant(stack_offset, 64);
   VisitReturnRegisters(registers, [&](const string& saved, const string& reg, const char*, unsigned) {
     if (text) *text += "  const u64 " + saved + " = " + reg + ";\n";
     condition += " && " + reg + " == " + saved;
@@ -3702,7 +3704,7 @@ void DefineChecked(artifact::CheckedSource& checked, std::size_t index,
   // unchecked helper, and memory faults bypass the normal exit test.
   ScalarSyntax syntax{"const auto execute = [](RegisterState& s)", "execute(s)"};
   if (!checked.dependencies.empty() || checked.incomplete_before || checked.guarded_dispatch ||
-      checked.checks_closed_tail) {
+      checked.checks_closed_tail || !checked.call_frame_checks.empty()) {
     text += "  bool completed = true;\n";
     syntax.declaration = "const auto execute = [&](RegisterState& s)";
     condition = "completed && (" + condition + ")";
@@ -5174,6 +5176,19 @@ native::Result Render(const native::StructuredFunction& function) {
       if (o.op == Op::kTailCall && plan.transfer_checks && plan.dispatch.empty())
         emit("  if (!(" + ReturnCondition(nullptr, plan.transfer_checks) +
              ")) return void(completed = false);\n");
+      if (o.op == Op::kCall && !plan.call_frame_checks.empty()) {
+        const auto offset = point.Word(i) * 4;
+        const auto frame = std::ranges::lower_bound(plan.call_frame_checks, offset, {},
+                                                    &artifact::CallFrameCheck::byte_offset);
+        if (frame != plan.call_frame_checks.end() && frame->byte_offset == offset) {
+          // Ordinary calls may run inside a live frame with dirty saved
+          // registers. Check the call boundary before writing the link.
+          native::ReturnChecks reserved;
+          if (frame->platform_register) reserved.general = 1u << *frame->platform_register;
+          emit("  if (!(" + ReturnCondition(nullptr, reserved, frame->stack_offset) +
+               ")) return void(completed = false);\n");
+        }
+      }
       if (o.relocated_call)
         emit(string(o.op == Op::kTailCall ? "  s.require_direct_jump("
                                           : "  s.require_direct_call(") +
