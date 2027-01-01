@@ -809,7 +809,8 @@ inline std::optional<std::uint64_t> ExactScalarValue(
 inline std::optional<FlagSet> ArithmeticFlagSet(const Operation& op,
                                                 std::optional<std::uint64_t> left,
                                                 std::optional<std::uint64_t> right,
-                                                bool yes, bool no) {
+                                                bool yes, bool no,
+                                                std::optional<std::uint64_t> difference = {}) {
   const bool lhs_known = left.has_value();
   const bool rhs_known = right.has_value();
   const bool sub = op.op == Op::kSub || op.op == Op::kCompareSub || op.op == Op::kSubCarry;
@@ -820,6 +821,10 @@ inline std::optional<FlagSet> ArithmeticFlagSet(const Operation& op,
   const auto source = ScalarTransfer::RightOperand(op, right.value_or(0));
   const auto rhs = sub ? ~source : source;
   const auto flags = [&](bool carry) {
+    if (sub && difference && ScalarTransfer::PlainRegisterPair(op) &&
+        (!op.left_extension.width || op.left_extension.width == op.bits) &&
+        (!op.right_extension.width || op.right_extension.width == op.bits))
+      return DifferenceFlags(op.bits, *difference, carry);
     if (!lhs_known && !rhs_known) {
       const auto possible = UnconstrainedSumFlags(carry);
       if (sub || !ScalarTransfer::SameRegisterInputs(op) ||

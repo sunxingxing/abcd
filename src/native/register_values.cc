@@ -837,11 +837,12 @@ struct Contribution {
   }
 };
 
-Fact ArithmeticFlags(const Operation& op, Fact left, Fact right, bool yes, bool no) {
+Fact ArithmeticFlags(const Operation& op, Fact left, Fact right, bool yes, bool no,
+                     std::optional<std::uint64_t> difference) {
   if (left.kind == Kind::kPending || right.kind == Kind::kPending) return {};
   const auto flags = detail::ArithmeticFlagSet(op,
       left.kind == Kind::kExact ? std::optional{left.bits} : std::nullopt,
-      right.kind == Kind::kExact ? std::optional{right.bits} : std::nullopt, yes, no);
+      right.kind == Kind::kExact ? std::optional{right.bits} : std::nullopt, yes, no, difference);
   return flags ? Fact{*flags, Kind::kExact} : Fact{0, Kind::kUnknown};
 }
 
@@ -2936,7 +2937,18 @@ class RegisterValues {
       if (detail::ConditionalCompare(op.op) && !yes)
         return {detail::Tuple(op.fallback_flags), Kind::kExact};
     }
-    if (node.flag_set) return ArithmeticFlags(op, left, right, yes, no);
+    if (node.flag_set) {
+      // Inspect original address facts before the integer projection forgets
+      // their common load bias. A widened Phi removes this proof on replay.
+      std::optional<std::uint64_t> difference;
+      if (!node.vector && node.input_count == 2) {
+        const auto& a = values_[uses_[node.first_use].definition].fact;
+        const auto& b = values_[uses_[node.first_use + 1].definition].fact;
+        if (a.kind == Kind::kRelative && b.kind == Kind::kRelative)
+          difference = a.bits - b.bits;
+      }
+      return ArithmeticFlags(op, left, right, yes, no, difference);
+    }
     if (left.kind != Kind::kExact || right.kind != Kind::kExact) {
       // An unknown first operand must not force the result to top while
       // the other definition could still supply an absorbing value.

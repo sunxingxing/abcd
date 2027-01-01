@@ -1882,6 +1882,17 @@ int main(){
   computed("select-proved", "cmp x0,x0\nadr x9,.Ltarget\ncsel x9,x9,x1,eq", true);
   computed("select-inactive", "tst x0,x1\nadr x9,.Ltarget-1\ncsinc x9,x2,x9,vs", true);
   computed("select-biased", "adr x9,.Ltarget\ncmp x9,#0\ncsel x9,x9,x1,ne", false);
+  const string pair = "adr x10,.Ltarget\nadr x11,.Ltarget+4\n";
+  computed("relative-negative", pair + "cmp x10,x11\ncsel x9,x10,x1,mi", true);
+  computed("relative-word", pair + "cmp w11,w10\ncsel x9,x10,x1,ne", true);
+  computed("relative-equal", pair + "sub x11,x11,#4\ncmp x10,x11\ncsel x9,x10,x1,eq", true);
+  computed("relative-conditional", pair + "cmp x1,#0\nccmp x10,x11,#8,eq\ncsel x9,x10,x1,mi", true);
+  computed("relative-fallback", pair + "cmp x1,#0\nccmp x10,x11,#0,eq\ncsel x9,x10,x1,mi", false);
+  computed("relative-borrow", pair + "cmp x1,x2\nsbcs xzr,x11,x10\ncsel x9,x10,x1,ne", true);
+  computed("relative-carry", pair + "cmp x11,x10\ncsel x9,x10,x1,cs", false);
+  computed("relative-overflow", pair + "cmp x11,x10\ncsel x9,x10,x1,vc", false);
+  computed("relative-scaled", pair + "cmp x10,x11,lsl #1\ncsel x9,x10,x1,mi", false);
+  computed("relative-revoke", pair + "1: cmp x10,x11\ncsel x9,x10,x1,mi\nmov x11,x10\ncbnz x2,1b", false);
   computed("select-flags-revoke", "adr x10,.Ltarget\ncmp x0,x0\n1: csel x9,x10,x1,eq\n"
                                    "cmp x0,x1\ncbnz x2,1b", false);
   computed("select-mixed", "cmp x0,#1\nadr x9,.Ltarget\ncsel x9,x9,xzr,eq", false);

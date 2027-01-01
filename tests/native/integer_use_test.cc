@@ -456,6 +456,37 @@ void CheckProductTranslation() {
   }
 }
 
+void CheckTranslatedFlags() {
+  // Sweep all high bytes. For differences on this grid or one unit
+  // either side, the low part can stay in range, wrap, or borrow.
+  using namespace abcd::native::detail;
+  for (unsigned width : {32u, 64u}) {
+    const auto sign = std::uint64_t{1} << (width - 1);
+    const auto mask = sign + (sign - 1);
+    const auto step = sign >> 7;
+    for (unsigned high = 0; high < 256; ++high) {
+      const auto base = high * step;
+      for (auto delta : {base - 1, base, base + 1}) {
+        for (bool carry : {false, true}) {
+          FlagSet expected = 0;
+          for (unsigned byte = 0; byte < 256; ++byte) {
+            const auto start = byte * step;
+            for (auto y : {start, start + 1, start + step - 1}) {
+              const auto x = (y + delta) & mask;
+              const auto result = (x - y - !carry) & mask;
+              const bool overflow = (x ^ y) & (x ^ result) & sign;
+              const bool no_borrow = carry ? x >= y : x > y;
+              expected |= Tuple((result & sign ? 8 : 0) | (result ? 0 : 4) |
+                                (no_borrow ? 2 : 0) | overflow);
+            }
+          }
+          Check(DifferenceFlags(width, delta, carry) == expected);
+        }
+      }
+    }
+  }
+}
+
 void CheckPredicates() {
   Operation op{};
   op.left = 1;
@@ -501,5 +532,6 @@ int main() {
   CheckShiftedPrefixes();
   CheckArithmetic();
   CheckProductTranslation();
+  CheckTranslatedFlags();
   CheckPredicates();
 }

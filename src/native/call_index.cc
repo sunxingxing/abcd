@@ -852,7 +852,8 @@ std::optional<Failure> ResolveSealedCalls(Flow& flow,
 // but consume only values independently known on every incoming edge.
 detail::FlagSet DiscoveryFlags(const Operation& op, const RegisterRoles& roles,
                                detail::FlagSet prior, std::optional<std::uint64_t> left,
-                               std::optional<std::uint64_t> right) {
+                               std::optional<std::uint64_t> right,
+                               std::optional<std::uint64_t> difference) {
   using namespace detail;
   if (op.op == Op::kWriteFlags)
     return left ? Tuple(static_cast<unsigned>(*left >> 28)) : UINT16_MAX;
@@ -886,7 +887,7 @@ detail::FlagSet DiscoveryFlags(const Operation& op, const RegisterRoles& roles,
   }
   const auto test = carry ? conditions[2] : compare ? conditions[op.condition] : UINT16_MAX;
   if (compare && !(prior & test)) return Tuple(op.fallback_flags);
-  return ArithmeticFlagSet(op, left, right, prior & test, prior & ~test).value_or(UINT16_MAX);
+  return ArithmeticFlagSet(op, left, right, prior & test, prior & ~test, difference).value_or(UINT16_MAX);
 }
 
 // In movable images a known word is either a translation-invariant integer
@@ -1019,8 +1020,11 @@ std::optional<Failure> detail::ProveRegisterTargets(FlowStorage<Graph>& flow,
         if (!fixed && address_known(reg)) return {};
         return operand(reg);
       };
+      std::optional<std::uint64_t> difference;
+      if (!fixed && !op.immediate && address_known(op.left) && address_known(op.right))
+        difference = state.address[op.left] - state.address[op.right];
       state.flags = DiscoveryFlags(op, roles, state.flags, integer(op.left),
-                                  op.immediate ? std::optional{op.value} : integer(op.right));
+                                  op.immediate ? std::optional{op.value} : integer(op.right), difference);
     }
     if (LocalPath(op.op) != ir::NormalPath::kFallthrough ||
         op.PreservesRegisterFile())

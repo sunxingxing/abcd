@@ -11424,6 +11424,54 @@ void TestBranchFlagInputs() {
   CHECK(loop() == 128);
 }
 
+void TestTranslatedSubtraction() {
+  native::Flow flow;
+  flow.leaders = 1;
+  flow.calls = {5};
+  auto& p = flow.graph;
+  p.resize(7);
+  auto& left = p[0].operation.emplace(Op::kRelativeAddress, 64, 4);
+  auto& right = p[1].operation.emplace(Op::kRelativeAddress, 64, 5);
+  left.symbolic_pc = right.symbolic_pc = true;
+  left.displacement = 64;
+  right.displacement = 64;  // PC is four bytes later.
+  p[2].operation.emplace(Op::kWriteFlags, 64, 31, 2).flags = true;
+  auto& compare = p[3].operation.emplace(Op::kSub, 64, 31, 4, 5);
+  compare.flags = true;
+  auto& select = p[4].operation.emplace(Op::kSelect, 64, 3, 4, 5);
+  p[5].operation.emplace(Op::kCall, 64, 0, 3).register_target = true;
+  p[6].operation.emplace(Op::kReturn, 64);
+  auto target = [&](unsigned condition) {
+    select.condition = condition;
+    return native::ProveRegisterReads(flow, arm64::kRegisters, native::CallDomain{0, false})
+        .At(5, native::RegisterFacts::Purpose::kCallTarget);
+  };
+  for (unsigned width : {32u, 64u}) {
+    compare.bits = width;
+    CHECK(target(4) == 64 && target(0) == 68);
+    CHECK(!target(2) && !target(6) && !target(10));
+    compare.distance = 1;
+    CHECK(!target(4));
+    compare.distance = 0;
+    compare.op = Op::kAdd;
+    CHECK(!target(4));
+    compare.op = Op::kCompareSub;
+    compare.condition = 0;
+    compare.fallback_flags = 8;
+    CHECK(target(4) == 64);
+    compare.fallback_flags = 0;
+    CHECK(!target(4));
+    compare.op = Op::kSubCarry;
+    CHECK(target(4) == 64);
+    std::swap(compare.left, compare.right);
+    right.displacement = 61;  // Difference one, possible borrow makes zero.
+    CHECK(!target(0) && target(4) == 65);
+    right.displacement = 64;
+    std::swap(compare.left, compare.right);
+    compare.op = Op::kSub;
+  }
+}
+
 void TestArithmeticFlagBounds() {
   native::Flow flow;
   flow.leaders = 1;
@@ -16511,6 +16559,7 @@ int main(int argc, char** argv) {
   TestSharedComparison();
   TestBranchFlagInputs();
   TestArithmeticFlagBounds();
+  TestTranslatedSubtraction();
   TestLogicalFlagBounds();
   TestCancellingRegisterReads();
   TestFlagEncodings();

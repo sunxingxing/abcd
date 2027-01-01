@@ -163,6 +163,16 @@ inline Sum AddWithFlags(unsigned width, std::uint64_t left, std::uint64_t right,
   return {result, Tuple((result & sign ? 8 : 0) | (!result ? 4 : 0) |
                         (out ? 2 : 0) | overflow)};
 }
+// x = y + difference modulo the word width. The result of x - y - !carry
+// is fixed. Unsigned ordering can change only when x wraps, and signed
+// overflow depends only on the two operand signs and the result sign.
+inline FlagSet DifferenceFlags(unsigned width, std::uint64_t difference, bool carry) {
+  const auto sign = std::uint64_t{1} << (width - 1);
+  FlagSet result = 0;
+  for (auto y : std::array<std::uint64_t, 4>{0, sign, 0 - difference, sign - difference})
+    result |= AddWithFlags(width, y + difference, ~y, carry).flags;
+  return result;
+}
 // With both operands unconstrained, opposite signs cannot overflow.
 // Two nonnegative inputs can overflow only into a negative result without
 // carry out. Two negative inputs can overflow only with carry out.
