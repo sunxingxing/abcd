@@ -2411,8 +2411,7 @@ class LoadedDispatch {
   bool Include(const artifact::RecoveryEvidence::OpenRelation& relation,
                const artifact::OpenImageBinding& binding, const std::string& path) {
     const bool body = relation.modular || relation.state_leaf;
-    const bool prefix = relation.range_prefix || relation.unwind_prefix || relation.jump_prefix ||
-                        relation.instruction_prefix || relation.state_prefix;
+    const bool prefix = relation.HasPrefix();
     if (scope_ != (prefix ? Scope::kPrefix : Scope::kBody) || body == prefix ||
         !relation.maximum_bias || !binding.Valid() ||
         binding.model != artifact::OpenImageBinding::Model::kRebased) return false;
@@ -2438,9 +2437,9 @@ class LoadedDispatch {
     const bool prefix = scope_ == Scope::kPrefix;
     const bool leaf = scope_ == Scope::kLeaf;
     const bool handoff = scope_ == Scope::kHandoff;
-    if (!profile.empty() && !leaf && scope_ != Scope::kBody) return false;
-    const std::string type = !profile.empty() ?
-                             (leaf ? "LoadedProfileLeaves" : "LoadedProfileBodies") + std::to_string(ordinal) :
+    const auto profile_type = handoff ? "LoadedProfileHandoffs" : prefix ? "LoadedProfilePrefixes" :
+                              leaf ? "LoadedProfileLeaves" : "LoadedProfileBodies";
+    const std::string type = !profile.empty() ? profile_type + std::to_string(ordinal) :
                              handoff ? "LoadedExtentHandoffs" :
                              leaf ? "LoadedLeaves" : prefix ? "LoadedPrefixes" : "LoadedInstance";
     const auto method = handoff ? "try_handoff" : leaf ? "try_leaf" : prefix ? "try_prefix" : "try_entry";
@@ -2485,23 +2484,21 @@ template<class Enter>
       if (!Host::confirm_extent_handoff(static_cast<const RegisterState&>(s), pc, destination)) return false;
 )cpp";
     source << entry_lookup_invoke << "};\n";
-    const std::string file = !profile.empty() ?
-                             (leaf ? "loaded-profile-leaves-" : "loaded-profile-bodies-") +
-                                 std::to_string(ordinal) + ".inc" :
+    const auto profile_file = handoff ? "loaded-profile-handoffs-" : prefix ? "loaded-profile-prefixes-" :
+                              leaf ? "loaded-profile-leaves-" : "loaded-profile-bodies-";
+    const std::string file = !profile.empty() ? profile_file + std::to_string(ordinal) + ".inc" :
                              handoff ? "loaded-extent-handoffs.inc" :
                              leaf ? "loaded-leaves.inc" : prefix ? "loaded-prefixes.inc" : "loaded-dispatch.inc";
     if (!Write(directory / file, std::move(source).str())) return false;
-    auto& table = !profile.empty() ? manifest[leaf ? "loaded_profile_leaves" : "loaded_profile_bodies"][profile] :
+    const auto profile_table = handoff ? "loaded_profile_handoffs" : prefix ? "loaded_profile_prefixes" :
+                               leaf ? "loaded_profile_leaves" : "loaded_profile_bodies";
+    auto& table = !profile.empty() ? manifest[profile_table][profile] :
                   manifest[handoff ? "loaded_extent_handoffs" :
                            leaf ? "loaded_leaves" : prefix ? "loaded_prefixes" : "loaded_dispatch"];
     table = {{"path", file}, {"entries", entries_.size()},
         {"type", type}, {"method", method}, {"scope", "one_loaded_image"},
         {"global_dispatch", false}, {"binding_verified", false},
         {"miss", "unchanged_state"}, {"requires_explicit_resume", ordinary_}};
-    if (!profile.empty()) {
-      table["target_profile"] = profile;
-      table["requires"] = {"supports_target_profile"};
-    }
     if (leaf) {
       table["hit"] = "one_verified_leaf_state";
     } else if (handoff) {
@@ -2516,6 +2513,10 @@ template<class Enter>
       table["open_adapters"] = entries_.size() - leaves_;
       table["state_leaves"] = leaves_;
       table["hit"] = leaves_ ? "one_machine_body" : "one_open_adapter";
+    }
+    if (!profile.empty()) {
+      table["target_profile"] = profile;
+      table["requires"].push_back("supports_target_profile");
     }
     return true;
   }
@@ -2596,6 +2597,81 @@ using ProcedureLeafRelay = ProcedureRelay<ProcedureLeafHost<Host>>;
       {"requires", {"enter_procedure_leaf", "resume_procedure_leaf", "same_loaded_instance",
                     "unchanged_state_on_decline", "explicit_resume_after_return"}}};
   return true;
+}
+
+const char* WriteMachineState(const std::filesystem::path& directory, const std::string& path,
+                              const artifact::Backend& backend, const artifact::Address& start,
+                              const artifact::RecoveryEvidence& facts,
+                              const artifact::RecoveryEvidence::OpenRelation& open,
+                              LoadedDispatch& table, Json& prefix) {
+  const char* header = open.state_leaf
+      ? "// void leaf(RegisterState& s, Environment& env), shared state.\n"
+        "// Return transfers the current target to env.return_to. No ABI preservation assumed.\n"
+      : "// Normal prefix only. Stop on throw or fault before local unwinding.\n"
+        "// void prefix(RegisterState& s, Environment& env), shared state.\n"
+        "// Explicit destinations required. Redirect hands off and exits.\n";
+  if (!Write(directory / path, header + facts.open_body))
+    return open.state_leaf ? "write_state_leaf" : "write_unwind_prefix";
+  const auto& paths = facts.verification.open_paths;
+  prefix = {{"path", path}, {"scope", open.state_leaf ? "leaf_machine_state" :
+                                                         "until_first_abrupt_completion_or_handoff"},
+            {"requires", {"equal_entry_state", "faithful_local_primitives",
+                          "same_dynamic_replies_and_effects",
+                          open.state_leaf ? "no_local_handlers" : "stop_before_local_unwind"}},
+            {"steps", paths.matched}, {"requests", paths.requests}, {"tails", paths.tails},
+            {"ordered_memory_steps", paths.ordered_fault_steps},
+            {"handlers_verified", false}, {"global_dispatch", false},
+            {"address_model", open.maximum_bias ? "rebased" : "fixed"}};
+  if (paths.vector_access_sites) prefix["vector_access_sites"] = paths.vector_access_sites;
+  DescribeAccessSites(prefix, paths);
+  DescribeAccessRequirements(prefix, paths);
+  if (paths.explicit_returns) {
+    prefix["return_sites"] = paths.returns;
+    prefix["explicit_return_sites"] = paths.explicit_returns;
+    prefix["requires"].push_back("return_to");
+  }
+  if (paths.no_local_exit) prefix["continuation"] = "no_local_exit";
+  if (open.state_leaf) {
+    prefix["return_sites"] = paths.returns;
+    prefix["nonempty_store_prefixes"] = paths.store_prefixes;
+    prefix["requires"].push_back("return_to");
+    prefix["requires"].push_back("same_ordered_memory_replies");
+    prefix["requires"].push_back("synchronous_fault_before_step_commit");
+    prefix["requires"].push_back("nonmutating_observer");
+  }
+  if (open.jump_prefix) {
+    prefix["requires"].push_back("stop_before_register_jump");
+    prefix["register_exits"] = paths.register_exits;
+  }
+  if (open.instruction_prefix) {
+    if (paths.instruction_exits) prefix["requires"].push_back("stop_before_instruction");
+    if (paths.taken_exits) {
+      prefix["requires"].push_back("taken_edge");
+      prefix["taken_exits"] = paths.taken_exits;
+    }
+    prefix["instruction_exits"] = paths.instruction_exits;
+    prefix["executable_sites"] = paths.matched - paths.instruction_exits - paths.register_exits;
+  }
+  if (open.jump_prefix || open.instruction_prefix)
+    DescribeBoundaries(prefix, backend, start, facts.reading_stops, facts.reading_jumps);
+  if (open.range_prefix) {
+    prefix["resume_offset"] = paths.range_bytes;
+    prefix["requires"].push_back(paths.fallthrough_exit ? "fallthrough" : "redirect_on_extent_end");
+  }
+  if (open.ordinary) prefix["requires"].push_back("call_with_resume");
+  if (paths.supervisor_sites) {
+    prefix["requires"].push_back("supervisor_with_resume");
+    prefix["supervisor_sites"] = paths.supervisor_sites;
+    if (paths.terminal_supervisor) prefix["terminal_supervisor"] = true;
+  }
+  if (open.maximum_bias) {
+    const auto& binding = *facts.verification.open_binding;
+    if (!table.Include(open, binding, path)) return "invalid_loaded_entry";
+    prefix["binding"] = {{"linked_entry", binding.entry}, {"extent_bytes", binding.bytes},
+                         {"bias_alignment", binding.stride}, {"maximum_bias", *open.maximum_bias}};
+    prefix["requires"].push_back("same_loaded_instance_and_valid_bias");
+  }
+  return nullptr;
 }
 
 const char* WriteOpenAdapter(const std::filesystem::path& directory, const std::string& path,
@@ -2791,7 +2867,7 @@ const char* WriteOpenAdapter(const std::filesystem::path& directory, const std::
 
 // Group by profile to pay for discovery and the new call index once per
 // configuration. Discovery may reorder ranges, so join on physical entries.
-class ProfileBodies {
+class ProfileEntries {
  public:
   void Observe(const artifact::RecoveryEvidence::OpenRelation& open,
                const artifact::RecoveryEvidence::ConditionalBody& view,
@@ -2803,11 +2879,15 @@ class ProfileBodies {
   }
 
   const char* Publish(const artifact::FrontendFactory& factory, artifact::Bytes bytes,
-                      std::span<const artifact::Function> original, const std::filesystem::path& directory,
+                      const artifact::Backend& primary, const std::filesystem::path& directory,
                       Json& entries, Json& manifest) const {
+    const auto original = primary.Functions();
     std::size_t ordinal = 0;
     for (const auto& [profile, candidates] : candidates_) {
       LoadedDispatch table(LoadedDispatch::Scope::kBody);
+      LoadedDispatch prefixes(LoadedDispatch::Scope::kPrefix);
+      LoadedDispatch handoffs(LoadedDispatch::Scope::kHandoff);
+      std::vector<std::pair<std::size_t, artifact::OpenImageBinding>> ends;
       const char* error = nullptr;
       // A failed optional profile parse leaves the selected prefix intact.
       factory.Visit(bytes, [&](const artifact::Backend& exact) {
@@ -2825,21 +2905,92 @@ class ProfileBodies {
           artifact::RecoveryEvidence facts;
           exact.Recover(i, nullptr, &facts);
           const auto open = facts.VisitCalls([](const auto&) {});
-          if (!open.modular || !open.maximum_bias || facts.open_body.empty()) continue;
+          if (!open.maximum_bias || facts.open_body.empty()) continue;
           const auto& binding = *facts.verification.open_binding;
           if (binding.entry != address->value || binding.bytes != function.code.size()) continue;
-          const auto path = "function_" + std::to_string(index) + ".profile-open.inc";
-          auto& result = entries.at(index)["semantic_verification"]["profile_body"];
-          error = WriteOpenAdapter(directory, path, facts, open, table, result);
-          if (error) return 1;
-          result["target_profile"] = profile;
-          result["global_dispatch"] = false;
-          result["open_adapter"]["requires"].push_back("supports_target_profile");
+          const auto id = "function_" + std::to_string(index);
+          auto& proof = entries.at(index)["semantic_verification"];
+          if (open.HasPrefix()) {
+            // Locations in the manifest refer to the primary numbering.
+            auto& result = proof["profile_prefix"];
+            error = WriteMachineState(directory, id + ".profile-prefix.inc", primary, function.start,
+                                      facts, open, prefixes, result);
+            if (error) return 1;
+            result["target_profile"] = profile;
+            result["requires"].push_back("supports_target_profile");
+            if (open.range_prefix) ends.emplace_back(index, binding);
+          } else if (open.modular) {
+            auto& result = proof["profile_body"];
+            error = WriteOpenAdapter(directory, id + ".profile-open.inc", facts, open, table, result);
+            if (error) return 1;
+            result["target_profile"] = profile;
+            result["global_dispatch"] = false;
+            result["open_adapter"]["requires"].push_back("supports_target_profile");
+          }
+        }
+        for (const auto& [index, binding] : ends) {
+          const auto to = binding.entry + binding.bytes;
+          const auto* source = prefixes.Find(binding.entry);
+          const auto* target = table.Find(to);
+          if (!target) target = prefixes.Find(to);
+          auto& prefix = entries.at(index)["semantic_verification"]["profile_prefix"];
+          Json edge;
+          // One destination per disjoint extent. Validate it with the same
+          // table contract, but never register it as an independent root.
+          std::optional<LoadedDispatch> destination;
+          if (!target) {
+            const auto location = exact.LocateCode({to});
+            if (!location || location->offset) continue;
+            const auto& function = functions[location->function];
+            const auto file = "function_" + std::to_string(index) + ".profile-end.inc";
+            artifact::RecoveryEvidence facts;
+            const auto recovered = exact.Recover(location->function, nullptr, &facts);
+            const auto open = facts.VisitCalls([](const auto&) {});
+            if (open.maximum_bias && facts.verification.open_binding->entry == to &&
+                facts.verification.open_binding->bytes == function.code.size()) {
+              if (open.modular) {
+                error = WriteOpenAdapter(directory, file, facts, open,
+                                         destination.emplace(LoadedDispatch::Scope::kBody), edge);
+              } else if (open.HasPrefix() || open.state_leaf) {
+                const auto scope = open.state_leaf ? LoadedDispatch::Scope::kBody : LoadedDispatch::Scope::kPrefix;
+                auto& dispatch = destination.emplace(scope);
+                error = WriteMachineState(directory, file, primary, function.start, facts, open, dispatch,
+                                          edge[open.state_leaf ? "state_leaf" : "prefix"]);
+              }
+            } else if (std::holds_alternative<artifact::Source>(recovered) && facts.summary.calls.empty()) {
+              auto leaf = exact.RecoverOpenLeaf(location->function, artifact::OpenImageBinding::Model::kRebased);
+              if (!leaf || !leaf->binding || leaf->binding->entry != to ||
+                  !destination.emplace(LoadedDispatch::Scope::kLeaf).IncludeLeaf(*leaf, file)) continue;
+              if (!Write(directory / file, leaf->body)) error = "write_profile_destination";
+              DescribeLoadedLeaf(edge["leaf"], *leaf, file);
+            }
+            if (error) return 1;
+            if (destination) target = destination->Find(to);
+          }
+          if (!target) continue;
+          if (!source || !handoffs.IncludeHandoff(binding.entry, *source, to, *target)) {
+            error = "invalid_profile_handoff";
+            return 1;
+          }
+          edge["linked_destination"] = to;
+          edge["path"] = target->path;
+          edge["automatic"] = false;
+          edge["binding_verified"] = false;
+          edge["target_profile"] = profile;
+          const auto* combined = handoffs.Find(binding.entry);
+          edge["maximum_bias"] = combined->maximum_bias;
+          edge["bias_alignment"] = combined->alignment;
+          edge["requires"] = {"supports_target_profile", "confirm_extent_handoff",
+                              "same_loaded_instance_and_valid_bias", "exact_runtime_pc"};
+          prefix["extent_handoff"] = std::move(edge);
         }
         return 0;
       }, profile);
       if (error) return error;
-      if (!table.Publish(directory, manifest, profile, ordinal++)) return "write_profile_bodies";
+      if (!table.Publish(directory, manifest, profile, ordinal)) return "write_profile_bodies";
+      if (!prefixes.Publish(directory, manifest, profile, ordinal)) return "write_profile_prefixes";
+      if (!handoffs.Publish(directory, manifest, profile, ordinal)) return "write_profile_handoffs";
+      ++ordinal;
     }
     return nullptr;
   }
@@ -3914,7 +4065,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
         LoadedDispatch loaded_leaves(LoadedDispatch::Scope::kLeaf);
         LoadedEntryCounts strict_entries, refused_entries;
         std::map<std::string, LoadedDispatch> profile_leaves;
-        ProfileBodies profile_bodies;
+        ProfileEntries profile_entries;
         std::set<std::size_t> tail_destinations;
         CalledPrefixes called_prefixes;
         ProcedurePrefixes procedure_prefixes(backend);
@@ -3992,87 +4143,23 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
               {"strict", facts.verification.closed}};
           if (facts.verification.refusal)
             row["semantic_verification"]["refusal"] = facts.verification.refusal->reason;
-          if (open.state_leaf || open.unwind_prefix || open.range_prefix || open.jump_prefix ||
-              open.instruction_prefix || open.state_prefix) {
+          if (open.state_leaf || open.HasPrefix()) {
             // Only a complete returning leaf can enter the body table.
             const auto path = id + (open.instruction_prefix ? ".instruction-prefix.inc" :
                                     open.state_prefix ? ".state-prefix.inc" :
                                     open.state_leaf ? ".state-leaf.inc" : open.range_prefix ? ".range-prefix.inc" :
                                     open.jump_prefix ? ".jump-prefix.inc" : ".unwind-prefix.inc");
-            const char* header = open.state_leaf
-                ? "// void leaf(RegisterState& s, Environment& env), shared state.\n"
-                  "// Return transfers the current target to env.return_to. No ABI preservation assumed.\n"
-                : "// Normal prefix only. Stop on throw or fault before local unwinding.\n"
-                  "// void prefix(RegisterState& s, Environment& env), shared state.\n"
-                  "// Explicit destinations required. Redirect hands off and exits.\n";
-            if (!Write(*output / path, header + facts.open_body))
-              return fail(open.state_leaf ? "write_state_leaf" : "write_unwind_prefix");
-            const auto& paths = facts.verification.open_paths;
             auto& prefix = row["semantic_verification"][open.instruction_prefix ? "instruction_prefix" :
                                                        open.state_prefix ? "state_prefix" :
                                                        open.state_leaf ? "state_leaf" :
                                                        open.range_prefix ? "range_prefix" :
                                                        open.jump_prefix ? "jump_prefix" : "unwind_prefix"];
-            prefix = {{"path", path}, {"scope", open.state_leaf ? "leaf_machine_state" :
-                                                                   "until_first_abrupt_completion_or_handoff"},
-                      {"requires", {"equal_entry_state", "faithful_local_primitives",
-                                    "same_dynamic_replies_and_effects",
-                                    open.state_leaf ? "no_local_handlers" : "stop_before_local_unwind"}},
-                      {"steps", paths.matched}, {"requests", paths.requests}, {"tails", paths.tails},
-                      {"ordered_memory_steps", paths.ordered_fault_steps},
-                      {"handlers_verified", false}, {"global_dispatch", false},
-                      {"address_model", open.maximum_bias ? "rebased" : "fixed"}};
-            if (paths.vector_access_sites) prefix["vector_access_sites"] = paths.vector_access_sites;
-            DescribeAccessSites(prefix, paths);
-            DescribeAccessRequirements(prefix, paths);
-            if (paths.explicit_returns) {
-              prefix["return_sites"] = paths.returns;
-              prefix["explicit_return_sites"] = paths.explicit_returns;
-              prefix["requires"].push_back("return_to");
-            }
-            if (paths.no_local_exit) prefix["continuation"] = "no_local_exit";
-            if (open.state_leaf) {
-              prefix["return_sites"] = paths.returns;
-              prefix["nonempty_store_prefixes"] = paths.store_prefixes;
-              prefix["requires"].push_back("return_to");
-              prefix["requires"].push_back("same_ordered_memory_replies");
-              prefix["requires"].push_back("synchronous_fault_before_step_commit");
-              prefix["requires"].push_back("nonmutating_observer");
-            }
-            if (open.jump_prefix) {
-              prefix["requires"].push_back("stop_before_register_jump");
-              prefix["register_exits"] = paths.register_exits;
-            }
-            if (open.instruction_prefix) {
-              if (paths.instruction_exits) prefix["requires"].push_back("stop_before_instruction");
-              if (paths.taken_exits) {
-                prefix["requires"].push_back("taken_edge");
-                prefix["taken_exits"] = paths.taken_exits;
-              }
-              prefix["instruction_exits"] = paths.instruction_exits;
-              prefix["executable_sites"] = paths.matched - paths.instruction_exits - paths.register_exits;
-            }
-            if (open.jump_prefix || open.instruction_prefix)
-              DescribeBoundaries(prefix, backend, f.start, facts.reading_stops, facts.reading_jumps);
-            if (open.range_prefix) {
-              prefix["resume_offset"] = paths.range_bytes;
-              prefix["requires"].push_back(paths.fallthrough_exit ? "fallthrough" : "redirect_on_extent_end");
-            }
-            if (open.ordinary) prefix["requires"].push_back("call_with_resume");
-            if (paths.supervisor_sites) {
-              prefix["requires"].push_back("supervisor_with_resume");
-              prefix["supervisor_sites"] = paths.supervisor_sites;
-              if (paths.terminal_supervisor) prefix["terminal_supervisor"] = true;
-            }
+            auto& table = open.state_leaf ? loaded_dispatch : loaded_prefixes;
+            if (auto error = WriteMachineState(*output, path, backend, f.start, facts, open, table, prefix))
+              return fail(error);
             if (open.maximum_bias) {
-              const auto& binding = *facts.verification.open_binding;
-              auto& table = open.state_leaf ? loaded_dispatch : loaded_prefixes;
-              if (!table.Include(open, binding, path)) return fail("invalid_loaded_entry");
               loaded_entry = open.state_leaf ? LoadedEntry::kBody : LoadedEntry::kPrefix;
-              if (open.range_prefix) called_prefixes.ObserveEnd(binding, entries.size());
-              prefix["binding"] = {{"linked_entry", binding.entry}, {"extent_bytes", binding.bytes},
-                                   {"bias_alignment", binding.stride}, {"maximum_bias", *open.maximum_bias}};
-              prefix["requires"].push_back("same_loaded_instance_and_valid_bias");
+              if (open.range_prefix) called_prefixes.ObserveEnd(*facts.verification.open_binding, entries.size());
             }
           } else if (!summary.calls.empty() && !facts.open_body.empty() && !facts.verification.open_unwind_prefix &&
                      !summary.reading_explicit_return && !facts.verification.open_paths.no_local_exit &&
@@ -4352,7 +4439,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
               if (!body->extensions.empty()) {
                 view["observed_extensions"] = body->extensions;
                 if (body->suggested_profile) view["suggested_target_profile"] = *body->suggested_profile;
-                profile_bodies.Observe(open, *body, f, entries.size());
+                profile_entries.Observe(open, *body, f, entries.size());
                 view["profile_origin"] = "reachable_instructions";
               }
               DescribeAddressInputs(view, "entry_bases", body->addresses.bases, &body->addresses);
@@ -5221,7 +5308,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
         if (!loaded_prefixes.Publish(*output, manifest)) return fail("write_loaded_prefixes");
         if (!loaded_leaves.Publish(*output, manifest)) return fail("write_loaded_leaves");
         if (!PublishProcedureLeaves(*output, manifest)) return fail("write_procedure_leaf_relay");
-        if (auto error = profile_bodies.Publish(*factory, bytes, functions, *output, entries, manifest))
+        if (auto error = profile_entries.Publish(*factory, bytes, backend, *output, entries, manifest))
           return fail(error);
         std::size_t profile_ordinal = 0;
         for (const auto& [profile, table] : profile_leaves)

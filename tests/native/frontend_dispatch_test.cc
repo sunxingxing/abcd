@@ -1990,6 +1990,103 @@ int main(){
   RunChecked({"./" + name + "-host"});
 }
 
+void ProfileMachinePrefixes(const string& cli, const string& compiler, bool big) {
+  const string name = big ? "prefix_be" : "prefix_le";
+  Assemble(name, Function("invoke", "add x0,x0,#1\nbti c\ncbz x1,1f\nbr x3\n1: blr x4") +
+                 Function("next", "add x0,x0,#7\nret") +
+                 Function("missing", "add x0,x0,#2\nbti c\nblr x4") + ".inst 0xffffffff\n",
+           big, "armv8.5-a");
+  RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", name + ".o", "-o", name + ".so"});
+  const string dir = name + "-out", profile = "arm64+bti";
+  const auto rows = Export(cli, name + ".so", dir, 3);
+  const auto manifest = Json::parse(Read(dir + "/manifest.json"));
+  const auto& table = manifest.at("loaded_profile_prefixes").at(profile);
+  const auto& handoffs = manifest.at("loaded_profile_handoffs").at(profile);
+  const auto& proof = rows.at(0).at("semantic_verification");
+  const auto& prefix = proof.at("profile_prefix");
+  const auto& edge = prefix.at("extent_handoff");
+  Require(proof.contains("instruction_prefix") && !proof.contains("profile_body") &&
+          prefix.at("resume_offset") == 20 && prefix.at("register_exits") == 1 &&
+          prefix.at("jump_boundaries").at(0).at("target_register") == 3 &&
+          edge.at("linked_destination") == rows.at(1).at("va") && !edge.at("automatic") &&
+          !rows.at(2).at("semantic_verification").at("profile_prefix").contains("extent_handoff") &&
+          table.at("entries") == 2 && handoffs.at("entries") == 1 &&
+          !manifest.contains("loaded_profile_bodies"), manifest.dump());
+  const auto exact = Export(cli, name + ".so", name + "-exact", 3, profile);
+  const auto& original = exact.at(0).at("semantic_verification").at("range_prefix");
+  Require(Read(fs::path(dir) / prefix.at("path").get<string>()) ==
+              Read(fs::path(name + "-exact") / original.at("path").get<string>()) &&
+          prefix.at("jump_boundaries") == original.at("jump_boundaries"), original.dump());
+  Export(cli, name + ".so", name + "-limited", 3, "arm64");
+  const auto limited = Json::parse(Read(name + "-limited/manifest.json"));
+  Require(!limited.contains("loaded_profile_prefixes") && !limited.contains("loaded_profile_handoffs"), name);
+  const auto include = [&](const Json& item) {
+    return "#include \"" + dir + "/" + item.at("path").get<string>() + "\"\n";
+  };
+  Write(name + ".cc", "#include <string_view>\nusing u64=unsigned long long;\nconstexpr u64 entry=" +
+      rows.at(0).at("va").dump() + R"cpp(ull;
+struct RegisterState {
+  u64 x0=1,x1=0,x3=44,x4=55,x30=99,landing=0;
+  void branch_target_identification_at(u64 pc,unsigned option){
+    if(option!=1 || landing)throw 1;
+    landing=pc;
+  }
+};
+struct Host {
+  u64 base,redirected=0,jumped=0,returned=0;
+  bool enabled=false,accept=false;
+  unsigned checks=0;
+  explicit Host(u64 bias):base(bias){}
+  u64 image_load_bias() const {return base;}
+  bool supports_target_profile(std::string_view p) const {return enabled && p=="arm64+bti";}
+  void before_jump(RegisterState&,u64 pc,u64 target){
+    if(pc!=base+entry+12)throw 2;
+    jumped=target;
+  }
+  struct Reply {bool resumed;u64 destination;};
+  Reply call_with_resume(RegisterState& s,u64 pc,u64 target){
+    if(pc!=base+entry+16 || target!=55 || s.x30!=pc+4)throw 3;
+    s.x30=99;
+    return {true,pc+4};
+  }
+  void redirect(RegisterState&,u64,u64 destination){redirected=destination;}
+  bool confirm_extent_handoff(const RegisterState& s,u64 from,u64 to){
+    if(s.x0!=2 || from!=base+entry || to!=from+20)throw 4;
+    ++checks;
+    return accept;
+  }
+  void return_to(RegisterState&,u64 target){returned=target;}
+};
+)cpp" + include(table) + include(handoffs) + "using Prefix=" + table.at("type").get<string>() +
+      "<Host>;\nusing Handoff=" + handoffs.at("type").get<string>() + R"cpp(<Host>;
+int main(){
+  for(u64 base:{0ull,0x100000000ull})for(bool jump:{false,true}){
+    Prefix prefix(base);
+    Handoff handoff(base);
+    RegisterState s;
+    s.x1=jump;
+    const auto pc=base+entry,end=pc+20;
+    if(prefix.try_prefix(s,pc) || s.x0!=1 || s.landing)return 1;
+    prefix.enabled=true;
+    if(!prefix.try_prefix(s,pc) || s.x0!=2 || s.landing!=pc+4)return 2;
+    if(jump){
+      if(prefix.jumped!=44 || prefix.redirected || s.x30!=99)return 3;
+      continue;
+    }
+    if(prefix.jumped || prefix.redirected!=end || handoff.try_handoff(s,pc,end))return 4;
+    handoff.enabled=true;
+    if(handoff.try_handoff(s,pc+4,end) || handoff.try_handoff(s,pc,end+4) || handoff.checks)return 5;
+    if(handoff.try_handoff(s,pc,end) || handoff.checks!=1 || s.x0!=2)return 6;
+    handoff.accept=true;
+    if(!handoff.try_handoff(s,pc,end) || s.x0!=9 || handoff.returned!=99 || handoff.checks!=2)return 7;
+  }
+}
+)cpp");
+  RunChecked({"ccache", compiler, "-std=c++20", "-c", name + ".cc", "-o", name + "-host.o"});
+  RunChecked({compiler, name + "-host.o", "-o", name + "-host"});
+  RunChecked({"./" + name + "-host"});
+}
+
 void Profile(const string& cli, const string& compiler) {
   Assemble("probe", Function("probe", "cnt x0,x1\nret"), false, "armv8-a+cssc");
   fs::rename("probe.o", "probe.abc");
@@ -8394,6 +8491,7 @@ int main(int argc, char** argv) try {
   Profile(cli, argv[2]);
   for (bool big : {false, true}) ProfileMachineLeaves(cli, argv[2], big);
   for (bool big : {false, true}) ProfileMachineBodies(cli, argv[2], big);
+  for (bool big : {false, true}) ProfileMachinePrefixes(cli, argv[2], big);
   LandingPolicy(cli, argv[2]);
   WaitEvents(cli, argv[2]);
   ScalableCounts(cli, argv[2], argv[3]);

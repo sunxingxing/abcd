@@ -1252,6 +1252,10 @@ struct RecoveryEvidence {
     std::optional<std::uint64_t> maximum_bias{};
     OpenResumeProof resume = OpenResumeProof::kUnverified;
 
+    bool HasPrefix() const {
+      return range_prefix || unwind_prefix || jump_prefix || instruction_prefix || state_prefix;
+    }
+
     bool CanChain() const {
       return dispatch && (resume == OpenResumeProof::kTailOnly || resume == OpenResumeProof::kExplicitDestination);
     }
