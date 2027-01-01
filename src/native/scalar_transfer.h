@@ -520,9 +520,21 @@ struct ScalarTransfer {
     return op.bits == 64 && op.RegisterMove(roles.zero);
   }
 
-  // A section-relative address retains its base only through a full-width
-  // identity or an immediate displacement. Absolute bit arithmetic requires
-  // a known load address.
+  // Both relative operands have the same unknown translation B. Only
+  // coefficients 0 and 1 are representable after modular word arithmetic.
+  // Extension and scaling may transform the integer, never the base.
+  enum class Translation { kInteger, kRelative, kUnknown };
+  static Translation RegisterSum(const Operation& op, bool left_base, bool right_base) {
+    if (op.bits != 64 || op.immediate || (op.op != Op::kAdd && op.op != Op::kSub) ||
+        (left_base && op.left_extension.width && op.left_extension.width != 64) ||
+        (right_base && (op.distance || (op.right_extension.width && op.right_extension.width != 64))))
+      return Translation::kUnknown;
+    const int coefficient = int(left_base) + (op.op == Op::kAdd ? int(right_base) : -int(right_base));
+    return coefficient == 1 ? Translation::kRelative :
+           coefficient == 0 ? Translation::kInteger : Translation::kUnknown;
+  }
+
+  // Single-source forms that preserve a relative address.
   static bool PreservesBase(const Operation& op, const RegisterRoles& roles) {
     return (Copy(op, roles) && op.right != roles.zero) ||
            (op.bits == 64 && op.immediate &&

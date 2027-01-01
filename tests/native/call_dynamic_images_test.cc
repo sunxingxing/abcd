@@ -768,16 +768,44 @@ int main() {
   Require(via_register.size() == 2 && via_register[1].at("evidence") == "register_call" &&
           via_register[0].at("call_summary").at("calls")[0].at("target_evidence") == "register_dataflow" &&
           via_register[1].contains("source"), via_register.dump());
+  const auto computed = [&](const string& tag, const string& body, bool accepted) {
+    const auto result = link("-computed-" + tag, Function("outer",
+        "str x30,[sp,#-16]!\n" + body + "\nblr x9\nldr x30,[sp],#16\nret") +
+        ".Ltarget:\nadd x0,x0,#4\nret\n", accepted ? 0 : 3);
+    if (accepted) {
+      Require(result.size() == 2 && result[1].at("evidence") == "register_call" &&
+              result[0].contains("source") && result[1].contains("source"), tag + result.dump());
+    } else {
+      Require(result.size() == 1 && result[0].at("refused") == "unproven_register_target",
+              tag + result.dump());
+    }
+  };
+  computed("scaled", "adr x9,.Ltarget-8\nmov x10,#2\nadd x9,x9,x10,lsl #2", true);
+  computed("reverse", "adr x9,.Ltarget+4\nmov x10,#-4\nadd x9,x10,x9", true);
+  computed("joined", "mov x10,#8\ncbz x0,1f\nmov x10,#4\nlsl x10,x10,#1\n"
+                     "1: adr x9,.Ltarget+8\nsub x9,x9,x10", true);
+  computed("difference", "adr x9,.Ltarget+8\nadr x10,.Ltarget\nsub x11,x9,x10\nsub x9,x9,x11", true);
+  computed("jump", "adr x9,1f-4\nmov x10,#4\nadd x9,x9,x10\nbr x9\n1: adr x9,.Ltarget", true);
+  computed("raw", "mov x9,#4", false);
+  computed("two-bases", "adr x9,.Ltarget\nadr x10,.Ltarget\nadd x9,x9,x10", false);
+  computed("negative-base", "adr x9,.Ltarget\nmov x10,#4\nsub x9,x10,x9", false);
+  computed("unknown-index", "adr x9,.Ltarget\nadd x9,x9,x0", false);
+  computed("only-difference", "adr x9,.Ltarget+4\nadr x10,.Ltarget\nsub x9,x9,x10", false);
+  computed("truncated", "adr x9,.Ltarget\nmov x10,#0\nadd x9,x10,w9,uxtw", false);
+  computed("scaled-base", "adr x9,.Ltarget\nmov x10,#0\nadd x9,x10,x9,lsl #1", false);
+  computed("backedge", "mov x10,#4\n1: adr x9,.Ltarget-4\nadd x9,x9,x10\nmov x10,#8\ncbnz x0,1b", false);
   const auto both = link("-both", Function("outer", indirect) + Function("peer", invoke(".Ltarget")) +
       ".Ltarget:\nret\n", 0);
   Require(both.size() == 3 && both[2].at("evidence") == "direct_call", both.dump());
-  const auto derived = link("-derived", Function("outer", invoke(".Lmiddle")) +
-      ".Lmiddle:\n" + indirect + "\n.Ltarget:\nadd x0,x0,#1\nret\n", 0);
-  Require(derived.size() == 3 && derived[1].at("evidence") == "direct_call" &&
-          derived[2].at("evidence") == "register_call", derived.dump());
-  const string order = big ? "be" : "le";
-  const auto nested = name + "-nested-host";
-  string program = R"(#include <cstdlib>
+  const auto replay = [&](const string& suffix, const string& middle) {
+    const auto derived = link(suffix, Function("outer", invoke(".Lmiddle")) +
+        ".Lmiddle:\n" + middle + "\n.Ltarget:\nadd x0,x0,#1\nret\n", 0);
+    Require(derived.size() == 3 && derived[1].at("evidence") == "direct_call" &&
+            derived[2].at("evidence") == "register_call", derived.dump());
+    const string order = big ? "be" : "le";
+    const auto nested = name + suffix + "-nested-host";
+    string program = R"(#include <cstdlib>
+using u32=unsigned;
 using u64=unsigned long long;
 struct RegisterState {
   u64 x0=123,x9=0,x10=0,x30=42,sp=32,base=0,slots[2]{};
@@ -797,8 +825,8 @@ struct RegisterState {
   }
 };
 )";
-  for (unsigned i = 3; i--;) program += Source(name + "-derived-out", derived[i]) + "\n";
-  Write(nested + ".cc", program + R"(
+    for (unsigned i = 3; i--;) program += Source(name + suffix + "-out", derived[i]) + "\n";
+    Write(nested + ".cc", program + R"(
 int main(){
   const u64 biases[]{0x200000,0x180000000};
   for(auto bias:biases){
@@ -810,9 +838,13 @@ int main(){
   }
 }
 )");
-  RunChecked({"ccache", tools.compiler, "-std=c++20", "-c", nested + ".cc", "-o", nested + ".o"});
-  RunChecked({tools.compiler, nested + ".o", "-o", nested});
-  RunChecked({"./" + nested});
+    RunChecked({"ccache", tools.compiler, "-std=c++20", "-c", nested + ".cc", "-o", nested + ".o"});
+    RunChecked({tools.compiler, nested + ".o", "-o", nested});
+    RunChecked({"./" + nested});
+  };
+  replay("-derived", indirect);
+  replay("-extended", "str x30,[sp,#-16]!\nadr x10,.Ltarget+8\nmov w9,#255\n"
+                      "add x9,x10,w9,sxtb #3\nmov x10,x9\nblr x9\nldr x30,[sp],#16\nret");
   const auto ambiguous = link("-diverge",
       Function("outer", "adr x9,.Lone\ncbz x0,1f\nadr x9,.Ltwo\n1: blr x9\nret") +
       ".Lone:\nret\n.Ltwo:\nret\n", 3);

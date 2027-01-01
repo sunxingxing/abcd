@@ -2685,6 +2685,21 @@ class RegisterValues {
       const auto& b = values_[uses_[node.first_use + 1].definition].fact;
       cancel = op.left == op.right || (a.SymbolicAddress() && a.SamePayload(b, terms_));
     }
+    if (!cancel && !node.vector && !node.flag_set && node.input_count == 2 &&
+        (op.op == Op::kAdd || op.op == Op::kSub) && !op.immediate) {
+      const auto& a = values_[uses_[node.first_use].definition].fact;
+      const auto& b = values_[uses_[node.first_use + 1].definition].fact;
+      if (a.kind == Kind::kRelative || b.kind == Kind::kRelative) {
+        if (a.kind == Kind::kPending || b.kind == Kind::kPending) return {};
+        if ((a.kind != Kind::kRelative && a.Bytes() != 0xff) ||
+            (b.kind != Kind::kRelative && b.Bytes() != 0xff)) return {0, Kind::kUnknown};
+        const auto result = ScalarTransfer::RegisterSum(op, a.kind == Kind::kRelative,
+                                                       b.kind == Kind::kRelative);
+        if (result == ScalarTransfer::Translation::kUnknown) return {0, Kind::kUnknown};
+        return {ScalarTransfer::Evaluate(op, a.bits, b.bits),
+                result == ScalarTransfer::Translation::kRelative ? Kind::kRelative : Kind::kExact};
+      }
+    }
     if (!cancel && flow_.TrackExpressions() && !node.flag_set && op.bits == 64 &&
         !op.immediate && !op.left_extension.width &&
         (op.op == Op::kAdd || op.op == Op::kSub) &&

@@ -817,13 +817,14 @@ std::optional<Failure> ResolveSealedCalls(Flow& flow,
   return {};
 }
 
-// A known value is always in the caller's address domain. For movable
-// images we admit only expressions equivariant under translation.
+// In movable images a known word is either a translation-invariant integer
+// or a relative address. Only the latter may bind a transfer.
 struct RegisterTargets {
   std::array<std::uint64_t, 32> address{};
   // Raw and signed targets are disjoint. Scalar arithmetic only sees raw
   // addresses. A signing site carries a dependency on its live modifier.
   std::uint32_t known = 0;
+  std::uint32_t integers = 0;  // Meaningful only for known raw words.
   std::uint32_t signed_targets = 0;
   static constexpr unsigned stack = 32;
   struct Signature {
@@ -845,7 +846,7 @@ struct RegisterTargets {
     }
   }
   static JoinResult Join(RegisterTargets& dst, const RegisterTargets& src) {
-    auto common = dst.known & src.known;
+    auto common = dst.known & src.known & ~(dst.integers ^ src.integers);
     for (auto bits = common; bits; bits &= bits - 1) {
       const auto reg = std::countr_zero(bits);
       if (dst.address[reg] != src.address[reg])
@@ -885,12 +886,13 @@ std::optional<Failure> detail::ProveRegisterTargets(FlowStorage<Graph>& flow,
       return id < 32 ? std::uint32_t{1} << id : 0u;
     };
     auto known = [&](unsigned id) { return (state.known & bit(id)) != 0; };
+    auto address_known = [&](unsigned id) { return known(id) && !(state.integers & bit(id)); };
     if (op.register_target) {
       if (op.AuthenticatesTarget()) {
         if (!(state.signed_targets & bit(op.left)) ||
             state.signatures[op.left] != RegisterTargets::SignatureOf(op))
           return "unproven_authenticated_target";
-      } else if (!known(op.left)) {
+      } else if (!address_known(op.left)) {
         return "unproven_register_target";
       }
       const auto address = state.address[op.left];
@@ -962,13 +964,14 @@ std::optional<Failure> detail::ProveRegisterTargets(FlowStorage<Graph>& flow,
     if (op.op == Op::kPointerTransform && !op.TransformsLink() &&
         op.extra == roles.zero && op.dst == op.left && op.dst != op.right &&
         (op.pointer_action == PointerAction::kSignCodeA ||
-         op.pointer_action == PointerAction::kSignCodeB) && known(op.dst)) {
+         op.pointer_action == PointerAction::kSignCodeB) && address_known(op.dst)) {
       state.signatures[op.dst] = RegisterTargets::SignatureOf(op);
       state.signed_targets |= bit(op.dst);
       state.known &= ~bit(op.dst);
       return {};
     }
     auto& dst = state.address[op.dst];
+    bool integer = false;
     if (op.op == Op::kRelativeAddress && op.symbolic_pc && !op.distance) {
       dst = start + i * 4 + static_cast<std::uint64_t>(op.displacement);
     } else if (Selects(op.op)) {
@@ -976,7 +979,7 @@ std::optional<Failure> detail::ProveRegisterTargets(FlowStorage<Graph>& flow,
       // every load bias, including after a new predecessor is discovered.
       const auto operand = [&](unsigned reg) -> std::optional<std::uint64_t> {
         if (fixed && reg == roles.zero) return 0;
-        if (!known(reg)) return {};
+        if (!address_known(reg)) return {};
         return state.address[reg];
       };
       const auto left = operand(op.left);
@@ -990,11 +993,12 @@ std::optional<Failure> detail::ProveRegisterTargets(FlowStorage<Graph>& flow,
       dst = *left & mask;
     } else {
       const auto rule = ScalarTransfer::Describe(op, roles);
-      if (!rule || (!fixed && !ScalarTransfer::PreservesBase(op, roles))) {
+      if (!rule) {
         state.known &= ~bit(op.dst);
         return {};
       }
       std::array<std::uint64_t, ScalarTransfer::max_inputs> operands{};
+      unsigned bases = 0;
       for (unsigned n = 0; n < rule->count; ++n) {
         const auto reg = rule->inputs[n];
         if (reg == roles.zero) continue;
@@ -1003,9 +1007,23 @@ std::optional<Failure> detail::ProveRegisterTargets(FlowStorage<Graph>& flow,
           return {};
         }
         operands[n] = state.address[reg];
+        if (!fixed && address_known(reg)) bases |= 1u << n;
+      }
+      if (!fixed) {
+        integer = !bases;
+        if (bases && !ScalarTransfer::PreservesBase(op, roles)) {
+          const auto result = ScalarTransfer::RegisterSum(op, bases & 1u, bases & 2u);
+          if (result == ScalarTransfer::Translation::kUnknown) {
+            state.known &= ~bit(op.dst);
+            return {};
+          }
+          integer = result == ScalarTransfer::Translation::kInteger;
+        }
       }
       dst = ScalarTransfer::Evaluate(op, operands[0], operands[1], operands[2]);
     }
+    if (integer) state.integers |= bit(op.dst);
+    else state.integers &= ~bit(op.dst);
     state.known |= bit(op.dst);
     return {};
   };

@@ -2506,6 +2506,9 @@ void IndirectCalls(const string& cli) {
                       "adr x19,.Lcallee+8\n1: sub x8,x19,#8\nb 2f\n2: blr x8\nret");
   program += Function("sum_local", "blr x3\nadr x8,.Lcallee+8\nmov x19,#8\nsub x8,x8,x19\nblr x8\nret");
   program += Function("sum_old", "mov x19,#8\nblr x3\nadr x8,.Lcallee+8\nsub x8,x8,x19\nblr x8\nret");
+  program += Function("sum_unknown", "blr x3\nadr x8,.Lcallee+8\nsub x8,x8,x0\nblr x8\nret");
+  program += Function("difference_old", "adr x19,.Lcallee+8\nblr x3\nadr x9,.Lcallee\n"
+                      "sub x10,x19,x9\nadr x8,.Lcallee+8\nsub x8,x8,x10\nblr x8\nret");
   // A sealed flags join is not a GPR join. Its exact bits may still
   // originate in a register that crossed the earlier call.
   program += Function("old_flags", "mov x19,#0\nblr x3\nmsr nzcv,x19\nb 1f\n"
@@ -2536,7 +2539,7 @@ void IndirectCalls(const string& cli) {
     for (const string image : {"paths.o", "paths"}) {
       const auto output = (big ? "paths-be-" : "paths-le-") + image;
       const auto entries = PartialExport(cli, image, output);
-      Require(entries.size() == 33 + std::size(cases), output + ": unexpected symbol set");
+      Require(entries.size() == 35 + std::size(cases), output + ": unexpected symbol set");
       Require(entries.at("leaf").contains("source"), output + ": missing leaf source");
       const auto conditional = [&](const Json& edge, unsigned reg) {
         Require(edge.at("target_register") == reg && edge.at("target_source") == "indirect" &&
@@ -2590,15 +2593,14 @@ void IndirectCalls(const string& cli) {
       conditional(site("offset_old", 1), 8);
       local(site("offset_join", 1), 8);
       conditional(site("offset_mixed", 1), 8);
-      if (image == "paths") {
-        local(site("sum_local", 1), 8);
-        conditional(site("sum_old", 1), 8);
-        conditional(site("old_flags", 1), 8);
-      } else {
-        // Register arithmetic lacks a section-relative relocation proof.
-        for (auto name : {"sum_local", "sum_old", "old_flags"})
-          Require(site(name, 1).at("transfer_resolution") == "unknown", site(name, 1).dump());
-      }
+      local(site("sum_local", 1), 8);
+      conditional(site("sum_old", 1), 8);
+      conditional(site("old_flags", 1), 8);
+      // Cancelling the section base cannot cancel an ABI dependency.
+      conditional(site("difference_old", 1), 8);
+      const auto& unknown_sum = site("sum_unknown", 1);
+      Require(unknown_sum.at("transfer_resolution") == "unknown" &&
+              !unknown_sum.contains("conditional_transfer"), unknown_sum.dump());
       for (const auto i : {0, 2})
         Require(calls.at(i).at("transfer_resolution") == "unknown" &&
                 !calls.at(i).contains("conditional_transfer"), calls.at(i).dump());
