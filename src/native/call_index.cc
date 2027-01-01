@@ -3262,8 +3262,10 @@ static std::optional<artifact::CheckedSource> FinishChecked(
       (!checked.dependencies.empty() && source->stateful.result_bits) ||
       source->store_bits || source->load_result) return {};
   checked.registers.general |= std::uint32_t{1} << link;
-  return artifact::CheckedSource{std::move(*source), checked.registers.general, std::move(checked.writes),
-                                 std::move(checked.dependencies), checked.registers.vector_low64};
+  artifact::CheckedSource body{std::move(*source), checked.registers.general, std::move(checked.writes),
+                               std::move(checked.dependencies), checked.registers.vector_low64};
+  body.checks_closed_tail = checked.checks_closed_tail;
+  return body;
 }
 
 std::optional<artifact::CheckedSource> CallIndex::RecoverChecked(
@@ -3515,7 +3517,7 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
         // Sealed SSA and exact image binding prove the destination only.
         // The edge walk independently requires either a checked adapter or
         // a closed call contract, including for mixed direct/indirect calls.
-        if (!SupportsCheckedReturn(op, !checked->available.empty()))
+        if (!SupportsCheckedReturn(op, !checked->available.empty() || op.PlainDirectCall()))
           return Failure{0, "unsupported_checked_control", Stage::kControl};
         // A register jump becomes a tail only after target propagation
         // validates all incoming paths and Resolve binds the image entry.
@@ -3803,6 +3805,8 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
     return true;
   };
   auto attach_store = [&](CallFrame& caller, std::size_t site, const Proof& proof) {
+    if (caller.effects.return_checks && caller.flow.graph[site].operation->op == Op::kTailCall)
+      return false;
     if (!proof.abi.StateOnlyWriter()) return attach_store_effect(caller, site, proof);
     const auto& op = *caller.flow.graph[site].operation;
     if (proof.abi.Status() == Summary::kTailWriter && proof.record &&
@@ -3875,11 +3879,15 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
         checked->dependencies.push_back(id);
         continue;
       }
-      // A checked tail has no local continuation. Only an actual child
-      // adapter can return its guard result to this wrapper. A provisional
-      // summary or another site's checked target cannot authorize the tail.
-      if (!current && checked && frame.flow.graph[site].operation->op == Op::kTailCall)
-        return {Step::kReject};
+      // A direct tail may use the ordinary state adapter only after the
+      // same private-return proof as a closed call. Writer, environment
+      // and abrupt summaries reject checked tails on both lookup paths.
+      if (!current && checked && point.operation->op == Op::kTailCall) {
+        if (!point.operation->PlainDirectCall() || frame.flow.boundaries.environment_transfer)
+          return {Step::kReject};
+        checked->checks_closed_tail = true;
+        frame.effects.entry_region = true;
+      }
       // Never wait for an in-progress dependency in another reader.
       const auto summary = lookup(id);
       const auto status = summary.abi.Status();

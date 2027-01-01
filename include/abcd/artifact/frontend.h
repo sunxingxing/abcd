@@ -644,6 +644,8 @@ struct CheckedSource {
   bool delegates_to_body = false;
   std::optional<std::size_t> incomplete_before{};
   bool guarded_dispatch = false;
+  // The body may stop before a closed tail even without a checked child.
+  bool checks_closed_tail = false;
 };
 // An encoded operand, never evidence that the target is callable or bound.
 struct RelativeDestination {

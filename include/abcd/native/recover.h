@@ -373,6 +373,7 @@ struct CheckedReturns {
   std::vector<artifact::CheckedWrite> writes;
   std::span<const std::size_t> available{};
   std::vector<std::size_t> dependencies;
+  bool checks_closed_tail = false;
   void Project(const Flow& flow, const RegisterFacts& reads, std::uint32_t inputs,
                std::span<const StateCall> calls, std::span<const artifact::AddressArgument> arguments);
 };
@@ -863,7 +864,10 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
     return *failure;
   if (rejected_cleanup) return *rejected_cleanup;
   auto layout = PlanControl(flow.graph);
-  if (!effects.dispatch.empty() || !effects.checked_dependencies.empty()) {
+  const bool closed_tail = effects.checked && effects.checked->checks_closed_tail;
+  if (closed_tail && *effects.return_checks)
+    effects.return_checks->general |= std::uint32_t{1} << target.roles.link;
+  if (!effects.dispatch.empty() || !effects.checked_dependencies.empty() || closed_tail) {
     // An early return inside a local lambda would resume the enclosing body.
     for (const auto& range : layout.ranges)
       if (range.kind == LayoutRange::Kind::kBeginScope)

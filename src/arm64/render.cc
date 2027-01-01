@@ -3701,7 +3701,8 @@ void DefineChecked(artifact::CheckedSource& checked, std::size_t index,
   // All original returns leave this local body. There is no public
   // unchecked helper, and memory faults bypass the normal exit test.
   ScalarSyntax syntax{"const auto execute = [](RegisterState& s)", "execute(s)"};
-  if (!checked.dependencies.empty() || checked.incomplete_before || checked.guarded_dispatch) {
+  if (!checked.dependencies.empty() || checked.incomplete_before || checked.guarded_dispatch ||
+      checked.checks_closed_tail) {
     text += "  bool completed = true;\n";
     syntax.declaration = "const auto execute = [&](RegisterState& s)";
     condition = "completed && (" + condition + ")";
@@ -5170,6 +5171,9 @@ native::Result Render(const native::StructuredFunction& function) {
       // destination executes. A failed check must not run its side effects.
       if (o.op == Op::kTailCall && !dispatch_condition.empty())
         emit_failure("  if (!(" + dispatch_condition + ")) return ", invalid_return);
+      if (o.op == Op::kTailCall && plan.transfer_checks && plan.dispatch.empty())
+        emit("  if (!(" + ReturnCondition(nullptr, plan.transfer_checks) +
+             ")) return void(completed = false);\n");
       if (o.relocated_call)
         emit(string(o.op == Op::kTailCall ? "  s.require_direct_jump("
                                           : "  s.require_direct_call(") +
@@ -5271,11 +5275,6 @@ native::Result Render(const native::StructuredFunction& function) {
       const auto name = "function_" + to_string(point.target);
       if (!plan.checked_dependencies.empty() &&
           std::ranges::binary_search(plan.checked_dependencies, point.target)) {
-        // The wrapper already owns the entry snapshot. Check it before
-        // the tail, not only after a possibly effectful child returns.
-        if (o.op == Op::kTailCall && plan.dispatch.empty())
-          emit("  if (!(" + ReturnCondition(nullptr, plan.transfer_checks) +
-               ")) return void(completed = false);\n");
         begin_call("bool checked_" + name + "(RegisterState&)");
         emit_failure("  if (!checked_" + name + "(s)) return ",
                      plan.dispatch.empty() ? "void(completed = false)" : invalid_return);

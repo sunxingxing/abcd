@@ -293,6 +293,25 @@ begin tail_writer
   b writer
 finish tail_writer
 
+begin checked_tail
+  str d12,[sp,#-16]!
+  str w1,[x0]
+  ldr d12,[sp],#16
+  b closed_target
+finish checked_tail
+
+begin closed_target
+  add x0,x0,#3
+  ret
+finish closed_target
+
+begin nonprivate_tail
+  str x30,[sp,#-16]!
+  str w1,[x0]
+  ldr x30,[sp],#16
+  b writer
+finish nonprivate_tail
+
 begin recursive_call
   save
   cbz x2,2f
@@ -580,6 +599,22 @@ void Recover(const string& image, std::ostream& out, Bodies& bodies, bool strict
     std::map<string, std::size_t> slots;
     for (const auto& fn : backend.Functions())
       slots.emplace(string(fn.name), slots.size());
+    const auto tail = slots.at("checked_tail");
+    auto closed_tail = [&] {
+      const auto checked = backend.RecoverChecked(tail);
+      Require(checked && checked->checks_closed_tail && checked->dependencies.empty() &&
+              checked->checked_registers == (1u << 30) && checked->checked_vector_low64 == (1u << 12),
+              "closed tail requires the link and the affected vector save");
+      return checked->body.text;
+    };
+    if (strict_first)
+      Require(std::holds_alternative<artifact::Source>(backend.Recover(slots.at("closed_target"))),
+              "closed target rejected");
+    const auto first_tail = closed_tail();
+    Require(std::holds_alternative<artifact::Failure>(backend.Recover(tail)) &&
+            closed_tail() == first_tail, "checked tail reused an invalid contract");
+    if (strict_first) bodies.emplace("checked_tail", first_tail);
+    else Require(bodies.at("checked_tail") == first_tail, "checked tail depends on cache order");
     // Produce the child without a strict lookup. Checked recovery must
     // compose immediately, even when its strict cache slot is still empty.
     const auto compose = [&](const string& parent, const string& child) {
@@ -713,7 +748,7 @@ void Recover(const string& image, std::ostream& out, Bodies& bodies, bool strict
             vector->checked_vector_low64 == (1u << 8) &&
             std::holds_alternative<artifact::Failure>(backend.Recover(vector_id)),
             "conditional low-lane preservation must not become a strict proof");
-    for (const auto name : {"known_overlap", "ordered_write", "tail_writer",
+    for (const auto name : {"known_overlap", "ordered_write", "tail_writer", "nonprivate_tail",
                             "recursive_call"})
       Require(!backend.RecoverChecked(slots.at(name)), string(name) + ": unsafe checked recovery");
 

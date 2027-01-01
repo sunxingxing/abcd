@@ -252,7 +252,9 @@ Examples Mixed() {
       {"wide_pair", save_link + "stp x1,x2,[x3,#-8]\n" + restore_link, link_modified, {30}},
       {"pair_update", save_link + "stp x1,x2,[x3],#16\n" + restore_link, link_modified, {30}},
       {"pair_guard", save_link + "bl pair_store\n" + restore_link, unproven, {30}, "pair_store", 4},
-      {"tail_exit", save_link + "str w1,[x3]\nldr x30,[sp],#16\nb reader", link_modified},
+      {"tail_exit", save_link + "str w1,[x3]\nldr x30,[sp],#16\nb reader", link_modified, {30}},
+      {"tail_bypass", save_link + "str w1,[x3]\nldr x30,[sp],#16\ncbz x2,1f\nb reader\n1: ret",
+       link_modified, {30}},
       {"indirect", save_link + "adr x9,reader\nblr x9\nstr w1,[x3]\n" + restore_link,
        link_modified, {30}, "reader", 8, 9},
       {"recursive", save_link + "bl recursive\nstr w1,[x3]\n" + restore_link,
@@ -555,18 +557,30 @@ struct RegisterState {
   }
 };
 )cpp";
-  for (const auto* name : {"single", "single_index", "writer"})
+  for (const auto* name : {"single", "single_index", "writer", "reader"})
     source << Read(directory / rows.at(name).at("source").get<string>()) << '\n';
   for (const auto* name : {"checked_local", "single_call", "single_register", "single_dynamic",
                            "pair_store", "wide_pair", "pair_update", "pair_guard", "vector_save", "vector_writer",
                            "vector_index", "vector_signed", "structure_list", "structure_interleave",
-                           "structure_lane"}) {
+                           "structure_lane", "tail_exit", "tail_bypass"}) {
     const auto& checked = rows.at(name).at("checked_return");
     source << Read(directory / checked.at("path").get<string>()) << '\n'
            << "constexpr auto " << name << " = &" << checked.at("entry").get<string>() << ";\n";
   }
   source << R"cpp(
 int main() {
+  for (auto run : {tail_exit, tail_bypass}) {
+    RegisterState clean;
+    if (!run(clean) || clean.loads != 2 || clean.x0 != 17 || clean.sp != 96 ||
+        clean.x30 != clean.link) return 31;
+    RegisterState damaged;
+    damaged.x3 = 80;
+    if (run(damaged) || damaged.loads != 1 || damaged.sp != 96 || damaged.x0 ||
+        damaged.x30 != ((damaged.link >> 32) << 32 | 17)) return 32;
+  }
+  RegisterState bypassed;
+  bypassed.x2 = 0;
+  if (!tail_bypass(bypassed) || bypassed.loads != 1 || bypassed.x0) return 33;
   for (u64 address : {40, 80, 88}) {
     RegisterState s;
     s.x2 = address;
@@ -861,7 +875,9 @@ struct RegisterState {
   }
 };
 )cpp";
+  source << Read(directory / rows.at("strict_child").at("source").get<string>()) << '\n';
   for (auto name : {"inner", "tail_direct", "tail_register", "tail_chain", "tail_loop", "tail_restore", "tail_twice",
+                    "tail_after_checked",
                     "tail_vector"}) {
     const auto& checked = rows.at(name).at("checked_return");
     source << Read(directory / checked.at("path").get<string>()) << '\n'
@@ -879,6 +895,10 @@ int main() {
     if (run(damaged) || damaged.sp != 96 || damaged.x30 != 17 || damaged.writes != 1) return 2;
   }
   RegisterState child;
+  RegisterState mixed;
+  if (!tail_after_checked(mixed) || mixed.x0 != 8 || mixed.writes != 1) return 6;
+  mixed.x3 = 80;
+  if (tail_after_checked(mixed) || mixed.x0 != 8 || mixed.x30 != 17 || mixed.writes != 2) return 7;
   child.x3 = 64;
   if (tail_twice(child) || child.sp != 80 || child.x30 != 17 || child.writes != 1) return 3;
   RegisterState vector;
@@ -1390,10 +1410,13 @@ void CheckComposition(const string& cli, const string& image, bool reverse) {
       {"tail_direct", "b inner"},
       {"tail_vector", "str d9,[sp,#-16]!\nstr w1,[x3]\nldr d9,[sp],#16\nb inner"},
       {"tail_twice", save_link + "bl inner\nldr x30,[sp],#16\nb inner"},
+      {"tail_after_checked", save_link + "bl inner\nldr x30,[sp],#16\nb strict_child"},
       {"tail_restore", save_link + "str w1,[x3]\nldr x30,[sp],#16\nb inner"},
       {"tail_register", "adr x9,inner\nbr x9"},
       {"tail_chain", "b tail_direct"},
       {"tail_bad_frame", "sub sp,sp,#16\nb inner"},
+      {"tail_dirty", save_link + "str w1,[x3]\nb strict_child"},
+      {"tail_overlap", save_link + "str w1,[sp]\nldr x30,[sp],#16\nb strict_child"},
       {"tail_unknown", save_link + "bl inner\nldr x30,[sp],#16\nbr x9"},
       {"tail_loop", "cbz x0,1f\nb inner\n1: b tail_loop"},
       {"tail_cycle", "cbz x0,1f\nb inner\n1: b cycle_peer"},
@@ -1409,13 +1432,14 @@ void CheckComposition(const string& cli, const string& image, bool reverse) {
   for (const auto& row : manifest.at("entries"))
     rows.emplace(row.at("symbol").get<string>(), row);
   Count(report, "written", 1);
-  Count(report, "checked_returns", 14);
+  Count(report, "checked_returns", 15);
   Require(rows.at("strict_child").at("recovery_level") == "strict" &&
           !rows.at("strict_child").contains("checked_return"), report.dump());
   for (const auto& [name, child] : std::map<string, string>{{"outer", "middle"}, {"middle", "inner"},
           {"via_register", "inner"}, {"via_link", "middle"},
           {"tail_direct", "inner"}, {"tail_register", "inner"}, {"tail_chain", "tail_direct"}, {"tail_loop", "inner"},
           {"tail_restore", "inner"}, {"tail_twice", "inner"}, {"tail_vector", "inner"},
+          {"tail_after_checked", "inner"},
           {"strict_first", "middle"}, {"checked_first", "middle"}}) {
     const auto& row = rows.at(name);
     const auto& checked = row.at("checked_return");
@@ -1429,7 +1453,11 @@ void CheckComposition(const string& cli, const string& image, bool reverse) {
             "wrong dynamic check count: " + code);
   }
   if (!reverse) ExecuteTails(directory, rows);
+  Require(rows.at("tail_dirty").at("refused") == "unbalanced_stack" &&
+          rows.at("tail_dirty").at("entry_region").at("stop_offsets") == Json::array({8}) &&
+          rows.at("tail_overlap").at("refused") == link_modified, report.dump());
   for (auto name : {"cycle", "opaque", "ambiguous", "no_contract", "missing_contract",
+                    "tail_dirty", "tail_overlap",
                     "tail_bad_frame", "tail_unknown", "tail_cycle", "cycle_peer"})
     Require(!rows.at(name).contains("checked_return"), rows.at(name).dump());
 }
