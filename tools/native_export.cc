@@ -2145,9 +2145,12 @@ class ProviderLinks {
   struct Prefix {
     std::string_view group, name;
   };
+  struct LandingPath {
+    std::size_t function;
+  };
   struct Site {
     ProviderLinks* links;
-    std::variant<std::size_t, Prefix> owner;
+    std::variant<std::size_t, Prefix, LandingPath> owner;
     std::size_t offset;
     Transfer transfer;
 
@@ -2163,10 +2166,31 @@ class ProviderLinks {
         site["group"] = prefix->group;
         site["prefix"] = prefix->name;
         it->second["prefix_sites"].push_back(std::move(site));
+      } else if (const auto* landing = std::get_if<LandingPath>(&owner)) {
+        site["function"] = landing->function;
+        it->second["landing_sites"].push_back(std::move(site));
       } else {
         site["function"] = std::get<std::size_t>(owner);
         it->second["sites"].push_back(std::move(site));
       }
+    }
+  };
+
+  struct ExceptionUses {
+    ProviderLinks* links;
+    std::size_t function;
+
+    // A personality pointer belongs to the frame, without a call PC.
+    void Observe(const artifact::ImportWrite& write, std::uint64_t alignment) const {
+      if (!links) return;
+      const auto it = links->groups_.find(write.symbol_index);
+      if (it == links->groups_.end()) return;
+      it->second["personality_uses"].push_back({{"function", function}, {"slot_va", write.destination.value},
+                                                {"requires_bias_multiple_of", alignment}});
+    }
+
+    Site Landing(const artifact::ReadingCall& call) const {
+      return {links, LandingPath{function}, call.offset, call.tail ? Transfer::kTail : Transfer::kCall};
     }
   };
 
@@ -2178,7 +2202,8 @@ class ProviderLinks {
     auto rows = Json::array();
     for (auto& [symbol, group] : groups_) {
       if (!group.contains("sites")) {
-        if (!group.contains("prefix_sites")) continue;
+        if (!group.contains("prefix_sites") && !group.contains("landing_sites") &&
+            !group.contains("personality_uses")) continue;
         group["sites"] = Json::array();
       }
       group["import_index"] = symbol;
@@ -2218,7 +2243,9 @@ struct TargetSlot {
 };
 
 std::optional<TargetSlot> DescribeLinkedSlot(const artifact::ModuleInfo* module, artifact::LoadCoordinate base,
-                                             artifact::ProcedureEntries& entries, ProviderLinks::Site site) {
+                                             artifact::ProcedureEntries& entries, const auto& site)
+    requires requires(const artifact::ImportWrite& write) { site.Observe(write, base.bias_alignment); }
+{
   if (const auto* definition = module ? module->FindPointerDefinition({base.address}) : nullptr) {
     auto slot = DescribeSlotDefinition(*definition, entries);
     slot["requires_bias_multiple_of"] = base.bias_alignment;
@@ -4094,7 +4121,8 @@ void IncludeSpecification(std::map<std::size_t, Json>& nodes, const artifact::Ex
 bool DescribeReadingExceptions(Json& view, const artifact::Function& f,
                                const artifact::RecoveryEvidence& facts, const std::string& id,
                                const MachineOutput& output, const artifact::Backend& backend,
-                               artifact::ProcedureEntries& entries, ProcedurePrefixes* prefixes = nullptr) {
+                               artifact::ProcedureEntries& entries, ProcedurePrefixes* prefixes = nullptr,
+                               ProviderLinks::ExceptionUses uses = {}) {
   const auto description = backend.Describe();
   auto& boundary = view["exception_boundary"];
   boundary = ExceptionBoundary();
@@ -4107,7 +4135,7 @@ bool DescribeReadingExceptions(Json& view, const artifact::Function& f,
       // The unwind encoding already gives a linked slot, independent of PC
       // page rounding. Metadata is not a call site or a binding proof.
       if (candidate->indirect) {
-        if (auto slot = DescribeLinkedSlot(description.module, {candidate->personality_address, 1}, entries, {}))
+        if (auto slot = DescribeLinkedSlot(description.module, {candidate->personality_address, 1}, entries, uses))
           boundary["candidate_layout"][slot->Key()] = std::move(slot->declaration);
       }
     } else {
@@ -4185,7 +4213,7 @@ bool DescribeReadingExceptions(Json& view, const artifact::Function& f,
       }
       auto& nested = region.at("calls");
       for (const auto& call : handlers->calls)
-        nested.push_back(DescribeTransfer(f.start, call, description, entries, prefixes));
+        nested.push_back(DescribeTransfer(f.start, call, description, entries, prefixes, uses.Landing(call)));
       layout->VisitWithFrames(handlers->calls, [&](auto index, const auto* route, const auto* frame) {
         if (!layout->candidate) selection.Include(handlers->calls[index], route, true);
         describe(nested.at(index), route, frame);
@@ -5236,7 +5264,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                 row["reading"]["continuation"] = "bounded_paths";
               if (summary.reading_omits_handlers) {
                 if (!DescribeReadingExceptions(row["reading"], f, facts, id, *output, backend,
-                                               procedure_entries, &procedure_prefixes))
+                                               procedure_entries, &procedure_prefixes, {&links, entries.size()}))
                   return fail("write_exception_selection");
               }
               if (summary.incomplete_continuation) {

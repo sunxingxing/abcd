@@ -1075,6 +1075,46 @@ void PersonalitySlots(const Tools& tools, bool big) {
               view.dump());
     }
   }
+  // Only the frame pointer and a call in its landing path use the provider.
+  // An addend invalidates the former without disturbing the latter.
+  link(library, ".text\n.global dispatch,finish\n.type dispatch,%function\n"
+                "dispatch: ret\n.size dispatch,.-dispatch\n.type finish,%function\n"
+                "finish: ret\n.size finish,.-finish\n", false);
+  for (bool offset : {false, true}) {
+    auto program = SiteProgram({"indirect_last", {4, 4, 16, 0}, invalid});
+    program.replace(program.rfind("bl helper"), 9, "bl finish");
+    const string pointer = ".xword __gxx_personality_v0";
+    program.replace(program.find(pointer), pointer.size(), offset ? ".xword dispatch+8" : ".xword dispatch");
+    link(stem, program, true);
+    const auto dir = stem + (offset ? "-addend" : "-joined");
+    RunChecked({tools.engine, "d", stem, "--json", "-o", dir, "--elf-provider", library});
+    const auto manifest = Json::parse(cli_fixture::Read(dir + "/manifest.json"));
+    const auto& owner = manifest.at("entries").at(0);
+    Require(owner.at("refused") == "unverified_exception_table" &&
+            !owner.at("semantic_verification").at("strict"), owner.dump());
+    const auto& boundary = owner.at("reading").at("exception_boundary");
+    const auto& layout = boundary.at("candidate_layout");
+    const auto& call = boundary.at("candidate_handlers").at("calls").at(0);
+    const auto& groups = manifest.at("provider_links");
+    Require(groups.size() == (offset ? 1u : 2u) && !layout.at("verified") &&
+            !boundary.contains("selection") && layout.contains("slot_import") != offset, boundary.dump());
+    for (const auto& group : groups) {
+      Require(!group.at("binding_verified") && group.at("sites").empty() &&
+              group.at("references").size() == 1, group.dump());
+      const bool frame = group.contains("personality_uses");
+      const auto& slot = frame ? layout.at("slot_import") : call.at("link_symbol");
+      const auto& uses = group.at(frame ? "personality_uses" : "landing_sites");
+      const auto& use = uses.at(0);
+      Require(uses.size() == 1 && group.at("import_index") == slot.at("index") &&
+              use.at("function") == 0 && use.at("slot_va") == slot.at("slot_va"), group.dump());
+      if (frame)
+        Require(!use.contains("byte_offset") && !use.contains("kind") &&
+                use.at("requires_bias_multiple_of") == 1 && slot.at("name") == "dispatch", group.dump());
+      else
+        Require(use.at("byte_offset") == 16 && use.at("kind") == "call" &&
+                use.at("evidence") == "procedure_linkage_table" && slot.at("name") == "finish", group.dump());
+    }
+  }
   // An imported type behind a slot must retain its own symbol when the
   // shared object is projected through a consumer with a different module.
   auto program = SiteProgram({"indirect_slot", {}, invalid});
