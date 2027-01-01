@@ -4467,8 +4467,8 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
         const auto site = selections[next_selection++];
         const auto left = input_source(site, plan[site].left, false);
         const auto right = input_source(site, plan[site].right, false);
-        if (left || right)
-          origins->base_selections.push_back({flow_.graph[site].Word(site) * 4, left, right});
+        // A flag writer may be identifiable even if neither data input is.
+        origins->base_selections.push_back({flow_.graph[site].Word(site) * 4, left, right});
       }
       // Follow only the published, unique load edges. Cache shared suffixes
       // and failures alike. A revisit during the walk sees a failed root.

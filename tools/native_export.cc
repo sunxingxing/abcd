@@ -382,6 +382,9 @@ void WriteBaseLoads(std::ostream& out, const Json& view) {
   if (const auto selections = view.find("target_base_selections"); selections != view.end()) {
     for (const auto& selection : *selections) {
       out << "// Selection at +" << selection.at("byte_offset");
+      if (selection.contains("flags_offset")) out << ", flags last written at +" << selection.at("flags_offset");
+      if (selection.contains("condition_holds"))
+        out << (selection.at("condition_holds").get<bool>() ? ", condition always true" : ", condition always false");
       if (selection.contains("true_source")) WriteBaseSource(out, selection.at("true_source"), "true input");
       if (selection.contains("false_source")) WriteBaseSource(out, selection.at("false_source"), "false input");
       out << ". Inputs before selection.\n";
@@ -2322,6 +2325,8 @@ void DescribeBaseLoads(Json& view, std::span<const artifact::TargetBaseLoad> loa
                        std::span<const artifact::TargetBaseSelection> selections = {}) {
   for (const auto& selection : selections) {
     Json node{{"byte_offset", selection.offset}};
+    if (selection.flags_offset) node["flags_offset"] = *selection.flags_offset;
+    if (selection.condition_holds) node["condition_holds"] = *selection.condition_holds;
     if (selection.when_true) node["true_source"] = DescribeBaseSource(*selection.when_true);
     if (selection.when_false) node["false_source"] = DescribeBaseSource(*selection.when_false);
     view["target_base_selections"].push_back(std::move(node));

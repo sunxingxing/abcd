@@ -5,6 +5,7 @@
 #include <array>
 #include <bit>
 #include <limits>
+#include <map>
 #include <unordered_map>
 #include <utility>
 
@@ -1000,6 +1001,69 @@ detail::FlagSet DiscoveryFlags(const Operation& op, const RegisterRoles& roles,
   const auto test = carry ? conditions[2] : compare ? conditions[op.condition] : UINT16_MAX;
   if (compare && !(prior & test)) return Tuple(op.fallback_flags);
   return ArithmeticFlagSet(op, left, right, prior & test, prior & ~test, difference).value_or(UINT16_MAX);
+}
+
+// A reaching writer and the set of possible NZCV tuples are independent
+// facts. Distinct definitions can still agree on the selection outcome.
+void ProveSelectionFlags(const Flow& flow, const RegisterRoles& roles,
+                         std::vector<artifact::TargetBaseSelection>& selections) {
+  if (selections.empty()) return;
+  struct State {
+    detail::FlagSet possible = UINT16_MAX;
+    std::optional<std::size_t> writer{};
+  };
+  const auto join = [](State& current, const State& incoming) {
+    if (!incoming.possible) return JoinResult{};
+    if (!current.possible) {
+      current = incoming;
+      return JoinResult{true};
+    }
+    const auto before = current;
+    current.possible |= incoming.possible;
+    if (current.writer != incoming.writer) current.writer.reset();
+    return JoinResult{current.possible != before.possible || current.writer != before.writer};
+  };
+  PhaseArena scratch;
+  std::pmr::map<std::size_t, artifact::TargetBaseSelection*> requested(&scratch);
+  for (auto& item : selections) requested.emplace(item.offset, &item);
+  const auto transfer = [&](std::size_t site, const Operation& op, State& state) -> std::string_view {
+    if (!state.possible) return {};
+    if (op.op == Op::kCall || op.EnvironmentTransfer()) {
+      state = {};
+      return {};
+    }
+    const auto offset = flow.graph[site].Word(site) * 4;
+    if (detail::Selects(op.op) && op.condition < detail::conditions.size()) {
+      if (const auto it = requested.find(offset); it != requested.end()) {
+        auto& item = *it->second;
+        // A later predecessor can invalidate either observation.
+        item.flags_offset = state.writer;
+        item.condition_holds.reset();
+        const auto yes = state.possible & detail::conditions[op.condition];
+        if (!yes || yes == state.possible) item.condition_holds = yes != 0;
+      }
+    }
+    if (op.flags) {
+      const auto operand = [&](unsigned reg, bool stack) -> std::optional<std::uint64_t> {
+        if (!stack && reg == roles.zero) return 0;
+        return {};
+      };
+      state.possible = DiscoveryFlags(op, roles, state.possible, operand(op.left, op.left_stack),
+          op.immediate ? std::optional{op.value} : operand(op.right, op.right_stack), {});
+      state.writer = offset;
+    }
+    return {};
+  };
+  const auto edge = [](const Operation& op, ir::FlowEdgeKind kind, State& state) {
+    if (op.op == Op::kConditional)
+      state.possible &= detail::BranchFlags(op.condition, kind == ir::FlowEdgeKind::kTaken);
+  };
+  // Unlike discovery we have a sealed graph. Empty edges stay empty,
+  // including across flag writes, and cannot establish a vacuous proof.
+  (void)detail::Propagate(flow, State{}, join, transfer, Stage::kControl, nullptr, edge);
+  std::erase_if(selections, [](const auto& item) {
+    return !item.when_true && !item.when_false && !item.flags_offset && !item.condition_holds;
+  });
 }
 
 // In movable images a known word is either a translation-invariant integer
@@ -3431,6 +3495,7 @@ void CallIndex::ReadControl(std::size_t index, Flow& flow,
       evidence.summary.calls[call].target_root = root;
     }
     evidence.summary.target_base_selections = std::move(origins.base_selections);
+    ProveSelectionFlags(flow, target_.roles, evidence.summary.target_base_selections);
     for (auto& load : origins.base_load_sites)
       evidence.summary.target_base_loads.push_back({TargetOperand(flow.graph[load.site], load.site, target_.roles,
                                                                  load.part),

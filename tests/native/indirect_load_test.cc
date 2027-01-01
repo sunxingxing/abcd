@@ -599,6 +599,26 @@ void SelectionInputs(const string& cli, const string& clang, const string& linke
           text.find("false input from entry reg3") != string::npos, text);
 }
 
+void SelectionFlags(const string& cli, const string& clang, const string& linker,
+                    const string& setup, std::optional<unsigned> writer,
+                    std::optional<bool> holds, bool big = false) {
+  cli_fixture::Workspace workspace;
+  const auto row = Export(cli, clang, linker, setup +
+      "csel x8,x0,x1,eq; cmp x2,x3; ldr x9,[x8]; blr x9; ret; 2: ret", big);
+  const auto& summary = row.at("call_summary");
+  const auto& pick = summary.at("target_base_selections").at(0);
+  const auto& call = summary.at("calls").back();
+  Require(pick.contains("flags_offset") == writer.has_value() &&
+          (!writer || pick.at("flags_offset") == *writer) &&
+          pick.contains("condition_holds") == holds.has_value() &&
+          (!holds || pick.at("condition_holds") == *holds) &&
+          !call.contains("target_root") && !call.contains("target_slot_import") &&
+          !row.contains("source"), summary.dump());
+  const auto text = Read("out/" + row.at("reading").at("path").get<string>());
+  if (writer) Require(text.find("flags last written at +" + std::to_string(*writer)) != string::npos, text);
+  if (holds) Require(text.find(*holds ? "condition always true" : "condition always false") != string::npos, text);
+}
+
 void PartialSelection(const string& cli, const string& clang, const string& linker) {
   cli_fixture::Workspace workspace;
   const auto row = Export(cli, clang, linker,
@@ -2497,6 +2517,19 @@ int main(int argc, char** argv) try {
   for (bool big : {false, true}) SelectedPointer(argv[1], argv[2], argv[3], big);
   for (bool big : {false, true}) SelectionInputs(argv[1], argv[2], argv[3], big);
   PartialSelection(argv[1], argv[2], argv[3]);
+  for (bool big : {false, true}) {
+    SelectionFlags(argv[1], argv[2], argv[3], "cmp x2,x2; ", 0, true, big);
+    SelectionFlags(argv[1], argv[2], argv[3], "nop; cmp x2,x3; b.eq 2f; ", 4, false, big);
+    SelectionFlags(argv[1], argv[2], argv[3], "cmp x2,x3; b.ne 2f; ", 0, true, big);
+  }
+  SelectionFlags(argv[1], argv[2], argv[3], "cmp x2,x3; ", 0, {});
+  SelectionFlags(argv[1], argv[2], argv[3], "cmp x2,x2; blr x4; ", {}, {});
+  SelectionFlags(argv[1], argv[2], argv[3], "cmp x2,x2; cbz x1,1f; cmp x3,x3; 1: ", {}, true);
+  SelectionFlags(argv[1], argv[2], argv[3], "cmp x2,x2; cbz x1,1f; cmp x3,x4; 1: ", {}, {});
+  SelectionFlags(argv[1], argv[2], argv[3], "cmp x2,x2; b 1f; 3: cmp x3,x4; 1: cbnz x5,3b; ", {}, {});
+  SelectionFlags(argv[1], argv[2], argv[3], "cmp x2,x2; b 1f; 3: cmp x3,x3; 1: cbnz x5,3b; ", {}, true);
+  SelectionFlags(argv[1], argv[2], argv[3], "cmp x2,x2; b.eq 2f; ", {}, {});
+  SelectionFlags(argv[1], argv[2], argv[3], "cmp x2,x3; b.eq 1f; 1: ", 0, {});
   RetrySelection(argv[1], argv[2], argv[3]);
   BaseSource(argv[1], argv[2], argv[3], "csinc x8,xzr,x2,ne; ",
              {{"kind","selection"},{"byte_offset",0},{"nzcv_mask",0x0f0f},{"true_constant",0},

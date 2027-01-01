@@ -938,6 +938,8 @@ struct TargetBaseLoad {
 struct TargetBaseSelection {
   std::size_t offset;
   std::optional<ReadingCall::BaseSource> when_true, when_false;
+  std::optional<std::size_t> flags_offset{};
+  std::optional<bool> condition_holds{};
 };
 
 // Local observations of decoded normal control, independent of a callee
