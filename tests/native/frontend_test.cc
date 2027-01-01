@@ -260,7 +260,41 @@ void CheckInitialText() {
     }
   };
   ReadingInput input{0, 0, 0, 64, {}, ReadingInput::Evaluation::kImmutable};
+  for (const std::string_view bad : {"\x80", "\xc0\x80", "\xc1\xbf", "\xc2\x85",
+                                     "\xe0\x80\x80", "\xed\xa0\x80", "\xf0\x80\x80\x80",
+                                     "\xf4\x90\x80\x80", "\xf5\x80\x80\x80", "\xff",
+                                     "\xd8\x9c", "\xe2\x80\x8e", "\xe2\x80\xa8",
+                                     "\xe2\x80\xae", "\xe2\x81\xa6", "\xe2\x82", "\xf0\x90"}) {
+    Image image;
+    image.data.assign(bad.begin(), bad.end());
+    input.pc_address = TargetLoad::TableBase{0, 0, 0};
+    CHECK(!InitialTextIndex(image).Observe(VirtualAddress{0}, input));
+    image.data.insert(image.data.end(), {'z', 0});
+    InitialTextIndex index(image);
+    CHECK(!index.Observe(VirtualAddress{0}, input));
+    input.pc_address = TargetLoad::TableBase{bad.size(), 0, 0};
+    const auto tail = index.Observe(VirtualAddress{0}, input);
+    CHECK(tail && tail->ascii && tail->text == "z");
+  }
   for (unsigned n : {200, 201, 402, 804, 1608}) {
+    // Cache a suffix before the lead byte, or query inside a cached scalar.
+    Image mixed;
+    for (unsigned i = 0; i < n; ++i)
+      mixed.data.insert(mixed.data.end(), {0xe4, 0xb8, 0xad, 'a'});
+    mixed.data.push_back(0);
+    for (bool reverse : {false, true}) {
+      InitialTextIndex index(mixed);
+      for (unsigned i = 0; i < 4 * n; ++i) {
+        const unsigned offset = reverse ? 4 * n - 1 - i : i;
+        input.pc_address = TargetLoad::TableBase{offset, 0, 0};
+        const auto result = index.Observe(VirtualAddress{0}, input);
+        CHECK(bool(result) == (offset % 4 == 0 || offset % 4 == 3));
+        if (result) {
+          CHECK(result->ascii == (offset == 4 * n - 1));
+          CHECK(result->text.size() == 4 * n - offset);
+        }
+      }
+    }
     for (int stop : {-1, 1, 0}) {
       Image image;
       image.data.assign(n, 'x');

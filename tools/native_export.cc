@@ -1704,9 +1704,9 @@ std::string ReadingState(ReadingImage image, const Json& edge, Json& notes, std:
     if (const auto initial = image.texts.Observe(image.start, input)) {
       const auto alignment = initial->coordinate.bias_alignment;
       const Json literal = std::string(initial->text);
-      value["initial_ascii"] = {{"linked_va", initial->coordinate.address},
-                                {"requires_bias_multiple_of", alignment}, {"text", literal}};
-      text += " [initial ASCII " + literal.dump();
+      value[initial->ascii ? "initial_ascii" : "initial_utf8"] = {
+          {"linked_va", initial->coordinate.address}, {"requires_bias_multiple_of", alignment}, {"text", literal}};
+      text += (initial->ascii ? " [initial ASCII " : " [initial UTF-8 ") + literal.dump();
       if (alignment > 1) text += " if load bias is a multiple of " + std::to_string(alignment);
       text += "]";
     }

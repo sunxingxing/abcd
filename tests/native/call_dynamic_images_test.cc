@@ -2947,6 +2947,10 @@ void PreparedText(const Tools& tools, bool big) {
   floating_guest::Assemble(name,
       Function("page_text", "adrp x8,.Ltext\nadd x0,x8,:lo12:.Ltext\nb first_import") +
       Function("direct_text", "adr x0,.Ltext\nb first_import") +
+      Function("unicode_page", "adrp x8,.Lunicode\nadd x0,x8,:lo12:.Lunicode\nb first_import") +
+      Function("unicode_tail", "adr x0,.Lunicode+10\nb first_import") +
+      Function("unicode_middle", "adr x0,.Lunicode+4\nb first_import") +
+      Function("unicode_bidi", "adr x0,.Lbidi\nb first_import") +
       Function("mutable_text", "adr x0,.Lmutable\nb first_import") +
       Function("control_byte", "adr x0,.Lcontrol\nb first_import") +
       Function("inline_limit", "adr x0,.Llong+1\nb first_import") +
@@ -2960,27 +2964,34 @@ void PreparedText(const Tools& tools, bool big) {
       ".Llong: .fill 81,1,65\n.byte 0\n"
       ".Lescaped_long: .fill 201,1,66\n.Lescaped: .byte 9,99,13,10,0\n"
       ".Lbad: .fill 201,1,67\n.byte 127,0\n"
+      ".Lunicode: .byte 65,194,162,228,184,173,240,159,140,141,90,10,0\n"
+      ".Lbidi: .byte 65,226,128,174,66,0\n"
       ".data\n.Lmutable: .asciz \"mutable\"\n", big);
   RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", "--no-relax", name + ".o", "-o", name});
   const auto rows = Export(tools, name, name + "-out", 3);
-  Require(rows.size() == 11, rows.dump());
+  Require(rows.size() == 15, rows.dump());
   for (const auto& row : rows) {
     const auto& reading = row.at("reading");
     const auto& value = reading.at("calls").front().at("pre_transfer_values").front();
     const auto body = Read(std::filesystem::path(name + "-out") / reading.at("path").get<string>());
-    const bool page = row.at("symbol") == "page_text";
+    const bool unicode = row.at("symbol") == "unicode_page";
+    const bool tail = row.at("symbol") == "unicode_tail";
+    const bool page = row.at("symbol") == "page_text" || unicode;
     const bool limit = row.at("symbol") == "inline_limit";
     const bool longer = row.at("symbol") == "over_limit";
     const bool multiline = row.at("symbol") == "escaped_long";
     const bool escaped = multiline || row.at("symbol") == "escaped_text";
-    const bool observed = page || limit || longer || escaped || row.at("symbol") == "direct_text";
+    const bool observed = page || limit || longer || escaped || tail || row.at("symbol") == "direct_text";
     Require(row.contains("refused") && !row.contains("source") &&
             !row.at("call_summary").at("calls").front().contains("pre_transfer_values") &&
-            value.contains("initial_ascii") == observed &&
-            (body.find("initial ASCII") != string::npos) == observed, value.dump() + body);
+            value.contains("initial_ascii") == (observed && !unicode) &&
+            value.contains("initial_utf8") == unicode &&
+            (body.find("initial ASCII") != string::npos) == (observed && !unicode) &&
+            (body.find("initial UTF-8") != string::npos) == unicode, value.dump() + body);
     if (!observed) continue;
-    const auto& note = value.at("initial_ascii");
-    const string expected = escaped ? string(multiline ? 201 : 0, 'B') + "\tc\r\n" :
+    const auto& note = value.at(unicode ? "initial_utf8" : "initial_ascii");
+    const string expected = unicode ? "A¢中🌍Z\n" : tail ? "Z\n" :
+                            escaped ? string(multiline ? 201 : 0, 'B') + "\tc\r\n" :
                             limit || longer ? string(longer ? 81 : 80, 'A') : "a\"\\b";
     Require(note.at("text") == expected && body.find('\r') == string::npos &&
             note.at("requires_bias_multiple_of") == (page ? 4096 : 1) &&

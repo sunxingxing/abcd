@@ -1452,16 +1452,20 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
               Require(!value.contains("stack_record"), value.dump());
               expected += value.at("expression").get<string>();
             }
-            if (value.contains("initial_ascii")) {
-              const auto& note = value.at("initial_ascii");
+            const bool utf8 = value.contains("initial_utf8");
+            if (value.contains("initial_ascii") || utf8) {
+              Require(!utf8 || !value.contains("initial_ascii"), value.dump());
+              const auto& note = value.at(utf8 ? "initial_utf8" : "initial_ascii");
               const auto& alignment = note.at("requires_bias_multiple_of");
               const auto& literal = note.at("text").get_ref<const string&>();
               Require(value.at("definition_bits") == 64 && value.contains("definition_offset") &&
                       note.at("linked_va").is_number_unsigned() && (alignment == 1 || alignment == 4096) &&
-                      !literal.empty() && std::ranges::all_of(literal, [](unsigned char c) {
-                        return (c >= 32 && c <= 126) || c == '\n' || c == '\r' || c == '\t';
+                      !literal.empty() && std::ranges::any_of(literal, [](unsigned char c) {
+                        return c >= 128;
+                      }) == utf8 && std::ranges::all_of(literal, [](unsigned char c) {
+                        return (c >= 32 && c != 127) || c == '\n' || c == '\r' || c == '\t';
                       }), note.dump());
-              expected += " [initial ASCII " + note.at("text").dump();
+              expected += (utf8 ? " [initial UTF-8 " : " [initial ASCII ") + note.at("text").dump();
               if (alignment != 1) expected += " if load bias is a multiple of " + alignment.dump();
               expected += "]";
             }
