@@ -252,18 +252,33 @@ class TerminalChains {
     // Otherwise any required local transfer can carry a complete suffix.
     for (std::size_t i = 0; i < work.size(); ++i) {
       const auto owner = work[i];
-      const auto required = calls.RequiredResumeCalls(owner);
+      const auto declaration = [&](const ReadingCall& call) -> std::optional<Declaration> {
+        if (call.function) return {};
+        return TerminalDeclaration(backend, module, call);
+      };
+      const auto required = calls.RequiredResumeCalls(owner, [&](const ReadingCall& call) {
+        return declaration(call).has_value();
+      });
+      if (!required.alternatives.empty()) {
+        const auto& first = required.alternatives.front();
+        Chain chain{1, owner, first.offset, *declaration(first), 0, first.tail};
+        auto& others = alternatives_[owner];
+        for (const auto& call : std::span(required.alternatives).subspan(1))
+          others.push_back({call.offset, call.tail, *declaration(call)});
+        chain.alternatives = others;
+        ready.push({owner, chain});
+        continue;
+      }
       bool direct = false;
-      for (const auto& call : required) {
-        if (call.function) continue;
-        if (auto symbol = TerminalDeclaration(backend, module, call)) {
+      for (const auto& call : required.mandatory) {
+        if (auto symbol = declaration(call)) {
           ready.push({owner, Chain{1, owner, call.offset, *symbol, 0, call.tail}});
           direct = true;
           break;
         }
       }
       if (direct) continue;
-      for (const auto& call : required) {
+      for (const auto& call : required.mandatory) {
         const auto child = Target(entries, call);
         if (!child) continue;
         const Caller caller{owner, call.offset, call.tail, BindingOf(call)};
@@ -293,6 +308,7 @@ class TerminalChains {
   const bool allow_local_;
   std::mutex mutex_;
   std::map<std::size_t, std::optional<Terminal::LocalChain>> suffixes_;
+  std::map<std::size_t, std::vector<Terminal::LocalChain::Alternative>> alternatives_;
 };
 
 // Keep the ABI assumption out of the solver and its transitive contracts.

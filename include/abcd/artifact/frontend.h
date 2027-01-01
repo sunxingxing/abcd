@@ -1269,6 +1269,14 @@ struct RecoveryEvidence {
           std::reference_wrapper<const LocalChain> suffix;
         };
         std::optional<Step> step{};
+        // If present, the first endpoint above and these other sites
+        // together cover normal exits. Borrowed from the settled backend.
+        struct Alternative {
+          std::size_t offset;
+          bool tail;
+          decltype(declaration) symbol;
+        };
+        std::span<const Alternative> alternatives{};
         std::size_t EntryFunction() const { return step ? step->function : endpoint_function; }
       };
       std::optional<LocalChain> local_chain{};

@@ -1559,7 +1559,13 @@ class CallIndex {
   std::optional<artifact::CodeLocation> LocateCode(artifact::VirtualAddress address) const;
   // Direct transfers required by every normal exit of this physical
   // implementation. The consumer must account for interposition on entry.
-  std::vector<artifact::ReadingCall> RequiredResumeCalls(std::size_t index) const;
+  struct ResumeRequirements {
+    std::vector<artifact::ReadingCall> mandatory;
+    // Collectively cover the exits. No individual member is mandatory.
+    std::vector<artifact::ReadingCall> alternatives;
+  };
+  ResumeRequirements RequiredResumeCalls(std::size_t index,
+      const std::function<bool(const artifact::ReadingCall&)>& terminal) const;
   std::vector<std::size_t> InitialFunctionTable(const artifact::DataWindow& object) const;
 
  private:

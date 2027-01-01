@@ -3052,7 +3052,8 @@ static std::optional<std::size_t> InstallReadingExits(
   return resume;
 }
 
-std::vector<artifact::ReadingCall> CallIndex::RequiredResumeCalls(std::size_t index) const {
+CallIndex::ResumeRequirements CallIndex::RequiredResumeCalls(std::size_t index,
+    const std::function<bool(const artifact::ReadingCall&)>& terminal) const {
   if (index >= functions_.size() || model_ == AddressModel::kSections) return {};
   const auto& fn = functions_[index];
   const auto* start = std::get_if<artifact::VirtualAddress>(&fn.start);
@@ -3078,6 +3079,7 @@ std::vector<artifact::ReadingCall> CallIndex::RequiredResumeCalls(std::size_t in
   InstallReadingExits(flow, limits.resume_outside, stops);
   struct NormalReplies {
     std::span<const Point> points;
+    std::span<const std::uint8_t> stops{};
 
     std::size_t Size() const { return points.size() + 1; }
     // A transfer with unknown continuation can bypass every later call.
@@ -3098,6 +3100,7 @@ std::vector<artifact::ReadingCall> CallIndex::RequiredResumeCalls(std::size_t in
     }
     std::size_t Count(std::uint32_t site) const {
       if (site == points.size() || !points[site].operation) return 0;
+      if (!stops.empty() && stops[site]) return 0;
       if (Exits(site)) return 1;
       const auto path = points[site].NormalControl();
       return ir::HasTaken(path) + ir::HasNext(path);
@@ -3113,11 +3116,37 @@ std::vector<artifact::ReadingCall> CallIndex::RequiredResumeCalls(std::size_t in
     const auto dominance = graph::BuildDominanceIndex(NormalReplies{flow.graph},
                                                       ir::BlockId{}, graph::DominanceMode::kForward);
     const ir::BlockId exit{static_cast<std::uint32_t>(flow.graph.size())};
-    std::erase_if(summary.calls, [&](const auto& call) {
-      return call.target_register || !dominance.forward.Dominates(
-          ir::BlockId{static_cast<std::uint32_t>(call.offset / 4)}, exit);
-    });
-    return std::move(summary.calls);
+    if (!dominance.forward.nodes[exit.value].begin) return {};
+    ResumeRequirements result;
+    for (const auto& call : summary.calls) {
+      if (call.target_register) continue;
+      const ir::BlockId site{static_cast<std::uint32_t>(call.offset / 4)};
+      if (dominance.forward.Dominates(site, exit)) {
+        result.mandatory.push_back(call);
+        if (terminal(call)) {
+          result.alternatives.clear();
+          return result;
+        }
+      } else if (dominance.forward.nodes[site.value].begin && terminal(call)) {
+        result.alternatives.push_back(call);
+      }
+    }
+    // Test the whole set once. Suppress continuations, including a tail's
+    // synthetic exit edge, without modifying the physical graph.
+    if (result.alternatives.size() >= 2) {
+      std::vector<std::uint8_t> cut(flow.graph.size());
+      for (const auto& call : result.alternatives) cut[call.offset / 4] = 1;
+      const auto remaining = graph::BuildDominanceIndex(NormalReplies{flow.graph, cut},
+          ir::BlockId{}, graph::DominanceMode::kForward);
+      if (!remaining.forward.nodes[exit.value].begin) {
+        std::erase_if(result.alternatives, [&](const auto& call) {
+          return !remaining.forward.nodes[call.offset / 4].begin;
+        });
+        return result;
+      }
+    }
+    result.alternatives.clear();
+    return result;
   } catch (graph::DominatorError) {
     return {};
   }
