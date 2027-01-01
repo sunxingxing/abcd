@@ -573,6 +573,78 @@ void SelectedPointer(const string& cli, const string& clang, const string& linke
   Require(text.find("selection at +4 (NZCV mask 61680 ? reg8 : reg5) -8") != string::npos, text);
 }
 
+void SelectionInputs(const string& cli, const string& clang, const string& linker, bool big) {
+  cli_fixture::Workspace workspace;
+  const auto row = Export(cli, clang, linker,
+      "ldp x10,x11,[x0]; add x11,x11,#24; csel x10,x11,x10,eq; "
+      "csel x8,x10,x3,ne; ldr x19,[x8]; blr x19; blr x19; ret", big);
+  const auto& summary = row.at("call_summary");
+  const auto& choices = summary.at("target_base_selections");
+  const auto& loads = summary.at("target_base_loads");
+  Require(choices.size() == 2 && choices[0].at("byte_offset") == 12 &&
+          choices[0].at("true_source").at("kind") == "selection" &&
+          choices[0].at("true_source").at("byte_offset") == 8 &&
+          choices[0].at("false_source") == Json{{"kind", "entry"}, {"register", 3}} &&
+          choices[1].at("byte_offset") == 8 &&
+          choices[1].at("true_source") == Json{{"kind", "load"}, {"byte_offset", 0},
+                                               {"pair_element", 1}, {"addend", 24}} &&
+          choices[1].at("false_source") == Json{{"kind", "load"}, {"byte_offset", 0},
+                                                {"pair_element", 0}}, choices.dump());
+  Require(loads.size() == 2 && loads[0].at("pair_element") == 1 && loads[1].at("pair_element") == 0 &&
+          loads[0].at("selection_input_only") && loads[1].at("selection_input_only") &&
+          !summary.at("calls")[0].contains("target_root") &&
+          !row.at("reading").contains("target_base_selections") && !row.contains("source"), summary.dump());
+  const auto text = Read("out/" + row.at("reading").at("path").get<string>());
+  Require(text.find("Selection at +12, true input from selection at +8") != string::npos &&
+          text.find("false input from entry reg3") != string::npos, text);
+}
+
+void PartialSelection(const string& cli, const string& clang, const string& linker) {
+  cli_fixture::Workspace workspace;
+  const auto row = Export(cli, clang, linker,
+      "blr x4; mov x8,x0; cbz x3,1f; mov x8,x1; 1: csneg x8,x8,x0,ne; ldr x9,[x8]; blr x9; ret");
+  const auto& summary = row.at("call_summary");
+  const auto& inputs = summary.at("target_base_selections");
+  Require(inputs == Json::array({Json{{"byte_offset", 16},
+          {"false_source", {{"kind", "normal_response"}, {"byte_offset", 0}, {"register", 0}}}}}) &&
+          summary.at("calls").back().at("target_base_source").at("false_action") == "negate" &&
+          !summary.contains("target_base_loads"), summary.dump());
+}
+
+void RetrySelection(const string& cli, const string& clang, const string& linker) {
+  cli_fixture::Workspace workspace;
+  const auto row = Export(cli, clang, linker,
+      ".inst 0xd503245f; ldr x8,[x0]; ldr x10,[x8,#16]; csel x9,x8,x10,eq; ldr x11,[x9]; blr x11; ret");
+  const auto& view = row.at("conditional_reading");
+  const auto& inputs = view.at("target_base_selections");
+  const auto& loads = view.at("target_base_loads");
+  Require(row.at("refused") == "requires_bti" &&
+          !row.value("call_summary", Json::object()).contains("target_base_selections") &&
+          inputs.size() == 1 && inputs[0].at("byte_offset") == 12 &&
+          inputs[0].at("true_source").at("byte_offset") == 4 &&
+          inputs[0].at("false_source").at("byte_offset") == 8 &&
+          loads.size() == 2 && !loads[0].contains("selection_input_only") &&
+          loads[0].at("pointee_accesses") == Json::array({Field(16, 64)}) &&
+          loads[1].at("selection_input_only") && loads[1].at("base_source") == inputs[0].at("true_source"),
+          view.dump());
+}
+
+void SelectionChain(const string& cli, const string& clang, const string& linker, unsigned count) {
+  cli_fixture::Workspace workspace;
+  string body = "ldr x8,[x0]; ";
+  for (unsigned i = 0; i < count; ++i) body += "csel x8,x8,x1,ne; ";
+  const auto row = Export(cli, clang, linker, body + "ldr x9,[x8]; blr x9; ret");
+  const auto& summary = row.at("call_summary");
+  const auto& choices = summary.at("target_base_selections");
+  Require(choices.size() == count && summary.at("target_base_loads").size() == 1, "selection count");
+  for (unsigned i = 0; i < count; ++i) {
+    const auto& node = choices[count - 1 - i];
+    Require(node.at("byte_offset") == 4 * (i + 1) && node.at("true_source").at("byte_offset") == 4 * i &&
+            node.at("true_source").at("kind") == (i ? "selection" : "load") &&
+            node.at("false_source") == Json{{"kind", "entry"}, {"register", 1}}, node.dump());
+  }
+}
+
 void ComputedPointer(const string& cli, const string& clang, const string& linker, bool big) {
   cli_fixture::Workspace workspace;
   const auto row = Export(cli, clang, linker,
@@ -2423,6 +2495,9 @@ int main(int argc, char** argv) try {
   }
   for (bool big : {false, true}) ComputedPointer(argv[1], argv[2], argv[3], big);
   for (bool big : {false, true}) SelectedPointer(argv[1], argv[2], argv[3], big);
+  for (bool big : {false, true}) SelectionInputs(argv[1], argv[2], argv[3], big);
+  PartialSelection(argv[1], argv[2], argv[3]);
+  RetrySelection(argv[1], argv[2], argv[3]);
   BaseSource(argv[1], argv[2], argv[3], "csinc x8,xzr,x2,ne; ",
              {{"kind","selection"},{"byte_offset",0},{"nzcv_mask",0x0f0f},{"true_constant",0},
               {"false_register",2},{"false_action","increment"}}, "selection at +0 (NZCV mask 3855 ? 0 : reg2 + 1)");
@@ -2550,6 +2625,7 @@ int main(int argc, char** argv) try {
     GuardedIndex(argv[1], argv[2], argv[3], copies, 9);
     LoadChain(argv[1], argv[2], argv[3], count);
     AdjustedChain(argv[1], argv[2], argv[3], count);
+    SelectionChain(argv[1], argv[2], argv[3], count);
     ManyPaths(argv[1], argv[2], argv[3], count);
     RepeatedResponses(argv[1], argv[2], argv[3], count);
     SharedConditionalBase(argv[1], argv[2], argv[3], count);

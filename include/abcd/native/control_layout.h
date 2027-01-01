@@ -650,8 +650,10 @@ struct ReadingOrigins {
     artifact::AddressMembers pointee{};
     std::vector<artifact::LocalDereference> accesses{};
     bool valid = true;
+    bool address = false;
   };
   std::vector<BaseLoad> base_load_sites{};
+  std::vector<artifact::TargetBaseSelection> base_selections{};
   std::vector<artifact::ReadingStackWrite> stack_writes{};
   // Physical instruction order, valid only for the current lexical layout.
   std::vector<LocalArgument> join_reads{};

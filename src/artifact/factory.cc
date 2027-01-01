@@ -298,6 +298,7 @@ void ProjectTerminalCall(const Backend& backend, const ModuleInfo& module, std::
   view.text.replace(stop.begin, stop.end - stop.begin, replacement);
   view.calls = summary.calls;
   view.target_base_loads = summary.target_base_loads;
+  view.target_base_selections = summary.target_base_selections;
   view.inputs = evidence.reading_inputs;
   view.positions = evidence.reading_positions;
   const auto rebase = [&](std::size_t offset) {
@@ -778,6 +779,7 @@ class NativeBackend final : public Backend {
       view.addresses = std::move(local.reading_addresses);
       view.calls = std::move(local.summary.calls);
       view.target_base_loads = std::move(local.summary.target_base_loads);
+      view.target_base_selections = std::move(local.summary.target_base_selections);
       view.inputs = std::move(local.reading_inputs);
       view.positions = std::move(local.reading_positions);
     }

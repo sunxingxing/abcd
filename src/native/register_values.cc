@@ -4342,7 +4342,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       // Resolving a field use must not enqueue a new historical load.
       struct Adjustment {
         std::optional<Source> source;
-        Id load_site = absent;
+        Id producer = absent;  // load or selection in this projection
       };
       std::pmr::map<Id, Adjustment> adjusted(&memory_);
       std::pmr::vector<decltype(adjusted)::iterator> steps(&memory_);
@@ -4366,7 +4366,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
           const auto& point = flow_.graph[value.first];
           const auto& op = *point.operation;
           if (auto part = value.pointer_result) {
-            result.load_site = value.first;
+            result.producer = value.first;
             base = Source{point.Word(value.first) * 4, Source::Kind::kLoad, 0, 0, 0, *part};
             break;
           }
@@ -4377,6 +4377,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
           }
           if (plan[value.first].destination != id) break;
           if (auto selection = AddressSelection(op, roles_)) {
+            result.producer = value.first;
             base = Source{point.Word(value.first) * 4, Source::Kind::kSelection};
             base->selection = *selection;
             break;
@@ -4415,15 +4416,24 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
         }
         return result;
       };
-      const auto base_source = [&](std::size_t site) -> std::optional<Source> {
-        if (!flow_.graph[site].operation || flow_.graph[site].operation->memory.stack ||
-            plan[site].right <= zero) return {};
+      std::pmr::vector<Id> selections(&memory_);
+      std::pmr::vector<bool> queued(&memory_);
+      const auto input_source = [&](std::size_t site, Id input, bool address) -> std::optional<Source> {
+        if (input <= zero || input == absent) return {};
         if (!search) search.emplace(bases, &memory_);
-        const auto origin = (*search)(bases.Origin(plan[site].right));
+        const auto origin = (*search)(bases.Origin(input));
         if (origin == absent) return {};
         const auto [source, producer] = adjusted_base(origin);
         if (producer == absent) return source;
         if (producer == site) return {};
+        if (source->kind == Source::Kind::kSelection) {
+          if (queued.empty()) queued.resize(plan.size());
+          if (!queued[producer]) {
+            queued[producer] = true;
+            selections.push_back(producer);
+          }
+          return source;
+        }
         const auto part = source->part;
         if (load_index.empty()) load_index.resize(plan.size(), {absent, absent});
         auto& index = index_of(producer, part);
@@ -4431,7 +4441,12 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
           index = static_cast<Id>(loads.size());
           loads.push_back({producer, part});
         }
+        loads[index].address |= address;
         return source;
+      };
+      const auto base_source = [&](std::size_t site) -> std::optional<Source> {
+        if (!flow_.graph[site].operation || flow_.graph[site].operation->memory.stack) return {};
+        return input_source(site, plan[site].right, true);
       };
       for (std::size_t i = 0; i < layout->reading_calls.size(); ++i) {
         const auto& load = layout->reading_calls[i].HistoricalTargetLoad();
@@ -4440,11 +4455,20 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
         if (site >= plan.size() || flow_.graph[site].Word(site) != site) continue;
         if (auto source = base_source(site)) origins->target_bases.emplace_back(i, *source);
       }
-      // Each historical load is queried once, independently of the number
-      // of consumers. The query can extend and reallocate the work list.
-      for (std::size_t i = 0; i < loads.size(); ++i) {
-        const auto source = base_source(loads[i].site);
-        loads[i].source = source;
+      // Both queues can grow during either query. A selection operand
+      // describes a pre-write value, not an unconditional pointer use.
+      std::size_t next_load = 0, next_selection = 0;
+      while (next_load < loads.size() || next_selection < selections.size()) {
+        if (next_load < loads.size()) {
+          const auto source = base_source(loads[next_load].site);
+          loads[next_load++].source = source;
+          continue;
+        }
+        const auto site = selections[next_selection++];
+        const auto left = input_source(site, plan[site].left, false);
+        const auto right = input_source(site, plan[site].right, false);
+        if (left || right)
+          origins->base_selections.push_back({flow_.graph[site].Word(site) * 4, left, right});
       }
       // Follow only the published, unique load edges. Cache shared suffixes
       // and failures alike. A revisit during the walk sees a failed root.
@@ -4506,7 +4530,8 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
           if (!op.ReadingFieldAccess() && !WritebackField(op)) continue;
           const auto origin = (*search)(bases.Origin(plan[site].right));
           const auto [source, producer] = adjusted_base(origin);
-          if (producer >= load_index.size() || index_of(producer, source->part) == absent) continue;
+          if (producer >= load_index.size() || source->kind != Source::Kind::kLoad ||
+              index_of(producer, source->part) == absent) continue;
           auto& load = loads[index_of(producer, source->part)];
           auto index = detail::PhysicalIndex(op, roles_);
           if (!index) continue;
@@ -4521,7 +4546,8 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
           // Keep each event independently of fixed-field coalescing. The
           // same register at different sites need not hold the same index.
           const auto& demand = load_index[site];
-          const bool valid = detail::VisitReadingMembers(op, {demand[0] != absent, demand[1] != absent},
+          const auto address = [&](Id id) { return id != absent && loads[id].address; };
+          const bool valid = detail::VisitReadingMembers(op, {address(demand[0]), address(demand[1])},
               [&](const artifact::AddressMember& field) {
                 load.accesses.push_back({definition, offset, field, *index, index_offset});
                 if (!index->width) load.pointee.push_back(field);
@@ -6465,7 +6491,7 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
     // can later nominate an observation for a particular call slot.
     if (layout && layout->reading_origins) {
       if (UpdatesLeftOperand(op)) updates |= bit & operands;
-      if (ImmediateAddressStep(op)) adjustment_inputs |= operands;
+      if (ImmediateAddressStep(op) || AddressSelection(op, roles)) adjustment_inputs |= operands;
       else if (detail::LocalIndex(op, roles)) adjustment_inputs |= std::uint32_t{1} << op.left;
       if (OffsetBase(op)) offset_bases |= bit;
       if (op.op == Op::kUnsignedField && op.bits == 64 && !op.field.source && op.field.destination)

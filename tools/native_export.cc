@@ -316,8 +316,8 @@ void WriteEntryAddress(std::ostream& out, const Json& base) {
         << base.at("stride_bytes");
 }
 
-void WriteBaseSource(std::ostream& out, const Json& base) {
-  out << ", base from ";
+void WriteBaseSource(std::ostream& out, const Json& base, std::string_view role = "base") {
+  out << ", " << role << " from ";
   if (base.at("kind") == "entry") WriteEntryAddress(out, base);
   else if (base.at("kind") == "selection") {
     const auto& action = base.at("false_action");
@@ -379,9 +379,18 @@ void WriteBaseSlot(std::ostream& out, const Json& load) {
 }
 
 void WriteBaseLoads(std::ostream& out, const Json& view) {
+  if (const auto selections = view.find("target_base_selections"); selections != view.end()) {
+    for (const auto& selection : *selections) {
+      out << "// Selection at +" << selection.at("byte_offset");
+      if (selection.contains("true_source")) WriteBaseSource(out, selection.at("true_source"), "true input");
+      if (selection.contains("false_source")) WriteBaseSource(out, selection.at("false_source"), "false input");
+      out << ". Inputs before selection.\n";
+    }
+  }
   if (const auto loads = view.find("target_base_loads"); loads != view.end()) {
     for (const auto& load : *loads) {
-      out << "// Pointer load at +" << load.at("byte_offset") << " from " << LoadAddressText(load)
+      out << (load.contains("selection_input_only") ? "// Selection input load at +" : "// Pointer load at +")
+          << load.at("byte_offset") << " from " << LoadAddressText(load)
           << " (registers at load)";
       if (load.contains("pair_element")) out << ", element " << load.at("pair_element");
       if (const auto base = load.find("base_source"); base != load.end()) WriteBaseSource(out, *base);
@@ -2309,17 +2318,26 @@ std::optional<BaseSlotObservation> DescribeBaseSlot(
 
 void DescribeBaseLoads(Json& view, std::span<const artifact::TargetBaseLoad> loads,
                        const artifact::Address& start, const artifact::Backend& backend,
-                       const artifact::ModuleInfo* module) {
+                       const artifact::ModuleInfo* module,
+                       std::span<const artifact::TargetBaseSelection> selections = {}) {
+  for (const auto& selection : selections) {
+    Json node{{"byte_offset", selection.offset}};
+    if (selection.when_true) node["true_source"] = DescribeBaseSource(*selection.when_true);
+    if (selection.when_false) node["false_source"] = DescribeBaseSource(*selection.when_false);
+    view["target_base_selections"].push_back(std::move(node));
+  }
   if (loads.empty()) return;
   auto& table = view["target_base_loads"] = Json::array();
   for (const auto& load : loads) {
     auto node = DescribeTargetLoad(load.operand);
     node["value_known"] = false;
+    if (load.selection_input_only) node["selection_input_only"] = true;
     if (!load.pointee.empty()) node["pointee_accesses"] = DescribeMembers(load.pointee);
     for (const auto& use : load.accesses) node["pointee_sites"].push_back(DescribeDereference(use));
     if (const auto& source = load.base_source) {
       node["base_source"] = DescribeBaseSource(*source);
-      if (source->kind == artifact::ReadingCall::BaseSource::Kind::kPcRelative && !source->computed_index) {
+      if (!load.selection_input_only && source->kind == artifact::ReadingCall::BaseSource::Kind::kPcRelative &&
+          !source->computed_index) {
         const artifact::TargetLoad::TableBase address{source->value, source->offset, source->alignment_shift};
         DescribeBaseSlot(node, start, load.operand, address, backend, module);
       }
@@ -5143,7 +5161,8 @@ bool ProviderSources::Recover(const artifact::Backend& provider, const std::set<
     if (const auto* address = std::get_if<artifact::VirtualAddress>(&f.start))
       view["va"] = address->value;
     DescribeAddressInputs(view, "entry_bases", facts.reading_addresses.bases, &facts.reading_addresses);
-    DescribeBaseLoads(view, summary.target_base_loads, f.start, provider, description.module);
+    DescribeBaseLoads(view, summary.target_base_loads, f.start, provider, description.module,
+                      summary.target_base_selections);
     std::ostringstream out;
     out << "// Reading only. Effects unknown. Strict recovery refused at +" << failure.offset
         << " (" << failure.reason << ").\n";
@@ -5468,7 +5487,8 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                                    {"has_return_site", summary.has_return_site},
                                    {"open_control", summary.open_control},
                                    {"calls", std::move(calls)}};
-            DescribeBaseLoads(row["call_summary"], summary.target_base_loads, f.start, backend, description.module);
+            DescribeBaseLoads(row["call_summary"], summary.target_base_loads, f.start, backend, description.module,
+                              summary.target_base_selections);
             if (summary.incomplete_continuation)
               row["call_summary"]["incomplete_continuation"] = true;
             if (summary.open_control && summary.reading_control_available)
@@ -5781,7 +5801,8 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                 std::ofstream out(*output / path, std::ios::binary);
                 out << header;
                 DescribeBaseLoads(view, body->target_base_loads, f.start, backend,
-                                  body->unverified_linkage ? nullptr : description.module);
+                                  body->unverified_linkage ? nullptr : description.module,
+                                  body->target_base_selections);
                 WriteBaseLoads(out, view);
                 if (!WriteProjection(out, nullptr, view, {}, calls, body->text, body->inputs,
                                      body->positions, {})) return fail("conditional_call_projection");

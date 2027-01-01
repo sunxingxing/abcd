@@ -929,6 +929,15 @@ struct TargetBaseLoad {
   // Individual observations survive an incompatible fixed layout. Register
   // indices refer to the instruction at offset, not the earlier definition.
   std::vector<LocalDereference> accesses{};
+  // A selection can transform this word or choose its other operand.
+  bool selection_input_only = false;
+};
+
+// One record per selection instruction, shared by all address uses.
+// These are the input values before any false-arm transformation.
+struct TargetBaseSelection {
+  std::size_t offset;
+  std::optional<ReadingCall::BaseSource> when_true, when_false;
 };
 
 // Local observations of decoded normal control, independent of a callee
@@ -960,6 +969,7 @@ struct CallSummary {
   EntryGuarantees entry_guarantees{};
   std::vector<ReadingCall> calls;
   std::vector<TargetBaseLoad> target_base_loads{};
+  std::vector<TargetBaseSelection> target_base_selections{};
 };
 // Normal, sequential execution from a common entry. No ABI guarantees.
 struct OpenEntryEvidence {
@@ -1249,6 +1259,7 @@ struct RecoveryEvidence {
     };
     std::optional<NonreturningCall> nonreturning_call{};
     std::vector<TargetBaseLoad> target_base_loads{};
+    std::vector<TargetBaseSelection> target_base_selections{};
     ReadingAddresses addresses{};
     std::vector<ReadingCall> calls{};
     std::vector<ReadingInput> inputs{};
