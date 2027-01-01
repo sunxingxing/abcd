@@ -1536,8 +1536,8 @@ struct Parser {
       // Function definitions and mapping symbols have explicit ranges
       // below. An object, resolver or other unclassified symbol in code
       // can own bytes even when it supplies no callable declaration.
-      if (!marker && type != 2 && type != 3 && (type || !local || length))
-        ambiguous_code_sections.insert(index);
+      const bool unclassified = !marker && type != 2 && type != 3 && (type || !local || length);
+      if (unclassified && !sections.empty()) ambiguous_code_sections.insert(index);
       // Even a zero-sized definition (or an indirect resolver) prevents
       // entry discovery from assuming local, unambiguous code ownership.
       if (!has_code_symbol && type != 3 &&
@@ -1557,10 +1557,14 @@ struct Parser {
           (sections.empty() || Contains(sections[index].size, value - base, std::max<U64>(length, 4))) &&
           !Code(value, sections.empty() ? std::max<U64>(length, 4) : 4).empty()) {
         resolvers.push_back({{value}, artifact::VersionedSymbol{off / 24, name, {}, false, binding == 2, visible}});
-        if (length && !sections.empty()) {
+        if (length) {
           auto [it, added] = resolver_limits.emplace(value, length);
           if (!added) it->second = std::min(it->second, length);
         }
+      } else if (unclassified && sections.empty() && !Code(value, 1).empty()) {
+        // Without section identities an unclassified code owner cannot
+        // be separated from the loader's resolver declarations.
+        ambiguous_code_sections.insert(index);
       }
       if (!marker && type != 2) continue;
       Require(value >= base &&
@@ -2082,7 +2086,7 @@ struct Parser {
   // The section and file mapping are validated by the caller. No part
   // of an instruction window may have a data marker or an unresolved write.
   bool InstructionWindow(U32 id, U64 offset, U64 size) const {
-    const auto start = sections[id].addr + offset;
+    const auto start = sections.empty() ? offset : sections[id].addr + offset;
     const auto map = mappings.upper_bound({id, offset});
     if (map != mappings.begin() && std::prev(map)->first.first == id &&
         !std::prev(map)->second) return false;
@@ -2160,6 +2164,39 @@ struct Parser {
     append(occupied, section.size);
   }
 
+  // No section boundaries are available to cap an unsized entry. A
+  // validated IFUNC size can bound discovery, but never proves an exit.
+  void SizedResolverWindows(const artifact::ModuleInfo& module) {
+    if (module.incomplete_versions || ambiguous_code_sections.contains(0)) return;
+    auto definition = definitions.begin();
+    U64 occupied = 0;
+    for (const auto& [address, length] : resolver_limits) {
+      while (definition != definitions.end() && definition->second.offset <= address) {
+        const auto& sym = definition++->second;
+        if (sym.size > UINT64_MAX - sym.offset) return;
+        occupied = std::max(occupied, sym.offset + std::max<U64>(1, sym.size));
+      }
+      // Reserve even a rejected declaration against later candidates.
+      // Code() checked the complete physical extent at symbol ingestion.
+      const auto end = address + length;
+      const bool overlap = address < occupied;
+      occupied = std::max(occupied, end);
+      if (overlap || length % 4 ||
+          (definition != definitions.end() && definition->second.offset < end)) continue;
+      const auto next = std::ranges::upper_bound(module.resolvers, address, {},
+          [](const auto& ref) { return ref.entry.value; });
+      if (next != module.resolvers.end() && next->entry.value < end) continue;
+      const auto variant = variant_pcs.lower_bound({0, address});
+      if ((variant != variant_pcs.end() && variant->second < end) ||
+          !InstructionWindow(0, address, length)) continue;
+      const auto code = Code(address, length);
+      if (code.empty()) continue;
+      out.symbol_windows.push_back({{artifact::VirtualAddress{address},
+                                     artifact::Evidence::kResolverControlFlow, {}, {}, {}},
+                                    {address, code}});
+    }
+  }
+
   void SymbolWindows() {
     if (Relative() || !out.module || !out.module->import_writes) return;
     std::ranges::sort(lifecycle_slots, {}, [](const Slot& slot) {
@@ -2175,9 +2212,8 @@ struct Parser {
     auto& module = *out.module;
     module.lifecycle_slots = std::move(lifecycle_slots);
     module.resolvers = std::move(resolvers);
-    // Loader declarations can refer to existing entries without giving
-    // us a section-backed window for discovery.
-    if (sections.empty() || (HasFrameMetadata() && !complete_frame_ranges)) return;
+    if (HasFrameMetadata() && !complete_frame_ranges) return;
+    if (sections.empty()) return SizedResolverWindows(module);
     auto slot = module.lifecycle_slots.begin();
     auto resolver = module.resolvers.begin();
     // Bound disjoint decoder inputs before removing size-less aliases.

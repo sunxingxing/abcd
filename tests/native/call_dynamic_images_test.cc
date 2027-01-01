@@ -745,10 +745,28 @@ ret
           untyped_refs.at("matches").empty(), untyped_refs.dump());
   expected.erase("resolver_function");
   Require(refs.at(4).at("resolver_declarations") == Json::array({expected}), refs.dump());
-  // Without section bounds a loader reference can name an independently
-  // declared entry, but cannot supply a new function extent.
   auto bare = image;
   bare.RemoveSections();
+  const auto sized = run(bare, "-bare-sized");
+  Require(sized.size() == 2 && sized.at(1).at("evidence") == "resolver_control_flow" &&
+          sized.at(1).at("resolver_symbols") == rows.at(1).at("resolver_symbols") &&
+          sized.at(1).at("va") == rows.at(1).at("va") && sized.at(1).at("size") == 8 &&
+          Source(name + "-bare-sized-out", sized.at(1)) == Source(name + "-valid-out", rows.at(1)),
+          sized.dump());
+  auto truncated = bare;
+  truncated.Set(symbol + 16, 4);
+  Require(run(truncated, "-bare-truncated").size() == 1, name);
+  auto interior = bare;
+  interior.Set(table + 16, image.Get(symbol + 8) + 4);
+  Require(run(interior, "-bare-interior").size() == 1, name);
+  auto variant = bare;
+  variant.Set(symbol + 5, 0x80, 1);
+  Require(run(variant, "-bare-variant").size() == 1, name);
+  auto broken = bare;
+  broken.Set(broken.Get(broken.Segment(PT_GNU_EH_FRAME) + 8), 0, 1);
+  Require(run(broken, "-bare-frame").size() == 1, name);
+  // An unsized reference cannot provide an independent upper bound.
+  bare.Set(symbol + 16, 0);
   const auto detached = run(bare, "-bare");
   Require(detached.size() == 1 && detached[0].at("symbol") == "known" &&
           !detached[0].contains("resolver_symbols") && !detached[0].contains("resolver_slots"),
@@ -772,9 +790,12 @@ ret
   Require(!oversized.at(0).contains("resolver_symbols"), oversized.dump());
   const auto declarations = Json::parse(RunChecked({tools.engine, "i", client, "--json",
       "--elf-provider", name + "-bare", "--elf-provider", name + "-bare-alias",
-      "--elf-provider", name + "-bare-oversized"})).at("provider_references");
+      "--elf-provider", name + "-bare-oversized", "--elf-provider", name + "-bare-sized"})).at("provider_references");
   Require(declarations.at(0).at("resolver_declarations") == Json::array({expected}) &&
           declarations.at(0).at("matches").empty(), declarations.dump());
+  expected["resolver_function"] = 1;
+  Require(declarations.at(3).at("resolver_declarations") == Json::array({expected}) &&
+          declarations.at(3).at("matches").empty(), declarations.dump());
   expected["resolver_va"] = entry;
   expected["resolver_function"] = 0;
   Require(declarations.at(1).at("resolver_declarations") == Json::array({expected}) &&
