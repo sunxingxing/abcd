@@ -2084,7 +2084,7 @@ class CallIndex {
                      std::uint32_t inputs = 0, std::span<const artifact::DataWindow> windows = {},
                      artifact::RecoveryEvidence* evidence = nullptr,
                      std::vector<std::size_t>* bound_targets = nullptr) const;
-  enum class CallResolution { kProvisional, kPartial, kAddresses, kBound };
+  enum class CallResolution { kProvisional, kRangeOrigins, kPartial, kAddresses, kBound };
   artifact::CallSummary DescribeCalls(std::size_t index, const Flow& flow, CallResolution resolution,
                                       artifact::RecoveryEvidence* prefix = nullptr,
                                       std::size_t refused_offset = SIZE_MAX,

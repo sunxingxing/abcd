@@ -34,6 +34,14 @@ void Check(const string& cli, const string& clang, const string& linker, bool bi
   function("ordinary", "1: bl external; str w0,[x2]; b 1b");
   function("returning", "1: sub x0,x0,#1; cbnz x0,1b; ret");
   function("computed", "cbz x0,1f; ret; 1: nop; ret x7");
+  function("loaded_end", "ldr x8,[x3,#16]; mov x30,x8; blr x30");
+  function("loaded_again", "blr x1; ldp x8,x9,[x3]; blr x9");
+  function("changed_end", "ldr x19,[x3]; blr x1; blr x19");
+  function("input_end", "mov x19,x2; blr x1; blr x19");
+  function("split_end", "cbz x0,1f; ldr x9,[x3]; b 2f; 1: ldr x9,[x4]; 2: blr x9");
+  function("address_end", "adr x9,.+4; blr x9");
+  function("dependent_end", "adr x19,.+4; blr x1; blr x19");
+  function("service_end", "ldr x9,[x3]; svc #0; blr x9");
   function("both", "blr x3; cbnz w1,1f; ret x5; 1: ret x9");
   function("indirect", ".cfi_startproc\n.cfi_personality 0x1b,cycle\n.cfi_lsda 0x1b,.Ltable\n"
                        "1: blr x3; str w0,[x2]; b 1b\n.cfi_endproc");
@@ -66,6 +74,49 @@ void Check(const string& cli, const string& clang, const string& linker, bool bi
             resume < stop && stop != string::npos, row.dump() + text);
   }
   const auto service = body("service");
+  for (const string name : {"loaded_end", "loaded_again", "changed_end", "input_end", "split_end", "service_end"}) {
+    const auto& row = rows.at(name);
+    const auto& reading = row.at("reading");
+    const auto& call = row.at("call_summary").at("calls").back();
+    const auto text = Read("out/" + reading.at("path").get<string>());
+    Require(row.at("refused") == "fallthrough_outside" && !row.contains("source") &&
+            !row.contains("indirect_call_origin") && !row.contains("frame_callback_candidate") &&
+            !call.contains("function") && call.at("implementation") == "unknown" &&
+            reading.at("incomplete_before") == call.at("byte_offset").get<unsigned>() + 4 &&
+            text.find("incomplete_before(") != string::npos, row.dump());
+    const bool loaded = name == "loaded_end" || name == "loaded_again";
+    Require((text.find("normal_return_of(target_from_load_") != string::npos) == loaded, text);
+    if (name == "input_end")
+      Require(text.find("if preceding returns preserve ABI state") != string::npos &&
+              text.find("callback_from_x2") == string::npos, text);
+    for (const auto* view : {"reading", "call_summary"}) {
+      const auto& calls = row.at(view).at("calls");
+      const auto& last = calls.back();
+      Require(last.contains("target_load") == loaded, last.dump());
+      if (loaded) {
+        const auto& load = last.at("target_load");
+        Require(!load.at("value_known") && load.at("base_register") == 3 &&
+                load.at("byte_offset") == (name == "loaded_end" ? 0 : 4) &&
+                load.at("displacement") == (name == "loaded_end" ? 16 : 8) &&
+                (name == "loaded_end" ? last.at("target_register") == 30 : load.at("pair_element") == 1),
+                last.dump());
+      }
+      if (name == "input_end")
+        Require(calls.front().at("target_input") == Json{{"entry_register", 1}} &&
+                last.at("target_input") == Json{{"entry_register", 2},
+                    {"requires", "preceding_normal_returns_preserve_abi_state"}}, calls.dump());
+    }
+  }
+  for (const string name : {"address_end", "dependent_end"}) {
+    const auto& row = rows.at(name);
+    const bool dependent = name == "dependent_end";
+    Require(!row.contains("source") && row.at("refused") == "fallthrough_outside", row.dump());
+    for (const auto* view : {"reading", "call_summary"}) {
+      const auto& last = row.at(view).at("calls").back();
+      Require(!last.contains("conditional_transfer") && !last.contains("target_va") &&
+              !last.contains("function") && last.at("target_register") == (dependent ? 19 : 9), last.dump());
+    }
+  }
   Require(service.find("normal_return_of(") < service.find("normal_resume_of(supervisor_call") &&
           rows.at("service").at("reading").at("resume_location").at("scope") == "physical_only" &&
           rows.at("next_entry").contains("source"), service);

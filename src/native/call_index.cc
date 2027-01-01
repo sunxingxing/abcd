@@ -2751,7 +2751,7 @@ artifact::CallSummary CallIndex::DescribeCalls(std::size_t index, const Flow& fl
     if (resumed.empty()) resumed = AfterResumption(flow);
     return resumed[site];
   };
-  if (resolution == CallResolution::kPartial)
+  if (resolution == CallResolution::kPartial || resolution == CallResolution::kRangeOrigins)
     partial = flow.sealed_reads ? std::span<const RegisterFacts::Read>(flow.sealed_reads->reads)
                                 : report_only;
   const bool located = model_ != AddressModel::kSections && start && fn.calls.empty() &&
@@ -2841,7 +2841,8 @@ artifact::CallSummary CallIndex::DescribeCalls(std::size_t index, const Flow& fl
     if (call.target_register && !partial.empty()) {
       while (!partial.empty() && partial.front().instruction <= i) {
         const auto& read = partial.front();
-        if (read.instruction == i && read.purpose == RegisterFacts::Purpose::kCallTarget &&
+        if (resolution == CallResolution::kPartial && read.instruction == i &&
+            read.purpose == RegisterFacts::Purpose::kCallTarget &&
             read.value % 4 == 0) settled = &read;
         // This reaching definition identifies the memory event, not the
         // value stored there. The sealed load projection already excluded
@@ -2858,7 +2859,8 @@ artifact::CallSummary CallIndex::DescribeCalls(std::size_t index, const Flow& fl
         }
         // A refusal at one transfer does not erase the SSA input identity
         // of another. These facts nominate guards only, never a binding.
-        if (prefix && located && !call.tail && call.offset != refused_offset &&
+        if (resolution == CallResolution::kPartial && prefix && located && !call.tail &&
+            call.offset != refused_offset &&
             read.instruction == i && read.value < 32 && *call.target_register < 32 &&
             CanForwardTarget(target_.roles, *call.target_register, read.value)) {
           const bool frame = read.purpose == RegisterFacts::Purpose::kFrameCallbackInput;
@@ -3563,7 +3565,11 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
   std::optional<std::size_t> resume_point;
   const auto expose_prefix = [&](bool resume_outside) {
     auto& summary = evidence->summary;
-    summary = DescribeCalls(index, root.flow, CallResolution::kProvisional, evidence);
+    // A missing normal reply cannot change any earlier operand. Reuse
+    // the sealed reads only on the original graph, before appending exits.
+    // Other cuts may have unexamined predecessors and stay provisional.
+    const auto scope = root.pending_resume ? CallResolution::kRangeOrigins : CallResolution::kProvisional;
+    summary = DescribeCalls(index, root.flow, scope, evidence, SIZE_MAX, 0, report_only);
     summary.incomplete_continuation = resume_outside && summary.reading_control_available;
     summary.open_control = true;
     if (!summary.reading_control_available) evidence->reading_stops.clear();
@@ -3635,11 +3641,13 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
             fn.code.size() > UINT64_MAX - start)
           return Failure{0, "unverified_call_address", Stage::kControl};
         const bool sealed = !frame.flow.has_register_jumps && !frame.flow.has_authenticated_calls;
-        const auto guard_inputs = !fn.exceptions && !fn.fragmented_instructions ? inputs : 0;
+        // Preserve observations at a range end without nominating a
+        // callback adapter for a function lacking a local continuation.
+        const auto guard_inputs = !frame.pending_resume && !fn.exceptions && !fn.fragmented_instructions ? inputs : 0;
         const auto failure = sealed
             ? ResolveSealedCalls(frame.flow, target_,
                                  {start, std::holds_alternative<artifact::VirtualAddress>(base)},
-                                 observing && !frame.pending_resume ? evidence : nullptr,
+                                 observing ? evidence : nullptr,
                                  guard_inputs, may_prune(frame) ? &frame.deferred_register : nullptr, report_only,
                                  frame.effects.checked != nullptr)
             : detail::ProveRegisterTargets(frame.flow, start, base, fn.code, target_);

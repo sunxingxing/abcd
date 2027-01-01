@@ -410,9 +410,11 @@ void LoadAcrossResponses() {
     if (action == load) return std::optional{offset};
     return std::optional<unsigned>{};
   };
-  for (auto a : actions) for (auto b : actions)
+  for (bool missing_reply : {false, true})
+    for (auto a : actions) for (auto b : actions)
     for (auto c : actions) for (auto d : actions) {
-      const auto bytes = Code({call, load, choose, a, skip, b, choose | 4u, c, skip, d, word, kRet});
+      auto bytes = Code({call, load, choose, a, skip, b, choose | 4u, c, skip, d, word, kRet});
+      if (missing_reply) bytes.resize(bytes.size() - 4);
       std::optional<unsigned> expected;
       bool first = true;
       for (bool left : {false, true}) for (bool right : {false, true}) {
@@ -432,6 +434,12 @@ void LoadAcrossResponses() {
       CHECK(std::holds_alternative<Failure>(view));
       CHECK(std::get<Failure>(strict).reason == std::get<Failure>(view).reason);
       CHECK(!facts.summary.calls.empty() && facts.summary.calls.back().offset == 40);
+      CHECK(facts.summary.incomplete_continuation == missing_reply);
+      if (missing_reply) {
+        CHECK(std::get<Failure>(view).reason == "fallthrough_outside");
+        CHECK(std::get<Failure>(view).offset == 40);
+        CHECK(facts.summary.open_control && !facts.verification.closed);
+      }
       const auto& source = facts.summary.calls.back().target_load;
       CHECK(source.has_value() == expected.has_value());
       if (source) CHECK(source->offset == *expected && source->base == 3);
