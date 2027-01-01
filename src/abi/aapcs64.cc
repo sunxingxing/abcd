@@ -604,7 +604,11 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
   const bool doubleword =
       access.bits == 64 && (structure ? (op.GeneralData() || vector_access.Touches(0))
                                       : op.bits == 64);
-  const bool full = stack_access && location.start % 8 == 0 &&
+  // Locate checks SP alignment separately. On the normal edge an ordinary
+  // transfer preserves the addressed bytes even at a non-word displacement.
+  // Keep the instruction's alignment faults and special access rules intact.
+  const bool ordinary = (op.op == Op::kLoad || op.op == Op::kStore) && op.OrdinaryAccessAttributes();
+  const bool full = stack_access && (location.start % 8 == 0 || ordinary) &&
                     (quad || narrow_elements || doubleword);
   const unsigned stride = contiguous ? op.bits / 8 : access.bits / 8;
   const auto data_register = [&](unsigned i) {
@@ -722,22 +726,22 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
   if (transfer.WritesData()) {
     if (!stack_access) {
       if (!defer) state.slots.reset();
-    } else if (op.op == Op::kStore && op.GeneralData() &&
+    } else if (op.op == Op::kStore && (op.GeneralData() || op.PlainVectorDataTransfer()) &&
                ((full && access.exclusive) || access.bits == 8 ||
                 access.bits == 16 || access.bits == 32)) {
       // Neither partial nor exclusive stores establish a new save. They
       // preserve an existing one if every written byte has the same origin.
-      // Narrow GPR stores select the low bits, last in big-endian memory.
+      // Scalar stores from either bank select the low bits, last in
+      // big-endian memory. The saved word need not start at a multiple of 8.
       const unsigned bytes = access.bits / 8;
       const unsigned low = data_order == artifact::ByteOrder::kBig ? 8 - bytes : 0;
       const auto intersect = [&](unsigned id, Offset at) {
-        const auto base = at & ~Offset{7};
         const auto source = entry_origin(id);
-        if (at - base != low || !source || !state.Matches(base, source->id, source->link))
+        if (!source || at < INT64_MIN + low || !state.Matches(at - low, source->id, source->link))
           state.Invalidate(at, at + bytes);
       };
-      intersect(op.dst, slot);
-      if (access.pair) intersect(access.second, slot + bytes);
+      intersect(data_id(op.dst), slot);
+      if (access.pair) intersect(data_id(access.second), slot + bytes);
     } else {
       state.Invalidate(location.start, location.end);
       const auto save = [&](unsigned id, Offset at) {

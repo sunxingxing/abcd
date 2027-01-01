@@ -430,25 +430,36 @@ void MaskedStack(const Tools& tools, bool big) {
   Require(host == Snapshot{-16, -16, 0, 15}, name + " host=" + Json(host).dump());
 }
 
-void ProtectedLink(const Tools& tools, bool big, bool through_copy) {
-  const string name = string(big ? "protected-link-be" : "protected-link-le") + (through_copy ? "-copy" : "");
+enum class Spill { kDirect, kCopy, kByteOffset };
+
+void ProtectedLink(const Tools& tools, bool big, Spill spill) {
+  const bool through_copy = spill != Spill::kDirect;
+  const bool displaced = spill == Spill::kByteOffset;
+  const string name = string(big ? "protected-link-be" : "protected-link-le") +
+                      (displaced ? "-displaced" : through_copy ? "-copy" : "");
   const auto folder = name + "-out";
   string start = entry;
   start.insert(start.find("bl probe"), "mov x23,#13\nlsl x23,x23,#44\n");
-  const string save = through_copy
-      ? "mov x10,x23\nstr x10,[sp,#-16]!\nmov x23,x30\nstrh w10,[sp,#" +
-            std::to_string(big ? 6 : 0) + "]\nmov x10,xzr\n"
-      : "str x23,[sp,#-16]!\nmov x23,x30\n";
+  string save = "str x23,[sp,#-16]!\nmov x23,x30\n";
+  if (through_copy) {
+    save = "mov x10,x23\n";
+    save += displaced ? "sub sp,sp,#16\nstur x10,[sp,#3]\n" : "str x10,[sp,#-16]!\n";
+    save += "mov x23,x30\n";
+    save += displaced ? "sturh w10,[sp,#" : "strh w10,[sp,#";
+    save += std::to_string((displaced ? 3 : 0) + (big ? 6 : 0)) + "]\nmov x10,xzr\n";
+  }
+  const string load = displaced ? "ldur x8,[sp,#3]\nadd sp,sp,#16\n" : "ldr x8,[sp],#16\n";
   Link(name, start + Function("helper", "add x0,x0,#7\nmov x8,#0\nret") +
       Function("probe", save + "mov x0,#5\nbl helper\n"
-                        "mov x30,x23\nldr x8,[sp],#16\nmov x23,x8\nmov x1,x23\n"
+                        "mov x30,x23\n" + load + "mov x23,x8\nmov x1,x23\n"
                         "mov x2,x0\nmov x3,x8\nret"), big);
   const auto rows = floating_guest::Export(tools, name, folder, 0);
   Require(rows.size() == 2 && rows[1].at("symbol") == "probe", rows.dump());
   const auto runtime = cli_fixture::Read(fs::path(tools.include).parent_path() / "tests/native/memory_state.inc");
   const auto host = CompareFrame(tools, big, name, runtime + "\n" +
       floating_guest::Source(folder, rows[0]) + "\n" + floating_guest::Source(folder, rows[1]) +
-      "\nconstexpr int accesses = " + (through_copy ? "3" : "2") + R"cpp(;
+      "\nconstexpr bool displaced = " + (displaced ? "true" : "false") +
+      ";\nconstexpr int accesses = " + (through_copy ? "3" : "2") + R"cpp(;
 int main() {
   for (int fault = 0; fault <= accesses; ++fault) {
     RegisterState s;
@@ -459,7 +470,7 @@ int main() {
     catch (int error) {
       if (error != 1 || fault == accesses || s.accesses != unsigned(fault + 1) ||
           s.x23 != (fault ? before.x30 : before.x23) ||
-          s.sp != (fault ? before.sp - 16 : before.sp) || s.x30 != before.x30) return 1;
+          s.sp != (fault || displaced ? before.sp - 16 : before.sp) || s.x30 != before.x30) return 1;
       continue;
     }
     if (fault != accesses || s.sp != before.sp || s.x23 != before.x23 ||
@@ -529,13 +540,13 @@ int main(int argc, char** argv) try {
   cli_fixture::Workspace workspace;
   FrameAliases(tools);
   RegisterSaves(tools, false);
-  for (bool copy : {false, true}) ProtectedLink(tools, false, copy);
+  for (auto spill : {Spill::kDirect, Spill::kCopy, Spill::kByteOffset}) ProtectedLink(tools, false, spill);
   MaskedStack(tools, false);
   SpilledTarget(tools, false);
   if (cli_fixture::Available("qemu-aarch64_be") || !tools.evidence.empty()) {
     MaskedStack(tools, true);
     RegisterSaves(tools, true);
-    for (bool copy : {false, true}) ProtectedLink(tools, true, copy);
+    for (auto spill : {Spill::kDirect, Spill::kCopy, Spill::kByteOffset}) ProtectedLink(tools, true, spill);
     SpilledTarget(tools, true);
   }
   return 0;

@@ -30,6 +30,7 @@ struct Paths {
 Paths FixedPaths() {
   Paths paths;
   paths.valid = {
+      "sub sp,sp,#16\nstur x19,[sp,#1]\nmov x19,x0\nldur x19,[sp,#1]\nadd sp,sp,#16\nret",
       "ldr h31,[x0]\nstr b31,[x1]\nret",
       "fmov v8.d[1],x0\nret",
       "str d8,[sp,#-16]!\nfmov s8,w1\nldr d8,[sp],#16\nret",
@@ -81,7 +82,10 @@ Paths FixedPaths() {
       "sub sp,sp,#16\nstp x19,x20,[sp,#8]\nmov x20,x0\nldr x20,[sp,#16]\nadd sp,sp,#16\nret",
       "str x19,[sp],#-16\nmov x19,x0\nldr x19,[sp]\nadd sp,sp,#16\nret",
       "str x19,[sp,#-16]!\nmov x19,x0\nadd sp,sp,#16\nldr x19,[sp,#-16]!\nadd sp,sp,#16\nret",
-      "sub sp,sp,#16\nstur x19,[sp,#1]\nmov x19,x0\nldur x19,[sp,#1]\nadd sp,sp,#16\nret",
+      "sub sp,sp,#16\nstur x19,[sp,#9]\nmov x19,x0\nldur x19,[sp,#9]\nadd sp,sp,#16\nret",
+      "sub sp,sp,#16\nstur x19,[sp,#1]\nmov x19,x0\nldur x19,[sp,#2]\nadd sp,sp,#16\nret",
+      "sub sp,sp,#16\nstur x19,[sp,#1]\n1: cbz x3,2f\nstrb w0,[sp,#8]\nb 1b\n"
+      "2: mov x19,x0\nldur x19,[sp,#1]\nadd sp,sp,#16\nret",
       "str x19,[sp,#-16]!\nstr x0,[x19,#8]!\nldr x19,[sp],#16\nret",
       "1:\nsub sp,sp,#16\ncbnz x0,1b\nadd sp,sp,#16\nret",
       // A conflicting predecessor or backedge invalidates an earlier offset.
@@ -127,11 +131,14 @@ void SweepOverlaps(Paths& paths) {
   };
   const Store stores[]{{"sturb w1", 1}, {"sturh w1", 2}, {"stur w1", 4}, {"stur x1", 8}};
   for (const auto& [instruction, width] : stores) {
-    for (unsigned start = 0; start <= 24; ++start) {
-      const auto body = "sub sp,sp,#32\nstr x19,[sp,#8]\nmov x19,x0\n" + instruction +
-                        ",[sp,#" + to_string(start) + "]\nldr x19,[sp,#8]\nadd sp,sp,#32\nret";
-      // Adjacent stores are safe, even at the exact bounds of [8,16).
-      paths.Add(start + width <= 8 || start >= 16, body);
+    for (unsigned slot = 8; slot < 16; ++slot) {
+      const auto save = slot == 8 ? "str x19,[sp,#8]" : "stur x19,[sp,#" + to_string(slot) + "]";
+      const auto load = slot == 8 ? "ldr x19,[sp,#8]" : "ldur x19,[sp,#" + to_string(slot) + "]";
+      for (unsigned start = 0; start <= 24; ++start) {
+        const auto body = "sub sp,sp,#32\n" + save + "\nmov x19,x0\n" + instruction +
+                          ",[sp,#" + to_string(start) + "]\n" + load + "\nadd sp,sp,#32\nret";
+        paths.Add(start + width <= slot || start >= slot + 8, body);
+      }
     }
   }
 }
@@ -176,7 +183,7 @@ void CheckPaths(const Tools& tools) {
   auto paths = FixedPaths();
   SweepOverlaps(paths);
   PathOracle(paths);
-  Require(paths.valid.size() == 119 && paths.invalid.size() == 152, "incomplete frame path catalog");
+  Require(paths.valid.size() == 519 && paths.invalid.size() == 455, "incomplete frame path catalog");
   string program;
   std::size_t count = 0;
   for (const auto* group : {&paths.valid, &paths.invalid})

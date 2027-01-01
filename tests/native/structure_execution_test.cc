@@ -403,9 +403,10 @@ void ExecuteSaves(const Json& rows, const string& compiler, const string& includ
   string entries;
   for (const auto& row : rows) {
     const auto name = row.at("symbol").get<string>();
-    if (!name.starts_with("round_trip_")) continue;
+    if (!name.starts_with("round_trip_") && !name.starts_with("byte_slot_")) continue;
     code += Read(fs::path("proof") / row.at("source").get<string>()) + "\n";
-    const unsigned bytes = name.back() == 'b' ? 1 : name.back() == 'h' ? 2 : 4;
+    const unsigned bytes = name.starts_with("byte_slot_") ? 8 :
+                           name.back() == 'b' ? 1 : name.back() == 'h' ? 2 : 4;
     constexpr std::string_view interleaved = "round_trip_st";
     const unsigned fields = name.starts_with(interleaved) ? name.at(interleaved.size()) - '0' : 1;
     entries += "{" + row.at("id").get<string>() + "," + to_string(bytes) + "," + to_string(fields) + "},";
@@ -414,7 +415,7 @@ void ExecuteSaves(const Json& rows, const string& compiler, const string& includ
           "struct Save {void (*run)(RegisterState&); unsigned bytes, fields;}; Save saves[] = {" + entries + "};\n";
   Write("saves.cc", code + R"cpp(
 int main() {
-  static_assert(std::size(saves) == 24);
+  static_assert(std::size(saves) == 27);
   for (auto [run, bytes, fields] : saves) {
     RegisterState s;
     constexpr u64 low = 0x0706050403020100ull;
@@ -426,7 +427,8 @@ int main() {
     for (unsigned j = 0; j < fields; ++j) {
       if (s.vectors[8 + j][0] != before[8 + j][0]) return 2;
       for (unsigned i = 0; i < 8; ++i) {
-        const auto at = 128 - fields * 16 + (i / bytes * fields + j) * bytes + i % bytes;
+        const auto at = 128 - fields * 16 + (bytes == 8 ? 3 : 0) +
+                        (i / bytes * fields + j) * bytes + i % bytes;
         if (s.memory[at] != 16 * j + (big ? (i ^ (bytes - 1)) : i)) return 3;
       }
     }
@@ -527,6 +529,23 @@ std::size_t CheckBounds(const string& engine, bool big, const string& compiler,
                    "1: st3 {v7.8b-v9.8b},[sp]\n2: " + reload, modified});
   cases.push_back({"wide_overlap", "sub sp,sp,#32\nst4 {v8.8b-v11.8b},[sp]\nstrb w1,[sp,#28]\n"
                    "fmov d8,x0\nld4 {v8.8b-v11.8b},[sp],#32", modified});
+  const string save = "sub sp,sp,#16\nstur d8,[sp,#3]\n";
+  const string restore_low = "\nfmov d8,x0\nldur d8,[sp,#3]\nadd sp,sp,#16";
+  for (const string reg : {"b8", "h8", "s8"}) {
+    const unsigned width = reg == "b8" ? 1 : reg == "h8" ? 2 : 4;
+    const auto write = save + "stur " + reg + ",[sp,#";
+    cases.push_back({"byte_slot_" + reg, write + to_string(big ? 11 - width : 3) + "]" + restore_low});
+    cases.push_back({"byte_conflict_" + reg, write + to_string(big ? 3 : 11 - width) + "]" + restore_low, modified});
+  }
+  cases.push_back({"byte_other", save + "stur s9,[sp,#" + to_string(big ? 7 : 3) + "]" + restore_low, modified});
+  cases.push_back({"byte_quad", "sub sp,sp,#32\nstur q8,[sp,#5]\nfmov d8,x0\nldur d8,[sp,#" +
+                   to_string(5 + low) + "]\nadd sp,sp,#32"});
+  cases.push_back({"byte_gpr", "sub sp,sp,#16\nstur x19,[sp,#3]\nstur w19,[sp,#" +
+                   to_string(big ? 7 : 3) + "]\nmov x19,x1\nldur x19,[sp,#3]\nadd sp,sp,#16"});
+  const string lanes = "sub sp,sp,#32\nadd x3,sp,#5\nst2 {v7.8b,v8.8b},[x3]\n";
+  const string read_lanes = "\nfmov d8,x0\nld2 {v7.8b,v8.8b},[x3]\nadd sp,sp,#32";
+  cases.push_back({"byte_lanes", lanes + "strb w1,[sp,#19]" + read_lanes});
+  cases.push_back({"byte_last_lane", lanes + "strb w1,[sp,#20]" + read_lanes, modified});
   string source;
   for (const auto& item : cases) source += Function(item.name, item.body + "\nret");
   // The final data run extends beyond the symbol without another code marker.
@@ -538,7 +557,7 @@ std::size_t CheckBounds(const string& engine, bool big, const string& compiler,
     const auto rows = Export(engine, linked ? "linked" : "bounds.o", linked ? "proof-linked" : "proof");
     std::map<string, const Case*> pending;
     for (const auto& item : cases) pending.emplace(item.name, &item);
-    Require(rows.size() == cases.size() && cases.size() == 75, "ABI and encoding case count");
+    Require(rows.size() == cases.size() && cases.size() == 86, "ABI and encoding case count");
     for (const auto& row : rows) {
       const auto name = row.at("symbol").get<string>();
       Require(pending.contains(name), "unexpected or duplicate symbol " + name);
