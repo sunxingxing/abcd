@@ -338,12 +338,14 @@ class NativeBackend final : public Backend {
     const bool local = binding == DefinitionBinding::kAssumeLocal;
     if (local) {
       if (model_ != native::AddressModel::kRebased || profile != description_.profile) return {};
-    } else if (description_.profile_origin == "explicit" || platform_suffix_.empty() ||
-               profile != PlatformProfile()) return {};
+    } else if (profile != description_.profile &&
+               (description_.profile_origin == "explicit" || platform_suffix_.empty() ||
+                profile != PlatformProfile())) return {};
     ProfileDefinition definition;
     auto result = local ? LocalReplay().Recover(index, image_.data_windows, &definition.targets)
-                        : PlatformReplay().Recover(index, nullptr, Policy::scalar.inputs, image_.data_windows,
-                                                   nullptr, &definition.targets);
+                        : (profile == description_.profile ? Calls() : PlatformReplay())
+                              .Recover(index, nullptr, Policy::scalar.inputs, image_.data_windows,
+                                       nullptr, &definition.targets);
     auto* source = std::get_if<Source>(&result);
     if (!source) return {};
     DefineFunction(*source, index);

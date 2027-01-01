@@ -62,6 +62,8 @@ class ProfileDependencies {
   std::string_view Profile() const { return profile_; }
   std::span<const std::size_t> Used() const { return used_; }
   const ProfileDefinition& Definition(std::size_t id) const { return nodes_.at(id).definition; }
+  // Only owned, enrolled definitions may outlive the backend visit.
+  std::map<std::size_t, ProfileDefinition> ReleaseUsed() &&;
 
  private:
   struct Node {

@@ -1947,8 +1947,33 @@ void DescribeLoaderReferences(Json& row, const artifact::ModuleInfo& module, art
   }
 }
 
+struct ProviderSources {
+  Json manifest;
+  std::map<std::size_t, artifact::ProfileDefinition> definitions;
+
+  void Recover(const artifact::Backend& provider, const std::set<std::size_t>& roots) {
+    const auto description = provider.Describe();
+    manifest = {{"profile", description.profile}, {"profile_origin", description.profile_origin},
+                {"roots", roots}, {"unavailable", Json::array()}, {"definitions", Json::array()}};
+    artifact::ProfileDependencies closure(provider);
+    for (auto root : roots)
+      if (!closure.Add(description.profile, {&root, 1}))
+        manifest["unavailable"].push_back(root);
+    definitions = std::move(closure).ReleaseUsed();
+    const auto functions = provider.Functions();
+    for (auto& [id, definition] : definitions) {
+      Json row{{"function", id}, {"targets", std::move(definition.targets)}};
+      if (const auto* address = std::get_if<artifact::VirtualAddress>(&functions[id].start))
+        row["va"] = address->value;
+      manifest["definitions"].push_back(std::move(row));
+    }
+  }
+  bool Publish(const std::filesystem::path& output, std::size_t index);
+};
+
 std::string_view DescribeProvider(const artifact::FunctionImports& requests,
-                                  const std::filesystem::path& path, Json& item) {
+                                  const std::filesystem::path& path, Json& item,
+                                  std::string_view profile, ProviderSources* sources) {
   auto opened = corpus::AbcFile::Open(path);
   auto* file = std::get_if<std::unique_ptr<corpus::AbcFile>>(&opened);
   if (!file) return "provider_open_failed";
@@ -1959,10 +1984,12 @@ std::string_view DescribeProvider(const artifact::FunctionImports& requests,
   const auto result = factory->Visit(bytes, [&](const artifact::Backend& provider) {
     const auto description = provider.Describe();
     if (description.module) item["soname"] = description.module->name;
+    std::set<std::size_t> roots;
     using Requirement = artifact::FunctionImports::Requirement;
     const auto describe = [&](Requirement requirement, const char* functions, const char* indirect) {
       auto& matches = item[functions] = Json::array();
       for (const auto& ref : requests.Match(provider, requirement)) {
+        if (sources) roots.insert(ref.function);
         Json row{{"import_index", ref.import_index}, {"definition_index", ref.definition_index},
                  {"provider_function", ref.function}, {"provider_va", ref.address.value},
                  {"weak", ref.weak}, {"non_default", ref.non_default}};
@@ -1971,6 +1998,7 @@ std::string_view DescribeProvider(const artifact::FunctionImports& requests,
       }
       auto& resolvers = item[indirect] = Json::array();
       for (const auto& ref : requests.MatchResolvers(provider, requirement)) {
+        if (sources && ref.resolver_function) roots.insert(*ref.resolver_function);
         Json row{{"import_index", ref.import_index}, {"definition_index", ref.definition_index},
                  {"resolver_va", ref.resolver.value}, {"weak", ref.weak}, {"non_default", ref.non_default}};
         if (ref.resolver_function) row["resolver_function"] = *ref.resolver_function;
@@ -1981,8 +2009,9 @@ std::string_view DescribeProvider(const artifact::FunctionImports& requests,
     describe(Requirement::kVersioned, "matches", "resolver_declarations");
     describe(Requirement::kUnversioned, "unversioned_matches", "unversioned_resolver_declarations");
     describe(Requirement::kOutsideDependencies, "other_named_functions", "other_named_resolvers");
+    if (sources) sources->Recover(provider, roots);
     return 0;
-  });
+  }, profile);
   if (std::holds_alternative<artifact::Failure>(result)) return "invalid_provider";
   const auto fingerprint = (*file)->Fingerprint();
   const auto* identity = std::get_if<corpus::FileFingerprint>(&fingerprint);
@@ -2121,6 +2150,22 @@ bool Write(const std::filesystem::path& path, const std::string& value,
   stream << value;
   stream.close();
   return !stream.fail();
+}
+
+bool ProviderSources::Publish(const std::filesystem::path& output, std::size_t index) {
+  manifest["provider_index"] = index;
+  if (definitions.empty()) return true;
+  const auto directory = "provider_" + std::to_string(index);
+  std::error_code ec;
+  if (!std::filesystem::create_directory(output / directory, ec) || ec) return false;
+  std::size_t row = 0;
+  for (const auto& [id, definition] : definitions) {
+    const auto path = directory + "/function_" + std::to_string(id) + ".pseudo.c";
+    if (!Write(output / path, definition.text)) return false;
+    manifest["definitions"].at(row++)["source"] = path;
+  }
+  definitions.clear();
+  return true;
 }
 
 // Both tables are ordered by linked entry. The owner provides the bound
@@ -2820,12 +2865,15 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
         if (description.module && (json || output))
           report["module"] = DescribeModule(*description.module);
         std::size_t references = 0, resolver_declarations = 0, outside = 0;
+        std::vector<ProviderSources> provider_sources;
         if (!providers.empty()) {
           const artifact::FunctionImports requests(backend);
           auto& items = report["provider_references"] = Json::array();
           for (const auto& path : providers) {
             Json item{{"provider_index", items.size()}, {"binding_verified", false}};
-            if (auto error = DescribeProvider(requests, path, item); !error.empty()) return fail(error);
+            auto* sources = output ? &provider_sources.emplace_back() : nullptr;
+            if (auto error = DescribeProvider(requests, path, item, profile, sources); !error.empty())
+              return fail(error);
             references += item.at("matches").size() + item.at("unversioned_matches").size();
             resolver_declarations += item.at("resolver_declarations").size() +
                                      item.at("unversioned_resolver_declarations").size();
@@ -2851,6 +2899,8 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
         std::error_code ec;
         if (!std::filesystem::create_directories(*output, ec) || ec)
           return fail("new_output_required");
+        for (std::size_t i = 0; i < provider_sources.size(); ++i)
+          if (!provider_sources[i].Publish(*output, i)) return fail("write_provider_source");
         std::size_t emitted = 0, regions = 0, checked_returns = 0, conditional = 0;
         Json entries = Json::array();
         std::vector<CallBlocker> blockers(functions.size());
@@ -4483,6 +4533,8 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
         if (file.CheckUnchanged()) return fail("input_changed");
         const auto summary_text = json ? Dump(report) : std::string{};
         auto manifest = std::move(report);
+        for (auto& sources : provider_sources)
+          manifest["provider_sources"].push_back(std::move(sources.manifest));
         if (!procedure_prefixes.Publish(*output, manifest)) return fail("write_procedure_prefixes");
         for (bool local : {false, true}) {
           const auto& dependencies = local ? local_dependencies : profile_dependencies;

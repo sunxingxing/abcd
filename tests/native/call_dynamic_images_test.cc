@@ -582,6 +582,12 @@ ret
   const auto manifest = Json::parse(Read(client + "-refs/manifest.json"));
   Require(manifest.at("entries") == baseline && refs.size() == 6 &&
           manifest.at("provider_references") == refs, report.dump());
+  const auto& sources = manifest.at("provider_sources");
+  Require(sources.at(0).at("roots") == Json::array({1}) &&
+          sources.at(0).at("definitions").size() == 1 &&
+          sources.at(4).at("roots").empty() && sources.at(4).at("definitions").empty(), sources.dump());
+  Require(Source(client + "-refs", sources.at(0).at("definitions").at(0)) ==
+          Source(name + "-valid-out", rows[1]), sources.dump());
   for (const auto& item : refs)
     Require(item.at("matches").empty() && item.at("binding_verified") == false, item.dump());
   const auto& link = baseline.at(0).at("call_summary").at("calls").at(0).at("link_symbol");
@@ -2389,6 +2395,17 @@ void VersionedSymbols(const Tools& tools, bool big) {
   Require(refs.size() == 7 && refs == Json::parse(run.output).at("provider_references") &&
           manifest.at("entries") == caller.at("entries") && !caller.contains("provider_references"),
           manifest.dump());
+  const auto& sources = manifest.at("provider_sources");
+  Require(sources.size() == refs.size() && sources.at(0).at("roots") == Json::array({0, 1}) &&
+          sources.at(2).at("roots") == Json::array({1}) && sources.at(3).at("definitions").empty() &&
+          !std::filesystem::exists(output + "/provider_3"), sources.dump());
+  for (unsigned i : {0u, 1u}) {
+    const auto& definition = sources.at(i).at("definitions").at(0);
+    Require(sources.at(i).at("provider_index") == i && definition.at("function") == 0 &&
+            definition.at("va") == endpoints.at(0).at("va") &&
+            definition.at("source") == "provider_" + std::to_string(i) + "/function_0.pseudo.c" &&
+            Source(output, definition) == Source(stem + "-defs-original-out", endpoints.at(0)), sources.dump());
+  }
   for (unsigned i = 0; i < refs.size(); ++i) {
     const auto& item = refs.at(i);
     Require(item.at("provider_index") == i && item.at("binding_verified") == false &&
@@ -2465,6 +2482,42 @@ void VersionedSymbols(const Tools& tools, bool big) {
   }
   Require(candidates.at(0).at("unversioned_matches") == candidates.at(1).at("unversioned_matches"),
           candidates.dump());
+
+  // Equal ordinals in different snapshots have disjoint definitions.
+  // A failed provider must neither borrow a prior body nor hide a later one.
+  const auto chain = plain + "-chain";
+  const auto blocked = plain + "-blocked";
+  assemble(chain, floating_guest::Function("shared_value", "b helper") + ".hidden helper\n" +
+                  floating_guest::Function("helper", "add x0,x0,#13\nret") +
+                  floating_guest::Function("unrelated", "ret"));
+  assemble(blocked, floating_guest::Function("shared_value", "b unknown_target"));
+  for (const auto& path : {chain, blocked})
+    RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", "-soname", dependency,
+                path + ".o", "-o", path});
+  const auto standalone = Export(tools, chain, chain + "-out", 0, "arm64");
+  const auto directory = chain + "-export";
+  const auto summary = Json::parse(RunChecked({tools.engine, "d", client, "--json", "-o", directory,
+      "--target-profile", "arm64", "--elf-provider", chain, "--elf-provider", blocked,
+      "--elf-provider", plain + dependency}, 3));
+  const auto exported = Json::parse(Read(directory + "/manifest.json"));
+  const auto& libraries = exported.at("provider_sources");
+  Require(summary.at("written") == 0 && libraries.at(0).at("profile_origin") == "explicit" &&
+          libraries.at(0).at("roots") == Json::array({0}) &&
+          libraries.at(1).at("unavailable") == Json::array({0}) &&
+          libraries.at(1).at("definitions").empty() && !std::filesystem::exists(directory + "/provider_1") &&
+          libraries.at(2).at("definitions").size() == 1, libraries.dump());
+  const auto& bodies = libraries.at(0).at("definitions");
+  Require(bodies.size() == 2 && bodies.at(0).at("targets") == Json::array({1}) &&
+          bodies.at(1).at("targets").empty(), bodies.dump());
+  for (unsigned i : {0u, 1u})
+    Require(Source(directory, bodies.at(i)) == Source(chain + "-out", standalone.at(i)), bodies.dump());
+  const auto host = chain + "-host";
+  Write(host + ".cc", "using u64=unsigned long long;\nstruct RegisterState { u64 x0; };\n" +
+        Source(directory, bodies.at(1)) + "\n" + Source(directory, bodies.at(0)) +
+        "\nint main(){ RegisterState s{31}; function_0(s); return s.x0!=44; }\n");
+  RunChecked({"ccache", tools.compiler, "-std=c++20", "-c", host + ".cc", "-o", host + ".o"});
+  RunChecked({tools.compiler, host + ".o", "-o", host});
+  RunChecked({"./" + host});
 
   // A verified procedure slot can support a candidate for an untyped
   // declaration. The independent data reference cannot stand in for it.

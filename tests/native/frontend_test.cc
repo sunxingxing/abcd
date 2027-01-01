@@ -378,6 +378,10 @@ void CheckProfileDependencies() {
     CHECK(module.Used().size() == n + 1 && module.Used().front() == n + 3);
     for (auto count : backend.visits) CHECK(count == 1);
     for (auto id : module.Used()) CHECK(id < n || id == n + 3);
+    const auto owned = std::move(module).ReleaseUsed();
+    CHECK(owned.size() == n + 1 && owned.at(n + 3).text == "wrapper");
+    CHECK(owned.at(0).targets == backend.definitions[0].targets);
+    CHECK(!owned.contains(n) && !owned.contains(n + 1) && !owned.contains(n + 2));
   }
 }
 

@@ -107,6 +107,15 @@ bool ProfileDependencies::Add(std::string_view profile, std::span<const std::siz
   return true;
 }
 
+std::map<std::size_t, ProfileDefinition> ProfileDependencies::ReleaseUsed() && {
+  std::map<std::size_t, ProfileDefinition> output;
+  for (auto id : used_) output.emplace(id, std::move(nodes_.at(id).definition));
+  nodes_.clear();
+  used_.clear();
+  profile_.clear();
+  return output;
+}
+
 std::optional<ProcedureEntries::Entry> ProcedureEntries::Find(const ProcedureDefinition& definition) {
   // Cache physical misses too, but never share a name or version between
   // aliases at one address. Do not ask for a callee solve during export.
