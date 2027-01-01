@@ -4315,14 +4315,30 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       // pending entry is also a negative result on a loop backedge.
       std::pmr::map<Id, std::optional<Source>> adjusted(&memory_);
       std::pmr::vector<decltype(adjusted)::iterator> steps(&memory_);
-      const auto adjusted_base = [&](Id id) {
+      const auto adjusted_base = [&](Id id) -> std::optional<Source> {
         steps.clear();
         std::optional<Source> base;
         while (id != absent) {
           const auto& value = info[id];
-          if (value.count || value.first >= plan.size() || plan[value.first].destination != id) break;
+          if (value.count) {
+            for (auto mask = candidates & convention.inputs; mask; mask &= mask - 1) {
+              const auto reg = std::countr_zero(mask);
+              if (entry[reg] == id) {
+                base = Source{0, Source::Kind::kEntry, static_cast<std::uint8_t>(reg)};
+                break;
+              }
+            }
+            break;
+          }
+          if (value.first >= plan.size()) break;
           const auto& point = flow_.graph[value.first];
           const auto& op = *point.operation;
+          if (op.op == Op::kCall) {
+            base = Source{point.Word(value.first) * 4, Source::Kind::kNormalResponse,
+                          value.auxiliary_response.value_or(layout->reading_register)};
+            break;
+          }
+          if (plan[value.first].destination != id) break;
           if (!ImmediateAddressStep(op)) {
             base = detail::StaticPointerBase(op, point.Word(value.first) * 4);
             break;
@@ -4353,32 +4369,16 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
         const auto origin = (*search)(bases.Origin(plan[site].right));
         if (origin == absent) return {};
         const auto& value = info[origin];
-        if (value.count) {
-          for (auto mask = candidates & convention.inputs; mask; mask &= mask - 1) {
-            const auto reg = std::countr_zero(mask);
-            if (entry[reg] == origin)
-              return Source{0, Source::Kind::kEntry, static_cast<std::uint8_t>(reg)};
-          }
-        } else if (value.first < plan.size() && value.first != site) {
-          const auto& producer = flow_.graph[value.first];
-          const auto offset = producer.Word(value.first) * 4;
-          const auto& op = *producer.operation;
-          if (op.op == Op::kCall)
-            return Source{offset, Source::Kind::kNormalResponse,
-                          value.auxiliary_response.value_or(layout->reading_register)};
-          else if (ImmediateAddressStep(op)) return adjusted_base(origin);
-          else if (auto source = detail::StaticPointerBase(op, offset)) return source;
-          else if (auto part = value.pointer_result) {
-            if (load_index.empty()) load_index.resize(plan.size(), {absent, absent});
-            auto& index = index_of(value.first, *part);
-            if (index == absent) {
-              index = static_cast<Id>(loads.size());
-              loads.push_back({value.first, *part});
-            }
-            return Source{offset, Source::Kind::kLoad, 0, 0, 0, *part};
-          }
+        if (!value.count && value.first == site) return {};
+        if (!value.pointer_result) return adjusted_base(origin);
+        const auto part = *value.pointer_result;
+        if (load_index.empty()) load_index.resize(plan.size(), {absent, absent});
+        auto& index = index_of(value.first, part);
+        if (index == absent) {
+          index = static_cast<Id>(loads.size());
+          loads.push_back({value.first, part});
         }
-        return {};
+        return Source{flow_.graph[value.first].Word(value.first) * 4, Source::Kind::kLoad, 0, 0, 0, part};
       };
       for (std::size_t i = 0; i < layout->reading_calls.size(); ++i) {
         const auto& load = layout->reading_calls[i].HistoricalTargetLoad();
@@ -6193,7 +6193,7 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
   std::uint32_t wide_loads = 0;
   std::uint32_t slot_loads = 0;
   std::uint32_t literal_writers = 0, result_copies = 0;
-  std::uint32_t copied_inputs = 0;
+  std::uint32_t copied_inputs = 0, adjustment_inputs = 0;
   std::uint32_t copied_registers = 0;
   std::uint32_t full_copies = 0, argument_sources = 0;
   std::uint32_t vector_loads = 0, vector_stores = 0;
@@ -6408,6 +6408,7 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
     // can later nominate an observation for a particular call slot.
     if (layout && layout->reading_origins) {
       if (UpdatesLeftOperand(op)) updates |= bit & operands;
+      if (ImmediateAddressStep(op)) adjustment_inputs |= operands;
       if (OffsetBase(op)) offset_bases |= bit;
       if (op.op == Op::kUnsignedField && op.bits == 64 && !op.field.source && op.field.destination)
         scaled_offsets |= bit;
@@ -6539,6 +6540,10 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
       }
       const auto address_bases = observed_bases | fixed_bases | indexed_bases | target_bases;
       written |= address_bases & convention.inputs;
+      // The only read of an entry register may be the first adjustment
+      // or a copy feeding it. Nomination never implies preservation.
+      if (target_bases && adjustment_inputs)
+        written |= (adjustment_inputs | copied_inputs) & convention.inputs;
       if (observed_bases || std::popcount(seen_bases) > 1 || (full_copies & address_bases))
         written |= copied_inputs & convention.inputs;
     }

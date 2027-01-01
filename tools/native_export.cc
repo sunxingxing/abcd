@@ -231,6 +231,8 @@ std::string AddressExpressionText(const Json& expression) {
   return expression.contains("absolute") ? expression.at("absolute").dump() : PcBaseText(expression);
 }
 
+Json DescribeEntryAddress(const artifact::EntryAddress& base);
+
 Json DescribeBaseSource(const artifact::ReadingCall::BaseSource& base) {
   using enum artifact::ReadingCall::BaseSource::Kind;
   switch (base.kind) {
@@ -240,7 +242,7 @@ Json DescribeBaseSource(const artifact::ReadingCall::BaseSource& base) {
       return source;
     }
     case kConstant: return {{"kind", "constant"}, {"byte_offset", base.offset}, {"absolute", base.value}};
-    case kEntry: return {{"kind", "entry"}, {"register", base.reg}};
+    case kEntry: return DescribeEntryAddress({base.reg, std::bit_cast<std::int64_t>(base.value)});
     case kLanding: return {{"kind", "landing"}, {"register", base.reg}};
     case kLatestResponse: return {{"kind", "latest_normal_return"}, {"register", base.reg}};
     case kLandingOrResponse: return {{"kind", "landing_or_normal_return"}, {"register", base.reg}};
@@ -249,17 +251,25 @@ Json DescribeBaseSource(const artifact::ReadingCall::BaseSource& base) {
       DescribeLoadPart(node, base.part);
       return node;
     }
-    case kNormalResponse: return {{"kind", "normal_response"}, {"byte_offset", base.offset}, {"register", base.reg}};
+    case kNormalResponse: {
+      Json node{{"kind", "normal_response"}, {"byte_offset", base.offset}, {"register", base.reg}};
+      if (base.value) node["addend"] = std::bit_cast<std::int64_t>(base.value);
+      return node;
+    }
   }
   throw std::logic_error("unknown address source");
 }
 
-void WriteEntryAddress(std::ostream& out, const Json& base) {
-  out << "entry reg" << base.at("register");
+void WriteAddressAddend(std::ostream& out, const Json& base) {
   if (base.contains("addend")) {
     const auto delta = base.at("addend").get<std::int64_t>();
     out << (delta > 0 ? " + " : " ") << delta;
   }
+}
+
+void WriteEntryAddress(std::ostream& out, const Json& base) {
+  out << "entry reg" << base.at("register");
+  WriteAddressAddend(out, base);
   if (base.contains("index_bits"))
     out << (base.at("subtract") ? " - " : " + ") << (base.at("sign_extend") ? "i" : "u")
         << base.at("index_bits") << "(entry reg" << base.at("index_register") << ") * "
@@ -281,7 +291,10 @@ void WriteBaseSource(std::ostream& out, const Json& base) {
   else if (base.at("kind") == "pc_relative") out << PcBaseText(base);
   else if (base.at("kind") == "constant")
     out << "constant " << base.at("absolute") << " at +" << base.at("byte_offset");
-  else out << "reg" << base.at("register") << " after normal response at +" << base.at("byte_offset");
+  else {
+    out << "reg" << base.at("register") << " after normal response at +" << base.at("byte_offset");
+    WriteAddressAddend(out, base);
+  }
 }
 
 void WriteObservedFields(std::ostream& out, const Json& members, const artifact::ReadingInput* stack,

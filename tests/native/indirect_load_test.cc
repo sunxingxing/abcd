@@ -2227,6 +2227,8 @@ int main(int argc, char** argv) try {
                     "cbz x0,1f; ldrb w9,[x5,x3]; b 2f; 1: ldrb w9,[x5,x3]; 2: adr x6,.; add x11,x6,w9,sxtb #2"})
     RelativeJump(argv[1], argv[2], argv[3], body);
   TransferRoot(argv[1], argv[2], argv[3], "ldr x9,[x2,#8]", {2});
+  TransferRoot(argv[1], argv[2], argv[3], "add x4,x2,#24; ldr x9,[x4]", {2});
+  TransferRoot(argv[1], argv[2], argv[3], "add x2,x2,#24; ldr x9,[x2]", {});
   TransferRoot(argv[1], argv[2], argv[3], "mov x4,x2; ldr x9,[x4]; mov x2,x1", {4});
   TransferRoot(argv[1], argv[2], argv[3], "ldr x8,[x2]; mov x3,x2; ldr x9,[x8]", {2,3});
   TransferRoot(argv[1], argv[2], argv[3], "ldr x9,[x2]; mov w2,w2", {});
@@ -2324,6 +2326,20 @@ int main(int argc, char** argv) try {
     BaseSource(argv[1], argv[2], argv[3], setup, {{"kind", "load"}, {"byte_offset", 0}}, "load at +0");
   BaseSource(argv[1], argv[2], argv[3], "mov x8,x3; ",
              {{"kind", "entry"}, {"register", 3}}, "entry reg3");
+  BaseSource(argv[1], argv[2], argv[3], "sub x4,x3,#64; cbz w1,1f; mov x8,x4; b 2f; "
+             "1: mov x8,x4; 2: add x8,x8,#8; ",
+             {{"kind", "entry"}, {"register", 3}, {"addend", -56}}, "entry reg3 -56");
+  BaseSource(argv[1], argv[2], argv[3], "add x8,x3,#8; sub x8,x8,#8; ",
+             {{"kind", "entry"}, {"register", 3}}, "entry reg3");
+  BaseSource(argv[1], argv[2], argv[3], "mov x10,x5; add x8,x10,#48; ",
+             {{"kind", "entry"}, {"register", 5}, {"addend", 48}}, "entry reg5 + 48");
+  BaseSource(argv[1], argv[2], argv[3], "blr x1; add x8,x0,#16; ",
+             {{"kind", "normal_response"}, {"byte_offset", 0}, {"register", 0}, {"addend", 16}},
+             "reg0 after normal response at +0 + 16");
+  for (auto setup : {"mov x4,x3; cbz x1,1f; mov x4,x2; 1: add x8,x4,#8; ",
+                     "mov w4,w3; add x8,x4,#8; ", "add x8,x3,x1; ",
+                     "mov x4,x3; 1: add x4,x4,#8; cbnz x1,1b; mov x8,x4; "})
+    BaseSource(argv[1], argv[2], argv[3], setup, nullptr);
   BaseSource(argv[1], argv[2], argv[3], "blr x1; mov x8,x0; ",
              {{"kind", "normal_response"}, {"byte_offset", 0}, {"register", 0}},
              "reg0 after normal response at +0");
