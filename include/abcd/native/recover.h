@@ -1429,7 +1429,8 @@ class CallIndex {
   std::optional<artifact::EntryRegion> RecoverEntry(std::size_t index) const;
   void RecoverCalledPrefixes(std::span<const artifact::CodeWindow> windows,
                              std::span<const artifact::VirtualAddress> targets,
-                             const artifact::VisitCalledPrefix& visit) const;
+                             const artifact::VisitCalledPrefix& visit,
+                             const artifact::VisitInertSpan& inert = {}) const;
   std::optional<artifact::JumpRegion> RecoverJumpRegion(
       std::size_t index, std::span<const std::size_t> offsets) const;
   std::optional<artifact::OpenTailLeaf> RecoverOpenLeaf(std::size_t index) const {

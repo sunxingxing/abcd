@@ -472,9 +472,9 @@ class NativeBackend final : public Backend {
     return Calls().RecoverOpenLeaf(index);
   }
   void RecoverCalledPrefixes(std::span<const VirtualAddress> targets,
-                             const VisitCalledPrefix& visit) const override {
+                             const VisitCalledPrefix& visit, const VisitInertSpan& inert) const override {
     if (targets.empty() || !unbound_.empty() || inferred_ranges_) return;
-    Calls().RecoverCalledPrefixes(linkage_.object.call_windows, targets, visit);
+    Calls().RecoverCalledPrefixes(linkage_.object.call_windows, targets, visit, inert);
   }
   std::optional<ProcedurePrefix> RecoverProcedurePrefix(VirtualAddress address) const override {
     if (model_ == native::AddressModel::kSections || !unbound_.empty() || inferred_ranges_) return {};

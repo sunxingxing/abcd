@@ -35,6 +35,15 @@ class DiscoveryGraph {
     return points_.empty() ? 0 : points_.rbegin()->first + 1;
   }
 
+  bool InertSpan() const {
+    if (!limit_ || points_.size() != limit_ || extent() != limit_) return false;
+    for (const auto& [_, point] : points_) {
+      const auto& op = point.operation;
+      if (!op || op->op != Op::kNop || op->identity_write) return false;
+    }
+    return true;
+  }
+
   // Collapse each gap to one empty layout delimiter. No edge can fall
   // through a gap, and all address calculations retain physical word IDs.
   void Compact(Flow& output, std::vector<std::size_t>& calls) {

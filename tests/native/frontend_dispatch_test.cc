@@ -1990,9 +1990,10 @@ int main(){
   RunChecked({"./" + name + "-host"});
 }
 
-void ProfileMachinePrefixes(const string& cli, const string& compiler, bool big) {
-  const string name = big ? "prefix_be" : "prefix_le";
+void ProfileMachinePrefixes(const string& cli, const string& compiler, bool big, unsigned count) {
+  const string name = (big ? "prefix_be" : "prefix_le") + std::to_string(count);
   Assemble(name, Function("invoke", "add x0,x0,#1\nbti c\ncbz x1,1f\nbr x3\n1: blr x4") +
+                 ".rept " + std::to_string(count) + "\nnop\n.endr\n" +
                  Function("next", "add x0,x0,#7\nret") +
                  Function("missing", "add x0,x0,#2\nbti c\nblr x4") + ".inst 0xffffffff\n",
            big, "armv8.5-a");
@@ -2008,11 +2009,22 @@ void ProfileMachinePrefixes(const string& cli, const string& compiler, bool big)
   Require(proof.contains("instruction_prefix") && !proof.contains("profile_body") &&
           prefix.at("resume_offset") == 20 && prefix.at("register_exits") == 1 &&
           prefix.at("jump_boundaries").at(0).at("target_register") == 3 &&
-          edge.at("linked_destination") == rows.at(1).at("va") && !edge.at("automatic") &&
+          edge.at("linked_destination").get<uint64_t>() + count * 4 == rows.at(1).at("va") &&
+          edge.contains("inert_span") == bool(count) && !edge.at("automatic") &&
           !rows.at(2).at("semantic_verification").at("profile_prefix").contains("extent_handoff") &&
           table.at("entries") == 2 && handoffs.at("entries") == 1 &&
           !manifest.contains("loaded_profile_bodies"), manifest.dump());
   const auto exact = Export(cli, name + ".so", name + "-exact", 3, profile);
+  const auto& selected = exact.at(0).at("extent_handoff");
+  Require(selected.at("linked_destination") == edge.at("linked_destination") &&
+          selected.contains("inert_span") == bool(count), selected.dump());
+  if (count) {
+    const auto& span = edge.at("inert_span");
+    Require(span == selected.at("inert_span") && span.at("instructions") == count &&
+            span.at("linked_start") == edge.at("linked_destination") &&
+            span.at("linked_successor") == rows.at(1).at("va") &&
+            handoffs.at("inert_spans") == 1, edge.dump());
+  }
   const auto& original = exact.at(0).at("semantic_verification").at("range_prefix");
   Require(Read(fs::path(dir) / prefix.at("path").get<string>()) ==
               Read(fs::path(name + "-exact") / original.at("path").get<string>()) &&
@@ -2024,7 +2036,7 @@ void ProfileMachinePrefixes(const string& cli, const string& compiler, bool big)
     return "#include \"" + dir + "/" + item.at("path").get<string>() + "\"\n";
   };
   Write(name + ".cc", "#include <string_view>\nusing u64=unsigned long long;\nconstexpr u64 entry=" +
-      rows.at(0).at("va").dump() + R"cpp(ull;
+      rows.at(0).at("va").dump() + "ull,span_bytes=" + std::to_string(count * 4) + R"cpp(ull;
 struct RegisterState {
   u64 x0=1,x1=0,x3=44,x4=55,x30=99,landing=0;
   void branch_target_identification_at(u64 pc,unsigned option){
@@ -2057,8 +2069,19 @@ struct Host {
   }
   void return_to(RegisterState&,u64 target){returned=target;}
 };
+struct SpanHost : Host {
+  using Host::Host;
+  bool allow=false;
+  unsigned spans=0;
+  bool confirm_inert_span(const RegisterState& s,u64 from,u64 to){
+    if(s.x0!=2 || from!=base+entry+20 || to!=from+span_bytes)throw 5;
+    ++spans;
+    return allow;
+  }
+};
 )cpp" + include(table) + include(handoffs) + "using Prefix=" + table.at("type").get<string>() +
-      "<Host>;\nusing Handoff=" + handoffs.at("type").get<string>() + R"cpp(<Host>;
+      "<Host>;\nusing Legacy=" + handoffs.at("type").get<string>() + "<Host>;\nusing Handoff=" +
+      handoffs.at("type").get<string>() + R"cpp(<SpanHost>;
 int main(){
   for(u64 base:{0ull,0x100000000ull})for(bool jump:{false,true}){
     Prefix prefix(base);
@@ -2078,13 +2101,40 @@ int main(){
     if(handoff.try_handoff(s,pc+4,end) || handoff.try_handoff(s,pc,end+4) || handoff.checks)return 5;
     if(handoff.try_handoff(s,pc,end) || handoff.checks!=1 || s.x0!=2)return 6;
     handoff.accept=true;
-    if(!handoff.try_handoff(s,pc,end) || s.x0!=9 || handoff.returned!=99 || handoff.checks!=2)return 7;
+    if(span_bytes){
+      Legacy legacy(base);
+      legacy.enabled=legacy.accept=true;
+      if(legacy.try_handoff(s,pc,end) || s.x0!=2 || legacy.returned)return 8;
+      if(handoff.try_handoff(s,pc,end+span_bytes) || handoff.checks!=1 || handoff.spans)return 9;
+      if(handoff.try_handoff(s,pc,end) || handoff.spans!=1 || handoff.returned || s.x0!=2)return 10;
+      handoff.allow=true;
+    }
+    if(!handoff.try_handoff(s,pc,end) || s.x0!=9 || handoff.returned!=99 ||
+       handoff.checks!=(span_bytes?3:2) || handoff.spans!=(span_bytes?2:0))return 7;
   }
 }
 )cpp");
   RunChecked({"ccache", compiler, "-std=c++20", "-c", name + ".cc", "-o", name + "-host.o"});
   RunChecked({compiler, name + "-host.o", "-o", name + "-host"});
   RunChecked({"./" + name + "-host"});
+}
+
+void EffectfulGaps(const string& cli, bool big) {
+  const string name = big ? "effects_be" : "effects_le";
+  string text;
+  unsigned index = 0;
+  for (const string instruction : {"add x0,x0,#1", "mov w0,w0", "cmp x0,x1", "ldr xzr,[x1]",
+                                   "yield", "bti c", "b 1f", ".word 0xd503201f"}) {
+    text += Function("caller_" + std::to_string(index++), "blr x3") + ".rept 100\nnop\n.endr\n" +
+            instruction + "\n1: .rept 100\nnop\n.endr\n";
+  }
+  Assemble(name, text + Function("finish", "ret"), big, "armv8.5-a");
+  RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", name + ".o", "-o", name + ".so"});
+  const auto rows = Export(cli, name + ".so", name + "-out", 3, "arm64+bti");
+  Require(rows.size() == index + 1 && rows.at(index).contains("source"), rows.dump());
+  for (unsigned i = 0; i < index; ++i)
+    Require(rows.at(i).at("semantic_verification").contains("range_prefix") &&
+            !rows.at(i).contains("extent_handoff"), rows.at(i).dump());
 }
 
 void Profile(const string& cli, const string& compiler) {
@@ -8491,7 +8541,9 @@ int main(int argc, char** argv) try {
   Profile(cli, argv[2]);
   for (bool big : {false, true}) ProfileMachineLeaves(cli, argv[2], big);
   for (bool big : {false, true}) ProfileMachineBodies(cli, argv[2], big);
-  for (bool big : {false, true}) ProfileMachinePrefixes(cli, argv[2], big);
+  for (bool big : {false, true}) EffectfulGaps(cli, big);
+  for (bool big : {false, true})
+    for (unsigned count : {0, 1, 200, 201, 402}) ProfileMachinePrefixes(cli, argv[2], big, count);
   LandingPolicy(cli, argv[2]);
   WaitEvents(cli, argv[2]);
   ScalableCounts(cli, argv[2], argv[3]);

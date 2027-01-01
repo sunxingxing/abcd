@@ -2390,6 +2390,7 @@ class LoadedDispatch {
     std::string path;
     bool ordinary = false;
     std::optional<std::uint64_t> destination{};
+    std::optional<std::uint64_t> after_span{};
   };
   explicit LoadedDispatch(Scope scope) : scope_(scope) {}
 
@@ -2400,12 +2401,24 @@ class LoadedDispatch {
 
   // An extent handoff is keyed by its originating prefix, not by the
   // destination alone. Both bindings use power-of-two alignment.
-  bool IncludeHandoff(std::uint64_t from, const Entry& source, std::uint64_t to, const Entry& target) {
+  bool IncludeHandoff(std::uint64_t from, const Entry& source, std::uint64_t to, const Entry& target,
+                      const artifact::OpenImageBinding* span = nullptr) {
     if (scope_ != Scope::kHandoff || from >= to || source.destination || target.destination) return false;
+    auto limit = std::min(source.maximum_bias, target.maximum_bias);
+    auto alignment = std::max(source.alignment, target.alignment);
+    std::optional<std::uint64_t> after;
+    if (span) {
+      if (!span->Valid() || span->entry != to || span->model != artifact::OpenImageBinding::Model::kRebased)
+        return false;
+      limit = std::min(limit, span->ExtentBiasLimit());
+      alignment = std::max(alignment, span->stride);
+      after = span->entry + span->bytes;
+    }
+    if (!entries_.try_emplace(from, limit, alignment, target.path, target.ordinary, to, after).second)
+      return false;
     ordinary_ |= target.ordinary;
-    return entries_.try_emplace(from, std::min(source.maximum_bias, target.maximum_bias),
-                                std::max(source.alignment, target.alignment), target.path,
-                                target.ordinary, to).second;
+    spans_ += after.has_value();
+    return true;
   }
 
   bool Include(const artifact::RecoveryEvidence::OpenRelation& relation,
@@ -2467,7 +2480,8 @@ template<class Enter>
       source << "  if (!context.supports_target_profile(" << Json(profile).dump() << ")) return false;\n";
     if (ordinary_)
       source << "  static_assert(requires { context.call_with_resume(s, pc, pc); });\n";
-    source << "  struct Entry {\n    u64 address, limit, alignment" << (handoff ? ", destination" : "") << ";\n";
+    source << "  struct Entry {\n    u64 address, limit, alignment" << (handoff ? ", destination" : "")
+           << (spans_ ? ", after_span" : "") << ";\n";
     source << R"cpp(    void (*invoke)(RegisterState&, )cpp" << type << R"cpp(&);
   };
   static constexpr Entry entries[] = {
@@ -2475,6 +2489,7 @@ template<class Enter>
     for (const auto& [address, entry] : entries_) {
       source << "    {" << address << "ull, " << entry.maximum_bias << "ull, " << entry.alignment << "u, ";
       if (handoff) source << *entry.destination << "ull, ";
+      if (spans_) source << entry.after_span.value_or(*entry.destination) << "ull, ";
       source << "[](RegisterState& s, " << type << "& env) -> void {\n#include \"" << entry.path
              << "\"\n    }},\n";
     }
@@ -2482,6 +2497,14 @@ template<class Enter>
     if (guarded) source << "      if (!enter()) return false;\n";
     if (handoff) source << R"cpp(      if (destination < bias || destination - bias != entry.destination) return false;
       if (!Host::confirm_extent_handoff(static_cast<const RegisterState&>(s), pc, destination)) return false;
+)cpp";
+    if (spans_) source << R"cpp(      if (entry.after_span != entry.destination) {
+        const auto& state = static_cast<const RegisterState&>(s);
+        const u64 next = bias + entry.after_span;
+        if constexpr (requires { context.confirm_inert_span(state, destination, next); }) {
+          if (!context.confirm_inert_span(state, destination, next)) return false;
+        } else return false;
+      }
 )cpp";
     source << entry_lookup_invoke << "};\n";
     const auto profile_file = handoff ? "loaded-profile-handoffs-" : prefix ? "loaded-profile-prefixes-" :
@@ -2506,6 +2529,10 @@ template<class Enter>
       table["automatic"] = false;
       table["requires"] = {"original_prefix_entry", "actual_destination", "confirm_extent_handoff",
                            "same_loaded_instance", "unchanged_state_on_decline"};
+      if (spans_) {
+        table["inert_spans"] = spans_;
+        table["span_confirmation"] = "confirm_inert_span";
+      }
     } else if (prefix) {
       table["hit"] = "until_first_abrupt_completion_or_handoff";
       table["handlers_verified"] = false;
@@ -2525,6 +2552,7 @@ template<class Enter>
   const Scope scope_;
   std::map<std::uint64_t, Entry> entries_;
   std::size_t leaves_ = 0;
+  std::size_t spans_ = 0;
   bool ordinary_ = false;
 };
 
@@ -2865,6 +2893,14 @@ const char* WriteOpenAdapter(const std::filesystem::path& directory, const std::
   return nullptr;
 }
 
+void DescribeInertSpan(Json& edge, const artifact::OpenImageBinding& span) {
+  edge["inert_span"] = {{"linked_start", span.entry}, {"linked_successor", span.entry + span.bytes},
+                        {"instructions", span.bytes / span.stride}, {"stride", span.stride},
+                        {"requires", {"confirm_inert_span", "unchanged_executable_bytes",
+                                      "normal_sequential_fetch_and_completion", "no_intervening_events"}}};
+  edge["requires"].push_back("confirm_inert_span");
+}
+
 // Group by profile to pay for discovery and the new call index once per
 // configuration. Discovery may reorder ranges, so join on physical entries.
 class ProfileEntries {
@@ -2928,8 +2964,20 @@ class ProfileEntries {
             result["open_adapter"]["requires"].push_back("supports_target_profile");
           }
         }
+        std::vector<artifact::VirtualAddress> gaps;
         for (const auto& [index, binding] : ends) {
-          const auto to = binding.entry + binding.bytes;
+          const artifact::VirtualAddress resume{binding.entry + binding.bytes};
+          if (!exact.LocateCode(resume)) gaps.push_back(resume);
+        }
+        std::ranges::sort(gaps, {}, &artifact::VirtualAddress::value);
+        std::map<std::uint64_t, artifact::OpenImageBinding> spans;
+        if (!gaps.empty())
+          exact.RecoverCalledPrefixes(gaps, {}, [&](const auto& span) { spans.emplace(span.entry, span); });
+        for (const auto& [index, binding] : ends) {
+          const auto resume = binding.entry + binding.bytes;
+          const auto it = spans.find(resume);
+          const auto* span = it == spans.end() ? nullptr : &it->second;
+          const auto to = span ? span->entry + span->bytes : resume;
           const auto* source = prefixes.Find(binding.entry);
           const auto* target = table.Find(to);
           if (!target) target = prefixes.Find(to);
@@ -2968,11 +3016,11 @@ class ProfileEntries {
             if (destination) target = destination->Find(to);
           }
           if (!target) continue;
-          if (!source || !handoffs.IncludeHandoff(binding.entry, *source, to, *target)) {
+          if (!source || !handoffs.IncludeHandoff(binding.entry, *source, resume, *target, span)) {
             error = "invalid_profile_handoff";
             return 1;
           }
-          edge["linked_destination"] = to;
+          edge["linked_destination"] = resume;
           edge["path"] = target->path;
           edge["automatic"] = false;
           edge["binding_verified"] = false;
@@ -2982,6 +3030,7 @@ class ProfileEntries {
           edge["bias_alignment"] = combined->alignment;
           edge["requires"] = {"supports_target_profile", "confirm_extent_handoff",
                               "same_loaded_instance_and_valid_bias", "exact_runtime_pc"};
+          if (span) DescribeInertSpan(edge, *span);
           prefix["extent_handoff"] = std::move(edge);
         }
         return 0;
@@ -3664,7 +3713,8 @@ class CalledPrefixes {
     targets.reserve(sites_.size());
     LoadedDispatch handoffs(LoadedDispatch::Scope::kHandoff);
     const auto describe_end = [&](std::uint64_t address, const auto& sites,
-                                  const LoadedDispatch::Entry& target, Json destination) {
+                                  const LoadedDispatch::Entry& target, Json destination,
+                                  const artifact::OpenImageBinding* span = nullptr) {
       destination["maximum_bias"] = target.maximum_bias;
       destination["bias_alignment"] = target.alignment;
       destination["linked_destination"] = address;
@@ -3672,29 +3722,39 @@ class CalledPrefixes {
       destination["binding_verified"] = false;
       destination["requires"] = {"host_confirmed_extent_handoff", "exact_runtime_pc",
                                  "same_loaded_instance_and_valid_bias"};
+      if (span) DescribeInertSpan(destination, *span);
       for (const auto& [function, from] : sites.ends) {
         const auto* source = prefixes.Find(from);
-        if (!source || !handoffs.IncludeHandoff(from, *source, address, target)) return false;
+        if (!source || !handoffs.IncludeHandoff(from, *source, address, target, span)) return false;
+        const auto* combined = handoffs.Find(from);
+        destination["maximum_bias"] = combined->maximum_bias;
+        destination["bias_alignment"] = combined->alignment;
         entries.at(function)["extent_handoff"] = destination;
       }
       return true;
     };
-    for (const auto& [address, sites] : sites_) {
-      if (!sites.ends.empty()) {
-        const auto* body = bodies.Find(address);
-        const auto* prefix = prefixes.Find(address);
-        const auto* leaf = leaves.Find(address);
-        if (int(bool(body)) + int(bool(prefix)) + int(bool(leaf)) > 1) return false;
-        const auto* target = body ? body : prefix ? prefix : leaf;
-        if (target) {
-          const auto table = body ? "loaded_dispatch" : prefix ? "loaded_prefixes" : "loaded_leaves";
-          if (!describe_end(address, sites, *target, {{"table", table}})) return false;
-          continue;
-        }
-      }
-      targets.push_back({address});
-    }
     bool ok = true;
+    const auto indexed = [&](std::uint64_t address, const auto& sites,
+                             const artifact::OpenImageBinding* span) {
+      if (sites.ends.empty()) return false;
+      const auto to = span ? span->entry + span->bytes : address;
+      const auto* body = bodies.Find(to);
+      const auto* prefix = prefixes.Find(to);
+      const auto* leaf = leaves.Find(to);
+      if (int(bool(body)) + int(bool(prefix)) + int(bool(leaf)) > 1) {
+        ok = false;
+        return false;
+      }
+      const auto* target = body ? body : prefix ? prefix : leaf;
+      if (!target) return false;
+      const auto table = body ? "loaded_dispatch" : prefix ? "loaded_prefixes" : "loaded_leaves";
+      ok = describe_end(address, sites, *target, {{"table", table}}, span);
+      return ok;
+    };
+    for (const auto& [address, sites] : sites_) {
+      if (!indexed(address, sites, nullptr)) targets.push_back({address});
+      if (!ok) return false;
+    }
     const auto description = backend.Describe();
     backend.RecoverCalledPrefixes(targets, [&](artifact::CalledPrefix&& prefix) {
       if (!ok) return;
@@ -3770,6 +3830,8 @@ class CalledPrefixes {
       }
       for (const auto& [caller, position] : sites.calls)
         entries.at(caller).at("call_summary").at("calls").at(position)["called_prefix"] = name;
+    }, [&](const artifact::OpenImageBinding& span) {
+      if (ok) indexed(span.entry, sites_.at(span.entry), &span);
     });
     return ok && handoffs.Publish(directory, manifest);
   }

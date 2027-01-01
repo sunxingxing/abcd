@@ -1517,6 +1517,9 @@ struct CalledPrefix {
   std::optional<std::uint64_t> maximum_bias;
 };
 using VisitCalledPrefix = std::function<void(CalledPrefix&&)>;
+// All instructions in this interval preserve machine state on normal
+// execution. This is neither a function nor permission to skip a fetch.
+using VisitInertSpan = std::function<void(const OpenImageBinding&)>;
 
 struct ProcedurePrefix {
   std::string body;
@@ -1596,7 +1599,8 @@ class Backend {
   // A verified direct first hop, ending before the runtime register transfer.
   virtual std::optional<ProcedurePrefix> RecoverProcedurePrefix(VirtualAddress) const { return {}; }
   // Distinct observed destinations in increasing order. Synchronous visit.
-  virtual void RecoverCalledPrefixes(std::span<const VirtualAddress>, const VisitCalledPrefix&) const {}
+  virtual void RecoverCalledPrefixes(std::span<const VirtualAddress>, const VisitCalledPrefix&,
+                                     const VisitInertSpan& = {}) const {}
   // Checked entries are in ascending directory order from this backend.
   // Additional groups must be ordered by strictly increasing byte offset.
   // Only one indirect site may remain for the primary candidates. Match its

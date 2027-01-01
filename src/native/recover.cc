@@ -623,7 +623,8 @@ std::vector<artifact::Function> DiscoverCalledFunctions(
 
 void CallIndex::RecoverCalledPrefixes(std::span<const artifact::CodeWindow> windows,
                                       std::span<const artifact::VirtualAddress> targets,
-                                      const artifact::VisitCalledPrefix& visit) const {
+                                      const artifact::VisitCalledPrefix& visit,
+                                      const artifact::VisitInertSpan& inert) const {
   if (model_ == AddressModel::kSections || windows.empty() || !DisjointWindows(windows)) return;
   for (std::size_t i = 0; i < targets.size(); ++i)
     if (targets[i].value % 4 || (i && targets[i - 1].value >= targets[i].value)) return;
@@ -657,8 +658,17 @@ void CallIndex::RecoverCalledPrefixes(std::span<const artifact::CodeWindow> wind
     // Without a stop sink only the normal edge of a final call may
     // leave this window. The isolated lowering must witness it again.
     ReadingLimits limits;
-    if (detail::ExtendFlow(bytes, target_.decode, flow, base, 0, nullptr, &limits) ||
-        flow.boundaries.environment_transfer || !flow.instructions) continue;
+    if (detail::ExtendFlow(bytes, target_.decode, flow, base, 0, nullptr, &limits)) {
+      // A fully decoded inert window can end only by falling through.
+      // Require the immediately following indexed entry, never a guessed
+      // window boundary or the next unowned call target.
+      if (inert && model_ == AddressModel::kRebased && next != addresses_.end() &&
+          !next->ambiguous && !next->location.first && next->location.second == end &&
+          flow.instructions == bytes.size() / 4 && flow.graph.InertSpan())
+        inert({address, bytes.size(), 4});
+      continue;
+    }
+    if (!visit || flow.boundaries.environment_transfer || !flow.instructions) continue;
     const bool leaf = !flow.has_register_jumps && flow.calls.empty();
     const auto words = flow.graph.extent();
     if (words != flow.instructions && !leaf) continue;
