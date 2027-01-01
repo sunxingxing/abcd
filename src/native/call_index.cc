@@ -1280,7 +1280,9 @@ bool PlainTailWriter(const CallFrame& frame) {
         const auto inputs = frame.effects.parameter_writes.inputs;
         if (op.WritesMemory() && (!inputs || inputs == UINT32_MAX)) return false;
       }
-      if (op.memory.Writeback()) return false;
+      // The ABI has checked SP transitions and restoration. The local
+      // range check above excludes transfers into the incoming frame.
+      if (op.memory.Writeback() && !op.memory.stack) return false;
       writes |= op.WritesMemory() && !op.memory.stack;
     } else if (op.AdjustsStack()) {
       if (op.op != Op::kAdjustStack || op.StackRegisterOffset()) return false;

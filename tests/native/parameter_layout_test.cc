@@ -182,6 +182,12 @@ void AddWriterCases(std::vector<Example>& examples) {
   reject("indirect_writer", "adr x10,writer_leaf\nbr x10", 4);
   examples.push_back({"writer_outer", "b writer_middle", {{3, 0, {}, members, true}}});
   examples.push_back({"writer_middle", "b writer_leaf", {{3, 0, {}, members, true}}});
+  examples.push_back({"stack_outer", "b stack_middle", {{3, 0, {}, members, true}}});
+  examples.push_back({"stack_middle", "str x1,[sp,#-16]!\nldr x1,[sp],#16\nb stack_leaf",
+                      {{3, 0, {}, members, true}}});
+  examples.push_back({"stack_leaf", "stp x1,x2,[sp,#-16]!\nldp x1,x2,[sp],#16\n" + body,
+                      {{3, 0, {}, members, false}}});
+  reject("incoming_stack_tail", "b incoming_stack_writer", 0);
   const FieldEvidence evidence{{{3, 16, 6, 1, 1}, {3, 64, 8, 1, 0}},
                                {{0, 16, 32, true}}, {{0, 8}}};
   Example leaf{"writer_leaf", body, {{3, 0, {}, members, false}}};
@@ -678,6 +684,10 @@ void Assemble(const std::vector<Example>& examples) {
     out << ".global " << name << "\n.type " << name << ",%function\n" << name << ":\n"
         << "ldr w8,[x3]\nadd w0,w8,#1\n" << store << "\nret\n.size " << name << ",.-" << name << '\n';
   }
+  out << ".type incoming_stack_writer,%function\nincoming_stack_writer:\n"
+         "str x1,[sp,#-16]!\nldr x1,[sp],#16\nldr x9,[sp]\n"
+         "ldr w8,[x3]\nadd w0,w8,#1\nstr w0,[x3]\nret\n"
+         ".size incoming_stack_writer,.-incoming_stack_writer\n";
   out.close();
   cli_fixture::RunChecked({"ccache", "clang", "--target=aarch64-linux-gnu", "-march=armv8-a",
                            "-c", "layouts.S", "-o", "layouts.o"});
