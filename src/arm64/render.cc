@@ -1285,7 +1285,7 @@ string ProvenPredicate(native::PredicateCursor& predicates, std::size_t site,
         // complements are true. GE/LT reduce to PL/MI respectively.
         if (condition == 2 || condition == 6 || condition == 8) return group("false");
         if (condition == 3 || condition == 7 || condition == 9) return group("true");
-      } else if (!relations[condition] || (producer.op == Op::kAdd && condition > 5)) {
+      } else if (!relations[condition]) {
         return {};
       }
       const auto& bindings = function.layout.scalars.bindings;
@@ -1313,14 +1313,39 @@ string ProvenPredicate(native::PredicateCursor& predicates, std::size_t site,
         return group(SignedView(bits, result) + relations[condition] + "0");
       }
       if (producer.op == Op::kAdd) {
+        const auto maximum = bits == 32 ? std::uint64_t{UINT32_MAX} : UINT64_MAX;
+        const auto value = producer.value & maximum;
+        if (condition >= 8) {
+          // Signed GE is a > -b-1, representable as ~b even for MIN.
+          // Strict GT needs -b itself. For b == MIN it is impossible,
+          // just as unsigned HI cannot carry past zero when b == 0.
+          const bool sign = condition >= 10;
+          const bool inverse = condition & 1;
+          const auto boundary = sign ? std::uint64_t{1} << (bits - 1) : 0;
+          if (sign) left = SignedView(bits, left);
+          if (producer.immediate) {
+            if (value == boundary) return group(inverse ? "true" : "false");
+            const auto limit = -value & maximum;
+            if (!sign) return group(left + relations[condition] + Constant(limit, bits));
+            // MIN was excluded above, so the magnitude fits a signed literal.
+            const auto literal = bits == 32 ? to_string(static_cast<std::int32_t>(limit))
+                                            : to_string(static_cast<std::int64_t>(limit)) + "ll";
+            return group(left + relations[condition] + literal);
+          }
+          const auto comparison = inverse ? " <= " : " > ";
+          if (condition == 10 || condition == 11)
+            return group(left + comparison + SignedView(bits, "~" + right));
+          auto limit = "(" + Constant(0, bits) + " - " + right + ")";
+          if (sign) limit = SignedView(bits, limit);
+          return group(right + (inverse ? " == " : " != ") + Constant(boundary, bits) +
+                       (inverse ? " || " : " && ") + left + comparison + limit);
+        }
         // For N-bit unsigned addition, Z iff a == -b (mod 2^N) and
         // C iff a > MAX - b. Never repeat the addition or widen it to
         // the consumer's width. The original NZCV write stays observable.
         const bool carry = condition >= 2;
-        const auto maximum = bits == 32 ? std::uint64_t{UINT32_MAX} : UINT64_MAX;
         const auto comparison = carry ? (condition == 2 ? " > " : " <= ") : relations[condition];
         if (producer.immediate) {
-          const auto value = producer.value & maximum;
           if (carry && !value) return condition == 2 ? "false" : "true";
           const auto limit = carry ? maximum - value : (-value & maximum);
           return group(left + comparison + Constant(limit, bits));

@@ -262,7 +262,22 @@ std::vector<Probe> IntegerProbes() {
                       {reg == "w" ? " == 4294967295u" : " == 18446744073709551615ull"}, {"s.z"}});
     result.push_back({"cmn " + reg + "0,#2\ncsel x0,x0,x1,hs",
                       {reg == "w" ? " > 4294967293u" : " > 18446744073709551613ull"}, {"s.c"}});
-    result.push_back({add + "csel x0,x0,x1,hi", {"s.c && !s.z"}, {" > (~"}});
+    for (unsigned i = 8; i < std::size(conditions); ++i) {
+      const string select = string("csel x0,x0,x1,") + conditions[i];
+      const string op = i % 2 ? " <= " : " > ";
+      const string join = i % 2 ? " || " : " && ";
+      result.push_back({add + select, {"add_flags(s,", op, (i == 10 || i == 11) ? "~" : join},
+                        {"s.c", "s.z", "s.n", "s.v", " > (~"}});
+      const string threshold = i >= 10 ? (reg == "w" ? "-3" : "-3ll")
+                                       : (reg == "w" ? "4294967293u" : "18446744073709551613ull");
+      result.push_back({"cmn " + reg + "0,#3\n" + select,
+                        {"add_flags(s,", tests[i] + threshold}, {"s.c", "s.z", "s.n", "s.v", " && ", " || "}});
+      result.push_back({"cmn " + reg + "0," + reg + "1,lsl #1\n" + select,
+                        {op, " << 1)"}, {"s.c", "s.z", "s.n", "s.v"}});
+    }
+    result.push_back({"cmn " + reg + "0,#0\ncsel x0,x0,x1,hi", {"(false)"}, {"s.c", "s.z"}});
+    result.push_back({"cmn " + reg + "0,#0\ncsel x0,x0,x1,ls", {"(true)"}, {"s.c", "s.z"}});
+    result.push_back({"cbz x1,1f\n" + add + "1: csel x0,x0,x1,hi", {"s.c && !s.z"}, {" > (~"}, false});
     result.push_back({add + "csel x0,x0,x1,vs", {"s.v"}, {" > (~"}});
     result.push_back({"cmn " + reg + "0," + reg + "1,lsl #1\ncsel x0,x0,x1,hs",
                       {"add_flags(s,", " > (~" + width + " - (", " << 1)"}, {"s.c"}});
