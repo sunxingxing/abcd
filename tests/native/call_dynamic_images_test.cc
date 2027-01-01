@@ -675,7 +675,7 @@ void SymbolicLookup(const Tools& tools, bool big) {
     floating_guest::Assemble(path, floating_guest::Function("caller", "b target") +
         floating_guest::Function("target", "add x0,x0,#3\nret") + aliases, big);
     RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", "-Bsymbolic",
-                path + ".o", "-o", path});
+                "--hash-style=both", path + ".o", "-o", path});
     return Image{Read(path), big};
   };
   const auto base = link(name, "");
@@ -718,8 +718,38 @@ void SymbolicLookup(const Tools& tools, bool big) {
   auto mismatch = base;
   mismatch.Set(tags.at(DT_SYMENT), 8);
   check("-mismatch", mismatch, false, false);
-  check("-alias", link(name + "-weak", ".weak alias\n.type alias,%function\n.set alias,target\n"),
-        true, false);
+  const auto weak = link(name + "-weak", ".weak alias\n.type alias,%function\n.set alias,target\n");
+  check("-alias", weak, true, false);
+  const auto weak_tags = weak.TagValues(true);
+  const auto symbols = weak.Offset(weak.Get(weak_tags.at(DT_SYMTAB)));
+  const auto count = weak.Get(weak.Offset(weak.Get(weak_tags.at(DT_HASH))) + 4, 4);
+  const auto strings = weak.Offset(weak.Get(weak_tags.at(DT_STRTAB)));
+  auto alias = symbols;
+  for (uint64_t i = 1; i < count; ++i) {
+    const auto entry = symbols + i * 24;
+    if (string(weak.bytes.c_str() + strings + weak.Get(entry, 4)) == "alias") alias = entry;
+  }
+  Require(alias != symbols, "missing dynamic alias");
+  auto unnamed = weak;
+  unnamed.Set(alias, 0, 4);
+  check("-unnamed", unnamed, true, false);
+  unnamed.RemoveSections();
+  check("-unnamed-bare", unnamed, true, false);
+  auto unsupported = weak;
+  unsupported.Set(alias + 4, ELF64_ST_INFO(STB_LOOS, STT_FUNC), 1);
+  check("-binding", unsupported, true, false);
+  check("-strong", link(name + "-global", ".global alias\n.type alias,%function\n.set alias,target\n"),
+        true, true);
+
+  // The section size still bounds the symbols, but empty GNU buckets alone
+  // do not corroborate the extent of the loader's lookup table.
+  auto gnu = base;
+  gnu.Set(tags.at(DT_HASH) - 8, DT_DEBUG);
+  check("-gnu", gnu, true, true);
+  const auto hash = gnu.Offset(gnu.Get(tags.at(DT_GNU_HASH)));
+  const auto buckets = hash + 16 + gnu.Get(hash + 8, 4) * 8;
+  for (uint64_t i = 0; i < gnu.Get(hash, 4); ++i) gnu.Set(buckets + 4 * i, 0, 4);
+  check("-lower-bound", gnu, false, false);
   link(name + "-mixed", floating_guest::Function("forward", "b external"));
   const auto rows = Export(tools, name + "-mixed", name + "-mixed-out", 3);
   Require(rows.size() == 3 && rows[0].contains("source") && rows[1].contains("source") &&

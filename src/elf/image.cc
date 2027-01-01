@@ -132,7 +132,7 @@ struct Symbol {
   std::vector<artifact::VersionedSymbol> versions{};
   bool framed = false;
   bool named_dynamic = false;
-  bool weak_dynamic = false;
+  bool ambiguous_dynamic_binding = false;
   artifact::DynamicEntry dynamic_entry = artifact::DynamicEntry::kNone;
 };
 struct Parser {
@@ -464,8 +464,7 @@ struct Parser {
     return {count, true};
   }
 
-  U64 DynamicSymbols(const std::map<U64, U64>& tags) {
-    const auto bound = DynamicSymbolCount(tags);
+  U64 DynamicSymbols(const std::map<U64, U64>& tags, SymbolCount bound) {
     const U64 count = bound.minimum;
     module.incomplete |= !bound.exact;
     if (count) {
@@ -528,36 +527,39 @@ struct Parser {
     }
   }
 
-  // Sectionless reads already use the loader's symbol table. With
-  // sections, require the loader and section views to identify the same
-  // bytes before treating the absence of a symbol as evidence.
-  bool DynamicSymbolsMatch(const std::map<U64, U64>& tags) const {
-    if (sections.empty()) return true;
+  // Keep a loader lower bound distinct from an exact count even if a
+  // section supplies an extent. Only the latter supports local binding.
+  std::optional<SymbolCount> MatchedSymbols(const std::map<U64, U64>& tags) const {
+    if (sections.empty()) return DynamicSymbolCount(tags);
     const Section* symbols = nullptr;
     for (const auto& section : sections) {
       if (section.type != 11) continue;
-      if (symbols) return false;
+      if (symbols) return {};
       symbols = &section;
     }
-    if (!symbols) return !tags.contains(kSymbols);
+    if (!symbols) {
+      if (tags.contains(kSymbols)) return {};
+      return SymbolCount{0, true};
+    }
+    SymbolCount count{};
     try {
-      const auto count = DynamicSymbolCount(tags);
+      count = DynamicSymbolCount(tags);
       const auto actual = symbols->size / 24;
       if (actual < symbols->info || actual < count.minimum ||
           (count.exact && actual != count.minimum))
-        return false;
+        return {};
     } catch (const Error&) {
       // An optional discovery proof must not invalidate independent ranges.
-      return false;
+      return {};
     }
     const auto& strings = sections[symbols->link];
-    return tags.contains(kSymbols) && tags.at(kSymbols) == symbols->addr &&
-           tags.contains(kSymbolEntry) &&
-           tags.at(kSymbolEntry) == symbols->stride &&
-           tags.contains(kStrings) && tags.at(kStrings) == strings.addr &&
-           tags.contains(kStringSize) && tags.at(kStringSize) == strings.size &&
-           FileOffset(symbols->addr, symbols->size) == symbols->file &&
-           FileOffset(strings.addr, strings.size) == strings.file;
+    if (!tags.contains(kSymbols) || tags.at(kSymbols) != symbols->addr ||
+        !tags.contains(kSymbolEntry) || tags.at(kSymbolEntry) != symbols->stride ||
+        !tags.contains(kStrings) || tags.at(kStrings) != strings.addr ||
+        !tags.contains(kStringSize) || tags.at(kStringSize) != strings.size ||
+        FileOffset(symbols->addr, symbols->size) != symbols->file ||
+        FileOffset(strings.addr, strings.size) != strings.file) return {};
+    return count;
   }
 
   // Validate both directions of the shared GNU version index before
@@ -866,7 +868,7 @@ struct Parser {
       }
     }
     if (!terminated) return false;
-    const bool symbols_match = DynamicSymbolsMatch(tags);
+    const auto symbols_match = MatchedSymbols(tags);
     if (symbols_match)
       module.late_local_symbols = std::exchange(pending_local_symbols, 0);
     if (first_hash) {
@@ -884,7 +886,7 @@ struct Parser {
         out.kind == Kind::kShared && tags.contains(kFlags1) &&
         (tags.at(kFlags1) & pie) && out.entry && !HasFrameMetadata() &&
         !has_code_symbol && symbols_match;
-    const U64 symbol_count = sections.empty() ? DynamicSymbols(tags) : 0;
+    const U64 symbol_count = sections.empty() ? DynamicSymbols(tags, *symbols_match) : 0;
     if (!symbols_match) {
       module.incomplete = true;
       module.undefined_symbols.clear();
@@ -1001,7 +1003,7 @@ struct Parser {
       const bool slot = procedure && fixup == DynamicFixup::kJumpSlot && !(at % 8) && !addend;
       if (!symbol) {
         if (!slot) return true;
-        // DynamicSymbolsMatch admits one loader-selected table. ReadSymbols
+        // MatchedSymbols admits one loader-selected table. ReadSymbols
         // retained its named global and weak functions in symbol-index order.
         const auto it = std::ranges::lower_bound(dynamic_functions, index, {}, &DynamicFunction::index);
         if (it != dynamic_functions.end() && it->index == index && !(it->value % 4) &&
@@ -1090,7 +1092,7 @@ struct Parser {
       const auto offset = FileOffset(start, length);
       if (!offset || (android && (android->addr != start || android->file != *offset ||
                                   android->size != length))) return false;
-      // A missing sh_link contributes no symbol identity. DynamicSymbolsMatch
+      // A missing sh_link contributes no symbol identity. MatchedSymbols
       // above independently requires a unique loader-backed DYNSYM. An
       // explicit conflicting link was rejected during section discovery.
       auto symbols = symbol_count;
@@ -1138,7 +1140,7 @@ struct Parser {
     out.bti_plt = tags.contains(kBtiPlt);
     out.module->signed_procedure_slots = tags.contains(kPacPlt);
     if (verified_symbols) {
-      out.module->symbolic_lookup = out.kind == Kind::kShared && !ambiguous_lookup &&
+      out.module->symbolic_lookup = out.kind == Kind::kShared && symbols_match->exact && !ambiguous_lookup &&
           !out.module->incomplete_versions &&
           (tags.contains(kSymbolic) || (tags.contains(kFlags) && (tags.at(kFlags) & symbolic)));
       out.module->import_writes.emplace(std::move(writes));
@@ -1522,9 +1524,12 @@ struct Parser {
                                (r.Get(p + 5, 1) & 3) == 0;
       auto [it, inserted] = definitions.emplace(
           key, Symbol{index, value - base, length, name, preemptible});
+      // An alias can weaken the binding proof even when it cannot supply
+      // a name or a supported declaration for the loader index.
+      if (dynamic && dynamic_header && !local && (binding != 1 || name.empty()))
+        it->second.ambiguous_dynamic_binding = true;
       if (dynamic && dynamic_header && (binding == 1 || binding == 2) && !name.empty()) {
         it->second.named_dynamic = true;
-        it->second.weak_dynamic |= binding == 2;
         dynamic_functions.push_back({&it->second, off / 24, name, binding == 2, value});
       }
       if (inserted) continue;
@@ -2440,10 +2445,10 @@ static std::variant<Object, Error> ParseImage(artifact::Bytes bytes, const Direc
     const bool stable = code_stable && !parser.linkage_conflict && !directory;
     if (stable && parser.out.module && parser.out.module->symbolic_lookup) {
       // Only loader-confirmed, named function definitions at their actual
-      // coordinates. A weak alias keeps the whole entry conservative.
+      // coordinates. An ambiguous alias keeps the whole entry conservative.
       // Consume the borrowed owners before pruning the definition map.
       for (const auto& symbol : parser.dynamic_functions)
-        if (!symbol.owner->weak_dynamic) symbol.owner->preemptible = false;
+        if (!symbol.owner->ambiguous_dynamic_binding) symbol.owner->preemptible = false;
     }
     if (code_stable) parser.FrameRanges();
     if (stable) parser.SymbolWindows();
