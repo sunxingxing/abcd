@@ -1535,6 +1535,19 @@ int main(int argc, char** argv) try {
   GuardedIndex(argv[1], argv[2], argv[3], "mov w1,w3; cmp x1,#8; b.hi 3f", std::nullopt, true);
   GuardedIndex(argv[1], argv[2], argv[3], "cmp w1,#9; b.hi 3f; mov w2,w1; cbz x0,3f; mov w3,w2", 9);
   GuardedIndex(argv[1], argv[2], argv[3], "mov w2,w1; mov w3,w1; cmp w2,#5; b.hi 3f", 5);
+  GuardedIndex(argv[1], argv[2], argv[3], "mov w3,w1; cbz x0,3f; cmp w1,#27; b.hi 3f", 27);
+  GuardedIndex(argv[1], argv[2], argv[3], "mov x3,x1; cbz x0,3f; cmp x1,#19; b.hs 3f", 18, true);
+  GuardedIndex(argv[1], argv[2], argv[3],
+      "mov w3,w1; cmp w1,#17; b.ls 2f; cmp w1,#41; b.hi 3f", 41);
+  GuardedIndex(argv[1], argv[2], argv[3],
+      "ldr w2,[x0]; mov w3,w2; cbz x0,3f; mov w1,w2; cbz x4,3f; cmp w1,#8; b.hi 3f", 8);
+  for (const auto* guard : {"mov w3,w1; cbz x0,3f; add w1,w1,#1; cmp w1,#6; b.hi 3f",
+                            "mov w3,w1; cbz x0,1f; mov w3,w2; 1: cmp w1,#8; b.hi 3f",
+                            "mov w3,w1; 1: cbz x0,4f; mov w1,w2; b 1b; 4: cmp w1,#7; b.hi 3f",
+                            "ldr w3,[x0]; cbz x0,3f; ldr w1,[x0]; cmp w1,#4; b.hi 3f"})
+    GuardedIndex(argv[1], argv[2], argv[3], guard, std::nullopt);
+  GuardedIndex(argv[1], argv[2], argv[3], "mov w1,w3; cbz x0,3f; cmp x1,#9; b.hi 3f",
+               std::nullopt, true);
   GuardedIndex(argv[1], argv[2], argv[3], "movz x2,#12; mov w3,w1; cmp w2,w1; b.lo 3f", 12);
   GuardedIndex(argv[1], argv[2], argv[3], "orr x3,x1,#0x100000000; cmp w1,#11; b.hi 3f", 11);
   GuardedIndex(argv[1], argv[2], argv[3], "orr x3,x1,#0x100000000; cmp x1,#11; b.hi 3f",
@@ -1733,6 +1746,7 @@ int main(int argc, char** argv) try {
     string chain = "cmp w3,#10; b.hi 3f\n";
     for (unsigned i = 0; i < count; ++i) chain += "cbz x0,3f\n";
     GuardedIndex(argv[1], argv[2], argv[3], chain, 10);
+    GuardedIndex(argv[1], argv[2], argv[3], "mov w3,w1; " + chain + "cmp w1,#6; b.hi 3f", 6);
     string copies = "cmp w3,#9; b.hi 3f\n";
     for (unsigned i = 0; i < count; ++i) copies += "mov w3,w3\n";
     GuardedIndex(argv[1], argv[2], argv[3], copies, 9);

@@ -1606,7 +1606,7 @@ class RegisterValues {
 
   // Compare identities in the requested width only. In particular, two
   // untracked registers share the unknown id and cannot prove equality.
-  IndexBound EdgeBound(ir::EdgeId edge, Id value, std::span<const Id> origin) {
+  IndexBound EdgeBound(ir::EdgeId edge, Id value, graph::DisjointSets<Id>& identities) {
     if (value == unknown) return {};
     const auto block = edge.source.value;
     const auto test = branch_tests_[block];
@@ -1616,10 +1616,13 @@ class RegisterValues {
     if (!node.flag_set || node.site == SIZE_MAX || !node.input_count) return {};
     const auto& cmp = *flow_.graph[node.site].operation;
     if (cmp.op != Op::kSub || !detail::HasPredicateOperands(cmp, roles_.zero, false)) return {};
-    const bool reversed = origin[uses_[node.first_use].definition] != value;
+    const auto matches = [&](unsigned input) {
+      return identities.Root(uses_[node.first_use + input].definition) == identities.Root(value);
+    };
+    const bool reversed = !matches(0);
     auto limit = cmp.value;
     if (!cmp.immediate) {
-      if (node.input_count != 2 || (reversed && origin[uses_[node.first_use + 1].definition] != value)) return {};
+      if (node.input_count != 2 || (reversed && !matches(1))) return {};
       const auto& other = values_[uses_[node.first_use + (reversed ? 0 : 1)].definition].fact;
       if (other.Bytes() != 0xff) return {};
       limit = other.bits;
@@ -1657,23 +1660,39 @@ class RegisterValues {
     PhaseArena scratch;
     const Id root = phis_.size();
     std::pmr::vector<Id> owner(values_.size(), root, &scratch);
-    for (Id id = 0; id < root; ++id) owner[phis_[id].value] = id;
+    // Separate registers can carry the same value through distinct entry
+    // Phis. A single incoming edge preserves identity, but must still
+    // participate in bound propagation because it can carry a guard.
+    graph::DisjointSets<Id> identities(static_cast<Id>(values_.size()), &scratch);
+    for (Id id = 0; id < root; ++id) {
+      const auto& phi = phis_[id];
+      owner[phi.value] = id;
+      const auto block = phi.pending.block;
+      if (!block || phi.pending.reg >= roles_.size) continue;
+      const auto edge = first_[block];
+      if (edge == absent || incoming_[edge].next != absent) continue;
+      const auto input = uses_[values_[phi.value].first_use].definition;
+      if (input != unknown) identities.Connect(phi.value, input);
+    }
     std::pmr::vector<Id> origin(values_.size(), &scratch);
     for (Id id = 0; id < origin.size(); ++id) origin[id] = id;
-    if (full) PropagateIndexBounds(bounds, owner, origin, 64);
+    if (full) PropagateIndexBounds(bounds, owner, origin, identities, 64);
     // Preserve the complete identity graph until all wide uses have been
     // solved. Low-word equivalence cannot restore a truncated address.
     for (Id id = 0; id < origin.size(); ++id) {
-      if (const auto input = LowWordInput(values_[id])) origin[id] = origin[*input];
+      if (const auto input = LowWordInput(values_[id])) {
+        origin[id] = origin[*input];
+        if (*input != unknown) identities.Connect(id, *input);
+      }
     }
-    PropagateIndexBounds(bounds, owner, origin, 32);
+    PropagateIndexBounds(bounds, owner, origin, identities, 32);
     return bounds;
   }
 
   // A guard narrows one edge (min), while a Phi must cover every path
   // (max). A copy can pass through to an earlier Phi only at its proven width.
   void PropagateIndexBounds(std::pmr::map<Id, IndexLimits>& bounds, std::span<const Id> owner,
-                            std::span<const Id> origin, unsigned width) {
+                            std::span<const Id> origin, graph::DisjointSets<Id>& identities, unsigned width) {
     PhaseArena scratch;
     const Id root = phis_.size();
     struct Edge { Id source, target; IndexBound guard; };
@@ -1702,7 +1721,7 @@ class RegisterValues {
       for (auto e = first_[block]; e != absent; e = incoming_[e].next) {
         const auto source = origin[uses_[use++].definition];
         demand(owner[source]);
-        auto guard = EdgeBound(incoming_[e].edge, source, origin);
+        auto guard = EdgeBound(incoming_[e].edge, source, identities);
         if (width == 64 && ZeroExtendsWord(values_[source]) &&
             (guard.width < 64 || guard.upper > UINT32_MAX))
           guard = {64, UINT32_MAX};
