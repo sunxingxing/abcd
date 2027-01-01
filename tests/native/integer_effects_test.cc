@@ -355,6 +355,15 @@ int main() {
   };
   for (auto word : {0x8b0a0d24u, 0x93455505u, 0xf2a00022u}) check_writer(word, true);
   for (auto word : {0x9a090102u, 0x9a890102u, 0xd53b4202u}) check_writer(word, false);
+  for (unsigned word : {0x72a00022u, 0xf2e00022u}) {
+    auto insert = std::get<native::Operation>(arm64::Baseline(word, 0));
+    CHECK(insert.op == Op::kInsert && native::PureScalarWriter(insert, arm64::kRegisters));
+    insert.value |= 1;
+    CHECK(!native::PureScalarWriter(insert, arm64::kRegisters));
+    insert.value = 0;
+    ++insert.distance;
+    CHECK(!native::PureScalarWriter(insert, arm64::kRegisters));
+  }
   CheckFrameSelect(0x91007fe2u);  // ADD X2, SP, #31
   CheckFieldConditions(0x3a00082du);
   CheckFieldConditions(0x3a00482du);

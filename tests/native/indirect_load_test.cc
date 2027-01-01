@@ -546,9 +546,9 @@ void IndexedBase(const string& cli, const string& clang, const string& linker, b
 }
 
 void BaseSource(const string& cli, const string& clang, const string& linker,
-                const string& setup, const Json& expected, const string& note = {}) {
+                const string& setup, const Json& expected, const string& note = {}, bool big = false) {
   cli_fixture::Workspace workspace;
-  const auto row = Export(cli, clang, linker, setup + "ldr x9,[x8,#16]; blr x9; ret");
+  const auto row = Export(cli, clang, linker, setup + "ldr x9,[x8,#16]; blr x9; ret", big);
   const auto& call = row.at("call_summary").at("calls").back();
   const auto text = Read("out/" + row.at("reading").at("path").get<string>());
   Require(call.at("target_load").at("base_register") == 8 &&
@@ -2517,6 +2517,23 @@ int main(int argc, char** argv) try {
              "align_down(pc(+4), 4096) -4096");
   BaseSource(argv[1], argv[2], argv[3], "mov x8,#0x4000; ",
              {{"kind", "constant"}, {"byte_offset", 0}, {"absolute", 16384}}, "constant 16384 at +0");
+  for (bool big : {false, true}) {
+    const auto constant = [&](const string& setup, unsigned offset, std::uint64_t value) {
+      BaseSource(argv[1], argv[2], argv[3], setup,
+                 {{"kind", "constant"}, {"byte_offset", offset}, {"absolute", value}},
+                 "constant " + std::to_string(value) + " at +" + std::to_string(offset), big);
+    };
+    constant("mov w8,#-1; ", 0, UINT32_MAX);
+    constant("mov x8,#-1; movk w8,#7,lsl #16; movk x8,#12,lsl #48; ", 8, 0x000c00000007ffffull);
+    constant("mov w7,#-1; add w6,w7,#9; lsl x8,x6,#5; ", 8, 256);
+    constant("mov w8,#0x1234; movk w8,#0xabcd,lsl #16; and x8,x8,#0xffff0000; ", 8, 0xabcd0000);
+    constant("mov x8,#0x1000; cbz x3,1f; mov x7,x8; b 2f; 1: mov x7,x8; 2: rev w8,w7; ", 20, 0x100000);
+    for (auto setup : {"movk x8,#7; ", "adr x8,.+16; movk x8,#2; ",
+                       "mov x8,#1; add x8,x8,x3; movk x8,#3,lsl #16; ",
+                       "mov x8,#1; cbz x3,1f; mov x8,#2; 1: movk x8,#7,lsl #16; ",
+                       "mov x8,#1; 1: add w8,w8,#1; cbnz x3,1b; "})
+      BaseSource(argv[1], argv[2], argv[3], setup, nullptr, {}, big);
+  }
   for (bool big : {false, true}) AdjustedAddress(argv[1], argv[2], argv[3], big);
   BaseSource(argv[1], argv[2], argv[3], "mov x8,#0; sub x8,x8,#4; add x8,x8,#12; ",
              {{"kind", "constant"}, {"byte_offset", 8}, {"absolute", 8}}, "constant 8 at +8");

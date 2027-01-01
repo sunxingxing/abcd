@@ -4266,7 +4266,14 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     const RegisterProjection& flow;
     std::span<const ScalarBinding> bindings;
     const RegisterRoles& roles;
+    std::span<const LocalRow> locals;
     bool base_query = false;
+    // BindInputs put the sole logical source in left, including an
+    // insertion's old destination. Effect rows do not have a scalar count.
+    bool UnaryStep(Id site) const {
+      const auto& op = *flow.graph[site].operation;
+      return locals[site].count == 1 && !ReadsFlags(op.op);
+    }
     auto size() const { return info.size(); }
     ir::PhiRow Row(Id id) const {
       const auto site = info[id].first;
@@ -4287,7 +4294,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
           if (value.auxiliary_response || value.pointer_result) return {source};
           if (binding.destination == source) {
             const auto& point = flow.graph[value.first];
-            if (ImmediateAddressStep(*point.operation) ||
+            if (UnaryStep(value.first) ||
                 detail::LocalIndex(*point.operation, roles) ||
                 AddressSelection(*point.operation, roles) ||
                 detail::StaticPointerBase(*point.operation, point.Word(value.first) * 4))
@@ -4308,7 +4315,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       return Origin(source);
     }
   };
-  const EntryOrigins sealed{info, uses_, flow_, plan, roles_};
+  const EntryOrigins sealed{info, uses_, flow_, plan, roles_, locals};
   std::optional<graph::PhiOriginSearch<EntryOrigins>> entry_search;
   if ((origins && !projection.local_base_sites.empty()) ||
       (layout && !layout->reading_calls.empty())) {
@@ -4379,7 +4386,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
             base->selection = *selection;
             break;
           }
-          if (!ImmediateAddressStep(op) && !detail::LocalIndex(op, roles_)) {
+          if (!bases.UnaryStep(value.first) && !detail::LocalIndex(op, roles_)) {
             base = detail::StaticPointerBase(op, point.Word(value.first) * 4);
             break;
           }
@@ -4404,6 +4411,14 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
               }
               base->computed_index = artifact::EvaluatedIndex{*index, point.Word(site) * 4};
             } else {
+              // Only full-width addition and subtraction commute with an
+              // unknown base or index. Other unary transforms require an
+              // exact word, including all bits retained by an insertion.
+              if (!ImmediateAddressStep(*point.operation) &&
+                  (base->kind != Source::Kind::kConstant || base->computed_index)) {
+                result = {};
+                break;
+              }
               base->value = ScalarTransfer::Evaluate(*point.operation, base->value, 0);
               if (base->kind == Source::Kind::kConstant)
                 base->offset = point.Word(site) * 4;

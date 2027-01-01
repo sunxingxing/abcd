@@ -70,8 +70,10 @@ inline std::optional<artifact::ReadingCall::BaseSource> StaticPointerBase(
   if (op.op == Op::kRelativeAddress && op.symbolic_pc && op.bits == 64 && op.distance < 64)
     return Source{offset, Source::Kind::kPcRelative, 0, static_cast<std::uint8_t>(op.distance),
                   static_cast<std::uint64_t>(op.displacement)};
-  if (op.op == Op::kConstant && !op.symbolic_pc && op.GeneralData() && op.bits == 64)
-    return Source{offset, Source::Kind::kConstant, 0, 0, op.value};
+  if (op.op == Op::kConstant && !op.symbolic_pc && op.GeneralData() &&
+      (op.bits == 32 || op.bits == 64))
+    return Source{offset, Source::Kind::kConstant, 0, 0,
+                  op.bits == 32 ? op.value & UINT32_MAX : op.value};
   return {};
 }
 
@@ -194,6 +196,10 @@ struct ScalarTransfer {
   static bool ReadsOldField(const Operation& op) {
     return op.op == Op::kMergeField && op.field.width != op.bits;
   }
+  static bool ValidInsert(const Operation& op) {
+    return (op.bits == 32 || op.bits == 64) && op.distance <= op.bits - 16 &&
+           !(op.value & ~(std::uint64_t{0xffff} << op.distance));
+  }
 
   static std::optional<ScalarTransfer> Describe(const Operation& op,
                                                 const RegisterRoles& roles) {
@@ -251,6 +257,7 @@ struct ScalarTransfer {
           return {};
         return ScalarTransfer{{op.left, op.right}, 2};
       case Op::kInsert:
+        if (op.dst >= roles.size || !ValidInsert(op)) return {};
         return ScalarTransfer{{op.dst}, 1};
       case Op::kClz:
       case Op::kCtz:
@@ -310,8 +317,7 @@ struct ScalarTransfer {
     unsigned width = 0;
     bool preserves_zero = true;
     if (op.op == Op::kInsert) {
-      if (op.distance + 16 > op.bits || (op.value & ~(std::uint64_t{0xffff} << op.distance)))
-        return {};
+      if (!ValidInsert(op)) return {};
       source = op.dst;
       width = op.distance;
       preserves_zero = !op.value;

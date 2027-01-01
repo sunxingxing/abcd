@@ -1493,7 +1493,7 @@ namespace {
 // contributing to a zero product still executes at its original site.
 ScalarBinding::Reduction ReduceLiteral(const Operation& op, const ScalarBinding& binding,
                                        ScalarPlan& plan, std::size_t site,
-                                       std::span<const Point> graph, unsigned zero) {
+                                       std::span<const Point> graph, const RegisterRoles& roles) {
   using enum ScalarBinding::Reduction;
   if ((op.flags && op.op != Op::kAdd && op.op != Op::kSub) ||
       op.symbolic_pc || (op.distance && op.op != Op::kInsert) ||
@@ -1528,13 +1528,14 @@ ScalarBinding::Reduction ReduceLiteral(const Operation& op, const ScalarBinding&
   for (auto name : {binding.left, binding.right})
     if (name && name <= prior.size() && prior[name - 1].inline_next) return kNone;
   if (!op.flags && lhs && !op.left_extension.width && !op.right_extension.width) {
-    const bool insert = op.op == Op::kInsert && op.distance <= op.bits - 16 &&
-                        !(op.value & ~(std::uint64_t{0xffff} << op.distance));
-    const bool binary = (rhs || op.immediate) &&
+    // Count logical inputs, including a partial field's old destination.
+    // A missing local name alone does not prove a unary operation.
+    const auto inputs = detail::ScalarTransfer::Describe(op, roles);
+    const bool binary = rhs &&
         (op.op == Op::kAdd || op.op == Op::kSub || op.op == Op::kAnd ||
          op.op == Op::kOr || op.op == Op::kXor || op.op == Op::kAndNot ||
          op.op == Op::kOrNot || op.op == Op::kXorNot);
-    if (insert || binary) {
+    if (inputs && (inputs->count == 1 || binary)) {
       const auto value = detail::ScalarTransfer::Evaluate(op, *lhs, rhs.value_or(0));
       if (!value) return kZero;
       plan.folded_literals.push_back({static_cast<std::uint32_t>(site), value});
@@ -1544,7 +1545,7 @@ ScalarBinding::Reduction ReduceLiteral(const Operation& op, const ScalarBinding&
   if (op.immediate || op.distance) return kNone;
   const bool left = lhs == 0, right = rhs == 0;
   if (op.op == Op::kMultiplyAdd || op.op == Op::kMultiplySub) {
-    const bool no_addend = op.extra == zero || literal(binding.accumulator) == 0;
+    const bool no_addend = op.extra == roles.zero || literal(binding.accumulator) == 0;
     if (left || right) return no_addend ? kZero : kAccumulator;
     if (op.op != Op::kMultiplyAdd || !no_addend || op.left_extension.width ||
         op.right_extension.width) return kNone;
@@ -1607,7 +1608,7 @@ void PlanValueReuse(ControlLayout& layout, std::span<const Point> graph, const R
       continue;
     }
     if (has_literal && (copy.left || copy.right) && graph[i].operation)
-      copy.reduction = ReduceLiteral(*graph[i].operation, copy, layout.scalars, i, graph, roles.zero);
+      copy.reduction = ReduceLiteral(*graph[i].operation, copy, layout.scalars, i, graph, roles);
     // Straight-line locals use the physical definition ID implicitly.
     if (!immutable(copy) || (copy.destination && copy.destination != i + 1) ||
         copy.carried_address || copy.member_address || copy.element_address ||
