@@ -92,6 +92,26 @@ struct AddressProjection {
     return value << shift;
   }
 
+  // Split at the highest varying bit that reaches the address. Within
+  // either half the sign is fixed and scaling is monotone. This preserves
+  // the gap between the halves without enumerating assignments of bits.
+  template<class Accept>
+  static bool CheckIndexOffsets(ir::KnownBits index, unsigned width, bool sign, unsigned shift,
+                                Accept accept) {
+    if ((width != 32 && width != 64) || shift > 3) return false;
+    const auto live = (UINT64_MAX >> (64 - width)) & (UINT64_MAX >> shift);
+    const auto varying = live & ~index.known;
+    const auto split = std::bit_floor(varying);
+    const auto fixed = index.value & index.known & live;
+    const auto offset = [&](std::uint64_t bits) {
+      return std::bit_cast<Offset>(ScaledIndex(bits, width, sign, shift));
+    };
+    if (!split) return accept(offset(fixed), offset(fixed), true);
+    const auto last = fixed | (varying ^ split);
+    return accept(offset(fixed), offset(last), false) &&
+           accept(offset(fixed | split), offset(last | split), false);
+  }
+
   static bool IndexOffset(const Operation& op, const RegisterRoles& roles,
                           std::optional<std::uint64_t> index, Offset& delta) {
     const bool arithmetic = op.StackRegisterOffset();

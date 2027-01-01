@@ -1,12 +1,16 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include <algorithm>
+#include <array>
+#include <bit>
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <string_view>
+#include <utility>
 #include <variant>
 
 #include "abcd/arm64/decode.h"
@@ -342,9 +346,57 @@ void CheckFieldConditions(unsigned word) {
     }
   }
 }
+// Enumerate concrete addresses independently of the two range projections.
+// Include unknown sign bits and high bits discarded by scaling or W reads.
+void CheckIndexOffsets() {
+  using native::AddressProjection;
+  using U = std::uint64_t;
+  using S = std::int64_t;
+  for (unsigned width : {32u, 64u}) for (bool sign : {false, true}) {
+    for (unsigned shift = 0; shift <= 3; ++shift) {
+      const unsigned word = width * 16 + sign * 8 + shift;
+      for (U unknown : {U{0}, U{5}, U{0x80000007}, U{0x100000000}, U{0xf000000000000005},
+                        U{0xe000000000000000}}) {
+        for (U seed : {U{0}, U{0x89abcdef01234567}, U{UINT64_MAX}}) {
+          std::array<std::pair<S, S>, 2> bounds{};
+          unsigned count = 0;
+          bool exact = false;
+          const ir::KnownBits bits{~unknown, seed & ~unknown};
+          CHECK(AddressProjection::CheckIndexOffsets(bits, width, sign, shift, [&](S low, S high, bool single) {
+            CHECK(count < bounds.size() && low <= high);
+            bounds[count++] = std::make_pair(low, high);
+            exact = single;
+            return true;
+          }));
+          S minimum = INT64_MAX, maximum = INT64_MIN;
+          for (U choice = unknown;; choice = (choice - 1) & unknown) {
+            U value = bits.value | choice;
+            if (width == 32) {
+              const auto narrow = static_cast<std::uint32_t>(value);
+              value = sign ? static_cast<U>(std::bit_cast<std::int32_t>(narrow)) : narrow;
+            }
+            const auto offset = std::bit_cast<S>(value * (U{1} << shift));
+            minimum = std::min(minimum, offset);
+            maximum = std::max(maximum, offset);
+            bool covered = false;
+            for (unsigned i = 0; i < count; ++i)
+              covered |= bounds[i].first <= offset && offset <= bounds[i].second;
+            CHECK(covered);
+            if (!choice) break;
+          }
+          CHECK(exact == (minimum == maximum));
+          CHECK(count == (exact ? 1u : 2u));
+          for (unsigned i = 0; i < count; ++i)
+            CHECK(bounds[i].first >= minimum && bounds[i].second <= maximum);
+        }
+      }
+    }
+  }
+}
 }  // namespace
 
 int main() {
+  CheckIndexOffsets();
   // Shifted add, signed extraction and insertion read only integer
   // operands. ADC, CSEL and MRS NZCV also need a specific flag version.
   const auto check_writer = [](unsigned word, bool pure) {

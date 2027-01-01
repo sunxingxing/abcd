@@ -109,7 +109,7 @@ struct RegisterFacts {
     kEntryAddress, kEntryAnchor, kTargetSource, kTableIndexUpper, kTableBaseLoad, kTableEntryBase,
     kRelativeLoad, kRelativeAdd, kRelativeBase, kRelativeAnchor,
     kEnvironmentConstant, kEnvironmentInput, kStopConstant, kForwardedConstant, kFrameCallbackInput,
-    kIsolatedFrameCallbackInput, kPreservedTargetLoad
+    kIsolatedFrameCallbackInput, kPreservedTargetLoad, kPartialIndex
   };
   struct Read {
     std::size_t instruction;
@@ -122,6 +122,8 @@ struct RegisterFacts {
     artifact::LoadPart part = artifact::LoadPart::kSingle;  // Target load observations only.
   };
   std::vector<Read> reads;
+  // kPartialIndex owns only integer bits, never a frame or pointer proof.
+  std::vector<ir::KnownBits> partial_indices;
   // Keep load identity until the entry projection interns its prior reads.
   struct SourceLoad { std::size_t site; artifact::LoadPart part; };
   using TargetSource = std::variant<artifact::TargetSources::Input, artifact::EntryAddress, SourceLoad,
@@ -836,13 +838,13 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
       if (!failure.empty()) return failure;
       const bool single_store = writer->parameter_writes.empty();
       bool definite = false;
-      auto check = [&](unsigned slot, std::span<const ir::MemoryRange> ranges) {
+      auto check = [&](unsigned slot, std::span<const ir::MemoryRange> ranges, bool exact_index = true) {
         auto origin = reads.At(i, Purpose::kFrameArgument, slot);
         auto last = origin;
         // A single instruction can still select different frame addresses.
         // Its envelope excludes live saves but cannot initialize a slot or
         // authorize the exact-store adapter. Keep the runtime address.
-        definite = single_store && origin.has_value();
+        definite = single_store && exact_index && origin.has_value();
         if (!origin) {
           origin = reads.At(i, Purpose::kFrameMinimum, slot);
           last = reads.At(i, Purpose::kFrameMaximum, slot);
@@ -860,18 +862,30 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
         return true;
       };
       if (single_store) {
-        std::optional<std::int64_t> offset;
+        const auto slot = std::countr_zero(writer->inputs.writes);
         if (writer->index_width) {
-          const auto value = reads.At(i, Purpose::kForwardedConstant, writer->index_input);
-          if (!value || !writer->store_index_shift || *writer->store_index_shift > 3 ||
-              (writer->index_width != 32 && writer->index_width != 64))
+          ir::KnownBits index_bits;
+          if (const auto value = reads.At(i, Purpose::kForwardedConstant, writer->index_input))
+            index_bits = ir::KnownBits::Exact(*value);
+          else if (const auto ref = reads.At(i, Purpose::kPartialIndex, writer->index_input);
+                   ref && *ref < reads.partial_indices.size())
+            index_bits = reads.partial_indices[*ref];
+          else
             return std::string_view{"unproven_callee"};
-          offset = std::bit_cast<std::int64_t>(AddressProjection::ScaledIndex(
-              *value, writer->index_width, writer->signed_index, *writer->store_index_shift));
+          const auto accept = [&](std::int64_t low, std::int64_t high, bool exact) {
+            const auto first = writer->FixedStoreRange(low);
+            const auto last = writer->FixedStoreRange(high);
+            if (!first || !last || low > high) return false;
+            const ir::MemoryRange envelope{first->begin, last->end};
+            return check(slot, {&envelope, 1}, exact);
+          };
+          if (!writer->store_index_shift || !AddressProjection::CheckIndexOffsets(
+                  index_bits, writer->index_width, writer->signed_index, *writer->store_index_shift, accept))
+            return std::string_view{"unproven_callee"};
+        } else {
+          const auto single = writer->FixedStoreRange();
+          if (!single || !check(slot, {&*single, 1})) return std::string_view{"unproven_callee"};
         }
-        const auto single = writer->FixedStoreRange(offset);
-        if (!single || !check(std::countr_zero(writer->inputs.writes), {&*single, 1}))
-          return std::string_view{"unproven_callee"};
       } else {
         std::uint32_t covered = 0;
         for (const auto& group : writer->parameter_writes) {

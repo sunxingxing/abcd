@@ -149,6 +149,16 @@ Examples Mixed() {
       {"constant_loop", save_link + "1: add x3,sp,#4\nmov x2,#1\n2: bl single_index\nadd x3,sp,#4\n"
                         "mov x2,#0\ncbnz x0,2b\n" + restore_link, unproven, {}, "single_index", 12},
       {"constant_scale", save_link + "add x3,sp,#4\nmov x2,#1\nbl single_index\n" + restore_link},
+      {"split_index", gap + "mov x3,sp\nmov x2,#0\ncbz x0,1f\nmov x2,#4\n1: bl single_index\n" + restore_gap},
+      {"masked_index", gap + "mov x3,sp\nmov x4,#5\nand x2,x0,x4\nbl single_index\n" + restore_gap},
+      {"masked_register", gap + "mov x3,sp\nmov x4,#5\nand x2,x0,x4\nadr x30,single_index\nblr x30\n" + restore_gap},
+      {"negative_index", gap + "add x3,sp,#24\norr w2,w0,#0xfffffffe\nbl single_signed\n" + restore_gap},
+      {"masked_overlap", gap + "mov x3,sp\nand x2,x0,#7\nbl single_index\n" + restore_gap,
+       unproven, {}, "single_index", 16},
+      {"masked_escape", gap + "add x3,sp,#17\nand x2,x0,#3\nbl single_index\n" + restore_gap,
+       unproven, {}, "single_index", 16},
+      {"masked_unknown", gap + "mov x3,sp\ncbz x0,1f\nand x2,x0,#1\n1: bl single_index\n" +
+                         restore_gap, unproven, {}, "single_index", 20},
       {"constant_signed", save_link + "add x3,sp,#12\nmov w2,#-1\nbl forward_signed\n" + restore_link},
       {"constant_bytes", save_link + "add x3,sp,#7\nmov x2,#1\nbl single_bytes\n" + restore_link},
       {"constant_overlap", save_link + "add x3,sp,#4\nmov x2,#1\nbl single_bytes\n" + restore_link,
@@ -669,7 +679,8 @@ struct RegisterState {
                            "writer", "reader", "raw_split", "two_origins"})
     source << Read(directory / rows.at(name).at("source").get<string>()) << '\n';
   for (const auto* name : {"choice", "choice_register", "constant_scale", "constant_signed", "constant_bytes",
-                           "constant_computed", "constant_register", "constant_join"}) {
+                           "constant_computed", "constant_register", "constant_join", "split_index",
+                           "masked_index", "masked_register", "negative_index"}) {
     const auto& row = rows.at(name);
     Require(row.contains("source"), row.dump());
     source << Read(directory / row.at("source").get<string>()) << '\n'
@@ -723,6 +734,22 @@ int main() {
     try { run(s); return 88; }
     catch (const Fault&) {
       if (s.sp != 80 || s.x30 == s.link || s.loads != 1 || s.bytes[88] != 5) return 89;
+    }
+  }
+  for (auto run : {split_index, masked_index, masked_register, negative_index}) {
+    for (unsigned input = 0; input < 8; ++input) {
+      const unsigned expected = run == split_index ? (input ? 80 : 64) :
+                                run == negative_index ? 80 + 4 * (input & 1) : 64 + 4 * (input & 5);
+      RegisterState s;
+      s.x0 = input;
+      run(s);
+      if (s.sp != 96 || s.x30 != s.link || s.loads != 1 || s.bytes[expected] != 17) return 90;
+      s.fault_address = expected;
+      s.bytes[expected] = 5;
+      try { run(s); return 91; }
+      catch (const Fault&) {
+        if (s.sp != 64 || s.x30 == s.link || s.loads != 1 || s.bytes[expected] != 5) return 92;
+      }
     }
   }
   for (auto run : {choice, choice_register}) {

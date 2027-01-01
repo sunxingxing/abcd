@@ -1380,6 +1380,11 @@ class RegisterValues {
           continue;
         }
         if (flow_.track_bases && fact.kind == Kind::kUnknown && read.purpose == Purpose::kForwardedAddress) {
+          if (!masks.empty() && masks[read.value]) {
+            result.reads.push_back({read.instruction, result.partial_indices.size(),
+                                    Purpose::kPartialIndex, read.argument});
+            result.partial_indices.push_back(Contribution{fact, masks[read.value]}.Integer());
+          }
           ProjectFrameJoin(read, origins, frame_work, frame_seen, result);
           continue;
         }
@@ -7378,7 +7383,7 @@ const RegisterFacts::Read* RegisterFacts::Find(std::size_t instruction,
           purpose != Purpose::kDerivedArgument && purpose != Purpose::kForwardedWord &&
           purpose != Purpose::kAddressUpdate && purpose != Purpose::kEnvironmentConstant &&
           purpose != Purpose::kEnvironmentInput && purpose != Purpose::kStopConstant &&
-          purpose != Purpose::kForwardedConstant) ||
+          purpose != Purpose::kForwardedConstant && purpose != Purpose::kPartialIndex) ||
          it->argument == argument))
       return &*it;
   return nullptr;
