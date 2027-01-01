@@ -1606,17 +1606,13 @@ class RegisterValues {
 
   // Compare identities in the requested width only. In particular, two
   // untracked registers share the unknown id and cannot prove equality.
-  IndexBound EdgeBound(ir::EdgeId edge, Id value, graph::DisjointSets<Id>& identities) {
-    if (value == unknown) return {};
-    const auto block = edge.source.value;
-    const auto test = branch_tests_[block];
-    const auto writer = Slot(block, flags);
-    if (test == SIZE_MAX || writer == absent) return {};
+  IndexBound EdgeBound(Id writer, detail::FlagSet selected, Id value,
+                       graph::DisjointSets<Id>& identities) {
+    if (value == unknown || !selected || selected == UINT16_MAX) return {};
     const auto& node = values_[writer];
     if (!node.flag_set || node.site == SIZE_MAX || !node.input_count) return {};
     const auto& cmp = *flow_.graph[node.site].operation;
     if (!detail::HasPredicateOperands(cmp, roles_.zero, false)) return {};
-    const auto selected = detail::BranchFlags(flow_.graph[test].operation->condition, edge.ordinal == 0);
     // The integer result and flags have separate definitions. Only an
     // index produced by this very operation can use its result interval.
     if (IndexScalar(values_[value]) == &cmp) {
@@ -1716,44 +1712,66 @@ class RegisterValues {
                             std::span<const Id> origin, graph::DisjointSets<Id>& identities, unsigned width) {
     PhaseArena scratch;
     const Id root = phis_.size();
-    struct Edge { Id source, target; IndexBound guard; };
+    struct Edge { std::size_t source, target; IndexBound guard; };
+    struct Query { Id phi; detail::FlagSet selected; std::size_t target; };
     std::pmr::vector<Edge> edges(&scratch);
-    std::pmr::vector<Id> pending(&scratch);
+    std::pmr::vector<Query> pending(&scratch);
     std::pmr::vector<bool> seen(root, false, &scratch);
-    const auto demand = [&](Id id) {
-      if (id == root || seen[id]) return;
-      seen[id] = true;
-      pending.push_back(id);
+    // A later branch can constrain flags inherited across a join. Keep
+    // separate suffixes for the same Phi until their flag sets agree.
+    // Unfiltered queries keep their original dense ids.
+    std::pmr::map<std::pair<Id, detail::FlagSet>, std::size_t> filtered(&scratch);
+    const auto demand = [&](Id id, detail::FlagSet selected = UINT16_MAX) -> std::size_t {
+      if (id == root) return root;
+      if (selected == UINT16_MAX) {
+        if (!seen[id]) pending.push_back({id, selected, id});
+        seen[id] = true;
+        return id;
+      }
+      const auto [it, added] = filtered.try_emplace(std::pair{id, selected}, phis_.size() + 1 + filtered.size());
+      if (added) pending.push_back({id, selected, it->second});
+      return it->second;
     };
     for (auto& [value, limits] : bounds) {
       demand(owner[origin[value]]);
       if (width == 64 && ZeroExtendsWord(values_[value])) limits.full = UINT32_MAX;
     }
     while (!pending.empty()) {
-      const auto id = pending.back();
+      const auto [id, suffix, target] = pending.back();
       pending.pop_back();
       const auto& phi = phis_[id];
       const auto block = phi.pending.block;
       if (!block || first_[block] == absent) {
-        edges.push_back({root, id, {}});
+        edges.push_back({root, target, {}});
         continue;
       }
       auto use = values_[phi.value].first_use;
       for (auto e = first_[block]; e != absent; e = incoming_[e].next) {
         const auto source = origin[uses_[use++].definition];
-        demand(owner[source]);
-        auto guard = EdgeBound(incoming_[e].edge, source, identities);
+        const auto edge = incoming_[e].edge;
+        const auto pred = edge.source.value;
+        const auto test = branch_tests_[pred];
+        auto selected = suffix;
+        if (test != SIZE_MAX)
+          selected &= detail::BranchFlags(flow_.graph[test].operation->condition, edge.ordinal == 0);
+        // Project the register and flags along the very same incoming
+        // occurrence. A local writer (even an unknown kill) ends the
+        // flag constraint, while earlier independent index guards remain.
+        const auto writer = Slot(pred, flags);
+        const bool inherited = writer == absent || owner[writer] != root;
+        const auto input = demand(owner[source], inherited ? selected : UINT16_MAX);
+        auto guard = inherited ? IndexBound{} : EdgeBound(writer, selected, source, identities);
         if (width == 64 && ZeroExtendsWord(values_[source]) &&
             (guard.width < 64 || guard.upper > UINT32_MAX))
           guard = {64, UINT32_MAX};
-        edges.push_back({owner[source], id, guard});
+        edges.push_back({input, target, guard});
       }
     }
     if (edges.empty()) return;
-    const graph::ValueDependents<Edge, Id> users(
-        phis_.size() + 1, std::span<const Edge>{edges},
+    const graph::ValueDependents<Edge> users(
+        phis_.size() + 1 + filtered.size(), std::span<const Edge>{edges},
         [](const Edge& edge) { return edge.source; }, [](Edge edge) { return edge; }, scratch);
-    const auto limits = graph::WidestPaths<std::uint64_t>(users, root, [width](const Edge& edge) {
+    const auto limits = graph::WidestPaths<std::uint64_t>(users, std::size_t{root}, [width](const Edge& edge) {
       return edge.guard.width >= width ? edge.guard.upper : UINT64_MAX;
     }, scratch);
     for (auto& [value, result] : bounds) {

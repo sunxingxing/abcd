@@ -614,13 +614,16 @@ void LoadedBase(const string& cli, const string& clang, const string& linker, bo
 }
 
 void LoadedIndexTable(const string& cli, const string& clang, const string& linker, bool big) {
-  enum class Transfer { kFull, kWord, kReload, kWrapped };
-  for (auto transfer : {Transfer::kFull, Transfer::kWord, Transfer::kReload, Transfer::kWrapped}) {
+  enum class Transfer { kFull, kWord, kReload, kWrapped, kJoined };
+  for (auto transfer : {Transfer::kFull, Transfer::kWord, Transfer::kReload, Transfer::kWrapped,
+                        Transfer::kJoined}) {
     const bool reload = transfer == Transfer::kReload;
     const bool wrapped = transfer == Transfer::kWrapped;
+    const bool joined = transfer == Transfer::kJoined;
     cli_fixture::Workspace workspace;
     const string setup = ".pushsection .rodata\n.balign 2\nslots: .hword 0,2,0\n.popsection\n"
-                         "ldr w8,[x0]\n" + string(wrapped ? "adds w8,w8,#3\n" : "cmp w8,#2\n");
+                         "ldr w8,[x0]\n" + string(joined ? "cbz x1,1f\ncmp w8,#1\nb 2f\n1: cmp w8,#2\n2:\n"
+                                                           : wrapped ? "adds w8,w8,#3\n" : "cmp w8,#2\n");
     const auto move = transfer == Transfer::kWord ? "mov w9,w8" : "mov x9,x8";
     const auto row = Export(cli, clang, linker, setup + (reload ? "ldr w8,[x0]" : move) +
         (wrapped ? "\nb.lo done\n" : "\nb.hi done\n") + "adr x5,slots\nldrh w6,[x5," + (reload ? "w8" : "w9") +
@@ -633,8 +636,9 @@ void LoadedIndexTable(const string& cli, const string& clang, const string& link
             target.at("load").at("index").contains("upper_inclusive") == !reload, row.dump());
     if (reload) continue;
     const auto& region = row.at("relative_continuation");
+    const auto first = joined ? 48 : 36;
     Require(target.at("load").at("index").at("upper_inclusive") == 2 &&
-            region.at("offsets") == Json::array({36, 44}) && region.at("instructions") == 4 &&
+            region.at("offsets") == Json::array({first, first + 8}) && region.at("instructions") == 4 &&
             !region.at("exhaustive"), row.dump());
   }
 }
@@ -1529,6 +1533,26 @@ int main(int argc, char** argv) try {
   }
   RelativeCoordinates(argv[1], argv[2], argv[3]);
   GuardedIndex(argv[1], argv[2], argv[3], "cmp w3,#86; b.hi 3f", 86);
+  GuardedIndex(argv[1], argv[2], argv[3], "cmp w3,#14; b.gt 3f; ldr x1,[x0]; b.hi 3f", 14);
+  GuardedIndex(argv[1], argv[2], argv[3], "cmp x3,#23; cbz x1,3f; b.hs 3f", 22, true);
+  GuardedIndex(argv[1], argv[2], argv[3], "adds w3,w1,#13; cbnz x0,3f; b.lo 3f", 12);
+  GuardedIndex(argv[1], argv[2], argv[3],
+      "cbz x0,1f; cmp w3,#8; b 4f; 1: cmp w3,#27; 4: b.hi 3f", 27);
+  GuardedIndex(argv[1], argv[2], argv[3],
+      "cbz x0,1f; mov w3,w1; cmp w1,#23; b 4f; 1: mov w3,w2; cmp w2,#5; 4: b.hs 3f", 22);
+  GuardedIndex(argv[1], argv[2], argv[3], "cmp w3,#7; 1: cbnz x0,1b; b.hi 3f", 7);
+  GuardedIndex(argv[1], argv[2], argv[3], "cmp w3,#8; cbz x0,3f; csel w2,w1,w0,eq; b.hi 3f", 8);
+  GuardedIndex(argv[1], argv[2], argv[3], "cmp w3,#8; b.hi 3f; cmp w2,#5; cbz x0,3f; b.hi 3f", 8);
+  GuardedIndex(argv[1], argv[2], argv[3],
+      "cmp w3,#9; cbz x1,1f; b.hs 3f; b 2f; 1: b.hi 3f", 9);
+  for (const auto* guard : {"cmp w3,#7; cbz x0,3f; cmp w1,#7; b.hi 3f",
+                            "cmp w3,#7; cbz x0,3f; msr nzcv,x1; b.hi 3f",
+                            "cmp w3,#7; cbz x0,3f; mov w3,w1; b.hi 3f",
+                            "cbz x0,1f; cmp w3,#7; 1: b.hi 3f",
+                            "cbz x0,1f; cmp w3,#7; b 4f; 1: cmp w2,#7; 4: b.hi 3f",
+                            "cmp w3,#7; 1: cbz x0,4f; cmp w1,#7; b 1b; 4: b.hi 3f",
+                            "cmp w3,#7; cbz x0,1f; b.hi 3f; b 2f; 1: b.ls 3f"})
+    GuardedIndex(argv[1], argv[2], argv[3], guard, std::nullopt);
   GuardedIndex(argv[1], argv[2], argv[3], "adds w3,w1,#15; b.lo 3f", 14);
   GuardedIndex(argv[1], argv[2], argv[3], "adds x3,x3,#1; b.hs 2f; ret", 0, true);
   GuardedIndex(argv[1], argv[2], argv[3], "mov w2,#13; adds w3,w2,w1; b.ls 3f", 12);
@@ -1762,6 +1786,9 @@ int main(int argc, char** argv) try {
     string chain = "cmp w3,#10; b.hi 3f\n";
     for (unsigned i = 0; i < count; ++i) chain += "cbz x0,3f\n";
     GuardedIndex(argv[1], argv[2], argv[3], chain, 10);
+    string delayed = "cmp w3,#12\n";
+    for (unsigned i = 0; i < count; ++i) delayed += "cbnz x0,3f\n";
+    GuardedIndex(argv[1], argv[2], argv[3], delayed + "b.hi 3f", 12);
     GuardedIndex(argv[1], argv[2], argv[3], "mov w3,w1; " + chain + "cmp w1,#6; b.hi 3f", 6);
     string copies = "cmp w3,#9; b.hi 3f\n";
     for (unsigned i = 0; i < count; ++i) copies += "mov w3,w3\n";
