@@ -637,6 +637,13 @@ struct ReadingOrigins {
   bool MatchesCall(std::span<const Point> graph, std::size_t site,
                    const artifact::ReadingCall& call, const RegisterRoles& roles) const;
   std::vector<LocalArgument> producers{};
+  // Indexed by the final writer in this projection. A PC-relative
+  // value retains the original instruction for alignment and rebasing.
+  struct PreparedValue {
+    std::uint64_t value;
+    std::optional<std::uint32_t> pc_site;
+  };
+  std::map<std::uint32_t, PreparedValue> prepared_values{};
   struct TargetBase {
     std::size_t call;
     artifact::ReadingCall::BaseSource source;

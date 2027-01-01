@@ -2946,6 +2946,12 @@ void DeclaredRequestValues(const Tools& tools, bool big) {
   const string name = big ? "prepared-be" : "prepared-le";
   const auto computed = [](const string& target) {
     return Function("combine", "eor w3,w8,w9\nmov x8,#1\nbl " + target + "\nbl " + target + "\nret") +
+           Function("prepared_page", "nop\nadrp x9,0\nadd x9,x9,#72\nsub x4,x9,#8\nmov x9,#1\nb " + target) +
+           Function("prepared_copy", "nop\nadr x9,.-16\nadd x10,x9,#4\nmov x3,x10\nb " + target) +
+           Function("prepared_literal", "mov w9,#-1\nadd w2,w9,#5\nb " + target) +
+           Function("prepared_mixed", "adr x9,.+8\ncbz x7,1f\nmov x9,x8\n1: add x3,x9,#4\nb " + target) +
+           Function("prepared_index", "adr x9,.+8\nadd x9,x9,x8\nadd x3,x9,#4\nb " + target) +
+           Function("prepared_kill", "adr x9,.+8\nbl " + target + "\nadd x3,x9,#4\nb " + target) +
            Function("scale", "add x4,x9,x10,lsl #3\nmov x9,#7\nb " + target) +
            Function("product", "mul x2,x9,x10\nb " + target) +
            Function("carry", "adc x2,x8,x9\nb " + target) +
@@ -2975,8 +2981,10 @@ void DeclaredRequestValues(const Tools& tools, bool big) {
     if (link == Link::kEntry) args.push_back("-Bsymbolic-functions");
     RunChecked(args);
     const auto rows = Export(tools, path, path + "-out", 3);
-    Require(rows.size() == (imported ? 10 : 11) && (imported || rows.back().contains("scalar_projection")), rows.dump());
+    Require(rows.size() == (imported ? 16 : 17) && (imported || rows.back().contains("scalar_projection")), rows.dump());
+    unsigned function_index = 0;
     for (const auto& row : rows) {
+      const auto index = function_index++;
       const auto symbol = row.at("symbol").get<string>();
       if (symbol == "service") continue;
       const auto& reading = row.at("reading");
@@ -2997,6 +3005,11 @@ void DeclaredRequestValues(const Tools& tools, bool big) {
               !edge.contains("pre_transfer_values") && !first.contains("entry_interface") &&
               !first.contains("input_origins"), row.dump());
       const auto body = Read(std::filesystem::path(path + "-out") / reading.at("path").get<string>());
+      if (symbol == "prepared_kill") {
+        Require(sites.size() == 2 && !first.contains("pre_transfer_values") &&
+                sites.back().at("pre_transfer_values").front().at("expression") == "at(+8, s.x9 + 4ull)", body);
+        continue;
+      }
       if (symbol == "partial" || symbol == "outside" || symbol == "bypass") {
         Require(!first.contains("pre_transfer_values") && body.find("pre-transfer state only") == string::npos, body);
         continue;
@@ -3004,7 +3017,18 @@ void DeclaredRequestValues(const Tools& tools, bool big) {
       Require(first.contains("pre_transfer_values") && first.at("pre_transfer_values").size() == 1, body);
       const auto& value = first.at("pre_transfer_values").front();
       Require(!value.contains("callee_base") && !value.contains("stack_record"), value.dump());
-      if (symbol == "combine" || symbol == "scale" || symbol == "product") {
+      if (symbol == "prepared_page" || symbol == "prepared_copy" || symbol == "prepared_literal") {
+        const string pc = "(s.function_address(" + std::to_string(index) + ") + 4ull)";
+        const string expected = symbol == "prepared_page" ? "(" + pc + " & 18446744073709547520ull) + 64ull" :
+                                symbol == "prepared_copy" ? pc + " - 12ull" : "4u";
+        Require(!value.contains("evaluation") && value.at("expression") == expected &&
+                value.at("definition_offset") == (symbol == "prepared_literal" ? 4 : 12) &&
+                value.at("definition_bits") == (symbol == "prepared_literal" ? 32 : 64) &&
+                body.find(expected) != string::npos, body);
+      } else if (symbol == "prepared_index" || symbol == "prepared_mixed") {
+        Require(value.at("expression").get<string>().find("function_address") == string::npos &&
+                value.at("definition_offset") == (symbol == "prepared_index" ? 8 : 12), body);
+      } else if (symbol == "combine" || symbol == "scale" || symbol == "product") {
         const unsigned reg = symbol == "combine" ? 3 : symbol == "scale" ? 4 : 2;
         const unsigned bits = symbol == "combine" ? 32 : 64;
         const string expression = symbol == "combine" ? "at(+0, u32(u32(s.x8) ^ u32(s.x9)))" :

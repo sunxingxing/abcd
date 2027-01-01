@@ -4346,7 +4346,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       // Resolving a field use must not enqueue a new historical load.
       struct Adjustment {
         std::optional<Source> source;
-        Id producer = absent;  // load or selection in this projection
+        Id producer = absent;  // load, selection or PC anchor in this projection
       };
       std::pmr::map<Id, Adjustment> adjusted(&memory_);
       std::pmr::vector<decltype(adjusted)::iterator> steps(&memory_);
@@ -4388,6 +4388,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
           }
           if (!bases.UnaryStep(value.first) && !detail::LocalIndex(op, roles_)) {
             base = detail::StaticPointerBase(op, point.Word(value.first) * 4);
+            if (base && base->kind == Source::Kind::kPcRelative) result.producer = value.first;
             break;
           }
           auto [it, inserted] = adjusted.try_emplace(id);
@@ -4436,7 +4437,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
         const auto origin = (*search)(bases.Origin(input));
         if (origin == absent) return {};
         const auto [source, producer] = adjusted_base(origin);
-        if (producer == absent) return source;
+        if (producer == absent || source->kind == Source::Kind::kPcRelative) return source;
         if (producer == site) return {};
         if (source->kind == Source::Kind::kSelection) {
           if (queued.empty()) queued.resize(plan.size());
@@ -4481,6 +4482,26 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
         const auto right = input_source(site, plan[site].right, false);
         // A flag writer may be identifiable even if neither data input is.
         origins->base_selections.push_back({flow_.graph[site].Word(site) * 4, left, right});
+      }
+      // A prepared slot can be a complete constant or rebased address
+      // even when the writer reads mutable state. Resolve the physical
+      // writer separately from its value. Do not enqueue historical
+      // loads or turn an observed slot into a formal argument.
+      for (const auto& slot : snapshots) {
+        if (!(convention.inputs & (1u << slot.reg))) continue;
+        const auto writer = unique(components.Origin(slot.definition));
+        if (writer == absent) continue;
+        const auto site = info[writer].first;
+        if (site >= plan.size() || plan[site].destination != writer) continue;
+        const auto& op = *flow_.graph[site].operation;
+        if (!bases.UnaryStep(site) && !ScalarTransfer::Copy(op, roles_)) continue;
+        if (!search) search.emplace(bases, &memory_);
+        const auto [source, producer] = adjusted_base((*search)(bases.Origin(writer)));
+        if (!source || source->computed_index) continue;
+        if (source->kind == Source::Kind::kPcRelative)
+          origins->prepared_values.try_emplace(site, source->value, producer);
+        else if (source->kind == Source::Kind::kConstant)
+          origins->prepared_values.try_emplace(site, source->value, std::nullopt);
       }
       // Follow only the published, unique load edges. Cache shared suffixes
       // and failures alike. A revisit during the walk sees a failed root.

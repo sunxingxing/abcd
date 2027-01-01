@@ -1592,7 +1592,8 @@ string OpenAddress(std::uint64_t linked, bool rebased) {
 }
 
 string ProgramAddress(const Operation& op, std::size_t offset,
-                      std::optional<std::uint64_t> linked_entry = {}) {
+                      std::optional<std::uint64_t> linked_entry = {},
+                      std::optional<std::int64_t> displacement = {}) {
   if (!op.symbolic_pc) return Constant(op.value, 64);
   auto address = linked_entry ? OpenAddress(*linked_entry, true)
                               : "s.function_address(" + to_string(op.value) + ")";
@@ -1601,7 +1602,7 @@ string ProgramAddress(const Operation& op, std::size_t offset,
   if (op.distance)
     address =
         "(" + address + " & " + Constant(UINT64_MAX << op.distance, 64) + ")";
-  return Adjusted(address, op.displacement);
+  return Adjusted(address, displacement.value_or(op.displacement));
 }
 
 // Only residual gotos can bypass initialization. They are emitted in
@@ -3372,6 +3373,22 @@ void DescribeReadingInputs(const native::StructuredFunction& function, std::size
       if (it->reg != function.layout.reading_register)
         origins.output.back().reply_source = function.layout.reading_register + 1;
       continue;
+    }
+    if (state_only && !function.jump_operands && function.layout.reading_origins) {
+      const auto& values = function.layout.reading_origins->prepared_values;
+      if (const auto found = values.find(index); found != values.end()) {
+        const auto& value = found->second;
+        if (value.pc_site) {
+          const auto& anchor = function.graph[*value.pc_site];
+          expression = ProgramAddress(*anchor.operation, anchor.Word(*value.pc_site) * 4, {},
+                                      std::bit_cast<std::int64_t>(value.value));
+        } else {
+          expression = Constant(value.value, bits);
+        }
+        origins.output.push_back({offset, point.Word(index) * 4, it->reg, bits,
+                                  std::move(expression), Evaluation::kImmutable});
+        continue;
+      }
     }
     if (binding && binding->initialize && binding->destination == it->definition) {
       expression = LocalRead(function, it->definition, bits);
