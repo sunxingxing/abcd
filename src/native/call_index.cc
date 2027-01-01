@@ -2745,14 +2745,16 @@ std::optional<artifact::ReadingCall> CallIndex::SoleResumeCall(std::size_t index
   // the entire observation, even if the final call was discovered first.
   const auto failure = DecodeFlow(fn.code, target_.decode, flow, base, {}, fn.embedded_data, &limits);
   const auto& exits = flow.boundaries;
-  if ((failure && !(limits.verified && limits.resume_outside)) || flow.has_register_targets ||
+  // An opaque ordinary call may resume at its physical successor. An
+  // indirect jump has no such edge. Neither can witness the declaration.
+  if ((failure && !(limits.verified && limits.resume_outside)) || flow.has_register_jumps ||
       exits.environment_transfer || exits.other_exit || flow.calls.empty()) return {};
   const auto summary = DescribeCalls(index, flow, CallResolution::kProvisional);
   if (summary.open_control) return {};
   if (exits.return_site) {
-    // Every normal return must first resume from the same ordinary call.
-    // Stop before expanding calls, so neither a later call nor a loop back
-    // from the continuation can supply a witness for the entry prefix.
+    // Every normal return must first resume from the same direct call.
+    // Follow an opaque callback's normal edge only inside this function.
+    // Mark would silently discard an out-of-range successor.
     PhaseArena scratch;
     NormalWalk<std::pmr::vector<std::size_t>> walk{
         std::vector<bool>(flow.graph.size()), std::pmr::vector<std::size_t>(&scratch)};
@@ -2760,19 +2762,20 @@ std::optional<artifact::ReadingCall> CallIndex::SoleResumeCall(std::size_t index
     std::optional<std::size_t> first;
     while (!walk.work.empty()) {
       const auto site = walk.work.back();
-      const auto op = flow.graph[site].operation->op;
-      if (op == Op::kReturn || op == Op::kTailCall) return {};
-      if (op == Op::kCall) {
+      const auto& op = *flow.graph[site].operation;
+      if (op.op == Op::kReturn || op.op == Op::kTailCall) return {};
+      if (op.op == Op::kCall && !op.register_target) {
         if (first) return {};
         first = site * 4;
         walk.work.pop_back();
       } else {
+        if (op.op == Op::kCall && site + 1 == flow.graph.size()) return {};
         walk.Expand(flow);
       }
     }
     if (first) {
       for (const auto& call : summary.calls)
-        if (!call.tail && call.offset == *first) return call;
+        if (!call.tail && !call.target_register && call.offset == *first) return call;
     }
     return {};
   }
@@ -2781,7 +2784,7 @@ std::optional<artifact::ReadingCall> CallIndex::SoleResumeCall(std::size_t index
   const artifact::ReadingCall* exit = nullptr;
   for (const auto& call : summary.calls) {
     if (!call.tail && !(limits.resume_outside && call.offset == fn.code.size() - 4)) continue;
-    if (exit) return {};
+    if (exit || call.target_register) return {};
     exit = &call;
   }
   if (!exit) return {};
