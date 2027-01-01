@@ -1460,7 +1460,7 @@ class CallIndex {
                         std::span<const std::size_t> checked,
                         std::span<const artifact::DispatchProposal> additional = {}) const;
   std::optional<artifact::CodeLocation> LocateCode(artifact::VirtualAddress address) const;
-  // Only one call can return out of this projection, including a tail transfer.
+  // A unique call exit, or a common first call preceding every normal return.
   // No assumption about whether the reply occurs is made here.
   std::optional<artifact::ReadingCall> SoleResumeCall(std::size_t index) const;
   std::vector<std::size_t> InitialFunctionTable(const artifact::DataWindow& object) const;

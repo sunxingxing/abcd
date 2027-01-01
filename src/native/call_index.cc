@@ -2734,9 +2734,36 @@ std::optional<artifact::ReadingCall> CallIndex::SoleResumeCall(std::size_t index
   const auto failure = DecodeFlow(fn.code, target_.decode, flow, base, {}, fn.embedded_data, &limits);
   const auto& exits = flow.boundaries;
   if ((failure && !(limits.verified && limits.resume_outside)) || flow.has_register_targets ||
-      exits.environment_transfer || exits.return_site || exits.other_exit) return {};
+      exits.environment_transfer || exits.other_exit || flow.calls.empty()) return {};
   const auto summary = DescribeCalls(index, flow, CallResolution::kProvisional);
   if (summary.open_control) return {};
+  if (exits.return_site) {
+    // Every normal return must first resume from the same ordinary call.
+    // Stop before expanding calls, so neither a later call nor a loop back
+    // from the continuation can supply a witness for the entry prefix.
+    PhaseArena scratch;
+    NormalWalk<std::pmr::vector<std::size_t>> walk{
+        std::vector<bool>(flow.graph.size()), std::pmr::vector<std::size_t>(&scratch)};
+    walk.Mark(flow, 0);
+    std::optional<std::size_t> first;
+    while (!walk.work.empty()) {
+      const auto site = walk.work.back();
+      const auto op = flow.graph[site].operation->op;
+      if (op == Op::kReturn || op == Op::kTailCall) return {};
+      if (op == Op::kCall) {
+        if (first) return {};
+        first = site * 4;
+        walk.work.pop_back();
+      } else {
+        walk.Expand(flow);
+      }
+    }
+    if (first) {
+      for (const auto& call : summary.calls)
+        if (!call.tail && call.offset == *first) return call;
+    }
+    return {};
+  }
   // Earlier ordinary calls resume inside the projection. A tail transfer
   // can be anywhere in physical order. Abrupt paths have no normal reply.
   const artifact::ReadingCall* exit = nullptr;

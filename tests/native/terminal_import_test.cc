@@ -225,6 +225,15 @@ void CheckChains(const string& cli, const string& clang, const string& linker, b
   emit("final_tail", "cbz w2,2f\nbrk #1\n1: b abort\n2: bl observer\nb 1b");
   emit("abrupt_root", "bl abrupt_side");
   emit("abrupt_side", "cbz w0,1f\nbrk #0\n1: bl abort");
+  emit("joined_root", "bl joined");
+  emit("joined", "cbz w1,1f\nmov w0,w1\n1: bl abort\ncbz w2,2f\nbl observer\nret\n2: ret");
+  emit("loop_root", "bl loop");
+  emit("loop", "1: cbz w1,1b\nnop\nbl abort\nret");
+  emit("nested_root", "bl nested");
+  emit("nested", "bl joined\nret");
+  emit("bypass", "cbz w1,1f\nbl abort\n1: ret");
+  emit("alternate", "cbz w1,1f\nbl abort\nret\n1: bl observer\nret");
+  emit("escape", "cbz w1,1f\nbl abort\nret\n1: b observer");
   emit("two_tails", "cbz w1,1f\nb abort\n1: b step0");
   emit("tail_return", "cbz w1,1f\nb abort\n1: ret");
   emit("tail_cycle", "b relay_cycle");
@@ -240,7 +249,7 @@ void CheckChains(const string& cli, const string& clang, const string& linker, b
   emit("handler", ".cfi_startproc\n.cfi_personality 0x1b,handler\n.cfi_lsda 0x1b,.Ltable\n"
                   "bl abort\n.cfi_endproc\n.pushsection .gcc_except_table,\"a\",%progbits\n"
                   ".Ltable: .byte 255,255,1,4,0,4,0,0\n.popsection");
-  for (string target : {"returning", "jumping", "tail", "unknown", "cycle_a", "handler",
+  for (string target : {"bypass", "alternate", "escape", "returning", "jumping", "tail", "unknown", "cycle_a", "handler",
                         "two_tails", "tail_return", "tail_cycle", "tail_missing", "tail_indirect"})
     emit("via_" + target, "bl " + target);
   std::vector<string> link{linker, "-shared", "chain.o", "-o", "chain.so"};
@@ -263,12 +272,14 @@ void CheckChains(const string& cli, const string& clang, const string& linker, b
   for (const auto& row : rows) {
     const auto name = row.at("symbol").get<string>();
     const auto view = row.value("conditional_reading", Json::object());
-    if (name == "forward" || name == "again" || name == "abrupt_root") {
-      const bool tail = name != "abrupt_root";
+    if (name == "forward" || name == "again" || name == "abrupt_root" ||
+        name == "joined_root" || name == "loop_root" || name == "nested_root") {
+      const bool tail = name == "forward" || name == "again";
       const auto& condition = view.at("requires_no_normal_return");
       const auto& chain = condition.at("local_chain");
       Require(!row.contains("source") && condition.at("binding_verified") == false &&
-              chain.at("hops") == (tail ? 2 : 1) && chain.value("local_tail_hops", 0) == int(tail) &&
+              chain.at("hops") == (tail || name == "nested_root" ? 2 : 1) &&
+              chain.value("local_tail_hops", 0) == int(tail) &&
               chain.value("endpoint_tail", false) == tail && chain.at("endpoint_offset") == 8 &&
               chain.at(imported ? "import" : "definition").at("name") == "abort" &&
               Read("out/" + view.at("path").get<string>()).find("unexpected_normal_return(0)") != string::npos,
@@ -300,7 +311,7 @@ void CheckChains(const string& cli, const string& clang, const string& linker, b
     else Require(chain.at("soname") == "libc.so", row.dump());
     ++accepted;
   }
-  Require(accepted == depth + 1 && rejected == 13 && additional == 3, "missing chain cases");
+  Require(accepted == depth + 1 && rejected == 16 && additional == 6, "missing chain cases");
 }
 
 void CheckDefinition(const string& cli, const string& clang, const string& linker) {
