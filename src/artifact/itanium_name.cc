@@ -41,7 +41,7 @@ struct Encoding {
   std::string_view rest;
   enum class Kind {
     kName, kBuiltin, kFunction, kDestructor, kLiteral, kStandard, kQualified, kPointer, kReference,
-    kTemplate, kStandardTemplate, kArgument, kInstance, kValue, kPack,
+    kTemplate, kStandardTemplate, kArgument, kInstance, kValue, kCast, kPack,
     kConstructorTemplate, kOperatorTemplate, kFunctionInstance, kParameter, kSignature, kCSignature
   };
   static bool Signature(Kind kind) {
@@ -170,6 +170,12 @@ struct Encoding {
         continue;
       }
       const auto& part = parts[current];
+      if (part.kind == Kind::kCast) {
+        out += '(';
+        path.push_back({none, false, ")"});
+        path.push_back({part.child, false});
+        continue;
+      }
       if (part.function_declarator) {
         Declarator(current, name, path);
         name = {};
@@ -368,12 +374,33 @@ struct Encoding {
     return none;
   }
 
+  Id DecimalValue(Id cast, bool unsigned_type, std::string_view suffix = {}) {
+    const bool negative = Take("n");
+    if (negative && unsigned_type) return none;
+    const auto length = rest.find_first_not_of("0123456789");
+    if (!length || length == rest.npos || rest[length] != 'E' ||
+        (rest.front() == '0' && (negative || length != 1))) return none;
+    const auto digits = rest.substr(0, length);
+    rest.remove_prefix(length + 1);
+    auto prefix = cast == none ? none : Add(none, Kind::kCast, {}, {}, cast);
+    if (negative) prefix = Add(prefix, Kind::kValue, "-");
+    const auto number = Add(prefix, Kind::kValue, digits);
+    return suffix.empty() ? number : Add(number, Kind::kValue, suffix);
+  }
+
   Id IntegralArgument() {
     if (Take("b0E")) return Add(none, Kind::kValue, "false");
     if (Take("b1E")) return Add(none, Kind::kValue, "true");
     if (rest.empty()) return none;
+    if (rest.starts_with("Ds") || rest.starts_with("Di") || rest.starts_with("Du"))
+      return DecimalValue(ShortType(), true);
     std::string_view suffix;
     switch (rest.front()) {
+      case 'a': case 'c': case 'h': case 's': case 't': case 'w': {
+        const auto code = rest.front();
+        rest.remove_prefix(1);
+        return DecimalValue(Add(none, Kind::kBuiltin, Builtin(code)), code == 'h' || code == 't');
+      }
       case 'i': break;
       case 'j': suffix = "u"; break;
       case 'l': suffix = "l"; break;
@@ -383,15 +410,7 @@ struct Encoding {
       default: return none;
     }
     rest.remove_prefix(1);
-    const bool negative = Take("n");
-    if (negative && suffix.starts_with('u')) return none;
-    const auto length = rest.find_first_not_of("0123456789");
-    if (!length || length == rest.npos || rest[length] != 'E' ||
-        (rest.front() == '0' && (negative || length != 1))) return none;
-    const auto digits = rest.substr(0, length);
-    rest.remove_prefix(length + 1);
-    const auto number = Add(negative ? Add(none, Kind::kValue, "-") : none, Kind::kValue, digits);
-    return suffix.empty() ? number : Add(number, Kind::kValue, suffix);
+    return DecimalValue(none, suffix.starts_with('u'), suffix);
   }
 
   struct Frame {
@@ -399,6 +418,8 @@ struct Encoding {
     bool nested = false;
     bool qualified = false;
     bool result = false;
+    bool named_literal = false;
+    bool declares_auto = false;
     std::string_view reference{};
     std::string_view prefix{};
     Id primary = none;
@@ -553,6 +574,13 @@ struct Encoding {
         pending.push_back(frame);
       } else {
         type = FinishType(frame, type);
+        if (frame.named_literal) {
+          // Only the type enters the substitution table. A literal remains
+          // a value even when its type is reused in a later parameter.
+          if (parts[type].kind != Kind::kName) return none;
+          type = DecimalValue(type, false);
+          if (type == none) return none;
+        }
         if (pending.empty()) return type;
         auto& outer = pending.back();
         if (Signature(parts[outer.primary].kind)) {
@@ -596,6 +624,7 @@ struct Encoding {
             continue;
           }
           const bool final = !frame.nested || Take("E");
+          if (frame.declares_auto && !final) return none;
           if (frame.nested && final && parts[frame.primary].parent == none) return none;
           if (frame.function && final) {
             // Only the final function template binds signature parameters.
@@ -613,6 +642,14 @@ struct Encoding {
         }
       }
       frame = {};
+      // A placeholder parameter declaration describes the following
+      // argument. It takes neither a binding nor a substitution slot.
+      const bool auto_pack = Take("TpTnDa");
+      const bool auto_value = !auto_pack && Take("TnDa");
+      if (auto_pack || auto_value) {
+        if (!pending.back().function || !rest.starts_with(auto_pack ? 'J' : 'L')) return none;
+        pending.back().declares_auto = true;
+      }
       if (Take("J")) {
         if (parts[pending.back().primary].kind == Kind::kPack) return none;
         const auto pack = Add(none, Kind::kPack, {});
@@ -621,9 +658,14 @@ struct Encoding {
           type = pack;
           continue;
         }
-        pending.push_back({.primary = pack});
+        pending.push_back({.declares_auto = auto_pack, .primary = pack});
       }
-      type = Take("L") ? IntegralArgument() : StartType(frame, true);
+      const bool literal = Take("L");
+      if (!literal && pending.back().declares_auto && parts[pending.back().primary].kind == Kind::kPack)
+        return none;
+      frame.named_literal = literal && !rest.empty() &&
+          (rest.front() == 'N' || rest.front() == 'S' || (rest.front() >= '1' && rest.front() <= '9'));
+      type = literal && !frame.named_literal ? IntegralArgument() : StartType(frame, true);
     }
     return none;
   }

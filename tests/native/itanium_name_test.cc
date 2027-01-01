@@ -44,6 +44,25 @@ int main() try {
   Check("_ZN2io4readIiEET_RKS1_", "int io::read<int>(int const&)");
   Check("_Z1fIiE3BoxIT_ES2_", "Box<int> f<int>(Box<int>)");
   Check("_Z1fILi1EEvv", "void f<1>()");
+  Check("_Z4drawILN2io4ToneE2EEvv", "void draw<(io::Tone)2>()");
+  Check("_Z1fIL4Mode0ELS0_n2EEvS0_", "void f<(Mode)0, (Mode)-2>(Mode)");
+  Check("_Z1fILN3BoxIiE4ModeEn3EEvv", "void f<(Box<int>::Mode)-3>()");
+  Check("_Z1fIJL4Mode1ELS0_2EEEvv", "void f<(Mode)1, (Mode)2>()");
+  Check("_Z3oneITnDaLi3EEiv", "int one<3>()");
+  Check("_Z3seqITnDaLi1ETpTnDaJLi2ELi3EEEiv", "int seq<1, 2, 3>()");
+  Check("_Z4zeroITpTnDaJEEiv", "int zero<>()");
+  Check("_ZN6render5countITpTnDaJLc65ELsn2ELNS_5LevelEn9ELS1_7EEEEiv",
+        "int render::count<(char)65, (short)-2, (render::Level)-9, (render::Level)7>()");
+  for (auto name : {"_Z1fITnDaiEvv", "_Z1fITpTnDaLi1EEvv", "_Z1fITnDaJLi1EEEvv",
+                    "_Z1fITpTnDaJLi1EiEEvv", "_ZN3BoxITnDaLi1EE4readEv", "_Z1fITnDaLi1EEvT_"})
+    Check(name);
+  Check("_Z1fILc65ELan1ELh1ELs2ELt3ELw4ELDs5ELDi6ELDu7EEvv",
+        "void f<(char)65, (signed char)-1, (unsigned char)1, (short)2, (unsigned short)3, "
+        "(wchar_t)4, (char16_t)5, (char32_t)6, (char8_t)7>()");
+  for (auto name : {"_Z1fIL4ModeEEvv", "_Z1fIL4Moden0EEvv", "_Z1fIL4Mode01EEvv", "_Z1fIL4Mode2Evv",
+                    "_Z1fIL4Mode2EEvT_", "_Z1fIL4Mode2EEvS1_", "_Z1fIPiLS0_1EEvv", "_Z1fILPi1EEvv",
+                    "_Z1fILhn1EEvv", "_Z1fILtn1EEvv", "_Z1fILDun1EEvv", "_Z1fILDn1EEvv"})
+    Check(name);
   Check("_Z1fIvET_v", "void f<void>()");
   Check("_Z1fIRiEvOT_", "void f<int&>(int&)");
   Check("_Z1fIOiEvRT_", "void f<int&&>(int&)");
@@ -148,6 +167,13 @@ int main() try {
                     "_Z3a\nbv", "_Z3a/bv", "_Z3a\"bv", "_ZN2io3Boxv"})
     Check(name);
   for (auto n : {200, 201, 402, 804, 65536}) {
+    std::string values = "_Z1fIL4Mode0E", displayed = "void f<(Mode)0";
+    for (int i = 1; i < n; ++i) {
+      values += "LS0_n1E";
+      displayed += ", (Mode)-1";
+    }
+    Check(values + "LS0_");
+    Check(values + "EvS0_", displayed + ">(Mode)");
     std::string packed = "_Z1fIJ" + std::string(n, 'i');
     std::string arguments = "int", references = "int&&";
     for (int i = 1; i < n; ++i) {
