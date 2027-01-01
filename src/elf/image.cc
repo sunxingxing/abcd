@@ -1812,7 +1812,7 @@ struct Parser {
       bool indirect = false;
       bool key_b = false;
     };
-    // Decode only v1 records with one-byte alignment factors and LR 30.
+    // Decode only v1 records with one-byte alignment factors.
     // AADWARF64 'B' has no payload. It changes the return-address key,
     // not the code range. Never reuse plain unwind rules for these frames.
     auto frame_format = [&](U64 va, U64 p, U64 length) -> FrameFormat {
@@ -1839,7 +1839,13 @@ struct Parser {
       key();
       if (!take(0) || end - cursor < 5) return {};
       const auto code_align = r.Get(cursor, 1), data_align = r.Get(cursor + 1, 1);
-      if (!code_align || code_align >= 128 || data_align >= 128 || r.Get(cursor + 2, 1) != 30)
+      // A plain FDE's PC and length are independent of which general
+      // register holds the unwind return address. Only the ABI solver can
+      // prove a normal return. Keep language and key-specific rules on LR.
+      constexpr unsigned link_register = 30;
+      const auto return_column = r.Get(cursor + 2, 1);
+      if (!code_align || code_align >= 128 || data_align >= 128 ||
+          return_column > link_register || ((language || key_b) && return_column != link_register))
         return {};
       const auto size = r.Get(cursor + 3, 1);
       cursor += 4;

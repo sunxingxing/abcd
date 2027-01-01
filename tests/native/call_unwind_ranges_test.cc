@@ -977,6 +977,15 @@ ret
   Reject(tools, name, image, {"duplicate-marker", cie + 12, 'B', 1});
   Reject(tools, name, image, {"bad-payload-size", cie + 16, 2, 1});
   Reject(tools, name, image, {"wrong-pc-format", cie + 17, 0x1c, 1});
+  Reject(tools, name, image, {"key-alternate-column", cie + 15, 9, 1});
+
+  const auto language = stem + "-language-column";
+  Build(language, SiteProgram({"frame_pair", {4, 4, 16, 0}, invalid}), language, big, true, true);
+  const Image plain{cli_fixture::Read(language), big};
+  const auto pointer = plain.FrameTable() + 4;
+  const auto format = plain.Relative(pointer, pointer);
+  Require(plain.bytes.substr(format + 9, 4) == "zPLR" && plain.Get(format + 16, 1) == 30, language);
+  Reject(tools, language, plain, {"alternate-column", format + 16, 11, 1});
 
   // Without symbols, the CIE/FDE alone must establish the code extent,
   // even though the language-specific unwind action is not proved.
@@ -1197,8 +1206,48 @@ void SharedHandlerActions(const Tools& tools, bool big) {
   }
 }
 
+void AlternateReturnColumn(const Tools& tools, const string& name, bool big) {
+  Write(name + ".S", R"(.text
+.global caller
+.type caller,%function
+caller:
+blr x2
+.size caller,.-caller
+nop
+nop
+.cfi_startproc
+.cfi_return_column 12
+add x0,x0,#1
+ret x12
+.cfi_endproc
+)");
+  RunChecked({"ccache", "aarch64-linux-gnu-gcc", big ? "-mbig-endian" : "-mlittle-endian",
+              "-c", name + ".S", "-o", name + ".o"});
+  RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "--eh-frame-hdr",
+              "-shared", "-s", "-o", name, name + ".o"});
+  const Image raw{cli_fixture::Read(name), big};
+  const auto header = raw.FrameTable();
+  const auto common = raw.Relative(header + 4, header + 4);
+  Require(raw.bytes.substr(common + 9, 2) == "zR" && raw.Get(common + 14, 1) == 12, name);
+  for (unsigned column : {0u, 12u, 29u, 31u, 128u}) {
+    auto image = raw;
+    image.Set(common + 14, column, 1);
+    const auto rows = Inspect(tools, name, "column-" + std::to_string(column), image, 3);
+    Require(rows.at(0).at("refused") == "fallthrough_outside", rows.dump());
+    if (column >= 31) {
+      Require(rows.size() == 1 && !rows.at(0).contains("extent_handoff"), rows.dump());
+      continue;
+    }
+    Require(rows.size() == 2 && rows.at(1).at("evidence") == "frame_range" &&
+            rows.at(1).at("size") == 8 && rows.at(1).at("refused") == "nonstandard_return" &&
+            !rows.at(1).contains("source") &&
+            rows.at(0).at("extent_handoff").at("inert_span").at("instructions") == 2, rows.dump());
+  }
+}
+
 void FrameRanges(const Tools& tools, bool big) {
   const string name = big ? "frame-be" : "frame-le";
+  AlternateReturnColumn(tools, name + "-column", big);
   KeyFrames(tools, name, big);
   PlainFrames(tools, name, LinkVariants(tools, name + "-plain", big, false).stripped);
   IndexedFrames(tools, name, LinkVariants(tools, name, big, true));
