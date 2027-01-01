@@ -4278,6 +4278,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
               if (body->inferred_ranges) view["inferred_ranges"] = true;
               if (!body->extensions.empty()) {
                 view["observed_extensions"] = body->extensions;
+                if (body->suggested_profile) view["suggested_target_profile"] = *body->suggested_profile;
                 view["profile_origin"] = "reachable_instructions";
               }
               DescribeAddressInputs(view, "entry_bases", body->addresses.bases, &body->addresses);

@@ -1166,6 +1166,8 @@ struct RecoveryEvidence {
     // A separate physical replay under exactly that profile. Copies of
     // the conditional view share the immutable emission, never the decoder.
     std::shared_ptr<const OpenTailLeaf> profile_machine_leaf{};
+    // Accepted by the target parser for a new solve. No recovery or host guarantee.
+    std::optional<std::string> suggested_profile{};
   };
   std::optional<ConditionalBody> conditional_body;
   // The alternate convention reached a writer. Give the selected

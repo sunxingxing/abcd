@@ -1937,6 +1937,7 @@ void Profile(const string& cli, const string& compiler) {
   const auto& conditional = inferred.at(0).at("conditional_reading");
   Require(!conditional.at("fragment").get<bool>() && !conditional.at("executable").get<bool>() &&
           conditional.at("observed_extensions") == Json::array({"cssc"}) &&
+          conditional.at("suggested_target_profile") == profile &&
           inferred.at(0).at("refused") == "requires_cssc", inferred.dump());
   const auto constrained = Export(cli, "probe.abc", "probe-base", 3, "arm64");
   Require(!constrained.at(0).contains("conditional_reading") &&
@@ -1987,6 +1988,17 @@ int main(){
   Assemble("profile_call", Function("call", "bti c\nblr x3\nret"), false, "armv8.5-a");
   const auto calls = Export(cli, "profile_call.o", "leaf-call", 3);
   Require(!calls.at(0).at("semantic_verification").contains("profile_leaf"), calls.dump());
+  Assemble("retry_call", Function("call", "add x0,x0,#1\ncnt x0,x1\nblr x3\nret"), false, "armv8.5-a+cssc");
+  RunChecked({"aarch64-linux-gnu-ld", "-shared", "retry_call.o", "-o", "retry_call.so"});
+  const auto shared = Export(cli, "retry_call.so", "call-auto", 3);
+  const auto& suggestion = shared.at(0).at("conditional_reading");
+  Require(!suggestion.at("executable").get<bool>() &&
+          shared.at(0).at("refused") == "requires_cssc" &&
+          suggestion.at("suggested_target_profile") == profile, shared.dump());
+  const auto retried = Export(cli, "retry_call.so", "call-explicit", 3,
+                              suggestion.at("suggested_target_profile").get<string>());
+  Require(retried.at(0).at("refused") == "unproven_register_target" &&
+          !retried.at(0).contains("source") && !retried.at(0).contains("conditional_reading"), retried.dump());
   Assemble("hints", Function("entry", "add w0,w0,#1\npaciasp\nadd w0,w0,#2\nautiasp\nret\nbti c"),
            false, "armv8.5-a");
   const auto hints = Export(cli, "hints.o", "hint-out", 3);
@@ -1998,6 +2010,7 @@ int main(){
   RunChecked({"aarch64-linux-gnu-ld", "-s", "-e", "entry", "hints.o", "-o", "stripped-hints"});
   const auto discovered = Export(cli, "stripped-hints", "discovered-hints", 3);
   Require(discovered.size() == 1 && discovered.at(0).at("conditional_reading").at("inferred_ranges") &&
+          !discovered.at(0).at("conditional_reading").contains("suggested_target_profile") &&
           !discovered.at(0).contains("source"), discovered.dump());
   RunChecked({cli, "i", "--target-profile=arm64", "--target-profile", profile, "probe.abc"}, 2);
 }

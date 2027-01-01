@@ -308,8 +308,16 @@ class NativeBackend final : public Backend {
         Calls().VerifyOpenCaller(index, *evidence);
     } else if (evidence && ((decoder_ && (std::get<Failure>(result).feature_disabled ||
                                          !evidence->reading_stops.empty())) ||
-             (index < unbound_.size() && !unbound_[index].code.empty() && unbound_[index].refusal.empty())))
+             (index < unbound_.size() && !unbound_[index].code.empty() && unbound_[index].refusal.empty()))) {
       ReadAlternative(index, *evidence);
+      auto& view = evidence->conditional_body;
+      if (view && !view->extensions.empty() && unbound_.empty() && !inferred_ranges_) {
+        if (view->verified_leaf_profile)
+          view->suggested_profile = view->verified_leaf_profile;
+        else if (auto replay = ReplayDecoder(description_.profile, view->extensions))
+          view->suggested_profile = std::move(replay->first);
+      }
+    }
     if (evidence && description_.module && index < image_.functions.size() &&
         std::holds_alternative<Failure>(result))
       ProjectTerminalCall(*this, *description_.module, image_.functions[index].code.size(), *evidence,
