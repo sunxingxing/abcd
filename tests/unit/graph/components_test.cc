@@ -14,6 +14,7 @@
 #include "abcd/graph/value_components.h"
 #include "abcd/graph/value_dependents.h"
 #include "abcd/graph/value_flow.h"
+#include "abcd/graph/widest_paths.h"
 
 namespace {
 // Exhaust all directed four-node graphs, including self edges. The
@@ -225,6 +226,38 @@ bool CheckValues() {
   return inputs.First(0) == 0 && inputs.Next(0) == ir::UseChains::end;
 }
 
+bool CheckWidestPaths() {
+  using namespace abcd::graph;
+  struct Edge { unsigned source, target, capacity; };
+  // Independently compute all-pairs max-min closure. Include parallel
+  // edges, reachable zero capacities, unreachable cycles and self edges.
+  for (unsigned mask = 0; mask < 512; ++mask) {
+    std::pmr::monotonic_buffer_resource memory;
+    std::pmr::vector<Edge> edges(&memory);
+    long long best[3][3]{};
+    for (unsigned i = 0; i < 3; ++i) for (unsigned j = 0; j < 3; ++j) {
+      best[i][j] = i == j ? std::numeric_limits<unsigned>::max() : -1LL;
+      if (!(mask & (1u << (3 * i + j)))) continue;
+      const auto capacity = (2 * i + j) % 4;
+      edges.push_back({i, j, capacity});
+      edges.push_back({i, j, 0});
+      if (i != j) best[i][j] = capacity;
+    }
+    for (unsigned k = 0; k < 3; ++k) for (auto& row : best)
+      for (unsigned j = 0; j < 3; ++j)
+        row[j] = std::max(row[j], std::min(row[k], best[k][j]));
+    const ValueDependents<Edge, unsigned> graph(
+        3, std::span<const Edge>{edges}, [](Edge e) { return e.source; }, [](Edge e) { return e; }, memory);
+    for (unsigned i = 0; i < 3; ++i) {
+      const auto result = WidestPaths<unsigned>(
+          graph, i, [](Edge e) { return e.capacity; }, memory);
+      for (unsigned j = 0; j < 3; ++j)
+        if ((result[j] ? static_cast<long long>(*result[j]) : -1LL) != best[i][j]) return false;
+    }
+  }
+  return true;
+}
+
 bool CheckDependents() {
   using namespace abcd::graph;
   struct Use {
@@ -423,7 +456,7 @@ int main() {
       !CheckDefinitions<abcd::graph::PropagationOrder::kDepthFirst>())
     return 6;
   if (!CheckValues()) return 3;
-  if (!CheckFlow() || !CheckDependents()) return 4;
+  if (!CheckFlow() || !CheckDependents() || !CheckWidestPaths()) return 4;
   if (!CheckRetraction()) return 5;
   Joins joins;
   for (unsigned mask = 0; mask < 65536; ++mask)

@@ -518,10 +518,10 @@ void RelativeJump(const string& cli, const string& clang, const string& linker,
 }
 
 void GuardedIndex(const string& cli, const string& clang, const string& linker,
-                  const string& guard, std::optional<unsigned> expected) {
+                  const string& guard, std::optional<unsigned> expected, bool wide = false) {
   cli_fixture::Workspace workspace;
-  const auto row = Export(cli, clang, linker, guard +
-      "\n2: ldrh w4,[x5,w3,uxtw #1]; adr x7,.; add x7,x7,w4,sxth #2; br x7\n3: ret");
+  const auto row = Export(cli, clang, linker, guard + "\n2: ldrh w4,[x5," +
+      (wide ? "x3,lsl" : "w3,uxtw") + " #1]; adr x7,.; add x7,x7,w4,sxth #2; br x7\n3: ret");
   const auto& stop = row.at("entry_region").at("transfers").at(0);
   const auto& index = stop.at("relative_target").at("load").at("index");
   Require(index.contains("upper_inclusive") == expected.has_value() &&
@@ -1341,14 +1341,13 @@ cycle:
 // Every landing shares the remaining suffix. Replaying discovery per slot
 // would expand this linear function into a quadratic number of statements.
 void SharedSuffix(const string& cli, const string& clang, const string& linker, unsigned count,
-                  bool transfer) {
+                  bool transfer, bool intermediate = false) {
   cli_fixture::Workspace workspace;
   std::ofstream assembly("suffix.s");
   assembly << ".section .rodata\n.balign 2\noffsets:\n";
   for (unsigned i = 0; i < count; ++i) assembly << ".hword " << i << "\n";
   assembly << ".text\n.global dispatch\n.type dispatch,%function\ndispatch:\n"
-           << "cmp w1,#" << count - 1 << R"(
-  b.hi end
+           << "cmp w1,#" << count - 1 << "\n  b.hi end\n" << (intermediate ? "  cbz x0,end" : "") << R"(
   adr x4,offsets
   ldrh w5,[x4,w1,uxtw #1]
   adr x6,first
@@ -1380,7 +1379,7 @@ end: ret
     const auto& jumps = region.at("jumps");
     const auto& inputs = jumps.at(0).at("projection").at("input_origins");
     Require(jumps.size() == 1 && inputs.size() == 1 && inputs[0].at("register") == 2 &&
-            inputs[0].at("definition_offset") == 28 + 4 * (count - 1), jumps.dump());
+            inputs[0].at("definition_offset") == (intermediate ? 32 : 28) + 4 * (count - 1), jumps.dump());
   }
 }
 
@@ -1400,6 +1399,7 @@ void RelativeCoordinates(const string& cli, const string& clang, const string& l
 
 int main(int argc, char** argv) try {
   Require(argc == 4, "expected abcd, clang and ld.lld");
+  SharedSuffix(argv[1], argv[2], argv[3], 201, true, true);
   for (unsigned count : {200, 201, 400, 800})
     for (bool transfer : {false, true}) SharedSuffix(argv[1], argv[2], argv[3], count, transfer);
   for (unsigned depth : {200, 201, 400, 800}) JumpTargets(argv[1], argv[2], argv[3], false, depth);
@@ -1415,13 +1415,27 @@ int main(int argc, char** argv) try {
   }
   RelativeCoordinates(argv[1], argv[2], argv[3]);
   GuardedIndex(argv[1], argv[2], argv[3], "cmp w3,#86; b.hi 3f", 86);
+  GuardedIndex(argv[1], argv[2], argv[3], "cmp w3,#8; b.hi 3f; cbz x0,3f", std::nullopt, true);
+  GuardedIndex(argv[1], argv[2], argv[3], "cmp x3,#25; b.hi 3f; cmp w3,#8; b.hi 3f", 8, true);
+  GuardedIndex(argv[1], argv[2], argv[3], "cmp w3,#8; b.hi 3f; cmp x3,#25; b.hi 3f", 8, true);
+  GuardedIndex(argv[1], argv[2], argv[3], "cmp w3,#13; b.hi 3f; cbz x0,3f", 13);
+  GuardedIndex(argv[1], argv[2], argv[3], "cmp w3,#7; b.hi 3f; cmp w3,#19; b.hi 3f", 7);
+  GuardedIndex(argv[1], argv[2], argv[3], "mov w2,#6; cmp w2,w3; b.lo 3f", 6);
+  GuardedIndex(argv[1], argv[2], argv[3], "mov x2,#6; cmp x2,x3; b.ls 3f", 5);
+  GuardedIndex(argv[1], argv[2], argv[3], "cmp w3,#0; b.ne 3f; cbnz x4,3f", 0);
+  GuardedIndex(argv[1], argv[2], argv[3], "cmp w3,#7; b.hi 3f; 1: cbnz w0,1b", 7);
+  GuardedIndex(argv[1], argv[2], argv[3],
+      "cbz x0,1f; cmp w3,#13; b.hi 3f; b 2f; 1: cmp w3,#21; b.hi 3f; cbz x1,3f", 21);
   GuardedIndex(argv[1], argv[2], argv[3], "cmp x3,#27; b.lo 2f; ret", 26);
   GuardedIndex(argv[1], argv[2], argv[3], "mov w2,#9; cmp w3,w2; mov x2,x1; b.hs 3f", 8);
   GuardedIndex(argv[1], argv[2], argv[3],
       "cbz x0,1f; cmp w3,#11; b.ls 2f; ret; 1: cmp w3,#25; b.hi 3f", 25);
   for (const auto* guard : {"cmp w3,#12; b.gt 3f", "cmp w3,#12; b.hi 2f",
                             "cmp w3,#12; mov x3,x1; b.hi 3f", "cmp w3,#12; cmp w1,#3; b.hi 3f",
-                            "cbz x1,2f; cmp w3,#12; b.hi 3f"})
+                            "cbz x1,2f; cmp w3,#12; b.hi 3f",
+                            "mov w2,#6; cmp w2,w3; b.hs 3f",
+                            "cmp w3,#7; b.hi 3f; 1: cbz w0,2f; mov x3,x1; b 1b",
+                            "cmp w3,#5; b.hi 2f; b 2f"})
     GuardedIndex(argv[1], argv[2], argv[3], guard, std::nullopt);
   RelativeJump(argv[1], argv[2], argv[3],
       "ldrb w3,[x5,w3,uxtw]; adr x5,.; add x11,x5,w3,sxtb #2", 8, true, 2);
@@ -1574,6 +1588,9 @@ int main(int argc, char** argv) try {
       guards += "cmp w3,#" + std::to_string(i) + "; b.ls 2f\n";
     GuardedIndex(argv[1], argv[2], argv[3], guards + "ret", count);
     GuardedIndex(argv[1], argv[2], argv[3], guards + "b 2f", std::nullopt);
+    string chain = "cmp w3,#10; b.hi 3f\n";
+    for (unsigned i = 0; i < count; ++i) chain += "cbz x0,3f\n";
+    GuardedIndex(argv[1], argv[2], argv[3], chain, 10);
     LoadChain(argv[1], argv[2], argv[3], count);
     ManyPaths(argv[1], argv[2], argv[3], count);
     RepeatedResponses(argv[1], argv[2], argv[3], count);
