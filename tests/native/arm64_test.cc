@@ -3417,6 +3417,21 @@ void TestOpenControlReplay() {
       const auto paired = native::VerifyOpenPaths(edges, marks, [](auto, const auto&) { return true; });
       CHECK(paired.interaction_closed == (event == Step::Boundary::kInvoke));
     }
+    std::array<native::Point, 3> sparse{};
+    sparse[0].operation.emplace(Op::kBranch);
+    sparse[0].original_word = 0;
+    sparse[0].target = 2;
+    sparse[2].operation.emplace(Op::kRegionExit);
+    sparse[2].original_word = 42;
+    for (auto event : {Step::Boundary::kTerminal, Step::Boundary::kEnvironment}) {
+      std::array<Step, 3> marks{};
+      marks[2].state = Step::kMatched;
+      marks[2].boundary = event;
+      const auto cut = native::VerifyOpenPaths(sparse, marks, [](auto, const auto&) { return true; },
+                                               false, 2, 43);
+      CHECK(cut.CoversStoppedPrefix() == (event == Step::Boundary::kTerminal));
+      CHECK(!cut.supervisor_sites && !cut.CoversLoadedLeaf());
+    }
     for (auto op : {Op::kSupervisorCall, Op::kHypervisorCall, Op::kMonitorCall, Op::kDebugHalt,
                     Op::kSystemRead, Op::kSystemWrite, Op::kSystemReadPair, Op::kSystemInstruction,
                     Op::kSystemInstructionResult, Op::kSystemInstructionPair}) {

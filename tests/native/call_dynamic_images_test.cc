@@ -1779,19 +1779,35 @@ void CalledInstructionStops(const Tools& tools, bool big) {
   const string name = big ? "called-stops-be" : "called-stops-le";
   const auto folder = name + "-out";
   floating_guest::Assemble(name, Function("conditional", "b .Ltest") +
+      Function("sparse", "b .Lsparse") + Function("bad_gap", "b .Lbad") +
       Function("first", "b .Lfirst") + Function("unknown", "b .Lunknown") +
       ".Ltest:\ncbz x2,.Lfirst\nadd x0,x0,#7\n.inst 0xd503233f\nadd x0,x0,#8\nret\n"
-      ".Lfirst:\n.inst 0xd503233f\nret\n.Lunknown:\nadd x0,x0,#2\n.inst 0xffffffff\nret\n", big);
+      ".Lfirst:\n.inst 0xd503233f\nret\n.Lunknown:\nadd x0,x0,#2\n.inst 0xffffffff\nret\n"
+      ".Lbad:\ncbz x2,.Lbad_end\n.inst 0xffffffff\n.Lbad_end:\n.inst 0xd503233f\nret\n"
+      ".Lsparse:\ncbz x2,.Lfar\nadd x0,x0,#3\n.inst 0xd503233f\n"
+      ".rept 201\n.inst 0xffffffff\n.endr\n.Lfar:\nadd x0,x0,#9\n.inst 0xd503233f\nret\n", big);
   RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", "-s", name + ".o", "-o", name});
   const auto rows = Export(tools, name, folder, 3);
   const auto manifest = Json::parse(Read(folder + "/manifest.json"));
-  Require(rows.size() == 3 && manifest.at("called_prefixes").size() == 1, manifest.dump());
+  Require(rows.size() == 5 && manifest.at("called_prefixes").size() == 2, manifest.dump());
   const auto& table = manifest.at("loaded_call_handoffs");
-  Require(table.at("entries") == 1, table.dump());
+  Require(table.at("entries") == 2, table.dump());
   string code;
   for (const auto& row : rows) {
     const auto& edge = row.at("call_summary").at("calls").at(0);
     Require(!row.contains("source") && !edge.contains("function"), row.dump());
+    if (row.at("symbol") == "sparse") {
+      const auto& proof = manifest.at("called_prefixes").at(edge.at("called_prefix").get<string>());
+      const auto& stops = proof.at("instruction_boundaries");
+      Require(proof.at("extent_bytes") == 206 * 4 && proof.at("executable_sites") == 3 &&
+              proof.at("steps") == 5 && proof.at("fragmented_instructions") == 3 &&
+              !proof.at("global_dispatch") && !proof.at("binding_verified") &&
+              stops.size() == 2 && stops[0].at("byte_offset") == 8 &&
+              stops[1].at("byte_offset") == 205 * 4 && stops[1].at("reason") == "requires_pauth", proof.dump());
+      code += "constexpr auto sparse_caller=" + row.at("va").dump() +
+              "ull, sparse_entry=" + edge.at("target_va").dump() + "ull;\n";
+      continue;
+    }
     if (row.at("symbol") != "conditional") {
       Require(!edge.contains("called_prefix") && !edge.contains("call_handoff"), edge.dump());
       continue;
@@ -1803,7 +1819,7 @@ void CalledInstructionStops(const Tools& tools, bool big) {
             stops.size() == 2 && stops[0].at("byte_offset") == 0 && stops[0].at("taken_displacement") == 20 &&
             stops[1].at("byte_offset") == 8 && stops[1].at("reason") == "requires_pauth" &&
             !stops[1].contains("taken_displacement"), proof.dump());
-    code = "constexpr auto caller=" + row.at("va").dump() + "ull, entry=" + edge.at("target_va").dump() + "ull;\n";
+    code += "constexpr auto caller=" + row.at("va").dump() + "ull, entry=" + edge.at("target_va").dump() + "ull;\n";
   }
   code += R"cpp(
 using u64=unsigned long long;
@@ -1815,10 +1831,13 @@ struct Env {
   unsigned stops=0;
   u64 image_load_bias(){return bias;}
   bool confirm_call_handoff(const RegisterState&,u64 pc,u64 destination,bool tail){
-    return tail && pc==bias+caller && destination==bias+entry;
+    return tail && ((pc==bias+caller && destination==bias+entry) ||
+                    (pc==bias+sparse_caller && destination==bias+sparse_entry));
   }
   void before_instruction(RegisterState& s,u64 pc){
-    if(!s.x2||pc!=bias+entry+8||s.x0!=8)throw 1;
+    if(pc==bias+entry+8){
+      if(!s.x2||s.x0!=8)throw 1;
+    }else if(pc!=bias+sparse_entry+(s.x2?8:820)||s.x0!=(s.x2?4:10))throw 4;
     ++stops;
   }
   void taken_edge(RegisterState& s,u64 pc,long long displacement){
@@ -1835,6 +1854,8 @@ int main(){
     const u64 bias=i<2?0:0x100000000ull;
     LoadedCallHandoffs<Env> host{bias};
     if(!host.try_call_handoff(s,bias+caller,bias+entry,true)||host.stops!=1)return 3;
+    s.x0=1;
+    if(!host.try_call_handoff(s,bias+sparse_caller,bias+sparse_entry,true)||host.stops!=2)return 5;
   }
 }
 )cpp");

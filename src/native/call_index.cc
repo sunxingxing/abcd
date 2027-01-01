@@ -2826,6 +2826,12 @@ static std::optional<Failure> DecodeFragmented(const artifact::Function& fn, con
 }
 
 std::optional<artifact::OpenTailLeaf> CallIndex::RecoverOpenLeaf(std::size_t index, const Target& target) const {
+  return RecoverOpenMachine(index, target, {});
+}
+
+std::optional<artifact::OpenTailLeaf> CallIndex::RecoverOpenMachine(
+    std::size_t index, const Target& target,
+    std::span<artifact::RecoveryEvidence::InstructionBoundary> cuts) const {
   const bool rebased = model_ == AddressModel::kRebased;
   if ((!rebased && model_ != AddressModel::kFixed) || index >= functions_.size()) return {};
   const auto& fn = functions_[index];
@@ -2848,7 +2854,26 @@ std::optional<artifact::OpenTailLeaf> CallIndex::RecoverOpenLeaf(std::size_t ind
   };
   Flow flow;
   const auto code_base = FunctionCodeBase(fn, index, model_);
-  if (fn.fragmented_instructions) {
+  if (!cuts.empty()) {
+    if (!fn.fragmented_instructions || !rebased) return {};
+    // Re-decode each reachable word. Only a matching disabled instruction
+    // or operand may become a terminal point, never a gap or unknown word.
+    std::size_t observed = 0;
+    Target limited = target;
+    limited.decode = [&](std::uint32_t word, std::size_t offset) -> Decoded {
+      auto decoded = target.decode(word, offset);
+      const auto* failure = std::get_if<Failure>(&decoded);
+      if (!offset || !failure || !(failure->feature_disabled || failure->unmodeled_operand)) return decoded;
+      const auto stop = std::ranges::lower_bound(cuts, offset, {}, &artifact::RecoveryEvidence::InstructionBoundary::offset);
+      if (stop == cuts.end() || stop->offset != offset || stop->taken_displacement ||
+          stop->reason != failure->reason) return decoded;
+      stop->witnessed_offset = offset;
+      ++observed;
+      return Operation{Op::kRegionExit};
+    };
+    if (DecodeFragmented(fn, code_base, limited, flow) || observed != cuts.size() ||
+        flow.boundaries.environment_transfer) return {};
+  } else if (fn.fragmented_instructions) {
     if (DecodeFragmented(fn, code_base, target, flow) || flow.boundaries.environment_transfer) return {};
   } else if (DecodeFlow(fn.code, bounded, flow, code_base, {}, fn.embedded_data)) return {};
   if (!flow.calls.empty() || flow.has_register_jumps || flow.has_authenticated_calls) return {};
@@ -2861,13 +2886,16 @@ std::optional<artifact::OpenTailLeaf> CallIndex::RecoverOpenLeaf(std::size_t ind
   if (!VerifyOpenControl(flow.graph, layout, target.roles.link)) return {};
   OpenLowering proof{fn.code};
   proof.fragmented_instructions = fn.fragmented_instructions;
+  proof.instruction_stops = !cuts.empty();
   proof.supervisor_events = supervisor;
   auto result = target.render({flow.graph, layout, flow.instructions, target.data_order,
                                 nullptr, nullptr, &proof});
   auto* source = std::get_if<Source>(&result);
   const auto& paths = proof.paths;
-  if (!source || source->text.empty() || !proof.completions_verified ||
-      !(rebased ? paths.CoversLoadedLeaf() : paths.CoversLeaf()) ||
+  const bool covered = cuts.empty() ? (rebased ? paths.CoversLoadedLeaf() : paths.CoversLeaf())
+      : paths.CoversStoppedPrefix() && paths.instruction_exits == cuts.size() &&
+        !paths.register_exits && !paths.taken_exits && !paths.range_bytes;
+  if (!source || source->text.empty() || !proof.completions_verified || !covered ||
       supervisor != (paths.supervisor_sites != 0)) return {};
   if (rebased) {
     // This proves execution only after the host selected this physical

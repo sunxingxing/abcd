@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <cstdlib>
@@ -606,6 +607,35 @@ void DirectCalls() {
     CHECK(recover(4).open_body.empty());
     --facts.verification.open_paths.fragmented_instructions;
     CHECK(!facts.VisitCalls([](const auto&) {}).state_leaf);
+
+    // The last word is a physical cut, even when its compact index is
+    // unrelated to the instruction address. Never project it as a return.
+    constexpr unsigned sign_link = 0xd503233f;
+    const auto stop = Code({sign_link});
+    std::copy(stop.begin(), stop.end(), bytes.end() - 4);
+    const artifact::CodeWindow windows[]{{0x1000, bytes}};
+    const VirtualAddress targets[]{{0x1000}};
+    for (bool changed : {false, true}) {
+      unsigned visits = 0, decodes = 0;
+      auto machine = target;
+      machine.decode = [&](unsigned bits, std::size_t offset) {
+        if (bits == sign_link && ++decodes == 2 && changed) bits = kRet;
+        return target.decode(bits, offset);
+      };
+      native::CallIndex physical({}, native::AddressModel::kRebased, machine,
+                                 native::detail::Solve<abi::Aapcs64>);
+      physical.RecoverCalledPrefixes(windows, targets, [&](artifact::CalledPrefix&& result) {
+        ++visits;
+        CHECK(result.paths.CoversStoppedPrefix() && !result.paths.CoversLoadedLeaf());
+        CHECK(result.paths.matched == 3 && result.paths.memory_steps == 1);
+        CHECK(result.instruction_stops.size() == 1 && result.binding.bytes == bytes.size());
+        const auto& cut = result.instruction_stops.front();
+        CHECK(cut.witnessed_offset == bytes.size() - 4 && cut.offset == cut.witnessed_offset);
+        CHECK(result.body.find("env.before_instruction(s, (image_bias + " +
+              std::to_string(0x1000 + cut.offset) + "ull))") != std::string::npos);
+      });
+      CHECK(decodes == 2 && visits == unsigned(!changed));
+    }
   }
   enum class Scope { kNone, kUnwindPrefix, kServiceAdapter, kJumpPrefix, kRangePrefix, kStateLeaf,
                      kInstructionPrefix, kStatePrefix };

@@ -4582,8 +4582,9 @@ class CalledPrefixes {
         proof["requires"].push_back("same_ordered_memory_replies");
         proof["requires"].push_back("synchronous_fault_before_step_commit");
         proof["requires"].push_back("nonmutating_observer");
-        if (paths.fragmented_instructions) proof["fragmented_instructions"] = paths.fragmented_instructions;
       }
+      if (paths.fragmented_instructions)
+        proof["fragmented_instructions"] = paths.fragmented_instructions - paths.instruction_exits;
       if (paths.vector_access_sites) proof["vector_access_sites"] = paths.vector_access_sites;
       if (!prefix.instruction_stops.empty()) {
         DescribeInstructionExits(proof, paths);

@@ -137,7 +137,8 @@ inline bool CompactLeafLayout(std::span<const Point> graph, std::size_t words, s
     if (!count || word >= words || (gap ? word <= next : word != next) || point.overlaps_data)
       return false;
     const auto op = point.operation->op;
-    if (op == Op::kCall || op == Op::kTailCall || op == Op::kSupervisorCall || op == Op::kRegionExit)
+    if (op == Op::kCall || op == Op::kTailCall || op == Op::kSupervisorCall ||
+        (op == Op::kRegionExit && (!word || point.operation->register_target || point.operation->immediate)))
       return false;
     --count;
     next = word + 1;
@@ -171,6 +172,12 @@ artifact::OpenPathEvidence VerifyOpenPaths(std::span<const Point> graph, std::sp
     if (step.state == kLost || (reached && !lost)) return false;
     const bool checked = step.vector_checked;
     const auto& op = *graph[id].operation;
+    // A compact gap cannot supply a resume location for a service.
+    // Only a witnessed stop before the physical word is permitted.
+    if (fragmented && op.op == Op::kRegionExit && step.boundary != kTerminal) {
+      valid = false;
+      return false;
+    }
     const bool external = Branch(op.op) && graph[id].target >= graph.size();
     // Account once per physical site. A late predecessor can withdraw
     // every observation at the site, including both halves of a pair.

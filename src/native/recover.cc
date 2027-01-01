@@ -744,25 +744,29 @@ void CallIndex::RecoverCalledPrefixes(std::span<const artifact::CodeWindow> wind
     const auto words = flow.graph.extent();
     // A pre-instruction stop occupies a word but executes no instruction.
     // A taken-only stop still executes the conditional branch.
-    const auto skipped = std::ranges::count_if(cuts, [](const auto& cut) { return !cut.taken_displacement; });
-    if (words != flow.instructions + skipped && !leaf) continue;
+    const std::size_t skipped = std::ranges::count_if(cuts, [](const auto& cut) { return !cut.taken_displacement; });
+    const bool fragmented = words != flow.instructions + skipped;
+    if (fragmented && (flow.has_register_jumps || !flow.calls.empty() ||
+                       skipped != cuts.size() || limits.resume_outside)) continue;
     // The host may enter at an observed range end as well as a direct
     // destination. The isolated root carries no caller provenance.
     artifact::Function prefix{targets[i], artifact::Evidence::kEntry, {},
                               bytes.first(words * 4), {}};
-    if (leaf && words != flow.instructions) prefix.fragmented_instructions = flow.instructions;
+    if (fragmented) prefix.fragmented_instructions = flow.instructions + skipped;
     // Never insert inferred stops into the address index or publish a
     // callee contract. The open lowering uses the linked PC, not index 0.
     CallIndex isolated({&prefix, 1}, model_, target_, solve_, reading_);
-    if (leaf) {
+    if (leaf || fragmented) {
       if (model_ != AddressModel::kRebased) continue;
       // Only the physical entry is known. A verified machine return does
       // not prove the calling convention or create a new function range.
-      auto machine = isolated.RecoverOpenLeaf(0);
+      std::ranges::sort(cuts, {}, &artifact::RecoveryEvidence::InstructionBoundary::offset);
+      auto machine = isolated.RecoverOpenMachine(0, target_, cuts);
       if (!machine || !machine->binding || machine->requires_supervisor ||
-          machine->paths.reachable != flow.instructions || !machine->paths.CoversLoadedLeaf()) continue;
+          machine->paths.reachable != flow.instructions + skipped) continue;
       const auto& binding = *machine->binding;
-      visit({std::move(machine->body), binding, {}, {}, machine->paths, binding.ExtentBiasLimit()});
+      visit({std::move(machine->body), binding, {}, {}, machine->paths, binding.ExtentBiasLimit(),
+             {}, std::move(cuts)});
       continue;
     }
     artifact::RecoveryEvidence evidence;

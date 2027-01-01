@@ -962,7 +962,7 @@ class OpenStateChecks {
   // A physical cut observes the PC only. Never read the unknown
   // instruction or extend the verified entry words through it.
   std::optional<std::uint64_t> InstructionExit(std::size_t site) {
-    if (!site || fragmented_ || !UnseenInstruction(site)) return {};
+    if (!site || !UnseenInstruction(site)) return {};
     const auto& op = *graph_[site].operation;
     if (op.op != native::Op::kRegionExit || op.register_target || op.immediate ||
         !order_.Consume(site)) return {};
