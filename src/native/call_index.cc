@@ -3037,6 +3037,21 @@ artifact::CallSummary CallIndex::DescribeCalls(std::size_t index, const Flow& fl
   return result;
 }
 
+// Only on a private, physically indexed reading graph. Reserve the first
+// synthetic point for fallthrough before assigning any taken-only exits.
+static std::optional<std::size_t> InstallReadingExits(
+    Flow& flow, bool resume_outside, const ReadingLimits::Stops& stops) {
+  std::optional<std::size_t> resume;
+  if (resume_outside) {
+    resume = flow.graph.size();
+    flow.graph.emplace_back().operation.emplace(Op::kRegionExit);
+  }
+  for (const auto& stop : stops)
+    if (stop.taken_displacement)
+      detail::AppendTakenBoundary(flow, stop.offset / 4, stop);
+  return resume;
+}
+
 std::vector<artifact::ReadingCall> CallIndex::RequiredResumeCalls(std::size_t index) const {
   if (index >= functions_.size() || model_ == AddressModel::kSections) return {};
   const auto& fn = functions_[index];
@@ -3046,11 +3061,11 @@ std::vector<artifact::ReadingCall> CallIndex::RequiredResumeCalls(std::size_t in
     return {};
   const CodeBase base = model_ == AddressModel::kFixed ? CodeBase{*start} : CodeBase{FunctionBase{index}};
   Flow flow;
-  ReadingLimits limits;
-  // No stop sink. A second missing edge or an undecoded path invalidates
-  // the entire observation, even if the final call was discovered first.
+  ReadingLimits::Stops stops;
+  ReadingLimits limits(stops);
+  // Only a fully traversed prefix can account for every possible bypass.
   const auto failure = DecodeFlow(fn.code, target_.decode, flow, base, {}, fn.embedded_data, &limits);
-  if ((failure && !(limits.verified && limits.resume_outside)) ||
+  if ((failure && !limits.verified) ||
       flow.boundaries.other_exit || flow.calls.empty()) return {};
   // Request the validated physical prefix before any register jump.
   // A readable prefix suffices for dominance, never for ABI binding.
@@ -3058,12 +3073,11 @@ std::vector<artifact::ReadingCall> CallIndex::RequiredResumeCalls(std::size_t in
   auto summary = DescribeCalls(index, flow, CallResolution::kProvisional,
                                flow.has_register_jumps ? &prefix : nullptr);
   if (!summary.reading_control_available) return {};
-  // The only permitted missing successor is a final ordinary call's
-  // normal reply. Join it with returns and tails at one virtual exit.
-  // Faults and traps have no edge to that exit.
+  // Unknown continuations can escape normally. Join every reading
+  // boundary with returns and tails, but never with faults or traps.
+  InstallReadingExits(flow, limits.resume_outside, stops);
   struct NormalReplies {
     std::span<const Point> points;
-    bool resume_outside;
 
     std::size_t Size() const { return points.size() + 1; }
     // A transfer with unknown continuation can bypass every later call.
@@ -3071,16 +3085,14 @@ std::vector<artifact::ReadingCall> CallIndex::RequiredResumeCalls(std::size_t in
     // is possible. Never follow a register jump's placeholder target.
     bool Exits(std::uint32_t site) const {
       const auto& op = *points[site].operation;
-      return op.op == Op::kReturn || op.op == Op::kTailCall ||
+      return op.op == Op::kReturn || op.op == Op::kTailCall || op.op == Op::kRegionExit ||
              op.EnvironmentTransfer() || (op.op == Op::kBranch && op.register_target);
     }
     bool Valid(std::uint32_t site) const {
       if (site == points.size() || !points[site].operation || Exits(site)) return true;
       bool valid = true;
-      points[site].VisitNormalSuccessors(site, [&](unsigned, ir::FlowEdgeKind kind, std::size_t next) {
-        if (next < points.size()) valid &= points[next].operation.has_value();
-        else valid &= resume_outside && site + 1 == points.size() && next == points.size() &&
-                      kind != ir::FlowEdgeKind::kTaken && points[site].operation->op == Op::kCall;
+      points[site].VisitNormalSuccessors(site, [&](unsigned, ir::FlowEdgeKind, std::size_t next) {
+        valid &= next < points.size() && points[next].operation.has_value();
       });
       return valid;
     }
@@ -3098,7 +3110,7 @@ std::vector<artifact::ReadingCall> CallIndex::RequiredResumeCalls(std::size_t in
     }
   };
   try {
-    const auto dominance = graph::BuildDominanceIndex(NormalReplies{flow.graph, limits.resume_outside},
+    const auto dominance = graph::BuildDominanceIndex(NormalReplies{flow.graph},
                                                       ir::BlockId{}, graph::DominanceMode::kForward);
     const ir::BlockId exit{static_cast<std::uint32_t>(flow.graph.size())};
     std::erase_if(summary.calls, [&](const auto& call) {
@@ -3687,13 +3699,7 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
     summary.open_control = true;
     if (!summary.reading_control_available) evidence->reading_stops.clear();
     std::ranges::sort(evidence->reading_stops, {}, &artifact::RecoveryEvidence::InstructionBoundary::offset);
-    if (summary.incomplete_continuation) {
-      resume_point = root.flow.graph.size();
-      root.flow.graph.emplace_back().operation.emplace(Op::kRegionExit);
-    }
-    for (const auto& stop : evidence->reading_stops)
-      if (stop.taken_displacement)
-        detail::AppendTakenBoundary(root.flow, stop.offset / 4, stop);
+    resume_point = InstallReadingExits(root.flow, summary.incomplete_continuation, evidence->reading_stops);
     // The pending-resume path already consumed its sealed reads. Opaque
     // jumps must wait for ReadControl to install the last stop edges.
     if (!root.pending_resume && evidence->reading_jumps.empty())
