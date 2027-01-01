@@ -72,8 +72,16 @@ struct Encoding {
   enum class Kind {
     kName, kBuiltin, kFunction, kDestructor, kLiteral, kStandard, kQualified, kPointer, kReference,
     kTemplate, kStandardTemplate, kArgument, kInstance, kValue, kCast, kPack, kArray, kMemberPointer,
-    kConstructorTemplate, kOperatorTemplate, kFunctionInstance, kParameter, kSignature, kCSignature
+    kConstructorTemplate, kOperatorTemplate, kFunctionInstance, kParameter, kSignature, kCSignature,
+    kLambda, kMemberLambda, kUnnamed
   };
+  static bool Closure(Kind kind) {
+    return kind == Kind::kLambda || kind == Kind::kMemberLambda;
+  }
+  static bool ClassType(Kind kind) {
+    return kind == Kind::kName || kind == Kind::kUnnamed || kind == Kind::kInstance ||
+           kind == Kind::kStandard || Closure(kind);
+  }
   static bool Signature(Kind kind) {
     return kind == Kind::kSignature || kind == Kind::kCSignature;
   }
@@ -92,6 +100,9 @@ struct Encoding {
     MethodQualifiers method;
     auto operator<=>(const Part&) const = default;
   };
+  // Generated ordinal labels back string views in the component table.
+  // Map nodes remain stable until this encoding is discarded.
+  std::map<std::pair<Kind, std::size_t>, std::string> labels;
   std::vector<Part> parts;
   std::map<Part, Id> identities;
   std::vector<Id> substitutions;
@@ -111,6 +122,7 @@ struct Encoding {
     if (added) {
       parts.push_back(part);
       if (((Postfix(kind) || kind == Kind::kMemberPointer) && parent != none) || kind == Kind::kName ||
+          kind == Kind::kUnnamed || (Closure(kind) && !text.empty()) ||
           kind == Kind::kQualified || kind == Kind::kPointer ||
           kind == Kind::kReference || kind == Kind::kTemplate || kind == Kind::kInstance ||
           kind == Kind::kConstructorTemplate || kind == Kind::kOperatorTemplate || kind == Kind::kParameter)
@@ -273,6 +285,13 @@ struct Encoding {
         path.push_back({collapsed ? part.child : part.parent, false});
         continue;
       }
+      if (Closure(part.kind)) {
+        if (part.parent != none) out += "::";
+        out += "{lambda(";
+        path.push_back({none, false, part.text});
+        if (part.child != none) path.push_back({part.child, false});
+        continue;
+      }
       if (part.kind == Kind::kMemberPointer) {
         out += ' ';
         path.push_back({none, false, part.text});
@@ -289,7 +308,8 @@ struct Encoding {
         path.push_back({part.child, false});
         continue;
       }
-      if (part.parent != none && (part.kind == Kind::kName || part.kind == Kind::kFunction ||
+      if (part.parent != none && (part.kind == Kind::kName || part.kind == Kind::kUnnamed ||
+                                  part.kind == Kind::kFunction ||
                                   part.kind == Kind::kDestructor || part.kind == Kind::kLiteral ||
                                   part.kind == Kind::kTemplate || part.kind == Kind::kStandardTemplate ||
                                   part.kind == Kind::kConstructorTemplate || part.kind == Kind::kOperatorTemplate))
@@ -373,6 +393,21 @@ struct Encoding {
     return TemplateUse(Substitution());
   }
 
+  std::string_view UnnamedLabel(Kind kind) {
+    std::size_t ordinal = 1;
+    if (!Take("_")) {
+      if (rest.empty() || (rest.starts_with('0') && !rest.starts_with("0_"))) return {};
+      const auto end = rest.data() + rest.size();
+      const auto [next, error] = std::from_chars(rest.data(), end, ordinal);
+      if (error != std::errc{} || next == end || *next != '_' || ordinal > none - 2) return {};
+      rest = std::string_view(next + 1, end);
+      ordinal += 2;
+    }
+    auto [it, added] = labels.try_emplace(std::pair{kind, ordinal});
+    if (added) it->second = (Closure(kind) ? ")#" : "{unnamed type#") + std::to_string(ordinal) + "}";
+    return it->second;
+  }
+
   Id Name(bool nested, bool function, bool qualified, Id scope = none) {
     std::string_view special_member;
     if (scope == none) {
@@ -381,8 +416,7 @@ struct Encoding {
       } else if (nested && rest.starts_with('S')) {
         scope = SubstitutedType(&special_member);
         if (scope == none || TemplatePrefix(scope)) return scope;
-        if (parts[scope].kind != Kind::kName && parts[scope].kind != Kind::kInstance &&
-            parts[scope].kind != Kind::kStandard) return none;
+        if (!ClassType(parts[scope].kind)) return none;
       }
     }
     for (;;) {
@@ -391,7 +425,8 @@ struct Encoding {
         if (destructor || (!qualified && (Take("C1") || Take("C2") || Take("C3")))) {
           const auto owner = parts[scope].kind == Kind::kInstance ? parts[scope].parent : scope;
           if (special_member.empty()) {
-            if (parts[owner].kind != Kind::kName && !TemplatePrefix(owner)) return none;
+            if (parts[owner].kind != Kind::kName && parts[owner].kind != Kind::kUnnamed &&
+                !TemplatePrefix(owner)) return none;
             special_member = parts[owner].text;
           }
           if (!destructor && Take("I"))
@@ -400,7 +435,17 @@ struct Encoding {
           return Add(scope, destructor ? Kind::kDestructor : Kind::kFunction, special_member);
         }
       }
-      auto name = Identifier();
+      // In a nested name M marks a member initializer. In type position
+      // it still starts a pointer to member.
+      const bool member = nested && scope != none && Take("M");
+      if (Take("Ul")) {
+        if (function && !nested) return none;
+        return Add(scope, member ? Kind::kMemberLambda : Kind::kLambda, {});
+      }
+      if (member) return none;
+      const bool unnamed = Take("Ut");
+      auto name = unnamed ? UnnamedLabel(Kind::kUnnamed) : Identifier();
+      if (unnamed && (name.empty() || rest.starts_with('I'))) return none;
       const bool special = name.empty();
       const bool literal = special && function && !qualified && Take("li");
       if (literal) {
@@ -426,8 +471,10 @@ struct Encoding {
       const auto tags = start.substr(0, start.size() - rest.size());
       if (!literal && Take("I")) return Add(scope, special ? Kind::kOperatorTemplate : Kind::kTemplate, name, tags);
       const bool final = !nested || Take("E");
+      if (unnamed && final && function) return none;
       if ((final && nested && scope == none) || (special && !final)) return none;
-      const auto kind = literal ? Kind::kLiteral : final && function ? Kind::kFunction : Kind::kName;
+      const auto kind = unnamed ? Kind::kUnnamed : literal ? Kind::kLiteral :
+                        final && function ? Kind::kFunction : Kind::kName;
       scope = Add(scope, kind, name, tags);
       if (final) return scope;
     }
@@ -688,6 +735,16 @@ struct Encoding {
     return true;
   }
 
+  Id FinishClosure(const Frame& frame) {
+    const auto prefix = parts[frame.primary];
+    const auto suffix = UnnamedLabel(prefix.kind);
+    if (suffix.empty()) return none;
+    const bool final = !frame.nested || Take("E");
+    if (final && (frame.function || (frame.nested && prefix.parent == none))) return none;
+    const auto closure = Add(prefix.parent, prefix.kind, suffix, {}, frame.arguments);
+    return final ? closure : Name(true, frame.function, frame.qualified, closure);
+  }
+
   // Suspend the containing name at a template prefix. Each completed
   // argument links to the preceding list without copying it. Only the
   // completed class type gets a new substitution number.
@@ -695,6 +752,21 @@ struct Encoding {
     std::vector<Frame> pending;
     auto type = frame.function ? Name(frame.nested, true, frame.qualified) : StartType(frame, frame.result);
     while (type != none) {
+      if (Closure(parts[type].kind) && parts[type].text.empty()) {
+        frame.primary = type;
+        frame.arguments = none;
+        const bool variadic = Take("zE");
+        if (variadic || Take("vE")) {
+          if (variadic)
+            frame.arguments = Add(none, Kind::kArgument, {}, {}, Add(none, Kind::kBuiltin, "..."));
+          type = FinishClosure(frame);
+          continue;
+        }
+        pending.push_back(frame);
+        frame = {};
+        type = StartType(frame, false);
+        continue;
+      }
       if ((Postfix(parts[type].kind) || parts[type].kind == Kind::kMemberPointer) && parts[type].parent == none) {
         frame.primary = type;
         pending.push_back(frame);
@@ -722,8 +794,7 @@ struct Encoding {
           // rules before the completed member pointer gets its own slot.
           const auto& target = parts[Resolved(type)];
           if (outer.owner == none) {
-            if (target.kind != Kind::kName && target.kind != Kind::kInstance &&
-                target.kind != Kind::kStandard) return none;
+            if (!ClassType(target.kind)) return none;
             outer.owner = type;
             frame = {.member_type = true};
             type = StartType(frame, true);
@@ -749,16 +820,17 @@ struct Encoding {
           type = Add(type, Kind::kArray, bound.text, {}, bound.child);
           continue;
         }
-        if (Signature(parts[outer.primary].kind)) {
+        const bool closure = Closure(parts[outer.primary].kind);
+        if (closure || Signature(parts[outer.primary].kind)) {
           bool done = false;
           auto method = parts[outer.primary].method;
           auto finish = [&] {
-            if (outer.member_type && Take("RE")) method.reference = MethodQualifiers::Reference::kLvalue;
-            else if (outer.member_type && Take("OE")) method.reference = MethodQualifiers::Reference::kRvalue;
+            if (!closure && outer.member_type && Take("RE")) method.reference = MethodQualifiers::Reference::kLvalue;
+            else if (!closure && outer.member_type && Take("OE")) method.reference = MethodQualifiers::Reference::kRvalue;
             else return Take("E");
             return true;
           };
-          if (outer.return_type == none) {
+          if (!closure && outer.return_type == none) {
             if (InvalidResult(type)) return none;
             outer.return_type = type;
             if (Take("v")) {
@@ -781,6 +853,10 @@ struct Encoding {
           }
           frame = outer;
           pending.pop_back();
+          if (closure) {
+            type = FinishClosure(frame);
+            continue;
+          }
           const auto signature = parts[frame.primary];
           type = Add(frame.return_type, signature.kind, signature.text, {}, frame.arguments, method);
           continue;

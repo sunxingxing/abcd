@@ -1723,6 +1723,10 @@ void ItaniumDeclarations(const Tools& tools, bool big) {
     string spelling, target, target_spelling;
   };
   std::map<string, Tail> tails{
+      {"_ZNK4Cell4stepMUliE_clEi", {"Cell::step::{lambda(int)#1}::operator()(int) const",
+                                     "_Z4emitN4CellUt0_E", "emit(Cell::{unnamed type#2})"}},
+      {"_ZN4CellUt_D2Ev", {"Cell::{unnamed type#1}::~{unnamed type#1}()", "_Z4pickUlvE0_",
+                           "pick({lambda()#2})"}},
       {"_Z4pickM4Celli", {"pick(int Cell::*)", "_Z4readM4CellKDoFivRE",
                             "read(int (Cell::*)() noexcept const &)"}},
       {"_ZGTtN3Box4copyEv", {"transaction clone for Box::copy()", "_ZNSiD2Ev",

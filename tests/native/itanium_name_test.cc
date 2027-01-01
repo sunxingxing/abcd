@@ -16,6 +16,19 @@ void Check(std::string_view input, std::string_view expected = {}) {
 
 int main() try {
   Check("_Z4walkv", "walk()");
+  Check("_Z1fUt_Ut0_S_S0_", "f({unnamed type#1}, {unnamed type#2}, {unnamed type#1}, {unnamed type#2})");
+  Check("_ZN1AUt_D1Ev", "A::{unnamed type#1}::~{unnamed type#1}()");
+  Check("_ZN1AUt3_C1Ev", "A::{unnamed type#5}::{unnamed type#5}()");
+  Check("_Z1fUlvE_UlizE0_", "f({lambda()#1}, {lambda(int, ...)#2})");
+  Check("_Z1fN1A1bMUlPiE_ERKS2_", "f(A::b::{lambda(int*)#1}, A::b::{lambda(int*)#1} const&)");
+  Check("_Z1fN1A1bMUliE_ENS0_MUldE_E", "f(A::b::{lambda(int)#1}, A::b::{lambda(double)#1})");
+  Check("_ZNK1AUliE_clEi", "A::{lambda(int)#1}::operator()(int) const");
+  Check("_Z1f3BoxIUlvE2_E", "f(Box<{lambda()#4}>)");
+  Check("_Z1fUlPFivEE_S1_", "f({lambda(int (*)())#1}, {lambda(int (*)())#1})");
+  for (auto name : {"_Z1fUt", "_Z1fUt01_", "_Z1fUlE_", "_Z1fUlv", "_Z1fUlvE", "_Z1fUlviE_",
+                    "_Z1fUliE01_", "_Z1fUliE18446744073709551615_", "_Z1fNUliE_E",
+                    "_Z1fNMUliE_E", "_Z1fN1AMiE", "_Z1fUliS_E_", "_ZUlvE_v", "_ZUt_v"})
+    Check(name);
   Check("_Z1fM1AiS0_", "f(int A::*, int A::*)");
   Check("_Z1fM1AM1Bi", "f(int B::* A::*)");
   Check("_Z1fM1AKi", "f(int const A::*)");
@@ -221,6 +234,20 @@ int main() try {
                     "_Z3a\nbv", "_Z3a/bv", "_Z3a\"bv", "_ZN2io3Boxv"})
     Check(name);
   for (auto n : {200, 201, 402, 804, 65536}) {
+    std::string closures = "_Z1f", display = "f(";
+    for (int i = 0; i < n; ++i) {
+      closures += "Ul";
+      display += "{lambda(";
+    }
+    closures += 'i';
+    display += "int";
+    for (int i = 0; i < n; ++i) {
+      closures += "E_";
+      display += ")#1}";
+    }
+    Check(closures, display + ")");
+    closures.pop_back();
+    Check(closures);
     std::string members = "_Z1fM1A", fields = "f(int A::*";
     for (int i = 1; i < n; ++i) {
       members += "MS_";
