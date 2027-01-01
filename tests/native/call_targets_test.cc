@@ -1925,6 +1925,22 @@ void RegisterJumps(const Tools& tools, bool big) {
       {"select_invert", "adr x8,leaf\nmvn x9,x8\ncsinv x10,x8,x9,vs\nbr x10"},
       {"select_unknown", "adr x8,leaf\ncsel x8,x8,x0,eq\nbr x8", unknown_target},
       {"select_offset", "adr x8,leaf\nadr x9,leaf\ncsinc x8,x8,x9,eq\nbr x8", unknown_target},
+      {"select_equal", "adr x8,.Lentry\ncmp x0,x0\ncsel x8,x8,x1,eq\nbr x8"},
+      {"select_false", "adr x8,.Lentry-1\ntst x0,x1\ncsinc x8,x2,x8,vs\nbr x8"},
+      {"select_mask", "adr x8,.Lentry\ntst w0,#255\ncsel x8,x8,x1,pl\nbr x8"},
+      {"select_alias", "adr x8,.Lentry\nmov x9,#1\nsubs x9,x9,#1\ncsel x8,x8,x0,eq\nbr x8"},
+      {"select_truncate", "adr x8,.Lentry\nmov x9,#0x100000000\ncmp w9,#0\ncsel x8,x8,x0,eq\nbr x8"},
+      {"select_fallback", "adr x8,.Lentry\ncmp x0,x0\nccmp x1,x2,#0,ne\ncsel x8,x8,x1,ne\nbr x8"},
+      {"select_carry", "adr x8,.Lentry\ncmp x0,x0\nsbcs xzr,x1,x1\ncsel x8,x8,x0,eq\nbr x8"},
+      {"select_phi", "adr x8,.Lentry\ncbz x0,1f\ncmp x1,x1\nb 2f\n1: tst x1,#7\n2: csel x8,x8,x1,ge\nbr x8"},
+      {"select_lost", "adr x8,leaf\ncmp x0,x0\ncmp x1,x2\ncsel x8,x8,x0,eq\nbr x8", unknown_target},
+      {"select_msr", "adr x8,leaf\ncmp x0,x0\nmsr nzcv,x1\ncsel x8,x8,x0,eq\nbr x8", unknown_target},
+      {"select_fp", "adr x8,leaf\ncmp x0,x0\nfcmp d0,d1\ncsel x8,x8,x0,eq\nbr x8", unknown_target},
+      {"select_call", "cmp x0,x0\nbl leaf\nadr x8,leaf\ncsel x8,x8,x0,eq\nbr x8", unknown_target},
+      {"select_join_lost", "adr x8,leaf\ncbz x0,1f\ncmp x1,x1\nb 2f\n1: cmp x1,x2\n"
+                           "2: csel x8,x8,x1,eq\nbr x8", unknown_target},
+      {"select_flags_backedge", "adr x8,1f\ncmp x0,x0\n2: csel x10,x8,x9,eq\nbr x10\n"
+                                "1: cmp x0,x1\ncbnz x1,2b\nret", unknown_target},
       {"select_backedge", "adr x8,1f\nadr x9,1f\n2: csel x10,x8,x9,eq\nbr x10\n"
                           "1: adr x9,leaf\ncbnz x1,2b\nret", unknown_target},
       // PRFM encodes the hint in Rt, leaving X8 intact.
@@ -1949,14 +1965,17 @@ void RegisterJumps(const Tools& tools, bool big) {
                            "jumps.o", "-o", "jumps.so"});
   for (const string suffix : {".o", ".so"}) {
     const auto movable = Entries(tools, "jumps" + suffix, output + suffix);
-    for (const auto name : {"select_same", "select_increment"})
+    for (const auto name : {"select_same", "select_increment", "select_equal", "select_false", "select_mask",
+                            "select_alias", "select_truncate", "select_fallback", "select_carry", "select_phi"})
       Check(movable.at(name), nullptr, output + suffix);
     for (const auto name : {"select_word", "zero_alias"})
       Check(movable.at(name), unknown_target, output + suffix);
   }
   for (const auto& test : cases) Check(rows.at(test.name), test.refusal, output);
   const auto hint = Source(output, rows.at("hint_target"));
-  for (const auto name : {"select_same", "select_increment", "select_word", "select_negate", "select_invert"}) {
+  for (const auto name : {"select_same", "select_increment", "select_word", "select_negate", "select_invert",
+                          "select_equal", "select_false", "select_mask", "select_alias", "select_truncate",
+                          "select_fallback", "select_carry", "select_phi"}) {
     const auto body = Source(output, rows.at(name));
     Require(body.find("return function_0(s);") != string::npos, output + ": " + body);
   }

@@ -848,10 +848,52 @@ std::optional<Failure> ResolveSealedCalls(Flow& flow,
   return {};
 }
 
+// Discovery precedes the sealed SSA projection. Share its flag arithmetic,
+// but consume only values independently known on every incoming edge.
+detail::FlagSet DiscoveryFlags(const Operation& op, const RegisterRoles& roles,
+                               detail::FlagSet prior, std::optional<std::uint64_t> left,
+                               std::optional<std::uint64_t> right) {
+  using namespace detail;
+  if (op.op == Op::kWriteFlags)
+    return left ? Tuple(static_cast<unsigned>(*left >> 28)) : UINT16_MAX;
+  if (UpdatesFlags(op.op)) {
+    if (op.op == Op::kEvaluateFlags && op.field.width != 8 && op.field.width != 16)
+      return UINT16_MAX;
+    return UpdateFlags(op, prior, left);
+  }
+  const bool compare = ConditionalCompare(op.op);
+  const bool carry = UsesCarry(op.op);
+  if (compare || carry) {
+    if (!op.GeneralData() || op.left_view != RegisterView::kGeneral ||
+        (op.bits != 32 && op.bits != 64) || op.condition >= conditions.size() ||
+        op.left_stack || op.right_stack || op.left_extension.width || op.right_extension.width ||
+        op.distance || (op.immediate && !compare)) return UINT16_MAX;
+  } else if (!ScalarTransfer::Describe(op, roles)) {
+    return UINT16_MAX;
+  }
+  if (ScalarTransfer::CancelsInputs(op)) left = right = 0;
+  if (op.op == Op::kAnd || op.op == Op::kAndNot) {
+    if (left && right) {
+      const auto value = ScalarTransfer::Evaluate(op, *left, *right);
+      return LogicalFlags(op.bits, value, value);
+    }
+    auto possible = left.value_or(UINT64_MAX);
+    if (right) {
+      const auto mask = ScalarTransfer::RightOperand(op, *right);
+      possible &= op.op == Op::kAnd ? mask : ~mask;
+    }
+    return LogicalFlags(op.bits, 0, possible);
+  }
+  const auto test = carry ? conditions[2] : compare ? conditions[op.condition] : UINT16_MAX;
+  if (compare && !(prior & test)) return Tuple(op.fallback_flags);
+  return ArithmeticFlagSet(op, left, right, prior & test, prior & ~test).value_or(UINT16_MAX);
+}
+
 // In movable images a known word is either a translation-invariant integer
 // or a relative address. Only the latter may bind a transfer.
 struct RegisterTargets {
   std::array<std::uint64_t, 32> address{};
+  detail::FlagSet flags = UINT16_MAX;
   // Raw and signed targets are disjoint. Scalar arithmetic only sees raw
   // addresses. A signing site carries a dependency on its live modifier.
   std::uint32_t known = 0;
@@ -890,7 +932,9 @@ struct RegisterTargets {
           dst.signatures[reg] != src.signatures[reg])
         shared &= ~(std::uint32_t{1} << reg);
     }
-    const bool changed = common != dst.known || shared != dst.signed_targets;
+    const auto flags = static_cast<detail::FlagSet>(dst.flags | src.flags);
+    const bool changed = common != dst.known || shared != dst.signed_targets || flags != dst.flags;
+    dst.flags = flags;
     dst.signed_targets = shared;
     dst.known = common;
     return {changed, {}};
@@ -960,7 +1004,23 @@ std::optional<Failure> detail::ProveRegisterTargets(FlowStorage<Graph>& flow,
     }
     if (op.op == Op::kCall || op.EnvironmentTransfer()) {
       state.known = state.signed_targets = 0;
+      state.flags = UINT16_MAX;
       return {};
+    }
+    // Observe old operands before either result of a flag-setting operation
+    // replaces them. A relative address is not a known integer at run time.
+    const auto operand = [&](unsigned reg) -> std::optional<std::uint64_t> {
+      if (reg == roles.zero) return 0;
+      if (!known(reg)) return {};
+      return state.address[reg];
+    };
+    if (op.flags) {
+      const auto integer = [&](unsigned reg) -> std::optional<std::uint64_t> {
+        if (!fixed && address_known(reg)) return {};
+        return operand(reg);
+      };
+      state.flags = DiscoveryFlags(op, roles, state.flags, integer(op.left),
+                                  op.immediate ? std::optional{op.value} : integer(op.right));
     }
     if (LocalPath(op.op) != ir::NormalPath::kFallthrough ||
         op.PreservesRegisterFile())
@@ -1006,28 +1066,24 @@ std::optional<Failure> detail::ProveRegisterTargets(FlowStorage<Graph>& flow,
     if (op.op == Op::kRelativeAddress && op.symbolic_pc && !op.distance) {
       dst = start + i * 4 + static_cast<std::uint64_t>(op.displacement);
     } else if (Selects(op.op)) {
-      // Discovery has no sealed flag facts. Every possible outcome must
-      // agree in both load-bias coefficient and low result bits.
-      const auto operand = [&](unsigned reg) -> std::optional<std::uint64_t> {
-        if (reg == roles.zero) return 0;
-        if (!known(reg)) return {};
-        return state.address[reg];
-      };
+      // Every feasible outcome must agree in both load-bias coefficient
+      // and low result bits, including after a late predecessor widens NZCV.
       const auto left = operand(op.left);
       const auto right = operand(op.right);
       const auto mask = op.bits == 32 ? std::uint64_t{UINT32_MAX} : UINT64_MAX;
       const bool left_relative = !fixed && address_known(op.left);
       const bool right_relative = !fixed && address_known(op.right);
-      const bool always = op.condition < conditions.size() && conditions[op.condition] == UINT16_MAX;
-      if (!left || (left_relative && op.bits != 64) ||
-          (!always && (!right || left_relative != right_relative ||
-                       (right_relative && !SelectPreservesBase(op)) ||
-                       (*left & mask) != SelectAlternative(op, *right)))) {
+      const bool yes = op.condition >= conditions.size() || (state.flags & conditions[op.condition]);
+      const bool no = op.condition >= conditions.size() || (state.flags & ~conditions[op.condition]);
+      if ((yes && (!left || (left_relative && op.bits != 64))) ||
+          (no && (!right || (right_relative && !SelectPreservesBase(op)))) ||
+          (yes && no && (left_relative != right_relative ||
+                         (*left & mask) != SelectAlternative(op, *right)))) {
         state.known &= ~bit(op.dst);
         return {};
       }
-      integer = !fixed && !left_relative;
-      dst = *left & mask;
+      integer = !fixed && !(yes ? left_relative : right_relative);
+      dst = yes ? *left & mask : SelectAlternative(op, *right);
     } else {
       const auto rule = ScalarTransfer::Describe(op, roles);
       if (!rule) {

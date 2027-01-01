@@ -14,6 +14,7 @@
 #include "abcd/ir/integer_use.h"
 #include "abcd/native/operation.h"
 #include "abcd/native/product.h"
+#include "condition_values.h"
 
 namespace abcd::native::detail {
 // A physical load result is selected by its original destination. Two
@@ -732,6 +733,45 @@ struct ScalarTransfer {
     }
   }
 };
+
+// A transformed unknown may occupy only a subset of the word. Widen
+// that operand to the full word, keeping the other operand exact.
+inline std::optional<FlagSet> ArithmeticFlagSet(const Operation& op,
+                                                std::optional<std::uint64_t> left,
+                                                std::optional<std::uint64_t> right,
+                                                bool yes, bool no) {
+  const bool lhs_known = left.has_value();
+  const bool rhs_known = right.has_value();
+  const bool sub = op.op == Op::kSub || op.op == Op::kCompareSub || op.op == Op::kSubCarry;
+  const bool uses_carry = UsesCarry(op.op);
+  if (!sub && op.op != Op::kAdd && op.op != Op::kCompareAdd && !uses_carry)
+    return {};
+  const auto lhs = ScalarTransfer::LeftOperand(op, left.value_or(0));
+  const auto source = ScalarTransfer::RightOperand(op, right.value_or(0));
+  const auto rhs = sub ? ~source : source;
+  const auto flags = [&](bool carry) {
+    if (!lhs_known && !rhs_known) {
+      const auto possible = UnconstrainedSumFlags(carry);
+      if (sub || !ScalarTransfer::SameRegisterInputs(op) ||
+          op.left_extension.width || op.right_extension.width)
+        return possible;
+      // For x + x + carry, C is the input sign and V says that the
+      // result sign changed. Thus C == (N != V). Carry-in still
+      // determines whether zero is possible. Apply before fallback.
+      constexpr auto& test = conditions;
+      constexpr FlagSet doubled =
+          (test[2] & test[11]) | (test[3] & test[10]);  // CS & LT, CC & GE
+      return static_cast<FlagSet>(possible & doubled);
+    }
+    if (lhs_known && rhs_known)
+      return AddWithFlags(op.bits, lhs, rhs, carry).flags;
+    return VariableSumFlags(op.bits, lhs_known ? lhs : rhs, carry);
+  };
+  auto result = flags(uses_carry ? yes : sub);
+  if (uses_carry && yes && no) result |= flags(false);
+  if (!uses_carry && no) result |= Tuple(op.fallback_flags);
+  return result;
+}
 
 // Control reads participate in the same definition webs as arithmetic.
 // A predicate consumes the original values even after layout reordering.

@@ -869,41 +869,12 @@ struct Contribution {
   }
 };
 
-// A transformed unknown may occupy only a subset of the word. Widen
-// that operand to the full word, keeping the other operand exact.
 Fact ArithmeticFlags(const Operation& op, Fact left, Fact right, bool yes, bool no) {
   if (left.kind == Kind::kPending || right.kind == Kind::kPending) return {};
-  const bool lhs_known = left.kind == Kind::kExact;
-  const bool rhs_known = right.kind == Kind::kExact;
-  const bool sub = op.op == Op::kSub || op.op == Op::kCompareSub || op.op == Op::kSubCarry;
-  const bool uses_carry = detail::UsesCarry(op.op);
-  if (!sub && op.op != Op::kAdd && op.op != Op::kCompareAdd && !uses_carry)
-    return {0, Kind::kUnknown};
-  const auto lhs = ScalarTransfer::LeftOperand(op, left.bits);
-  const auto source = ScalarTransfer::RightOperand(op, right.bits);
-  const auto rhs = sub ? ~source : source;
-  const auto flags = [&](bool carry) {
-    if (!lhs_known && !rhs_known) {
-      const auto possible = detail::UnconstrainedSumFlags(carry);
-      if (sub || !ScalarTransfer::SameRegisterInputs(op) ||
-          op.left_extension.width || op.right_extension.width)
-        return possible;
-      // For x + x + carry, C is the input sign and V says that the
-      // result sign changed. Thus C == (N != V). Carry-in still
-      // determines whether zero is possible. Apply before fallback.
-      constexpr auto& test = detail::conditions;
-      constexpr detail::FlagSet doubled =
-          (test[2] & test[11]) | (test[3] & test[10]);  // CS & LT, CC & GE
-      return static_cast<detail::FlagSet>(possible & doubled);
-    }
-    if (lhs_known && rhs_known)
-      return detail::AddWithFlags(op.bits, lhs, rhs, carry).flags;
-    return detail::VariableSumFlags(op.bits, lhs_known ? lhs : rhs, carry);
-  };
-  auto result = flags(uses_carry ? yes : sub);
-  if (uses_carry && yes && no) result |= flags(false);
-  if (!uses_carry && no) result |= detail::Tuple(op.fallback_flags);
-  return {result, Kind::kExact};
+  const auto flags = detail::ArithmeticFlagSet(op,
+      left.kind == Kind::kExact ? std::optional{left.bits} : std::nullopt,
+      right.kind == Kind::kExact ? std::optional{right.bits} : std::nullopt, yes, no);
+  return flags ? Fact{*flags, Kind::kExact} : Fact{0, Kind::kUnknown};
 }
 
 // Only a computation projection can publish a multi-register call interface.

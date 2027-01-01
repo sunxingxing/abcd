@@ -1613,6 +1613,11 @@ int main(){
   computed("select-negate", "cmp x0,#1\nmov x10,#4\nmov x11,#-4\ncsneg x10,x10,x11,ne\n"
                             "adr x9,.Ltarget-4\nadd x9,x9,x10", true);
   computed("select-always", "cmp x0,#1\nadr x9,.Ltarget\ncsel x9,x9,x1,al", true);
+  computed("select-proved", "cmp x0,x0\nadr x9,.Ltarget\ncsel x9,x9,x1,eq", true);
+  computed("select-inactive", "tst x0,x1\nadr x9,.Ltarget-1\ncsinc x9,x2,x9,vs", true);
+  computed("select-biased", "adr x9,.Ltarget\ncmp x9,#0\ncsel x9,x9,x1,ne", false);
+  computed("select-flags-revoke", "adr x10,.Ltarget\ncmp x0,x0\n1: csel x9,x10,x1,eq\n"
+                                   "cmp x0,x1\ncbnz x2,1b", false);
   computed("select-mixed", "cmp x0,#1\nadr x9,.Ltarget\ncsel x9,x9,xzr,eq", false);
   computed("select-raw", "cmp x0,#1\nmov x9,#1\ncsinc x9,x9,xzr,eq", false);
   computed("select-narrow", "cmp x0,#1\nadr x9,.Ltarget\ncsel w9,w9,w9,eq", false);
@@ -1692,6 +1697,8 @@ int main(){
     RunChecked({"./" + nested});
   };
   replay("-derived", indirect);
+  replay("-flags", "str x30,[sp,#-16]!\ncmp x0,x0\nadr x10,.Ltarget-1\ncsinc x9,x0,x10,ne\n"
+                   "mov x10,x9\nblr x9\nldr x30,[sp],#16\nret");
   replay("-selected", "str x30,[sp,#-16]!\ncmp x0,#512,lsl #12\nmov x9,#1\ncsinc x9,x9,xzr,eq\n"
                       "adr x10,.Ltarget-4\nadd x9,x10,x9,lsl #2\nmov x10,x9\nblr x9\nldr x30,[sp],#16\nret");
   replay("-extended", "str x30,[sp,#-16]!\nadr x10,.Ltarget+8\nmov w9,#255\n"
