@@ -3935,7 +3935,18 @@ void VersionedSymbols(const Tools& tools, bool big) {
   assemble(saved, floating_guest::Function("shared_value", "mov x19,x0\nret"));
   assemble(split, floating_guest::Function("shared_value", "cbz x2,1f\nbr x9\n1: br x11"));
   assemble(indexed, floating_guest::Function("shared_value", "ldr x12,[x0,x1,lsl #3]\nbr x12"));
-  for (const auto& path : {chain, blocked, truncated, split, indexed, saved})
+  const auto verified = plain + "-verified";
+  const auto tentative = plain + "-tentative";
+  const auto unknown = plain + "-unknown";
+  for (const auto& path : {verified, tentative, unknown}) {
+    const string personality = path == unknown ? "unknown_personality" : "__gxx_personality_v0";
+    const string frame = path == tentative ? ".cfi_b_key_frame\n" : "";
+    assemble(path, floating_guest::Function("shared_value", ".cfi_startproc\n" + frame + ".cfi_personality 0x1b," +
+        personality + "\n.cfi_lsda 0x1b,.Ltable\nblr x5\nblr x6\nret\nblr x7\nret\n.cfi_endproc") +
+        floating_guest::Function(personality, "ret") + ".hidden " + personality +
+        "\n.section .gcc_except_table,\"a\",%progbits\n.Ltable: .byte 255,255,1,4,0,4,12,0\n");
+  }
+  for (const auto& path : {chain, blocked, truncated, split, indexed, saved, verified, tentative, unknown})
     RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", "-soname", dependency,
                 path + ".o", "-o", path});
   const auto standalone = Export(tools, chain, chain + "-out", 0, "arm64");
@@ -3943,7 +3954,8 @@ void VersionedSymbols(const Tools& tools, bool big) {
   const auto summary = Json::parse(RunChecked({tools.engine, "d", client, "--json", "-o", directory,
       "--target-profile", "arm64", "--elf-provider", chain, "--elf-provider", blocked,
       "--elf-provider", plain + dependency, "--elf-provider", truncated, "--elf-provider", split,
-      "--elf-provider", indexed, "--elf-provider", saved}, 3));
+      "--elf-provider", indexed, "--elf-provider", saved, "--elf-provider", verified,
+      "--elf-provider", tentative, "--elf-provider", unknown}, 3));
   const auto exported = Json::parse(Read(directory + "/manifest.json"));
   const auto& libraries = exported.at("provider_sources");
   Require(summary.at("written") == 0 && libraries.at(0).at("profile_origin") == "explicit" &&
@@ -3952,6 +3964,36 @@ void VersionedSymbols(const Tools& tools, bool big) {
           libraries.at(1).at("definitions").empty() && !std::filesystem::exists(directory + "/provider_1/function_0.pseudo.c") &&
           libraries.at(2).at("definitions").size() == 1, libraries.dump());
   Require(libraries.at(0).at("readings").empty(), libraries.dump());
+  const auto& rejected = libraries.at(9).at("readings").at(0);
+  const auto& rejected_boundary = rejected.at("exception_boundary");
+  Require(rejected_boundary.at("handlers") == "not_projected" &&
+          !rejected_boundary.contains("verified_layout") && !rejected_boundary.contains("candidate_layout") &&
+          !rejected_boundary.contains("selection") && !rejected.at("calls").at(0).contains("table_exception_route") &&
+          !rejected.at("calls").at(0).contains("candidate_exception_route"), rejected.dump());
+  for (unsigned i : {7u, 8u}) {
+    const bool known = i == 7;
+    const auto& path = known ? verified : tentative;
+    const auto original = Export(tools, path, path + "-out", 3, "arm64");
+    const auto& reference = original.at(0).at("reading");
+    const auto& view = libraries.at(i).at("readings").at(0);
+    const auto& boundary = view.at("exception_boundary");
+    const auto key = known ? "table_exception_route" : "candidate_exception_route";
+    const auto region = known ? "landing_paths" : "candidate_handlers";
+    const auto& calls = view.at("calls");
+    Require(boundary.contains("verified_layout") == known && boundary.contains("candidate_layout") != known &&
+            boundary.contains("selection") == known && !view.at("executable") &&
+            calls.at(0).at(key).at("landing_offset") == 12 && calls.at(1).at(key).at("coverage") == "gap" &&
+            boundary.at(region).at("calls").at(0).at(key).at("coverage") == "gap" &&
+            !boundary.at(region).at("executable"), view.dump());
+    const auto text = Read(directory + "/" + view.at("path").get<string>());
+    Require(text.find(string(region) + "(landing, s)") != string::npos, text);
+    if (known) {
+      const auto file = boundary.at("selection").at("path").get<string>();
+      Require(file.starts_with("provider_7/") && Read(directory + "/" + file) ==
+              Read(path + "-out/" + reference.at("exception_boundary").at("selection").at("path").get<string>()),
+              boundary.dump());
+    }
+  }
   Require(!libraries.at(0).contains("loaded_dispatch") && !libraries.at(2).contains("loaded_prefixes") &&
           !libraries.at(0).contains("machine_entries"), libraries.dump());
   string machine = "using u64=unsigned long long;\nstruct RegisterState {u64 x0=17,x2=0,x9=9,x11=11,x19=0,x30=31;};\n";

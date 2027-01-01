@@ -1876,6 +1876,42 @@ void WriteReadingRoutes(std::ostream& out, const Json& transfers, const Json& ca
   }
 }
 
+bool WriteLandingReading(std::ostream& out, const Json& entries, Json& reading,
+                         const artifact::MappingEffects& mappings,
+                         const artifact::RecoveryEvidence::LandingReading* handlers, bool verified_routes) {
+  if (handlers) {
+    out << (verified_routes
+            ? "\n// Separate landing paths. Table offsets verified, unwind state and handler execution unverified.\n"
+            : "\n// Separate candidate exception paths. No verified edge from the body above.\n") <<
+           "// landing is a function-relative byte offset. State s is supplied after unwinding.\n"
+           "// Calls continue only on normal return. Stop on any further throw or fault.\n"
+           "// Entry offsets:";
+    for (auto entry : handlers->entries) out << " +" << entry;
+    out << "\n";
+    if (!handlers->shared_code.empty()) {
+      out << "// Also reachable from ordinary entry, with independent input state:";
+      for (const auto& range : handlers->shared_code)
+        out << " [+" << range.begin << ", +" << range.end << ")";
+      out << "\n";
+    }
+    for (const auto& stop : handlers->stops) {
+      if (stop.taken_displacement)
+        out << "// Stop on taken edge at +" << stop.offset << " (displacement "
+            << *stop.taken_displacement << ")\n";
+      else
+        out << "// Stop before +" << stop.offset << " (" << stop.reason << ")\n";
+    }
+    const auto* name = verified_routes ? "landing_paths" : "candidate_handlers";
+    auto& region = reading.at("exception_boundary").at(name);
+    WriteReadingRoutes(out, region.at("calls"), region.at("calls"), verified_routes);
+    out << name << "(landing, s) {\n";
+    if (!WriteProjection(out, entries, region, mappings, region.at("calls"), handlers->text,
+                         handlers->origins, handlers->positions, handlers->stack_writes)) return false;
+    out << "}\n";
+  }
+  return true;
+}
+
 bool WriteReading(const std::filesystem::path& directory, Json& entries, const ReadingBody& body,
                   const artifact::MappingEffects& mappings) {
   auto& caller = entries.at(body.caller);
@@ -1936,36 +1972,7 @@ bool WriteReading(const std::filesystem::path& directory, Json& entries, const R
   }
   if (!WriteProjection(out, entries, reading, mappings, transfers, body.text, body.origins, body.positions,
                        body.stack_writes, &caller)) return false;
-  if (const auto& handlers = body.handlers) {
-    out << (verified_routes
-            ? "\n// Separate landing paths. Table offsets verified, unwind state and handler execution unverified.\n"
-            : "\n// Separate candidate exception paths. No verified edge from the body above.\n") <<
-           "// landing is a function-relative byte offset. State s is supplied after unwinding.\n"
-           "// Calls continue only on normal return. Stop on any further throw or fault.\n"
-           "// Entry offsets:";
-    for (auto entry : handlers->entries) out << " +" << entry;
-    out << "\n";
-    if (!handlers->shared_code.empty()) {
-      out << "// Also reachable from ordinary entry, with independent input state:";
-      for (const auto& range : handlers->shared_code)
-        out << " [+" << range.begin << ", +" << range.end << ")";
-      out << "\n";
-    }
-    for (const auto& stop : handlers->stops) {
-      if (stop.taken_displacement)
-        out << "// Stop on taken edge at +" << stop.offset << " (displacement "
-            << *stop.taken_displacement << ")\n";
-      else
-        out << "// Stop before +" << stop.offset << " (" << stop.reason << ")\n";
-    }
-    const auto* name = verified_routes ? "landing_paths" : "candidate_handlers";
-    auto& region = reading.at("exception_boundary").at(name);
-    WriteReadingRoutes(out, region.at("calls"), region.at("calls"), verified_routes);
-    out << name << "(landing, s) {\n";
-    if (!WriteProjection(out, entries, region, mappings, region.at("calls"), handlers->text,
-                         handlers->origins, handlers->positions, handlers->stack_writes)) return false;
-    out << "}\n";
-  }
+  if (!WriteLandingReading(out, entries, reading, mappings, body.handlers.get(), verified_routes)) return false;
   out.close();
   return !out.fail();
 }
@@ -3975,6 +3982,92 @@ Json ExceptionBoundary() {
   return Json{{"scope", "normal_paths_only"}, {"on_throw_or_fault", "stop"},
               {"handlers", "not_projected"}};
 }
+bool DescribeReadingExceptions(Json& view, const artifact::Function& f,
+                               const artifact::RecoveryEvidence& facts, const std::string& id,
+                               const MachineOutput& output, const artifact::Description& description,
+                               artifact::ProcedureEntries& entries, ProcedurePrefixes* prefixes = nullptr) {
+  auto& boundary = view["exception_boundary"];
+  boundary = ExceptionBoundary();
+  if (const auto layout = artifact::ReadingRoutes::From(f.exceptions.get())) {
+    if (const auto* candidate = layout->candidate) {
+      boundary["candidate_layout"] = {
+          {"verified", false},
+          {candidate->indirect ? "personality_slot_va" : "personality_va",
+           candidate->personality_address}};
+    } else {
+      boundary["verified_layout"] = {{"scope", "table_only"}, {"handlers_verified", false}};
+    }
+    auto describe = [&](Json& edge, const artifact::ExceptionRoute* route) {
+      auto& hint = edge[layout->candidate ? "candidate_exception_route" : "table_exception_route"];
+      if (!route) {
+        hint = {{"coverage", "gap"}};
+        return;
+      }
+      hint = {{"coverage", "covered"}, {"begin", route->begin}, {"end", route->end}};
+      if (!route->target) {
+        hint["no_local_landing"] = true;
+        return;
+      }
+      hint["landing_offset"] = route->target;
+      if (route->action > layout->actions.size()) {
+        hint["first_action"] = "unknown";
+        return;
+      }
+      if (!layout->candidate)
+        hint["action_scope"] = f.exceptions->RequiresMatching(*route)
+            ? "handler_chain" : "cleanup_only";
+      if (!route->action) {
+        hint["first_action"] = "implicit_cleanup";
+        return;
+      }
+      const auto& first = layout->actions[route->action - 1];
+      hint["first_action"] = ActionName(first.kind);
+      if (first.has_specification) hint["exception_specification"] = "unverified";
+    };
+    SelectionProgram selection;
+    layout->Visit(facts.summary.calls, [&](auto index, const auto* route) {
+      if (!layout->candidate) selection.Include(facts.summary.calls[index], route, false);
+      describe(view.at("calls").at(index), route);
+    });
+    if (const auto& handlers = facts.candidate_handlers) {
+      if (!layout->candidate) boundary["handlers"] = "separate_reading";
+      auto& region = boundary[layout->candidate ? "candidate_handlers" : "landing_paths"];
+      region = {{"verified", false}, {"executable", false},
+                {"entry_offsets", handlers->entries},
+                {"instructions", handlers->instructions},
+                {"calls", Json::array()}, {"stops", Json::array()}};
+      for (const auto& range : handlers->shared_code)
+        region["shared_code"].push_back({{"begin", range.begin}, {"end", range.end}});
+      for (const auto& stop : handlers->stops) {
+        Json item{{"byte_offset", stop.offset}, {"reason", stop.reason}};
+        if (stop.taken_displacement) item["taken_displacement"] = *stop.taken_displacement;
+        region["stops"].push_back(std::move(item));
+      }
+      auto& nested = region.at("calls");
+      for (const auto& call : handlers->calls)
+        nested.push_back(DescribeTransfer(f.start, call, description, entries, prefixes));
+      layout->Visit(handlers->calls, [&](auto index, const auto* route) {
+        if (!layout->candidate) selection.Include(handlers->calls[index], route, true);
+        describe(nested.at(index), route);
+      });
+    }
+    if (selection.sites && !selection.conflicting) {
+      auto program = selection.Render(layout->actions);
+      const auto path = id + ".exception-selection.inc";
+      if (program.empty() || !output.Store(path, std::move(program))) return false;
+      boundary["selection"] = {
+          {"path", output.Path(path)}, {"scope", "language_unwind_table_only"},
+          {"header", "abcd/artifact/image.h"}, {"sites_by_projection", selection.sites},
+          {"offset", "function_relative_call_instruction"}, {"type_addresses", "linked_image"},
+          {"address_model", selection.image_relative ? "rebased" : "fixed"},
+          {"type_resolver", "abcd::artifact::ExceptionTypeBinding::Resolve"},
+          {"requires", {"same_image", "runtime_type_match", "runtime_slot_resolution"}},
+          {"unknown_type", "stop_selection"}, {"executes_handler", false}};
+    }
+  }
+  return true;
+}
+
 Json EnvironmentBoundary() {
   return Json{{"resume", "next_instruction_only"}, {"state", "unconstrained"},
               {"on_other_completion", "stop"}};
@@ -4304,8 +4397,8 @@ bool ProviderSources::Recover(const artifact::Backend& provider, const std::set<
     });
     // Only a directly refused root can contribute its own open proof. Never
     // bind a consumer call to it or expose a dependency as a provider entry.
+    const auto stem = "function_" + std::to_string(id);
     if (open.maximum_bias && (open.modular || open.state_leaf || open.HasPrefix())) {
-      const auto stem = "function_" + std::to_string(id);
       const auto& binding = *facts.verification.open_binding;
       Json row{{"function", id}, {"va", binding.entry}, {"strict", false}, {"binding_verified", false}};
       if (open.modular) {
@@ -4327,8 +4420,13 @@ bool ProviderSources::Recover(const artifact::Backend& provider, const std::set<
     out << "// Reading only. Effects unknown. Strict recovery refused at +" << failure.offset
         << " (" << failure.reason << ").\n";
     if (summary.reading_omits_handlers) {
-      view["exception_boundary"] = ExceptionBoundary();
-      out << "// Stop on throw or fault. Handlers are omitted.\n";
+      if (!DescribeReadingExceptions(view, f, facts, stem, output, description, entries)) {
+        valid = false;
+        return;
+      }
+      const auto& boundary = view.at("exception_boundary");
+      out << "// Stop on throw or fault. Handler execution is unverified.\n";
+      WriteReadingRoutes(out, calls, calls, boundary.contains("verified_layout"));
     }
     if (summary.reading_environment_boundary) {
       view["environment_boundary"] = EnvironmentBoundary();
@@ -4350,7 +4448,11 @@ bool ProviderSources::Recover(const artifact::Backend& provider, const std::set<
       written = WriteProjection(out, nullptr, view, {}, calls, facts.reading, facts.reading_inputs,
                                 facts.reading_positions, facts.reading_stack_writes);
     }
+    if (written && facts.candidate_handlers)
+      written = WriteLandingReading(out, nullptr, view, {}, facts.candidate_handlers.get(),
+                                    view.at("exception_boundary").contains("verified_layout"));
     if (!written) {
+      machine_files.erase(stem + ".exception-selection.inc");
       manifest["projection_failed"].push_back(id);
       return;
     }
@@ -4982,85 +5084,9 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
               else if (summary.reading_environment_boundary && summary.incomplete_continuation)
                 row["reading"]["continuation"] = "bounded_paths";
               if (summary.reading_omits_handlers) {
-                auto& view = row["reading"];
-                auto& boundary = view["exception_boundary"];
-                boundary = ExceptionBoundary();
-                if (const auto layout = artifact::ReadingRoutes::From(f.exceptions.get())) {
-                  if (const auto* candidate = layout->candidate) {
-                    boundary["candidate_layout"] = {
-                        {"verified", false},
-                        {candidate->indirect ? "personality_slot_va" : "personality_va",
-                         candidate->personality_address}};
-                  } else {
-                    boundary["verified_layout"] = {{"scope", "table_only"}, {"handlers_verified", false}};
-                  }
-                  auto describe = [&](Json& edge, const artifact::ExceptionRoute* route) {
-                    auto& hint = edge[layout->candidate ? "candidate_exception_route" : "table_exception_route"];
-                    if (!route) {
-                      hint = {{"coverage", "gap"}};
-                      return;
-                    }
-                    hint = {{"coverage", "covered"}, {"begin", route->begin}, {"end", route->end}};
-                    if (!route->target) {
-                      hint["no_local_landing"] = true;
-                      return;
-                    }
-                    hint["landing_offset"] = route->target;
-                    if (route->action > layout->actions.size()) {
-                      hint["first_action"] = "unknown";
-                      return;
-                    }
-                    if (!layout->candidate)
-                      hint["action_scope"] = f.exceptions->RequiresMatching(*route)
-                          ? "handler_chain" : "cleanup_only";
-                    if (!route->action) {
-                      hint["first_action"] = "implicit_cleanup";
-                      return;
-                    }
-                    const auto& first = layout->actions[route->action - 1];
-                    hint["first_action"] = ActionName(first.kind);
-                    if (first.has_specification) hint["exception_specification"] = "unverified";
-                  };
-                  SelectionProgram selection;
-                  layout->Visit(summary.calls, [&](auto index, const auto* route) {
-                    if (!layout->candidate) selection.Include(summary.calls[index], route, false);
-                    describe(view.at("calls").at(index), route);
-                  });
-                  if (const auto& handlers = facts.candidate_handlers) {
-                    if (!layout->candidate) boundary["handlers"] = "separate_reading";
-                    auto& region = boundary[layout->candidate ? "candidate_handlers" : "landing_paths"];
-                    region = {{"verified", false}, {"executable", false},
-                              {"entry_offsets", handlers->entries},
-                              {"instructions", handlers->instructions},
-                              {"calls", Json::array()}, {"stops", Json::array()}};
-                    for (const auto& range : handlers->shared_code)
-                      region["shared_code"].push_back({{"begin", range.begin}, {"end", range.end}});
-                    for (const auto& stop : handlers->stops) {
-                      Json item{{"byte_offset", stop.offset}, {"reason", stop.reason}};
-                      if (stop.taken_displacement) item["taken_displacement"] = *stop.taken_displacement;
-                      region["stops"].push_back(std::move(item));
-                    }
-                    auto& nested = region.at("calls");
-                    for (const auto& call : handlers->calls) nested.push_back(describe_call(f, call));
-                    layout->Visit(handlers->calls, [&](auto index, const auto* route) {
-                      if (!layout->candidate) selection.Include(handlers->calls[index], route, true);
-                      describe(nested.at(index), route);
-                    });
-                  }
-                  if (selection.sites && !selection.conflicting) {
-                    const auto program = selection.Render(layout->actions);
-                    const auto path = id + ".exception-selection.inc";
-                    if (program.empty() || !Write(*output / path, program)) return fail("write_exception_selection");
-                    boundary["selection"] = {
-                        {"path", path}, {"scope", "language_unwind_table_only"},
-                        {"header", "abcd/artifact/image.h"}, {"sites_by_projection", selection.sites},
-                        {"offset", "function_relative_call_instruction"}, {"type_addresses", "linked_image"},
-                        {"address_model", selection.image_relative ? "rebased" : "fixed"},
-                        {"type_resolver", "abcd::artifact::ExceptionTypeBinding::Resolve"},
-                        {"requires", {"same_image", "runtime_type_match", "runtime_slot_resolution"}},
-                        {"unknown_type", "stop_selection"}, {"executes_handler", false}};
-                  }
-                }
+                if (!DescribeReadingExceptions(row["reading"], f, facts, id, *output, description,
+                                               procedure_entries, &procedure_prefixes))
+                  return fail("write_exception_selection");
               }
               if (summary.incomplete_continuation) {
                 row["reading"]["incomplete_before"] = f.code.size();
