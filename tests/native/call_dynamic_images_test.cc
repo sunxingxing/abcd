@@ -290,6 +290,49 @@ int main() {
   }
 }
 
+void SymbolicTableSlots(const Tools& tools, bool big) {
+  const string name = big ? "symbol-slots-be" : "symbol-slots-le";
+  floating_guest::Assemble(name, floating_guest::Function("leaf", "nop\nret") +
+      floating_guest::Function("dispatch", "adrp x8,slots\nadd x8,x8,:lo12:slots\n"
+          "and x1,x1,#7\nldr x9,[x8,x1,lsl #3]\nbr x9") + R"(
+.type external,%function
+.data
+.balign 8
+slots:
+.quad .text,leaf,external,0,leaf+4,.text+4,external+4,leaf,external
+)", big);
+  RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", name + ".o", "-o", name});
+  Image image{Read(name), big};
+  for (bool bare : {false, true}) {
+    if (bare) image.RemoveSections();
+    const auto path = name + (bare ? "-bare" : "-full");
+    Write(path, image.bytes);
+    const auto rows = Export(tools, path, path + "-out", 3);
+    const auto report = Json::parse(Read(path + "-out/manifest.json"));
+    const auto& group = report.at("dispatch_tables").at(0);
+    const auto& module = report.at("module");
+    const auto base = group.at("linked_base_va").get<uint64_t>();
+    const auto leaf = rows.at(0).at("va").get<uint64_t>();
+    Require(!group.at("exhaustive") && group.at("index_upper_examined") == 7 &&
+            group.at("initial_code_slots") == Json::array({Json{{"index", 0}, {"linked_target_va", leaf}},
+                Json{{"index", 5}, {"linked_target_va", leaf + 4}}}) &&
+            group.at("jump_landings").size() == 2 && !rows.at(1).contains("source") &&
+            !rows.at(1).contains("guarded_dispatch"), group.dump());
+    const auto& definitions = group.at("definition_slots");
+    Require(definitions.size() == 2 && definitions.at(0).at("index") == 1 &&
+            definitions.at(1).at("index") == 7, group.dump());
+    for (const auto& item : definitions) {
+      const auto& slot = module.at("pointer_definitions").at(item.at("pointer_definition").get<unsigned>());
+      Require(slot.at("name") == "leaf" && !slot.at("value_known") &&
+              slot.at("slot_va") == base + 8 * item.at("index").get<unsigned>(), slot.dump());
+    }
+    const auto& imports = group.at("import_slots");
+    Require(imports.size() == 1 && imports.at(0).at("index") == 2 &&
+            module.at("import_writes").at(imports.at(0).at("import_write").get<unsigned>()).at("va") ==
+                base + 16, group.dump());
+  }
+}
+
 void ImportedPointerLoads(const Tools& tools, bool big) {
   const string name = big ? "pointer-be" : "pointer-le";
   const string page = "adrp x12,:got:request\n";
@@ -3814,6 +3857,7 @@ int main(int argc, char** argv) try {
     VersionedSymbols(tools, big);
     PackedImages(tools, big);
     IndexedJumps(tools, big);
+    SymbolicTableSlots(tools, big);
   }
   return 0;
 } catch (const std::exception& error) {

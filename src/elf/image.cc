@@ -226,6 +226,7 @@ struct Parser {
   std::vector<Slot> lifecycle_slots{};
   using Resolver = artifact::ResolverReference;
   std::vector<Resolver> resolvers{};
+  std::vector<Object::RelativeWrite> relative_writes{};
   std::map<U64, U64> resolver_limits{};
 
   void RecordSlot(U64 at, Slot::Encoding encoding, U64 addend = 0) {
@@ -1028,8 +1029,12 @@ struct Parser {
         if (entry && !(entry % 4) && !Code(entry, 4).empty())
           resolvers.push_back({{entry}, artifact::VirtualAddress{at}});
       }
-      if (!procedure && !lifecycle_arrays.empty() && fixup == DynamicFixup::kRelative)
-        RecordSlot(at, Slot::Encoding::kRela, std::bit_cast<U64>(addend));
+      if (!procedure && fixup == DynamicFixup::kRelative) {
+        const auto target = std::bit_cast<U64>(addend);
+        if (!lifecycle_arrays.empty()) RecordSlot(at, Slot::Encoding::kRela, target);
+        if (out.kind == Kind::kShared && !(at % 8) && target && !(target % 4) && !Code(target, 4).empty())
+          relative_writes.push_back({at, {target}});
+      }
       if (detached_symbols.contains(index))
         return checked_data_table && verified_symbols && fixup == DynamicFixup::kGlobalData;
       if (!index || !verified_symbols) return true;
@@ -1228,6 +1233,9 @@ struct Parser {
     // Section fixups or the loader tables supplied every ordinary write.
     // Reject partial overlaps and duplicates even for symbol-free writes.
     const auto ambiguous = [&](U64 address) { return SlotCoverage(address) != Coverage::kFull; };
+    std::erase_if(relative_writes, [&](const auto& write) { return ambiguous(write.address); });
+    std::ranges::sort(relative_writes, {}, &Object::RelativeWrite::address);
+    out.relative_writes = std::move(relative_writes);
     auto& procedures = out.module->procedure_slots;
     std::erase_if(procedures, [&](auto id) { return ambiguous(slot(id)); });
     std::ranges::sort(procedures, {}, slot);
@@ -2429,11 +2437,23 @@ struct Parser {
 std::vector<artifact::RelativeCodeSlot> Object::InitialCodeSlots(
     artifact::VirtualAddress start, unsigned stride, U64 upper) const {
   std::vector<artifact::RelativeCodeSlot> slots;
-  if (stride != 8 || start.value % 8 || checkpoints.empty() ||
+  if (stride != 8 || start.value % 8 ||
       upper > (UINT64_MAX - start.value) / stride) return slots;
   const auto limit = start.value + upper * stride;
+  // CheckRelr excluded cross-stream overlaps. Merge the two ordered
+  // observations without scanning absent indices or expanding the bitmap.
+  auto write = std::ranges::lower_bound(relative_writes, start.value, {}, &RelativeWrite::address);
+  const auto append = [&](U64 through) {
+    while (write != relative_writes.end() && write->address <= through) {
+      slots.push_back({(write->address - start.value) / stride, write->target});
+      ++write;
+    }
+  };
   const auto after = std::ranges::upper_bound(checkpoints, start.value, {}, &Checkpoint::base);
-  if (after == checkpoints.begin()) return slots;
+  if (after == checkpoints.begin()) {
+    append(limit);
+    return slots;
+  }
   const auto& point = *std::prev(after);
   const Section stream{.file = 0, .size = relative_words.size()};
   Parser::RelrCursor cursor{&stream, point.position, point.base};
@@ -2451,9 +2471,12 @@ std::vector<artifact::RelativeCodeSlot> Object::InitialCodeSlots(
     const auto target = Reader{data->bytes, big}.Get(at - data->address, 8);
     // Record a linked coordinate only. No assumption about runtime
     // immutability, ABI entry, or ownership of the destination block.
-    if (!(target % 4) && CodeAt(target).size() >= 4)
+    if (!(target % 4) && CodeAt(target).size() >= 4) {
+      append(at);
       slots.push_back({(at - start.value) / stride, {target}});
+    }
   }
+  append(limit);
   return slots;
 }
 

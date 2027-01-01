@@ -4597,10 +4597,21 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
           const auto group = demand.id;
           if (key.bias_alignment) {
             if (!demand.upper) continue;
-            const auto slots = backend.InitialCodeSlots({key.address}, key.stride, *demand.upper);
-            if (slots.empty()) continue;
             auto& table = dispatch_tables[group];
+            if (const auto* module = description.module) {
+              using Declaration = artifact::DispatchTableKey::Declaration;
+              key.VisitDeclarations(*module, *demand.upper, [&](std::uint64_t index, Declaration kind, std::size_t id) {
+                if (kind == Declaration::kDefinition) {
+                  table["definition_slots"].push_back({{"index", index}, {"pointer_definition", id}});
+                } else {
+                  table["import_slots"].push_back({{"index", index}, {"import_write", id}});
+                }
+              });
+            }
+            const auto slots = backend.InitialCodeSlots({key.address}, key.stride, *demand.upper);
+            if (slots.empty() && !table.contains("definition_slots") && !table.contains("import_slots")) continue;
             table["index_upper_examined"] = *demand.upper;
+            if (slots.empty()) continue;
             auto& observations = table["initial_code_slots"];
             JumpLandings landings;
             for (const auto& slot : slots) {

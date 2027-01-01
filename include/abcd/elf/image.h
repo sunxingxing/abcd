@@ -49,6 +49,12 @@ struct Object {
   artifact::Bytes relative_words{};
   std::vector<Checkpoint> checkpoints{};
   std::vector<artifact::DataWindow> relative_data{};
+  // Executable addends of unique ordinary relative writes, in slot order.
+  struct RelativeWrite {
+    std::uint64_t address;
+    artifact::VirtualAddress target;
+  };
+  std::vector<RelativeWrite> relative_writes{};
   std::vector<artifact::RelativeCodeSlot> InitialCodeSlots(
       artifact::VirtualAddress base, unsigned stride, std::uint64_t upper) const;
   // Linked-image declarations, independent of the host and loader.

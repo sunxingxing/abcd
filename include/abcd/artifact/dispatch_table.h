@@ -48,6 +48,29 @@ struct DispatchTableKey {
   std::uint8_t stride;
   auto operator<=>(const DispatchTableKey&) const = default;
 
+  // Only complete pointer-width elements. The two module indices are
+  // sorted by slot, while the import write list retains loader order.
+  enum class Declaration { kDefinition, kImport };
+  template<class Visit>
+  void VisitDeclarations(const ModuleInfo& module, std::uint64_t upper, Visit visit) const {
+    if (!bias_alignment || stride != 8 || address % 8 || upper > (UINT64_MAX - address) / stride ||
+        !module.import_writes || module.incomplete) return;
+    const auto limit = address + upper * stride;
+    const auto& writes = *module.import_writes;
+    const auto scan = [&](const auto& slots, auto coordinate, auto emit) {
+      auto it = std::ranges::lower_bound(slots, address, {}, coordinate);
+      for (; it != slots.end(); ++it) {
+        const auto at = coordinate(*it);
+        if (at > limit) break;
+        emit((at - address) / stride, it);
+      }
+    };
+    scan(module.pointer_definitions, [](const ProcedureDefinition& d) { return d.destination.value; },
+         [&](auto index, auto it) { visit(index, Declaration::kDefinition, it - module.pointer_definitions.begin()); });
+    scan(module.function_slots, [&](std::size_t id) { return writes[id].destination.value; },
+         [&](auto index, auto it) { visit(index, Declaration::kImport, *it); });
+  }
+
   static std::optional<DispatchTableKey> From(const Address& start, const TargetLoad& load) {
     if (!load.index_width || !load.scale) return {};
     const auto base = LoadCoordinate::From(start, load);

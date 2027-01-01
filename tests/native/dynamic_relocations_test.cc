@@ -135,6 +135,39 @@ struct SharedObject {
       std::exit(1);                                  \
     }                                                \
   } while (false)
+void CheckSparseDeclarations() {
+  using Kind = DispatchTableKey::Declaration;
+  for (unsigned count : {200u, 201u, 400u, 800u}) {
+    ModuleInfo module{};
+    auto& writes = module.import_writes.emplace();
+    constexpr U64 step = U64{1} << 32;
+    for (unsigned i = 0; i < count; ++i) {
+      module.pointer_definitions.push_back({i + 1, {i * step}, {16}, "local"});
+      writes.push_back({i + 1, {(count - 1 - i) * step + 8}, 1025, 8, 0});
+      module.function_slots.push_back(count - 1 - i);
+    }
+    const DispatchTableKey key{step, 4096, 8};
+    const auto upper = (count - 2) * (step / 8);
+    unsigned definitions = 0, imports = 0;
+    key.VisitDeclarations(module, upper, [&](U64 index, Kind kind, std::size_t id) {
+      if (kind == Kind::kDefinition) {
+        CHECK(id == ++definitions && index == (id - 1) * (step / 8));
+      } else {
+        CHECK(id == count - 2 - imports && index == imports * (step / 8) + 1);
+        ++imports;
+      }
+    });
+    CHECK(definitions == count - 1 && imports == count - 2);
+    const auto reject = [](U64, Kind, std::size_t) { std::abort(); };
+    key.VisitDeclarations(module, UINT64_MAX, reject);
+    DispatchTableKey{0, 0, 8}.VisitDeclarations(module, upper, reject);
+    DispatchTableKey{1, 1, 8}.VisitDeclarations(module, upper, reject);
+    DispatchTableKey{0, 1, 4}.VisitDeclarations(module, upper, reject);
+    module.incomplete = true;
+    key.VisitDeclarations(module, upper, reject);
+  }
+}
+
 void CheckOffsetTable(SharedObject image) {
   image.Initialize();
   const auto at = SharedObject::dynamic - 8;
@@ -632,6 +665,27 @@ void CheckRelativeStreams(SharedObject image) {
     if (result.index() != 0 || std::get<int>(result)) std::abort();
   };
   check_slots(true);
+  if (!image.jump) {
+    // The RELA addend, not the old word, supplies the linked target.
+    for (unsigned position : {1u, 7u}) {
+      auto mixed = image;
+      mixed.Put(slots + position * 8, 8, slots);
+      mixed.Put(SharedObject::rela + 16, 8, SharedObject::code + 4);
+      mixed.Expect(1027, slots + position * 8, {}, __LINE__);
+      const auto result = SelectFrontend(mixed.bytes)->Visit(mixed.bytes, [&](const Backend& backend) {
+        const auto all = backend.InitialCodeSlots({slots}, 8, 7);
+        CHECK(all.size() == 3);
+        CHECK(all[0].index == std::min(4u, position) && all[1].index == (position == 1 ? 4 : 6) &&
+              all[2].index == std::max(6u, position));
+        const auto single = backend.InitialCodeSlots({slots + position * 8}, 8, 0);
+        CHECK(single.size() == 1 && single.front().index == 0 &&
+              single.front().target.value == SharedObject::code + 4);
+        CHECK(backend.InitialCodeSlots({slots}, 8, position - 1).size() == (position == 1 ? 0 : 2));
+        return 0;
+      });
+      CHECK(result.index() == 0 && !std::get<int>(result));
+    }
+  }
   image.Expect(1031, slots + 16, rejected, __LINE__);
   image.Put(auth + 8, 8, 3);  // aliases +32
   image.Expect(1027, slots, rejected, __LINE__);
@@ -873,6 +927,7 @@ void Check(SharedObject image) {
 }
 }  // namespace
 int main() {
+  CheckSparseDeclarations();
   // Aggregate construction must also work with Clang and libstdc++ when
   // the nested type cannot be default-emplaced by std::optional.
   RecoveryEvidence evidence{};
