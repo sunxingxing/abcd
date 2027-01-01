@@ -1279,7 +1279,7 @@ void ExtentHandoffs(const Tools& tools, bool big) {
   const string name = big ? "extent-be" : "extent-le";
   const auto dir = name + "-out";
   floating_guest::Assemble(name,
-      Function("to_prefix", "blr x1") + Function("to_leaf", "blr x2") +
+      Function("to_prefix", "add x0,x0,#1\nblr x1") + Function("to_leaf", "blr x2") +
       Function("known_leaf", "add x0,x0,#5\nret") +
       Function("to_body", "blr x1") + Function("state", "mov x19,x0\nret") +
       Function("to_gap", "blr x1") + ".Lgap:\nb 1f\n.rept 201\n.inst 0xffffffff\n.endr\n"
@@ -1294,11 +1294,15 @@ void ExtentHandoffs(const Tools& tools, bool big) {
   std::map<string, Json> entries;
   for (const auto& row : rows) entries.emplace(row.at("symbol"), row);
   Require(entries.size() == 11 && manifest.at("extent_prefixes").size() == 2, manifest.dump());
+  const auto& module = manifest.at("loaded_extent_handoffs");
+  Require(module.at("entries") == 6 && module.at("method") == "try_handoff" &&
+          module.at("type") == "LoadedExtentHandoffs" && module.at("requires_explicit_resume") &&
+          !module.at("automatic") && !module.at("binding_verified") && !module.at("global_dispatch"), module.dump());
   const auto handoff = [&](const string& from, const string& table) -> const Json& {
     const auto& row = entries.at(from);
     const auto& edge = row.at("extent_handoff");
     Require(!row.contains("source") && row.at("refused") == "fallthrough_outside" &&
-            edge.at("linked_destination") == row.at("va").get<uint64_t>() + 4 &&
+            edge.at("linked_destination") == row.at("va").get<uint64_t>() + row.at("size").get<uint64_t>() &&
             edge.at("table") == table && !edge.at("automatic") && !edge.at("binding_verified") &&
             edge.at("bias_alignment") == 4, row.dump());
     return edge;
@@ -1321,11 +1325,14 @@ void ExtentHandoffs(const Tools& tools, bool big) {
           proof.at("ordered_memory_steps") == 1 && proof.at("return_sites") == 1 &&
           proof.at("maximum_bias") == gap.at("maximum_bias") && !proof.at("global_dispatch") &&
           stopped.at("terminal_traps") == 1 && stopped.at("return_sites") == 0, manifest.dump());
-  Write("extent.cc", "using u64=unsigned long long;\nconstexpr u64 end_pc=" +
+  string constants;
+  for (const auto& [key, row] : entries)
+    constants += "constexpr u64 " + key + "=" + row.at("va").dump() + "ull;\n";
+  Write("extent.cc", "using u64=unsigned long long;\n" + constants + "constexpr u64 end_pc=" +
       trap.at("linked_destination").dump() + "ull;\n" + R"cpp(
 struct Fault {};
 struct RegisterState {
-  u64 x0=1,x2=33,x30=87;
+  u64 x0=1,x2=33,x19=0,x30=87;
   bool fault=false;
   template<unsigned Bits> u64 load_)cpp" + (big ? "be" : "le") + R"cpp((u64 at,bool,bool){
     if(Bits!=64||at!=33)throw 1;
@@ -1338,10 +1345,29 @@ struct RegisterState {
   }
 };
 struct Env {
-  unsigned returns=0;
-  u64 image_load_bias(){return 0x200000;}
+  unsigned returns=0,queries=0,checks=0,requests=0,redirects=0;
+  bool accept=true;
+  u64 bias;
+  explicit Env(u64 b=0x200000):bias(b){}
+  u64 image_load_bias(){++queries;return bias;}
   void return_to(RegisterState&,u64 dest){if(dest!=87)throw 3;++returns;}
+  bool confirm_extent_handoff(const RegisterState&,u64 from,u64 to){
+    ++checks;
+    if(to!=from+(from==bias+to_prefix?8:4))throw 5;
+    return accept;
+  }
+  struct Reply {bool resumed;u64 destination;};
+  Reply call_with_resume(RegisterState& s,u64 pc,u64 target){
+    if(pc!=bias+to_leaf||target!=33||s.x30!=pc+4)throw 6;
+    ++requests;s.x30=87;
+    return {true,pc+4};
+  }
+  void redirect(RegisterState&,u64 pc,u64 dest){
+    if(pc!=bias+to_leaf||dest!=bias+known_leaf)throw 7;
+    ++redirects;
+  }
 };
+)cpp" + "#include \"" + dir + "/" + module.at("path").get<string>() + "\"\n" + R"cpp(
 void gap(RegisterState& s,Env& env){
 )cpp" + Read(dir + "/" + proof.at("path").get<string>()) + "\n}\nvoid trap(RegisterState& s,Env& env){\n" +
       Read(dir + "/" + stopped.at("path").get<string>()) + R"cpp(
@@ -1355,7 +1381,34 @@ int main(){
   s.fault=false;
   gap(s,env);
   try{trap(s,env);return 3;}catch(Fault){}
-  return s.x0!=42||env.returns!=1;
+  if(s.x0!=42||env.returns!=1)return 4;
+  constexpr u64 biases[]{0x200000,0x180000000};
+  for(u64 b:biases){
+    RegisterState r;
+    LoadedExtentHandoffs<Env> host{b};
+    auto follow=[&](u64 source,u64 dest){return host.try_handoff(r,b+source,b+dest);};
+    if(follow(to_prefix+4,to_leaf)||follow(to_prefix,known_leaf)||follow(to_invalid,to_invalid+4)||
+       host.try_handoff(r,b-4,b+to_leaf)||host.try_handoff(r,b+to_leaf,b-1)||host.checks)return 5;
+    host.accept=false;
+    if(follow(to_prefix,to_leaf)||host.checks!=1||host.requests||r.x0!=1||r.x30!=87)return 6;
+    host.accept=true;
+    if(!follow(to_prefix,to_leaf)||host.requests!=1||host.redirects!=1||host.returns||r.x0!=1)return 7;
+    if(!follow(to_leaf,known_leaf)||r.x0!=6||host.returns!=1)return 8;
+    if(!follow(to_body,state)||r.x19!=6||host.returns!=2)return 9;
+    if(!follow(to_shared,to_shared+4)||r.x0!=13||host.returns!=3)return 10;
+    r.fault=true;
+    try{(void)follow(to_gap,to_gap+4);return 11;}catch(Fault){}
+    if(host.returns!=3||r.x0!=13||host.checks!=6||host.queries!=1)return 13;
+    if(b==0x200000){
+      try{(void)follow(to_trap,end_pc);return 14;}catch(Fault){}
+      if(host.returns!=3||host.checks!=7)return 16;
+    }
+  }
+  constexpr u64 invalid[]{0x200001,~3ull-known_leaf};
+  for(u64 b:invalid){
+    LoadedExtentHandoffs<Env> host{b};
+    if(host.try_handoff(s,b+to_leaf,b+known_leaf)||host.checks||host.returns)return 17;
+  }
 }
 )cpp");
   RunChecked({"ccache", tools.compiler, "-std=c++20", "-c", "extent.cc", "-o", "extent.o"});

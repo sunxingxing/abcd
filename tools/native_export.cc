@@ -2359,18 +2359,29 @@ void DescribeLoadedLeaf(Json& proof, const artifact::OpenTailLeaf& leaf, const s
 // a body, and a strict ABI definition alone cannot serve as a state leaf.
 class LoadedDispatch {
  public:
-  enum class Scope { kBody, kPrefix, kLeaf };
+  enum class Scope { kBody, kPrefix, kLeaf, kHandoff };
+  struct Entry {
+    std::uint64_t maximum_bias;
+    unsigned alignment;
+    std::string path;
+    bool ordinary = false;
+    std::optional<std::uint64_t> destination{};
+  };
   explicit LoadedDispatch(Scope scope) : scope_(scope) {}
 
-  // Only an exact entry of this export. The host still has to check
-  // the actual PC and mapping before using the named table.
-  std::optional<Json> Handoff(std::uint64_t address) const {
+  const Entry* Find(std::uint64_t address) const {
     const auto it = entries_.find(address);
-    if (it == entries_.end()) return {};
-    const auto& entry = it->second;
-    return Json{{"table", scope_ == Scope::kPrefix ? "loaded_prefixes" :
-                          scope_ == Scope::kLeaf ? "loaded_leaves" : "loaded_dispatch"},
-                {"maximum_bias", entry.maximum_bias}, {"bias_alignment", entry.alignment}};
+    return it == entries_.end() ? nullptr : &it->second;
+  }
+
+  // An extent handoff is keyed by its originating prefix, not by the
+  // destination alone. Both bindings use power-of-two alignment.
+  bool IncludeHandoff(std::uint64_t from, const Entry& source, std::uint64_t to, const Entry& target) {
+    if (scope_ != Scope::kHandoff || from >= to || source.destination || target.destination) return false;
+    ordinary_ |= target.ordinary;
+    return entries_.try_emplace(from, std::min(source.maximum_bias, target.maximum_bias),
+                                std::max(source.alignment, target.alignment), target.path,
+                                target.ordinary, to).second;
   }
 
   bool Include(const artifact::RecoveryEvidence::OpenRelation& relation,
@@ -2378,10 +2389,10 @@ class LoadedDispatch {
     const bool body = relation.modular || relation.state_leaf;
     const bool prefix = relation.range_prefix || relation.unwind_prefix || relation.jump_prefix ||
                         relation.instruction_prefix || relation.state_prefix;
-    if (scope_ == Scope::kLeaf || body == prefix || prefix != (scope_ == Scope::kPrefix) ||
+    if (scope_ != (prefix ? Scope::kPrefix : Scope::kBody) || body == prefix ||
         !relation.maximum_bias || !binding.Valid() ||
         binding.model != artifact::OpenImageBinding::Model::kRebased) return false;
-    if (!entries_.try_emplace(binding.entry, *relation.maximum_bias, binding.stride, path).second)
+    if (!entries_.try_emplace(binding.entry, *relation.maximum_bias, binding.stride, path, relation.ordinary).second)
       return false;
     ordinary_ |= relation.ordinary;
     leaves_ += relation.state_leaf;
@@ -2402,19 +2413,22 @@ class LoadedDispatch {
     if (entries_.empty()) return true;
     const bool prefix = scope_ == Scope::kPrefix;
     const bool leaf = scope_ == Scope::kLeaf;
+    const bool handoff = scope_ == Scope::kHandoff;
     if (!profile.empty() && !leaf) return false;
     const std::string type = !profile.empty() ? "LoadedProfileLeaves" + std::to_string(ordinal) :
+                             handoff ? "LoadedExtentHandoffs" :
                              leaf ? "LoadedLeaves" : prefix ? "LoadedPrefixes" : "LoadedInstance";
-    const auto method = leaf ? "try_leaf" : prefix ? "try_prefix" : "try_entry";
+    const auto method = handoff ? "try_handoff" : leaf ? "try_leaf" : prefix ? "try_prefix" : "try_entry";
     std::ostringstream source;
     source << "// One immutable loaded image. The host selects the instance before entry.\n";
     if (prefix) source << "// Prefix only. Stop before local unwinding. A hit does not prove a return.\n";
+    if (handoff) source << "// After handoff only. Pass the original prefix entry and the actual destination.\n";
     source << "template<class Host>\nstruct " << type << R"cpp( : Host {
   using Host::Host;
   const u64 instance_bias_ = Host::image_load_bias();
   u64 image_load_bias() const { return instance_bias_; }
-  [[nodiscard]] bool )cpp" << method << R"cpp((RegisterState& s, const u64 pc) {
-)cpp";
+  [[nodiscard]] bool )cpp" << method << "(RegisterState& s, const u64 pc"
+        << (handoff ? ", const u64 destination" : "") << ") {\n";
     const bool guarded = leaf && profile.empty();
     if (guarded) source << R"cpp(  return try_leaf_if(s, pc, [] { return true; });
 }
@@ -2429,25 +2443,30 @@ template<class Enter>
       source << "  if (!context.supports_target_profile(" << Json(profile).dump() << ")) return false;\n";
     if (ordinary_)
       source << "  static_assert(requires { context.call_with_resume(s, pc, pc); });\n";
-    source << R"cpp(  struct Entry {
-    u64 address, limit, alignment;
-    void (*invoke)(RegisterState&, )cpp" << type << R"cpp(&);
+    source << "  struct Entry {\n    u64 address, limit, alignment" << (handoff ? ", destination" : "") << ";\n";
+    source << R"cpp(    void (*invoke)(RegisterState&, )cpp" << type << R"cpp(&);
   };
   static constexpr Entry entries[] = {
 )cpp";
     for (const auto& [address, entry] : entries_) {
-      source << "    {" << address << "ull, " << entry.maximum_bias << "ull, " << entry.alignment
-             << "u, [](RegisterState& s, " << type << "& env) -> void {\n#include \"" << entry.path
+      source << "    {" << address << "ull, " << entry.maximum_bias << "ull, " << entry.alignment << "u, ";
+      if (handoff) source << *entry.destination << "ull, ";
+      source << "[](RegisterState& s, " << type << "& env) -> void {\n#include \"" << entry.path
              << "\"\n    }},\n";
     }
     source << entry_lookup_search;
     if (guarded) source << "      if (!enter()) return false;\n";
+    if (handoff) source << R"cpp(      if (destination < bias || destination - bias != entry.destination) return false;
+      if (!Host::confirm_extent_handoff(static_cast<const RegisterState&>(s), pc, destination)) return false;
+)cpp";
     source << entry_lookup_invoke << "};\n";
     const std::string file = !profile.empty() ? "loaded-profile-leaves-" + std::to_string(ordinal) + ".inc" :
+                             handoff ? "loaded-extent-handoffs.inc" :
                              leaf ? "loaded-leaves.inc" : prefix ? "loaded-prefixes.inc" : "loaded-dispatch.inc";
     if (!Write(directory / file, std::move(source).str())) return false;
     auto& table = !profile.empty() ? manifest["loaded_profile_leaves"][profile] :
-                  manifest[leaf ? "loaded_leaves" : prefix ? "loaded_prefixes" : "loaded_dispatch"];
+                  manifest[handoff ? "loaded_extent_handoffs" :
+                           leaf ? "loaded_leaves" : prefix ? "loaded_prefixes" : "loaded_dispatch"];
     table = {{"path", file}, {"entries", entries_.size()},
         {"type", type}, {"method", method}, {"scope", "one_loaded_image"},
         {"global_dispatch", false}, {"binding_verified", false},
@@ -2458,6 +2477,11 @@ template<class Enter>
         table["target_profile"] = profile;
         table["requires"] = {"supports_target_profile"};
       }
+    } else if (handoff) {
+      table["hit"] = "one_confirmed_destination";
+      table["automatic"] = false;
+      table["requires"] = {"original_prefix_entry", "actual_destination", "confirm_extent_handoff",
+                           "same_loaded_instance", "unchanged_state_on_decline"};
     } else if (prefix) {
       table["hit"] = "until_first_abrupt_completion_or_handoff";
       table["handlers_verified"] = false;
@@ -2470,11 +2494,6 @@ template<class Enter>
   }
 
  private:
-  struct Entry {
-    std::uint64_t maximum_bias;
-    unsigned alignment;
-    std::string path;
-  };
   const Scope scope_;
   std::map<std::uint64_t, Entry> entries_;
   std::size_t leaves_ = 0;
@@ -3205,7 +3224,7 @@ class CalledPrefixes {
   }
 
   void ObserveEnd(const artifact::OpenImageBinding& binding, std::size_t function) {
-    sites_[binding.entry + binding.bytes].ends.push_back(function);
+    sites_[binding.entry + binding.bytes].ends.emplace_back(function, binding.entry);
   }
 
   bool Publish(const artifact::Backend& backend, const std::filesystem::path& directory,
@@ -3215,22 +3234,33 @@ class CalledPrefixes {
     if (sites_.empty()) return true;
     std::vector<artifact::VirtualAddress> targets;
     targets.reserve(sites_.size());
-    const auto describe_end = [&](std::uint64_t address, const auto& sites, Json destination) {
+    LoadedDispatch handoffs(LoadedDispatch::Scope::kHandoff);
+    const auto describe_end = [&](std::uint64_t address, const auto& sites,
+                                  const LoadedDispatch::Entry& target, Json destination) {
+      destination["maximum_bias"] = target.maximum_bias;
+      destination["bias_alignment"] = target.alignment;
       destination["linked_destination"] = address;
       destination["automatic"] = false;
       destination["binding_verified"] = false;
       destination["requires"] = {"host_confirmed_extent_handoff", "exact_runtime_pc",
                                  "same_loaded_instance_and_valid_bias"};
-      for (auto function : sites.ends)
+      for (const auto& [function, from] : sites.ends) {
+        const auto* source = prefixes.Find(from);
+        if (!source || !handoffs.IncludeHandoff(from, *source, address, target)) return false;
         entries.at(function)["extent_handoff"] = destination;
+      }
+      return true;
     };
     for (const auto& [address, sites] : sites_) {
       if (!sites.ends.empty()) {
-        auto target = bodies.Handoff(address);
-        if (!target) target = prefixes.Handoff(address);
-        if (!target) target = leaves.Handoff(address);
+        const auto* body = bodies.Find(address);
+        const auto* prefix = prefixes.Find(address);
+        const auto* leaf = leaves.Find(address);
+        if (int(bool(body)) + int(bool(prefix)) + int(bool(leaf)) > 1) return false;
+        const auto* target = body ? body : prefix ? prefix : leaf;
         if (target) {
-          describe_end(address, sites, std::move(*target));
+          const auto table = body ? "loaded_dispatch" : prefix ? "loaded_prefixes" : "loaded_leaves";
+          if (!describe_end(address, sites, *target, {{"table", table}})) return false;
           continue;
         }
       }
@@ -3303,20 +3333,23 @@ class CalledPrefixes {
       if (!ok) return;
       const auto group = sites.calls.empty() ? "extent_prefixes" : "called_prefixes";
       manifest[group][name] = std::move(proof);
-      if (!sites.ends.empty() && prefix.maximum_bias)
-        describe_end(binding.entry, sites, {{"table", group}, {"prefix", name},
-                                          {"maximum_bias", *prefix.maximum_bias},
-                                          {"bias_alignment", binding.stride}});
+      if (!sites.ends.empty() && prefix.maximum_bias) {
+        const LoadedDispatch::Entry target{*prefix.maximum_bias, binding.stride, file, paths.requests > paths.tails};
+        if (!describe_end(binding.entry, sites, target, {{"table", group}, {"prefix", name}})) {
+          ok = false;
+          return;
+        }
+      }
       for (const auto& [caller, position] : sites.calls)
         entries.at(caller).at("call_summary").at("calls").at(position)["called_prefix"] = name;
     });
-    return ok;
+    return ok && handoffs.Publish(directory, manifest);
   }
 
  private:
   struct Sites {
     std::vector<std::pair<std::size_t, std::size_t>> calls;
-    std::vector<std::size_t> ends;
+    std::vector<std::pair<std::size_t, std::uint64_t>> ends;
   };
   std::map<std::uint64_t, Sites> sites_;
 };
