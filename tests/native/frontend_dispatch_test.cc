@@ -1833,6 +1833,70 @@ int main() {
   RunChecked({"./landing-host"});
 }
 
+void ProfileRegisterEffects(const string& cli, const string& compiler, bool big) {
+  const string name = big ? "register_be" : "register_le";
+  Assemble(name, Function("effects", "aesmc v1.16b,v3.16b\ncrc32x w0,w1,x2\nret"),
+           big, "armv8-a+crypto+crc");
+  RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", name + ".o", "-o", name + ".so"});
+  const auto dir = name + "-out";
+  const auto row = Export(cli, name + ".so", dir, 3).at(0);
+  const auto manifest = Json::parse(Read(dir + "/manifest.json"));
+  const auto& machine = row.at("semantic_verification").at("profile_leaf").at("machine_state");
+  const auto profile = machine.at("target_profile").get<string>();
+  const auto& table = manifest.at("loaded_profile_leaves").at(profile);
+  Require(row.at("refused") == "requires_aes" && !row.contains("source") &&
+          machine.at("vector_access_sites") == 1 && table.at("entries") == 1, row.dump());
+  const auto exact = Export(cli, name + ".so", name + "-exact", 0, profile);
+  const auto& selected = exact.at(0).at("semantic_verification").at("loaded_leaf");
+  Require(Read(fs::path(dir) / machine.at("path").get<string>()) ==
+          Read(fs::path(name + "-exact") / selected.at("path").get<string>()), name);
+  // Probe the physical operands and execution order at the host boundary.
+  Write(name + ".cc", "#include <string_view>\nusing u64=unsigned long long;\nusing u32=unsigned;\n"
+        "constexpr u64 entry=" + row.at("va").dump() + "ull;\nconstexpr std::string_view profile=\"" +
+        profile + R"cpp(";
+unsigned phase;
+template<unsigned Bits> u32 crc32_update(u32 accumulator,u64 data){
+  if(Bits!=64 || accumulator!=9 || data!=0x100000001ull || phase++!=2)throw 2;
+  return 77;
+}
+struct RegisterState {
+  u64 x0=5,x1=0x100000009ull,x2=0x100000001ull,x30=72,vectors[32]={0,1,2,3};
+  u64 aesmc(u64 source){
+    if(source!=3 || phase++!=1)throw 1;
+    return 19;
+  }
+};
+struct Host {
+  bool enabled=false,fault=false;
+  u64 returned=0;
+  u64 image_load_bias(){return 0x40000;}
+  bool supports_target_profile(std::string_view p)const{return enabled && p==profile;}
+  void check_vector_access(const RegisterState&,u64 pc){
+    if(pc!=entry+image_load_bias() || phase++!=0)throw 3;
+    if(fault)throw 4;
+  }
+  void return_to(RegisterState&,u64 pc){returned=pc;}
+};
+)cpp" + "#include \"" + dir + "/" + table.at("path").get<string>() + "\"\nusing Image=" +
+        table.at("type").get<string>() + R"cpp(<Host>;
+int main(){
+  Image env;
+  RegisterState s;
+  const auto pc=entry+env.image_load_bias();
+  if(env.try_leaf(s,pc) || phase)return 1;
+  env.enabled=env.fault=true;
+  try {env.try_leaf(s,pc);return 2;}
+  catch(int code){if(code!=4 || phase!=1 || s.vectors[1]!=1 || s.x0!=5 || env.returned)return 3;}
+  phase=0;
+  env.fault=false;
+  if(!env.try_leaf(s,pc) || phase!=3 || s.vectors[1]!=19 || s.x0!=77 || env.returned!=72)return 4;
+}
+)cpp");
+  RunChecked({"ccache", compiler, "-std=c++20", "-c", name + ".cc", "-o", name + "-host.o"});
+  RunChecked({compiler, name + "-host.o", "-o", name + "-host"});
+  RunChecked({"./" + name + "-host"});
+}
+
 void ProfileMachineLeaves(const string& cli, const string& compiler, bool big) {
   const string name = big ? "profile_be" : "profile_le";
   Assemble(name, Function("replace", "bti c\ncasal x0,x1,[x2]\nret") +
@@ -8681,6 +8745,7 @@ int main(int argc, char** argv) try {
   for (bool big : {false, true}) LoadedObservation(cli, argv[2], big);
   for (bool big : {false, true}) ProfileMachineLeaves(cli, argv[2], big);
   for (bool big : {false, true}) ProfileMachineBodies(cli, argv[2], big);
+  for (bool big : {false, true}) ProfileRegisterEffects(cli, argv[2], big);
   for (bool big : {false, true}) EffectfulGaps(cli, big);
   for (bool big : {false, true})
     for (unsigned count : {0, 1, 200, 201, 402}) ProfileMachinePrefixes(cli, argv[2], big, count);

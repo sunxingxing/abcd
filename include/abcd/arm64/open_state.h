@@ -450,6 +450,16 @@ inline bool MatchesStateStep(std::uint32_t word, const native::Operation& op,
   if (PackedPrecisionChange(op)) return MatchesPrecisionChange(word, op);
   if (ConversionLanes(op)) return MatchesConversionLanes(word, op);
   if (op.element_bits) return MatchesPackedInteger(word, op);
+  if (op.op == Op::kCrc32 || op.op == Op::kCrc32Castagnoli) {
+    // Only the data operand can be 64-bit. Both result and accumulator are W.
+    const auto width = 8u << ((word >> 10) & 3);
+    const auto encoding = op.op == Op::kCrc32 ? 0x1ac04000u : 0x1ac05000u;
+    return (word & 0x7fe0f000u) == encoding && (word >> 31) == (width == 64) &&
+           op.bits == 32 && op.source_bits == width && op.GeneralData() &&
+           op.left_view == native::RegisterView::kGeneral && !op.flags && !op.immediate &&
+           !op.left_extension.width && !op.right_extension.width && !op.distance &&
+           op.dst == (word & 31) && op.left == ((word >> 5) & 31) && op.right == ((word >> 16) & 31);
+  }
   if ((word & 0x7f000000u) == 0x1e000000u) return MatchesScalarFloating(word, op);
   if ((word & 0x1f000000u) == 0x10000000u)
     return pc && !op.flags && op.GeneralData() && MatchesAddress(word, op, *pc);

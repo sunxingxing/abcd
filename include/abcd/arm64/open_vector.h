@@ -75,12 +75,15 @@ inline bool MatchesIndexedFactor(std::uint32_t word, const native::Operation& op
   return bits == 32 && op.source_lane == 2 * h + l;
 }
 
+bool MatchesVectorTransform(std::uint32_t word, const native::Operation& op);
+
 inline bool PackedIntegerStep(const native::Operation& op) {
   if (!op.element_bits) return false;
   using enum native::Op;
   using native::LanePattern;
   const bool product = op.op == kMultiply || op.op == kMultiplyAdd || op.op == kMultiplySub;
   if (op.indexed_right && !product) return false;
+  if (op.op == kPolynomialMultiply || op.op == kVectorIntrinsic) return !op.immediate;
   if (op.lane_pattern == LanePattern::kWidenPairs)
     return !op.immediate && (op.op == kAdd || op.op == kAccumulateSum);
   if (op.lane_pattern == LanePattern::kWidenRight)
@@ -144,6 +147,20 @@ inline bool MatchesPackedInteger(std::uint32_t word, const native::Operation& op
   const bool wide = word & (1u << 30);
   const unsigned width = wide ? 128 : 64;
   const unsigned first = (word >> 5) & 31, second = (word >> 16) & 31;
+  if (op.op == kVectorIntrinsic) return MatchesVectorTransform(word, op);
+  if (op.op == kPolynomialMultiply) {
+    if (op.left_view != kVectorFull || op.data_view != kVectorFull || op.left != first ||
+        op.right != second || op.extra || op.source_lane) return false;
+    const auto encoding = word & 0xbfe0fc00u;
+    if (op.lane_pattern == native::LanePattern::kIndependent)
+      return encoding == 0x2e209c00u && op.bits == width && op.element_bits == 8 &&
+             !op.input_element_bits && !op.upper_half && !op.unsigned_integer;
+    if (op.lane_pattern != native::LanePattern::kWiden || op.upper_half != wide ||
+        op.bits != 128 || !op.unsigned_integer || op.element_bits != 2 * op.input_element_bits)
+      return false;
+    return (encoding == 0x0e20e000u && op.input_element_bits == 8) ||
+           (encoding == 0x0ee0e000u && op.input_element_bits == 64);
+  }
   if (op.immediate && (op.op == kOr || op.op == kAndNot))
     return op.bits == width && op.data_view == kVectorFull && MatchesShiftedVectorImmediate(word, op);
   if (op.op == kBitSelect) {

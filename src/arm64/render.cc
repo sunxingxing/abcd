@@ -25,6 +25,40 @@ using native::Operation;
 using native::Point;
 using native::Source;
 
+// Re-encode the arguments in the order consumed by PackedExpression. The
+// descriptor supplies fixed bits only, never the original operand fields.
+bool MatchesVectorTransform(std::uint32_t word, const Operation& op) {
+  using enum TransformInputs;
+  if (op.op != Op::kVectorIntrinsic || op.vector_intrinsic >= std::size(kTransforms) ||
+      op.flags || op.immediate || op.indexed_right || op.input_element_bits || op.upper_half ||
+      op.lane_pattern != native::LanePattern::kIndependent || op.dst >= 32 ||
+      op.left >= 32 || op.right >= 32 || op.extra >= 32) return false;
+  const auto& form = kTransforms[op.vector_intrinsic];
+  const bool scalar = form.inputs == kScalarN;
+  const auto view = scalar ? native::RegisterView::kVectorLow : native::RegisterView::kVectorFull;
+  if (op.element_bits != form.element || op.bits != (scalar ? 32u : 128u) ||
+      op.left_view != view || op.data_view != view ||
+      (form.inputs == kIndexedDNM ? op.source_lane >= 4 : op.source_lane != 0)) return false;
+  const auto base = form.bits | op.dst;
+  switch (form.inputs) {
+    case kN:
+    case kScalarN:
+      return !op.right && !op.extra && word == (base | (op.left << 5));
+    case kNM:
+    case kNMA:
+      return (form.inputs == kNMA || !op.extra) &&
+             word == (base | (op.left << 5) | (op.extra << 10) | (op.right << 16));
+    case kDN:
+      return op.left == op.dst && !op.extra && word == (base | (op.right << 5));
+    case kDNM:
+    case kDScalarNM:
+    case kIndexedDNM:
+      return op.left == op.dst &&
+             word == (base | (op.right << 5) | (op.source_lane << 12) | (op.extra << 16));
+  }
+  return false;
+}
+
 std::optional<OpenStateChecks::SystemEvent>
 OpenStateChecks::SystemRegisterAccess(std::size_t site) {
   if (!UnseenInstruction(site)) return {};

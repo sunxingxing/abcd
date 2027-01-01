@@ -2048,6 +2048,23 @@ void TestScalarSaturation() {
           "unknown_encoding");
   const auto transforms = arm64::SelectDecoder("arm64+aes+sha1+sha256+sha512+sm3+sm4");
   CHECK(transforms && !arm64::SelectDecoder("arm64+sm3+sm3"));
+  // Distinct register numbers expose swaps and implicit destination reads.
+  for (auto word : {0x4e284861u, 0x4e286861u, 0x5e280861u, 0x5e050061u,
+                    0x5e054061u, 0xce60c861u, 0xce451c61u, 0xce45a061u}) {
+    const auto transform = std::get<native::Operation>((*transforms)(word, 8));
+    CHECK(arm64::MatchesStateStep(word, transform));
+    for (unsigned bit = 0; bit < 32; ++bit)
+      CHECK(!arm64::MatchesStateStep(word ^ (1u << bit), transform));
+    auto changed = transform;
+    ++changed.left;
+    CHECK(!arm64::MatchesStateStep(word, changed));
+    changed = transform;
+    changed.vector_intrinsic = 255;
+    CHECK(!arm64::MatchesStateStep(word, changed));
+    changed = transform;
+    changed.element_bits /= 2;
+    CHECK(!arm64::MatchesStateStep(word, changed));
+  }
   for (unsigned lane = 0; lane < 4; ++lane) {
     const auto indexed = std::get<native::Operation>(
         (*transforms)(0xce5f83ffu | (lane << 12), 8));
@@ -2085,6 +2102,14 @@ void TestScalarSaturation() {
     CHECK(std::get<native::Failure>(arm64::Baseline(word, 8)).reason ==
           "requires_pmull");
     const auto wide = std::get<native::Operation>((*polynomial)(word, 8));
+    for (auto encoding : {0x2e229c20u | q, 0x0e22e020u | q, word}) {
+      auto op = std::get<native::Operation>((*polynomial)(encoding, 8));
+      CHECK(arm64::MatchesStateStep(encoding, op));
+      for (unsigned bit = 0; bit < 32; ++bit)
+        CHECK(!arm64::MatchesStateStep(encoding ^ (1u << bit), op));
+      op.upper_half = !op.upper_half;
+      CHECK(!arm64::MatchesStateStep(encoding, op));
+    }
     CHECK(wide.op == Op::kPolynomialMultiply && wide.bits == 128 &&
           wide.input_element_bits == 64 && wide.element_bits == 128 &&
           wide.upper_half == bool(q) &&
@@ -9380,6 +9405,12 @@ void TestChecksums() {
       CHECK(fail && fail->reason == "requires_crc");
       const auto* op = std::get_if<native::Operation>(&on);
       CHECK(op && op->op == (code < 4 ? Op::kCrc32 : Op::kCrc32Castagnoli));
+      CHECK(arm64::MatchesStateStep(word, *op));
+      for (unsigned bit = 0; bit < 32; ++bit)
+        CHECK(!arm64::MatchesStateStep(word ^ (1u << bit), *op));
+      auto changed = *op;
+      changed.source_bits = width == 8 ? 16 : 8;
+      CHECK(!arm64::MatchesStateStep(word, changed));
       CHECK(op->bits == 32 && op->source_bits == width && !op->flags);
       CHECK(op->left == 1 && op->right == 1 && !op->dst);
     }
