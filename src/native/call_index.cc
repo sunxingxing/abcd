@@ -171,6 +171,15 @@ void ReadingRoutes::Visit(
   }
 }
 
+void ReadingRoutes::VisitWithFrames(
+    std::span<const ReadingCall> calls,
+    const std::function<void(std::size_t, const ExceptionRoute*, const FrameRow*)>& visit) const {
+  ir::ExceptionRouteCursor<FrameRow> rows(frames);
+  Visit(calls, [&](std::size_t index, const ExceptionRoute* route) {
+    visit(index, route, rows.Find(calls[index].offset));
+  });
+}
+
 void CheckedContinuations::WithdrawChecked(std::size_t id) {
   if (checked_.empty() || id > checked_.back()) return;
   const auto it = std::ranges::lower_bound(checked_, id);

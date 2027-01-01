@@ -149,10 +149,13 @@ void SharedLayout(const Tools& tools, bool big) {
   // The middle owner ends exactly at the landing offset. It must neither
   // inherit the first owner's candidate nor invalidate the last owner's.
   for (string name : {"_start", "short_owner", "other_owner"}) {
+    const auto depth = name == "other_owner" ? "32" : "16";
     program += ".type " + name + ",%function\n" + name + ":\n.cfi_startproc\n"
                ".cfi_personality 0x1b,__gxx_personality_v0\n.cfi_lsda 0x1b,.Ltable\n"
-               "str x30,[sp,#-16]!\nbl helper\nldr x30,[sp],#16\nret\n";
-    if (name != "short_owner") program += "ldr x30,[sp],#16\nret\n";
+               "str x30,[sp,#-" + depth + "]!\n.cfi_def_cfa_offset " + depth +
+               "\n.cfi_offset 30,-" + depth + "\nbl helper\nldr x30,[sp],#" + depth +
+               "\n.cfi_restore 30\n.cfi_def_cfa_offset 0\nret\n";
+    if (name != "short_owner") program += string("ldr x30,[sp],#") + depth + "\nret\n";
     program += ".cfi_endproc\n.size " + name + ",.-" + name + "\n";
   }
   program += ".type helper,%function\nhelper: ret\n.size helper,.-helper\n"
@@ -168,6 +171,21 @@ void SharedLayout(const Tools& tools, bool big) {
     const auto& edge = row.at("reading").at("calls").at(0);
     Require(row.at("refused") == string(invalid) && !row.contains("open_adapter") &&
             edge.contains("candidate_exception_route") == (name != "short_owner"), row.dump());
+    const auto& boundary = row.at("reading").at("exception_boundary");
+    Require(boundary.contains("frame_rows") == (name != "short_owner"), boundary.dump());
+    if (name != "short_owner") {
+      const auto& frames = boundary.at("frame_rows");
+      const int depth = name == "other_owner" ? 32 : 16;
+      const auto& frame = frames.at(0);
+      Require(frames.size() == 1 && edge.at("candidate_exception_route").at("frame_begin") == 4 &&
+              frame.at("begin") == 4 && frame.at("end") == 12 && !frame.at("state_verified") &&
+              frame.at("base_column") == 31 && frame.at("displacement") == depth &&
+              frame.at("saves") == Json::array({Json{{"column", 30}, {"offset", -depth}}}), frame.dump());
+      const auto text = cli_fixture::Read(std::filesystem::path(path + "-out") /
+                                          row.at("reading").at("path").get<string>());
+      Require(text.find("column 30 at CFA-" + std::to_string(depth)) != string::npos &&
+              text.find("Call +4 uses frame rule +4") != string::npos, text);
+    }
     ++checked;
   }
   Require(checked == 3, rows.dump());
@@ -315,6 +333,7 @@ __gxx_personality_v0: ret
   if (verified) {
     const string key = ".cfi_b_key_frame\n";
     program.erase(program.find(key), key.size());
+    program.insert(program.find(".Lfirst:"), ".cfi_def_cfa 29,32\n.cfi_offset 30,-8\n");
     program.insert(program.find("helper: ret") + 8, "ldr x0,[x0]\n");
   }
   Build(path, program, path, big, true, false);
@@ -328,6 +347,7 @@ __gxx_personality_v0: ret
   const auto& view = root->at("reading");
   const auto& region = view.at("exception_boundary").at(verified ? "landing_paths" : "candidate_handlers");
   const auto& calls = region.at("calls");
+  Require(view.at("exception_boundary").contains("frame_rows") == verified, view.dump());
   if (nested) {
     Require(view.at("calls").size() == 3 && root->at("call_summary").at("calls").size() == 3 &&
             region.at("entry_offsets") == Json::array({24, 32, 52, 68}) &&
@@ -341,6 +361,13 @@ __gxx_personality_v0: ret
       return *it;
     };
     const auto* route_key = verified ? "table_exception_route" : "candidate_exception_route";
+    if (verified) {
+      const auto& frames = view.at("exception_boundary").at("frame_rows");
+      Require(frames.size() == 2 && frames.at(0).at("begin") == 0 && frames.at(0).at("end") == 24 &&
+              frames.at(1).at("base_column") == 29 && frames.at(1).at("displacement") == 32 &&
+              at(44).at(route_key).at("frame_begin") == 24 && at(60).at(route_key).at("frame_begin") == 24 &&
+              view.at("calls").at(0).at(route_key).at("frame_begin") == 0, frames.dump());
+    }
     Require(at(44).at("target_source") == "indirect" && at(44).at("target_evidence") == "unresolved" &&
             at(44).at(route_key).at("landing_offset") == 52 &&
             at(56).at("transfer_resolution") == "exact" && at(56).at("target_source") == "direct" &&
@@ -563,7 +590,9 @@ void ExceptionSites(const Tools& tools, bool big) {
                   region.at("shared_code").at(0).at("begin") == 4 &&
                   region.at("shared_code").at(0).at("end") == 16, root->dump());
         } else if (site.name == "indirect_gap")
-          Require(hint.at("coverage") == "gap" && !hint.contains("landing_offset"), root->dump());
+          Require(hint.at("coverage") == "gap" && !hint.contains("landing_offset") &&
+                  hint.at("frame_begin") == 0 && boundary.at("frame_rows").at(0).at("saves").empty(),
+                  root->dump());
         else if (site.name == "indirect_zero")
           Require(hint.at("no_local_landing") == true && !hint.contains("landing_offset"), root->dump());
         else {
@@ -576,6 +605,10 @@ void ExceptionSites(const Tools& tools, bool big) {
                   text.find("Call +4 has candidate landing +16") != string::npos, root->dump());
         }
       }
+    } else if (site.name == "frame_signed") {
+      const auto& view = root->at("reading");
+      Require(!view.at("exception_boundary").contains("frame_rows") &&
+              !view.at("calls").at(0).at("table_exception_route").contains("frame_begin"), view.dump());
     } else if (site.name == "gap") {
       const auto& view = root->at("reading");
       const auto& route = view.at("calls").at(0).at("table_exception_route");
@@ -1005,6 +1038,7 @@ void PersonalitySlots(const Tools& tools, bool big) {
       const auto manifest = Json::parse(cli_fixture::Read(dir + "/manifest.json"));
       const auto& view = manifest.at("provider_sources").at(0).at("readings").at(0);
       Require(view.at("exception_boundary").at("candidate_layout") == layout &&
+              view.at("exception_boundary").at("frame_rows") == boundary.at("frame_rows") &&
               cli_fixture::Read(dir + "/" + view.at("path").get<string>()).find("routine") != string::npos,
               view.dump());
     }

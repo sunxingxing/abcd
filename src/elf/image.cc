@@ -2045,11 +2045,7 @@ struct Parser {
         }
         return unresolved;
       }
-      artifact::ExceptionTable table{std::move(layout->routes), true, {},
-                                     std::move(layout->actions)};
-      table.frames = detail::UnwindRows(
-          range.format->initial, range.instructions, range.span, r.big);
-      return table;
+      return {std::move(layout->routes), true, {}, std::move(layout->actions)};
     };
     for (const auto& range : ranges) {
       const auto pc = range.pc, span = range.span;
@@ -2074,7 +2070,13 @@ struct Parser {
       const Key key{index, offset};
       if (range.format->table_width) {
         auto [position, added] = exception_tables.try_emplace(key);
-        position->second = added ? cleanup(range) : artifact::ExceptionTable{};
+        auto& table = position->second;
+        table = added ? cleanup(range) : artifact::ExceptionTable{};
+        // Multiple frame descriptions can share a language table. Frame
+        // instructions and bounds always belong to the individual range.
+        if (table.verified || table.candidate)
+          table.frames = detail::UnwindRows(
+              range.format->initial, range.instructions, range.span, r.big);
       }
       auto& symbol = definitions[key];
       symbol.framed = true;

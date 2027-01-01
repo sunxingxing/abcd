@@ -233,12 +233,13 @@ struct ReadingRoutes {
   std::span<const ExceptionRoute> routes;
   std::span<const ExceptionAction> actions;
   const ExceptionLayout* candidate = nullptr;
+  std::span<const FrameRow> frames{};
 
   static std::optional<ReadingRoutes> From(const ExceptionTable* table) {
     if (!table) return {};
-    if (table->verified) return ReadingRoutes{table->routes, table->actions};
+    if (table->verified) return ReadingRoutes{table->routes, table->actions, nullptr, table->frames};
     if (const auto* layout = table->candidate.get())
-      return ReadingRoutes{layout->routes, layout->actions, layout};
+      return ReadingRoutes{layout->routes, layout->actions, layout, table->frames};
     return {};
   }
 
@@ -248,6 +249,10 @@ struct ReadingRoutes {
   // Only ordinary calls have a local return address. Null denotes a gap.
   void Visit(std::span<const ReadingCall> calls,
              const std::function<void(std::size_t, const ExceptionRoute*)>& visit) const;
+  // Independent half-open intervals. A frame rule can cover a gap in
+  // the language table and does not prove the incoming register state.
+  void VisitWithFrames(std::span<const ReadingCall> calls,
+                       const std::function<void(std::size_t, const ExceptionRoute*, const FrameRow*)>& visit) const;
 };
 
 // Fold only adapters emitted into one immutable fixed-image dispatcher.

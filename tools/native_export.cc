@@ -1859,6 +1859,9 @@ void WriteReadingRoutes(std::ostream& out, const Json& transfers, const Json& ca
     const auto& notes = calls.at(i);
     const auto route = notes.find(verified ? "table_exception_route" : "candidate_exception_route");
     if (route == notes.end()) continue;
+    if (route->contains("frame_begin"))
+      out << "// Call +" << transfers.at(i).at("byte_offset") << " uses frame rule +"
+          << route->at("frame_begin") << ".\n";
     if (verified && !route->contains("landing_offset")) {
       out << "// Call +" << transfers.at(i).at("byte_offset")
           << (route->contains("no_local_landing") ? " has no local landing in the table.\n"
@@ -1924,6 +1927,17 @@ void WriteExceptionType(std::ostream& out, const Json& node) {
 }
 
 void WriteExceptionMetadata(std::ostream& out, const Json& boundary) {
+  if (const auto rows = boundary.find("frame_rows"); rows != boundary.end()) {
+    out << "// Declared frame rules only. Canonical frame address (CFA) and saved state are unverified.\n";
+    for (const auto& row : *rows) {
+      out << "// Frame [+" << row.at("begin") << ", +" << row.at("end") << "): CFA = column "
+          << row.at("base_column") << " + " << row.at("displacement");
+      for (const auto& save : row.at("saves"))
+        out << ", column " << save.at("column") << " at CFA"
+            << (save.at("offset") < 0 ? "" : "+") << save.at("offset");
+      out << "\n";
+    }
+  }
   if (const auto actions = boundary.find("actions"); actions != boundary.end()) {
     out << (boundary.contains("candidate_layout") ? "// Candidate actions" : "// Table actions")
         << " in linked image coordinates. Runtime types and handler execution are unverified.\n";
@@ -4103,13 +4117,18 @@ bool DescribeReadingExceptions(Json& view, const artifact::Function& f,
     // projected call, sharing suffixes across normal and landing paths.
     std::map<std::size_t, Json> actions;
     std::map<std::size_t, Json> specifications;
-    auto describe = [&](Json& edge, const artifact::ExceptionRoute* route) {
+    std::map<std::uint64_t, const artifact::FrameRow*> frames;
+    auto describe = [&](Json& edge, const artifact::ExceptionRoute* route, const artifact::FrameRow* frame) {
+      if (frame) frames.try_emplace(frame->begin, frame);
       auto& hint = edge[layout->candidate ? "candidate_exception_route" : "table_exception_route"];
+      if (frame) hint["frame_begin"] = frame->begin;
       if (!route) {
-        hint = {{"coverage", "gap"}};
+        hint["coverage"] = "gap";
         return;
       }
-      hint = {{"coverage", "covered"}, {"begin", route->begin}, {"end", route->end}};
+      hint["coverage"] = "covered";
+      hint["begin"] = route->begin;
+      hint["end"] = route->end;
       if (!route->target) {
         hint["no_local_landing"] = true;
         return;
@@ -4146,9 +4165,9 @@ bool DescribeReadingExceptions(Json& view, const artifact::Function& f,
       if (first.has_specification) hint["exception_specification"] = "unverified";
     };
     SelectionProgram selection;
-    layout->Visit(facts.summary.calls, [&](auto index, const auto* route) {
+    layout->VisitWithFrames(facts.summary.calls, [&](auto index, const auto* route, const auto* frame) {
       if (!layout->candidate) selection.Include(facts.summary.calls[index], route, false);
-      describe(view.at("calls").at(index), route);
+      describe(view.at("calls").at(index), route, frame);
     });
     if (const auto& handlers = facts.candidate_handlers) {
       if (!layout->candidate) boundary["handlers"] = "separate_reading";
@@ -4167,10 +4186,17 @@ bool DescribeReadingExceptions(Json& view, const artifact::Function& f,
       auto& nested = region.at("calls");
       for (const auto& call : handlers->calls)
         nested.push_back(DescribeTransfer(f.start, call, description, entries, prefixes));
-      layout->Visit(handlers->calls, [&](auto index, const auto* route) {
+      layout->VisitWithFrames(handlers->calls, [&](auto index, const auto* route, const auto* frame) {
         if (!layout->candidate) selection.Include(handlers->calls[index], route, true);
-        describe(nested.at(index), route);
+        describe(nested.at(index), route, frame);
       });
+    }
+    for (const auto& [begin, frame] : frames) {
+      Json row{{"begin", begin}, {"end", frame->end}, {"state_verified", false},
+               {"base_column", frame->base}, {"displacement", frame->displacement}, {"saves", Json::array()}};
+      for (const auto& save : frame->saves)
+        row["saves"].push_back({{"column", save.column}, {"offset", save.offset}});
+      boundary["frame_rows"].push_back(std::move(row));
     }
     for (auto& [index, action] : actions) boundary["actions"].push_back(std::move(action));
     for (auto& [offset, entry] : specifications)
