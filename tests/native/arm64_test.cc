@@ -11326,9 +11326,15 @@ void TestReadingComparison() {
   reader.memory = {};
   reader.op = Op::kNop;
   cmp.dst = 8;
-  auto zero = [&] { return native::PredicateCursor(function, arm64::kRegisters).Inputs(2).state_zero_site; };
+  auto zero = [&] { return native::PredicateCursor(function, arm64::kRegisters).Inputs(2).result_site; };
   CHECK(zero() == 1);
   graph[2].operation->condition = 2;
+  CHECK(!zero());
+  graph[2].operation->condition = 4;
+  CHECK(zero() == 1);
+  reader.op = Op::kConstant;
+  reader.bits = 32;
+  reader.dst = 8;
   CHECK(!zero());
   graph[2].operation->condition = 1;
   reader.op = Op::kXor;
@@ -11401,14 +11407,17 @@ void TestZeroTestValue() {
   auto& middle = graph[1].operation.emplace(Op::kAdd, 64, 1, 1, 2);
   auto& branch = graph[2].operation.emplace(Op::kConditional, 64);
   const native::StructuredFunction function{graph, layout, graph.size(), artifact::ByteOrder::kLittle};
-  auto value = [&] { return native::PredicateCursor(function, arm64::kRegisters).Inputs(2).zero_result; };
+  auto value = [&] { return native::PredicateCursor(function, arm64::kRegisters).Inputs(2).result_name; };
   for (const auto op : {Op::kAdd, Op::kSub, Op::kAnd, Op::kAndNot}) {
     result.op = op;
     for (const auto bits : {32u, 64u}) {
       result.bits = bits;
       for (unsigned condition = 0; condition < 16; ++condition) {
         branch.condition = condition;
-        CHECK(value() == (condition < 2 ? 1u : 0u));
+        const bool logical = op == Op::kAnd || op == Op::kAndNot;
+        const bool supported = logical ? condition < 14 :
+            condition < 2 || condition == 4 || condition == 5;
+        CHECK(value() == (supported ? 1u : 0u));
       }
     }
   }

@@ -248,6 +248,22 @@ std::vector<Probe> IntegerProbes() {
                                   "(false)", "(true)", "(false)", "(true)", " >= 0", " < 0",
                                   " > 0", " <= 0"};
   for (const string reg : {"w", "x"}) {
+    const string operands = reg + "0," + reg + "0," + reg + "1\n";
+    for (const string instruction : {"adds ", "subs ", "ands ", "bics "}) {
+      const bool logical_result = instruction == "ands " || instruction == "bics ";
+      for (const string condition : {"mi", "pl", "gt", "le"}) {
+        if (!logical_result && (condition == "gt" || condition == "le")) continue;
+        // The 64-bit arithmetic return has separate publication storage.
+        // Its immutable inputs still prove the comparison.
+        const string expression = reg == "w" ? "int(value" :
+            logical_result ? "static_cast<long long>(value" :
+            instruction == "adds " ? "static_cast<long long>(input0 + input1)" :
+                                     "static_cast<long long>(input0 - input1)";
+        result.push_back({instruction + operands + "b." + condition + " 1f\nadd x0,x0,#3\n1: nop",
+                          {expression, " 0)"},
+                          {"s.n", "s.v", "s.z"}});
+      }
+    }
     const string add = "cmn " + reg + "0," + reg + "1\n";
     const string width = reg == "w" ? "0u" : "0ull";
     for (const string condition : {"hs", "lo", "eq", "ne"}) {

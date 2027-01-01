@@ -957,14 +957,14 @@ class PredicateCursor {
   PredicateCursor(const StructuredFunction& owner, const RegisterRoles& registers)
       : function(owner), roles(registers) {}
   const StructuredFunction& function;
-  // One-based identities. A live result supports testing zero. A
-  // plain addition or subtraction can also expose its original inputs.
+  // One-based identities. The result site supplies the flag writer's
+  // width. A zero name at a proved site denotes its physical register.
   struct FlagInputs {
-    std::uint32_t zero_result = 0;
+    std::uint32_t result_name = 0;
+    std::uint32_t result_site = 0;
     std::uint32_t arithmetic_site = 0;
     // Physical register reads are valid only up to the first alias write.
     std::uint32_t state_inputs = 0;
-    std::uint32_t state_zero_site = 0;
   };
   FlagInputs Inputs(std::size_t site);
 

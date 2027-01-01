@@ -1269,14 +1269,8 @@ string ProvenPredicate(native::PredicateCursor& predicates, std::size_t site,
     auto group = [&](string test) {
       return context == PredicateContext::kLeaf ? "(" + test + ")" : std::move(test);
     };
-    if (condition <= 1 && inputs.zero_result)
-      return group(LocalName(function, inputs.zero_result) + relations[condition] + "0");
-    if (condition <= 1 && inputs.state_zero_site) {
-      const auto& result = *function.graph[inputs.state_zero_site - 1].operation;
-      return group(Reg(result.dst, result.bits) + relations[condition] + "0");
-    }
-    if (inputs.arithmetic_site) {
-      const auto index = inputs.arithmetic_site - 1;
+    if (inputs.result_site || inputs.arithmetic_site) {
+      const auto index = (inputs.result_site ? inputs.result_site : inputs.arithmetic_site) - 1;
       const auto& producer = *function.graph[index].operation;
       const auto bits = producer.bits;
       const bool logical = producer.op == Op::kAnd || producer.op == Op::kAndNot;
@@ -1287,6 +1281,14 @@ string ProvenPredicate(native::PredicateCursor& predicates, std::size_t site,
         if (condition == 3 || condition == 7 || condition == 9) return group("true");
       } else if (!relations[condition]) {
         return {};
+      }
+      if (inputs.result_site) {
+        if (condition <= 1 && inputs.result_name)
+          return group(LocalName(function, inputs.result_name) + relations[condition] + "0");
+        auto value = inputs.result_name ? LocalRead(function, inputs.result_name, bits)
+                                        : Reg(producer.dst, bits);
+        if (condition > 1) value = SignedView(bits, value);
+        return group(value + relations[condition] + "0");
       }
       const auto& bindings = function.layout.scalars.bindings;
       const auto binding = bindings.empty() ? native::ScalarBinding{} : bindings[index];

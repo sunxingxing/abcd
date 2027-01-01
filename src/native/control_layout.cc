@@ -1420,7 +1420,7 @@ void PlanLoopPublications(ControlLayout& layout, std::span<const Point> graph,
           (latch.condition >= 4 && latch.condition <= 7)) continue;
       PredicateProof proof{graph, layout, roles, true};
       const auto inputs = proof.Resolve(end, true);
-      if (proof.needs_body && inputs.arithmetic_site && !inputs.zero_result &&
+      if (proof.needs_body && inputs.arithmetic_site && !inputs.result_site &&
           graph[inputs.arithmetic_site - 1].operation->op == Op::kSub) {
         layout.points[first].loop = LoopKind::kUnconditional;
         tail.transfer = Transfer::kExitTest;
@@ -1790,8 +1790,13 @@ PredicateProof::FlagInputs PredicateProof::Resolve(std::size_t site, bool branch
     if (detail::HasPredicateOperands(op, state) &&
         stable(op.left, producer.left) && (op.immediate || stable(op.right, producer.right)))
       result.arithmetic_site = static_cast<std::uint32_t>(i + 1);
-    if (!branch || crossed_reader || consumer.condition > 1 ||
-        (op.op != Op::kAdd && op.op != Op::kSub && op.op != Op::kAnd && op.op != Op::kAndNot) ||
+    // Arithmetic results preserve N and Z only. Logical writers also
+    // clear C and V, making every ordinary condition decidable.
+    const bool logical = op.op == Op::kAnd || op.op == Op::kAndNot;
+    const auto condition = consumer.condition;
+    if (!branch || crossed_reader || condition >= 14 ||
+        (!logical && ((op.op != Op::kAdd && op.op != Op::kSub) ||
+                      (condition > 1 && condition != 4 && condition != 5))) ||
         op.dst == roles.zero || layout.stateful.Joins(op.dst) || layout.stateful.named_result == i)
       return result;
     const auto name = producer.destination;
@@ -1799,12 +1804,13 @@ PredicateProof::FlagInputs PredicateProof::Resolve(std::size_t site, bool branch
         !producer.discard_result && !producer.dead && !producer.inline_next &&
         !producer.selected && !producer.local && !producer.initialize && !producer.direct_return &&
         !layout.stateful.Aliases(op.dst) && !op.destination_stack)
-      result.state_zero_site = static_cast<std::uint32_t>(i + 1);
+      result.result_site = static_cast<std::uint32_t>(i + 1);
     if (!name || name > bindings.size() || producer.dead || producer.inline_next ||
         producer.selected || producer.direct_return || bindings[name - 1].reuse_name) return result;
     if (overwritten(i + 1, name) || !visible(name) ||
         (repeat && (producer.local || bindings[name - 1].initialize))) return result;
-    result.zero_result = name;
+    result.result_site = static_cast<std::uint32_t>(i + 1);
+    result.result_name = name;
     return result;
   }
   return {};
