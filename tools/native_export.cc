@@ -26,6 +26,7 @@
 #include "abcd/artifact/call_binding.h"
 #include "abcd/artifact/dispatch_table.h"
 #include "abcd/artifact/frontend.h"
+#include "abcd/artifact/itanium_name.h"
 #include "abcd/artifact/record_view.h"
 #include "abcd/artifact/return_uses.h"
 #include "abcd/artifact/stack_aliases.h"
@@ -1637,6 +1638,16 @@ void WriteCallbackObservation(std::ostream& out, const Json& group, bool forward
   out << '\n';
 }
 
+void DescribeSpelling(Json& record, std::string_view symbol) {
+  if (auto spelling = artifact::ItaniumFunctionSpelling(symbol))
+    record["itanium_spelling"] = std::move(*spelling);
+}
+
+std::string SpellingNote(const Json& record) {
+  const auto it = record.find("itanium_spelling");
+  return it == record.end() ? std::string{} : " (Itanium " + it->dump(-1, ' ', true) + ")";
+}
+
 std::string SlotNote(const Json& slot) {
   if (slot.contains("linked_target_va"))
     return "initial code address " + slot.at("linked_target_va").dump() + " from slot " +
@@ -1645,7 +1656,7 @@ std::string SlotNote(const Json& slot) {
   const auto label = slot.contains("definition_va") ? "declared slot definition " : slot.contains("untyped")
       ? (slot.at("weak").get<bool>() ? "weak untyped pointer import " : "untyped pointer import ")
       : "declared slot import ";
-  return label + slot.at("name").dump(-1, ' ', true, Json::error_handler_t::replace) +
+  return label + slot.at("name").dump(-1, ' ', true, Json::error_handler_t::replace) + SpellingNote(slot) +
          " if load bias is a multiple of " + slot.at("requires_bias_multiple_of").dump() +
          " (runtime value unknown)";
 }
@@ -1690,7 +1701,8 @@ void WriteDeclaration(std::ostream& out, const Json& edge, DeclarationKind kind)
   if (kind == DeclarationKind::kImport) {
     const auto link_symbol = edge.find("link_symbol");
     out << "declared import "
-        << link_symbol->at("name").dump(-1, ' ', true, Json::error_handler_t::replace);
+        << link_symbol->at("name").dump(-1, ' ', true, Json::error_handler_t::replace)
+        << SpellingNote(*link_symbol);
     if (auto version = link_symbol->find("required_version"); version != link_symbol->end()) {
       out << (version->at("weak").get<bool>() ? " weak version " : " version ")
           << version->at("name").dump(-1, ' ', true, Json::error_handler_t::replace)
@@ -1699,14 +1711,15 @@ void WriteDeclaration(std::ostream& out, const Json& edge, DeclarationKind kind)
     }
   } else if (kind == DeclarationKind::kDefinition) {
     out << "PLT definition "
-        << edge.at("procedure_definition").at("name").dump(-1, ' ', true, Json::error_handler_t::replace);
+        << edge.at("procedure_definition").at("name").dump(-1, ' ', true, Json::error_handler_t::replace)
+        << SpellingNote(edge.at("procedure_definition"));
   } else if (kind == DeclarationKind::kResolver) {
     const auto& resolver = edge.at("procedure_resolver");
     out << "PLT slot " << resolver.at("slot_va") << " receives result of resolver at "
         << resolver.at("resolver_va");
   } else if (kind == DeclarationKind::kPreemptible) {
     out << "preemptible entry "
-        << edge.at("entry_symbol").dump(-1, ' ', true, Json::error_handler_t::replace);
+        << edge.at("entry_symbol").dump(-1, ' ', true, Json::error_handler_t::replace) << SpellingNote(edge);
   }
   out << " (runtime implementation unknown)";
   if (kind == DeclarationKind::kImport && edge.at("link_symbol").value("weak", false))
@@ -2138,6 +2151,7 @@ Json DescribeUndefined(const artifact::UndefinedSymbol& symbol) {
                     : symbol.kind == kThreadLocal ? "thread_local"
                                                   : "unknown";
   Json item{{"index", symbol.index}, {"name", symbol.name}, {"kind", kind}, {"weak", symbol.weak}};
+  if (symbol.kind == kFunction || symbol.kind == kUntyped) DescribeSpelling(item, symbol.name);
   DescribeVersion(item, symbol);
   return item;
 }
@@ -2306,6 +2320,7 @@ Json DescribeSlotDefinition(const artifact::ProcedureDefinition& definition, art
   Json declaration{{"table", "dynamic"}, {"index", definition.symbol_index},
                    {"slot_va", definition.destination.value}, {"name", definition.name},
                    {"definition_va", definition.definition.value}, {"weak", definition.weak}};
+  DescribeSpelling(declaration, definition.name);
   if (const auto entry = entries.Find(definition)) {
     image.Observe(entry->function);
     declaration["image_entry"] = "function_" + std::to_string(entry->function);
@@ -2363,6 +2378,7 @@ std::optional<TargetSlot> DescribeLinkedSlot(const artifact::ModuleInfo* module,
   slot["weak"] = declaration->weak;
   slot["value_known"] = false;
   if (declaration->kind == kUntyped) slot["untyped"] = true;
+  DescribeSpelling(slot, declaration->name);
   DescribeVersion(slot, *declaration);
   return TargetSlot{declaration->kind == kUntyped ? TargetSlot::Kind::kUntyped : TargetSlot::Kind::kImport,
                     std::move(slot)};
@@ -2381,6 +2397,7 @@ std::optional<TargetSlot> DescribeTargetSlot(const artifact::ModuleInfo& module,
 Json DescribeSymbol(const artifact::VersionedSymbol& symbol) {
   Json entry = {{"index", symbol.index}, {"name", symbol.name},
                 {"non_default", symbol.non_default}, {"weak", symbol.weak}};
+  DescribeSpelling(entry, symbol.name);
   if (symbol.version) entry["version"] = *symbol.version;
   return entry;
 }
@@ -4121,7 +4138,10 @@ Json DescribeTransfer(const artifact::Address& start, const artifact::ReadingCal
   if (binding.conflicting) {
     return edge;
   }
-  if (!call.symbol.empty()) edge["entry_symbol"] = call.symbol;
+  if (!call.symbol.empty()) {
+    edge["entry_symbol"] = call.symbol;
+    DescribeSpelling(edge, call.symbol);
+  }
   if (image.entries && call.preemptible) {
     if (const auto entry = procedure_entries.FindPreemptible(call)) image.Observe(*entry);
   }
@@ -4141,6 +4161,7 @@ Json DescribeTransfer(const artifact::Address& start, const artifact::ReadingCal
       if (declaration) edge["link_symbol"]["weak"] = declaration->weak;
       if (declaration && !declaration->name.empty()) {
         edge["link_symbol"]["name"] = declaration->name;
+        DescribeSpelling(edge["link_symbol"], declaration->name);
         DescribeVersion(edge["link_symbol"], *declaration);
       }
       if (description.module->signed_procedure_slots)
@@ -5001,6 +5022,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
         for (const auto& f : functions) {
           const auto id = "function_" + std::to_string(entries.size());
           Json row = {{"id", id}, {"symbol", f.name}, {"size", f.code.size()}};
+          DescribeSpelling(row, f.name);
           if (!f.aliases.empty()) row["aliases"] = f.aliases;
           for (const auto& symbol : f.versioned_symbols)
             row["versioned_symbols"].push_back(DescribeSymbol(symbol));
@@ -5789,7 +5811,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                 if (call.function) {
                   notes << "function_" << *call.function;
                   if (const auto name = request.find("entry_symbol"); name != request.end())
-                    notes << ' ' << name->dump(-1, ' ', true, Json::error_handler_t::replace);
+                    notes << ' ' << name->dump(-1, ' ', true, Json::error_handler_t::replace) << SpellingNote(request);
                   // Only the destination owns this interface. The region
                   // proves its own writers independently of the ordinary entry.
                   Json projection;

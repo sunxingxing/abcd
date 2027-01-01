@@ -43,7 +43,7 @@ include(cmake/RegressionBuild.cmake)
 include(cmake/IsaDependency.cmake)
 
 add_library(abcd_native
-  src/artifact/factory.cc src/elf/image.cc src/abi/aapcs64.cc
+  src/artifact/factory.cc src/artifact/itanium_name.cc src/elf/image.cc src/abi/aapcs64.cc
   src/arm64/decode.cc src/arm64/memory_decode.cc src/arm64/floating_decode.cc
   src/arm64/vector_decode.cc src/arm64/render.cc src/native/recover.cc src/native/register_values.cc
   src/native/control_layout.cc src/native/open_control.cc src/native/frame_slots.cc src/native/call_index.cc
@@ -99,7 +99,7 @@ if(BUILD_TESTING)
   target_compile_features(graph_components_test PRIVATE cxx_std_20)
   target_include_directories(graph_components_test PRIVATE include)
   add_test(NAME graph_components_test COMMAND graph_components_test)
-  foreach(suite arm64 dynamic_relocations integer_effects integer_use integer_call high_product_algebra member_composition frame_definitions
+  foreach(suite arm64 itanium_name dynamic_relocations integer_effects integer_use integer_call high_product_algebra member_composition frame_definitions
                 local_address dereference element_dereference reloaded_pointer call_pointee return_uses
                 recovery_boundaries frontend logical_masks branch_offsets immediate_forms single_offsets pair_offsets memory_alias)
     add_executable(native_${suite}_test tests/native/${suite}_test.cc)

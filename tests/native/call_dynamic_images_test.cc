@@ -1715,6 +1715,37 @@ int main(){
   RunChecked({"./" + name + "-host"});
 }
 
+void ItaniumDeclarations(const Tools& tools, bool big) {
+  using floating_guest::Function;
+  const string name = big ? "spellings-be" : "spellings-le";
+  const auto folder = name + "-out";
+  floating_guest::Assemble(name, Function("_ZNK3Box4readEi",
+      "str x30,[sp,#-16]!\nbl _ZN2io5writeEPKcm\nldr x30,[sp],#16\nret") +
+      Function("_Z3badP", "ret") + Function("plain", "b _Z3badP"), big);
+  RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", "-s", name + ".o", "-o", name});
+  const auto rows = Export(tools, name, folder, 3);
+  Require(rows.size() == 3, rows.dump());
+  bool found = false;
+  for (const auto& row : rows) {
+    if (row.at("symbol") != "_ZNK3Box4readEi") {
+      Require(!row.contains("itanium_spelling"), row.dump());
+      continue;
+    }
+    found = true;
+    const auto& edge = row.at("call_summary").at("calls").at(0);
+    const auto& symbol = edge.at("link_symbol");
+    Require(row.at("itanium_spelling") == "Box::read(int) const" &&
+            symbol.at("name") == "_ZN2io5writeEPKcm" &&
+            symbol.at("itanium_spelling") == "io::write(char const*, unsigned long)" &&
+            edge.at("implementation") == "unknown" && !edge.contains("function") &&
+            !row.contains("source"), row.dump());
+    const auto body = Read(std::filesystem::path(folder) / row.at("reading").at("path").get<string>());
+    Require(body.find(R"note(declared import "_ZN2io5writeEPKcm" (Itanium "io::write(char const*, unsigned long)") (runtime implementation unknown))note")
+                != string::npos && body.find("normal_return_of(image_address(") != string::npos, body);
+  }
+  Require(found, rows.dump());
+}
+
 void CalledInstructionStops(const Tools& tools, bool big) {
   using floating_guest::Function;
   const string name = big ? "called-stops-be" : "called-stops-le";
@@ -4954,6 +4985,7 @@ int main(int argc, char** argv) try {
     StrictTrapLeaves(tools, big);
     if (!big) FixedProcedureLookup(tools);
     CalledPrefixReplies(tools, big);
+    ItaniumDeclarations(tools, big);
     CalledInstructionStops(tools, big);
     ExtentHandoffs(tools, big);
     CalledRanges(tools, big);
