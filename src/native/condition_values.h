@@ -29,6 +29,12 @@ inline constexpr auto conditions = [] {
   return masks;
 }();
 
+constexpr FlagSet BranchFlags(unsigned condition, bool taken) {
+  if (condition >= conditions.size()) return UINT16_MAX;
+  const auto mask = conditions[condition];
+  return taken ? mask : static_cast<FlagSet>(~mask);
+}
+
 // ANDS/BICS clear C and V. Bits in required are always set, bits
 // outside possible are always clear. Retain the N/Z correlation even
 // when the possible bits cannot all be varied independently.

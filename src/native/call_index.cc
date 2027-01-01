@@ -1120,9 +1120,17 @@ std::optional<Failure> detail::ProveRegisterTargets(FlowStorage<Graph>& flow,
     state.known |= bit(op.dst);
     return {};
   };
+  const auto edge = [](const Operation& op, ir::FlowEdgeKind kind, RegisterTargets& state) {
+    if (op.op != Op::kConditional) return;
+    const auto mask = BranchFlags(op.condition, kind == ir::FlowEdgeKind::kTaken);
+    // Discovery still visits both structural successors. An infeasible
+    // edge must not select either operand by vacuous implication.
+    state.flags &= mask;
+    if (!state.flags) state.flags = UINT16_MAX;
+  };
   auto failure =
       detail::Propagate<true>(flow, RegisterTargets{}, RegisterTargets::Join,
-                              transfer, Stage::kControl, &splits);
+                              transfer, Stage::kControl, &splits, edge);
   if (decode_error) return decode_error;
   if (failure) return failure;
   if (!flow.has_exit) return Failure{0, "no_proven_return", Stage::kControl};
@@ -2039,8 +2047,7 @@ static void ProveNonzeroTargets(const Flow& flow, const RegisterRoles& roles,
     // The converse does not hold, so a clear bit supplies no new fact.
     const bool taken = kind == ir::FlowEdgeKind::kTaken;
     if (op.op == Op::kConditional && op.condition < detail::conditions.size()) {
-      auto selected = detail::conditions[op.condition];
-      if (!taken) selected = static_cast<detail::FlagSet>(~selected);
+      const auto selected = detail::BranchFlags(op.condition, taken);
       for (auto& flags : zero) flags &= selected;
     } else if (valid(op.left) &&
                ((op.op == Op::kZero && !taken) || (op.op == Op::kNonzero && taken) ||

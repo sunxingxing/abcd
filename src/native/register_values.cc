@@ -1614,8 +1614,7 @@ class RegisterValues {
       limit = rhs.bits;
     }
     limit &= UINT64_MAX >> (64 - cmp.bits);
-    auto selected = detail::conditions[flow_.graph[test].operation->condition];
-    if (edge.ordinal != 0) selected = static_cast<detail::FlagSet>(~selected);
+    const auto selected = detail::BranchFlags(flow_.graph[test].operation->condition, edge.ordinal == 0);
     // Subtraction produces C && !Z precisely for unsigned greater-than.
     // Equal operands always produce N=0, Z=1, C=1, V=0.
     constexpr auto greater = detail::conditions[8];
@@ -2591,8 +2590,7 @@ class RegisterValues {
       const auto prior = values_[uses_[node.first_use].definition].fact;
       if (prior.kind == Kind::kPending) return {};
       const auto possible = prior.kind == Kind::kExact ? prior.bits : UINT16_MAX;
-      const auto test = detail::conditions[op.condition];
-      const auto feasible = possible & static_cast<detail::FlagSet>(node.taken ? test : ~test);
+      const auto feasible = possible & detail::BranchFlags(op.condition, node.taken);
       return feasible ? Fact{feasible, Kind::kExact} : Fact{};
     }
     if (node.address_delta) {

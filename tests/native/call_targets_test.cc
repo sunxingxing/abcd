@@ -1902,6 +1902,45 @@ void CallbackArguments(const Tools& tools, bool big) {
   }
 }
 
+void BranchSelections(const Tools& tools, bool big) {
+  constexpr std::array names{"eq", "ne", "cs", "cc", "mi", "pl", "vs", "vc",
+                             "hi", "ls", "ge", "lt", "gt", "le"};
+  // Entry flags are unrestricted. Enumerate actual tuples independently
+  // of the analysis, including combinations that CMP cannot produce.
+  const auto matches = [](unsigned condition, unsigned flags) {
+    const bool n = flags & 8, z = flags & 4, c = flags & 2, v = flags & 1;
+    const bool predicates[]{z, c, n, v, c && !z, n == v, n == v && !z};
+    return predicates[condition / 2] != bool(condition % 2);
+  };
+  string program;
+  std::map<string, bool> expected;
+  for (unsigned branch = 0; branch < names.size(); ++branch) {
+    for (unsigned select = 0; select < names.size(); ++select) {
+      for (bool taken : {false, true}) {
+        bool yes = false, no = false;
+        for (unsigned flags = 0; flags < 16; ++flags) {
+          if (matches(branch, flags) != taken) continue;
+          (matches(select, flags) ? yes : no) = true;
+        }
+        const string name = string(taken ? "taken_" : "next_") + names[branch] + "_" + names[select];
+        expected.emplace(name, yes != no);
+        string body = string("adr x8,2f\nb.") + names[branch] + " 1f\n";
+        if (taken) body += "ret\n1:\n";
+        body += string("csel x9,") + (yes ? "x8,x2," : "x2,x8,") + names[select] +
+                "\nbr x9\n2: add x0,x0,#1\n";
+        if (!taken) body += "1: ";
+        program += Function(name, body + "ret");
+      }
+    }
+  }
+  const string input = big ? "conditions-be" : "conditions-le";
+  floating_guest::Assemble(input, program, big);
+  const auto rows = Entries(tools, input + ".o", input + "-out");
+  Require(rows.size() == expected.size(), input);
+  for (const auto& [name, resolved] : expected)
+    Check(rows.at(name), resolved ? nullptr : unknown_target, name);
+}
+
 void RegisterJumps(const Tools& tools, bool big) {
   // The later edge splits a block after its fallthrough target was already proved.
   const auto split = [](const string& first, const string& other) {
@@ -1926,6 +1965,16 @@ void RegisterJumps(const Tools& tools, bool big) {
       {"select_unknown", "adr x8,leaf\ncsel x8,x8,x0,eq\nbr x8", unknown_target},
       {"select_offset", "adr x8,leaf\nadr x9,leaf\ncsinc x8,x8,x9,eq\nbr x8", unknown_target},
       {"select_equal", "adr x8,.Lentry\ncmp x0,x0\ncsel x8,x8,x1,eq\nbr x8"},
+      {"edge_taken", "adr x8,.Lentry\ncmp x0,x1\nb.hi 1f\nret\n1: csel x8,x8,x1,cs\nbr x8"},
+      {"edge_next", "adr x8,.Lentry-1\ncmp x0,x1\nb.lt 1f\ncsinc x8,x1,x8,lt\nbr x8\n1: ret"},
+      {"edge_chain", "adr x8,.Lentry\ncmp x0,x1\nb.eq 1f\nb.cc 1f\ncsel x8,x8,x1,hi\nbr x8\n1: ret"},
+      {"edge_pair", "adr x8,.Lentry\ncmp x0,x1\nb.ne 1f\ncsel x8,x8,x1,eq\nbr x8\n"
+                    "1: csel x8,x1,x8,eq\nbr x8"},
+      {"edge_same", "adr x8,leaf\ncmp x0,x1\nb.eq 1f\n1: csel x8,x8,x1,eq\nbr x8", unknown_target},
+      {"edge_partial", "adr x8,leaf\ncmp x0,x1\nb.ls 1f\nret\n1: csel x8,x8,x1,eq\nbr x8", unknown_target},
+      {"edge_reset", "adr x8,leaf\ncmp x0,x1\nb.eq 1f\ncmp x2,x3\ncsel x8,x8,x1,ne\nbr x8\n1: ret", unknown_target},
+      {"edge_loop", "adr x8,1f\ncmp x0,x1\nb.ne 3f\n2: csel x10,x8,x9,eq\nbr x10\n"
+                    "1: cmp x0,x2\nb.ne 2b\n3: ret", unknown_target},
       {"select_false", "adr x8,.Lentry-1\ntst x0,x1\ncsinc x8,x2,x8,vs\nbr x8"},
       {"select_mask", "adr x8,.Lentry\ntst w0,#255\ncsel x8,x8,x1,pl\nbr x8"},
       {"select_alias", "adr x8,.Lentry\nmov x9,#1\nsubs x9,x9,#1\ncsel x8,x8,x0,eq\nbr x8"},
@@ -1966,7 +2015,8 @@ void RegisterJumps(const Tools& tools, bool big) {
   for (const string suffix : {".o", ".so"}) {
     const auto movable = Entries(tools, "jumps" + suffix, output + suffix);
     for (const auto name : {"select_same", "select_increment", "select_equal", "select_false", "select_mask",
-                            "select_alias", "select_truncate", "select_fallback", "select_carry", "select_phi"})
+                            "select_alias", "select_truncate", "select_fallback", "select_carry", "select_phi",
+                            "edge_taken", "edge_next", "edge_chain", "edge_pair"})
       Check(movable.at(name), nullptr, output + suffix);
     for (const auto name : {"select_word", "zero_alias"})
       Check(movable.at(name), unknown_target, output + suffix);
@@ -1975,7 +2025,8 @@ void RegisterJumps(const Tools& tools, bool big) {
   const auto hint = Source(output, rows.at("hint_target"));
   for (const auto name : {"select_same", "select_increment", "select_word", "select_negate", "select_invert",
                           "select_equal", "select_false", "select_mask", "select_alias", "select_truncate",
-                          "select_fallback", "select_carry", "select_phi"}) {
+                          "select_fallback", "select_carry", "select_phi", "edge_taken", "edge_next",
+                          "edge_chain", "edge_pair"}) {
     const auto body = Source(output, rows.at(name));
     Require(body.find("return function_0(s);") != string::npos, output + ": " + body);
   }
@@ -2003,6 +2054,7 @@ int main(int argc, char** argv) try {
     ReadingControl(tools, big);
     CallbackArguments(tools, big);
     RegisterJumps(tools, big);
+    BranchSelections(tools, big);
   }
   return 0;
 } catch (const std::exception& error) {

@@ -1613,6 +1613,10 @@ int main(){
   computed("select-negate", "cmp x0,#1\nmov x10,#4\nmov x11,#-4\ncsneg x10,x10,x11,ne\n"
                             "adr x9,.Ltarget-4\nadd x9,x9,x10", true);
   computed("select-always", "cmp x0,#1\nadr x9,.Ltarget\ncsel x9,x9,x1,al", true);
+  computed("edge-merge", "adr x10,.Ltarget\ncmp x0,#1\nb.eq 1f\ncsel x9,x10,x0,ne\n"
+                         "b 2f\n1: csel x9,x0,x10,ne\n2:", true);
+  computed("edge-bypass", "adr x10,.Ltarget\ncmp x0,#1\nb.eq 1f\nb 2f\n1: nop\n"
+                          "2: csel x9,x10,x0,ne", false);
   computed("select-proved", "cmp x0,x0\nadr x9,.Ltarget\ncsel x9,x9,x1,eq", true);
   computed("select-inactive", "tst x0,x1\nadr x9,.Ltarget-1\ncsinc x9,x2,x9,vs", true);
   computed("select-biased", "adr x9,.Ltarget\ncmp x9,#0\ncsel x9,x9,x1,ne", false);
@@ -1697,6 +1701,9 @@ int main(){
     RunChecked({"./" + nested});
   };
   replay("-derived", indirect);
+  replay("-edge", "str x30,[sp,#-16]!\nadr x10,.Ltarget\ncmp x0,#512,lsl #12\n"
+                  "b.eq 1f\ncsel x9,x10,x0,ne\nb 2f\n1: csel x9,x0,x10,ne\n"
+                  "2: blr x9\nldr x30,[sp],#16\nret");
   replay("-flags", "str x30,[sp,#-16]!\ncmp x0,x0\nadr x10,.Ltarget-1\ncsinc x9,x0,x10,ne\n"
                    "mov x10,x9\nblr x9\nldr x30,[sp],#16\nret");
   replay("-selected", "str x30,[sp,#-16]!\ncmp x0,#512,lsl #12\nmov x9,#1\ncsinc x9,x9,xzr,eq\n"
