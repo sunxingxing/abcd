@@ -471,19 +471,31 @@ void CheckTransferWriters(const string& engine, bool big, const string& emulator
       Function("integer_pre", "ldp x4,x5,[x1],#16\nstp x4,x5,[x3,#-16]!\nret") +
       Function("integer_pre_tail", "b integer_pre") +
       Function("integer_pre_safe", caller(32, "integer_pre_tail")) +
-      Function("integer_pre_hit", caller(40, "integer_pre_tail")), big);
+      Function("integer_pre_hit", caller(40, "integer_pre_tail")) +
+      Function("scatter", "ld1 {v3.2s,v4.2s},[x1],#16\nst2 {v3.2s,v4.2s},[x3],x2\nret") +
+      Function("scatter_tail", "b scatter") +
+      Function("scatter_safe", caller(16, "scatter_tail")) +
+      Function("scatter_hit", caller(20, "scatter_tail")) +
+      Function("scatter_escape", caller(52, "scatter_tail")) +
+      Function("unknown_next", "st1 {v3.s}[3],[x3],x2\nst1 {v3.s}[0],[x3]\nret") +
+      Function("unknown_next_tail", "b unknown_next") +
+      Function("unknown_next_call", caller(0, "unknown_next_tail")) +
+      Function("lane", "ld1r {v3.4s},[x1]\nst1 {v3.s}[3],[x3],#4\nret") +
+      Function("lane_tail", "b lane") + Function("lane_safe", caller(28, "lane_tail")) +
+      Function("lane_hit", caller(32, "lane_tail")), big);
   RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-static", "-e", "forward",
               "-o", "writers.elf", "writers.o"});
   const auto rows = Export(engine, "writers.elf", "writers");
-  Require(rows.size() == 29, rows.dump());
-  for (auto id : {0, 1, 2, 3, 6, 7, 9, 11, 12, 13, 15, 16, 17, 19, 20, 22, 23, 24, 25, 26, 27})
+  Require(rows.size() == 41, rows.dump());
+  for (auto id : {0, 1, 2, 3, 6, 7, 9, 11, 12, 13, 15, 16, 17, 19, 20, 22, 23, 24, 25, 26, 27,
+                  29, 30, 31, 34, 35, 37, 38, 39})
     Require(rows.at(id).contains("source"), rows.at(id).dump());
-  for (auto id : {4, 5, 8, 10, 14, 18, 21, 28}) {
+  for (auto id : {4, 5, 8, 10, 14, 18, 21, 28, 32, 33, 36, 40}) {
     const auto& row = rows.at(id);
     Require(!row.contains("source") && row.at("refused") == "unproven_callee" &&
             row.at("byte_offset") == (id == 10 ? 0 : id == 8 ? 8 : 12), row.dump());
   }
-  for (auto id : {1, 2, 7, 12, 16, 20, 24, 26}) {
+  for (auto id : {1, 2, 7, 12, 16, 20, 24, 26, 30, 35, 38}) {
     const auto& guarantees = rows.at(id).at("call_summary").at("entry_guarantees");
     Require(std::find(guarantees.begin(), guarantees.end(), "return_convention") != guarantees.end() &&
             !rows.at(id).contains("scalar_projection"), rows.at(id).dump());
@@ -491,20 +503,21 @@ void CheckTransferWriters(const string& engine, bool big, const string& emulator
       Require(std::find(guarantees.begin(), guarantees.end(), fact) == guarantees.end(), rows.at(id).dump());
   }
 
-  Assemble("writer_guest", ".text\n.global _start\n_start:\nsub sp,sp,#128\nmov x3,sp\n"
+  Assemble("writer_guest", ".text\n.global _start\n_start:\nsub sp,sp,#144\nmov x3,sp\n"
       "adr x1,input\nbl forward\nadd x3,sp,#32\nadr x1,input\nbl post_tail\n"
       "add x3,x3,#32\nadr x1,input\nbl pre_tail\n"
       "add x3,sp,#96\nadr x1,input+16\nbl integer_post_tail\n"
       "add x3,x3,#16\nbl integer_pre_tail\n"
-      "mov x0,#1\nmov x1,sp\nmov x2,#128\nmov x8,#64\nsvc #0\n"
+      "add x3,sp,#128\nadr x1,input\nmov x2,#27\nbl scatter_tail\n"
+      "mov x0,#1\nmov x1,sp\nmov x2,#144\nmov x8,#64\nsvc #0\n"
       "mov x0,#0\nmov x8,#93\nsvc #0\n.balign 16\ninput:\n"
       ".rept 32\n.byte .-input+1\n.endr\n", big);
   RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-static", "-o", "writer_guest",
               "writer_guest.o", "writers.o"});
   const auto expected = RunChecked({emulator, "writer_guest"});
-  Require(expected.size() == 128, "writer output size");
+  Require(expected.size() == 144, "writer output size");
   string code = Read(state) + "\n#include \"abcd/native/vector.h\"\n";
-  for (auto id : {0, 1, 2, 11, 12, 15, 16, 23, 24, 25, 26})
+  for (auto id : {0, 1, 2, 11, 12, 15, 16, 23, 24, 25, 26, 29, 30})
     code += Read(fs::path("writers") / rows.at(id).at("source").get<string>()) + "\n";
   Write("writer.cc", code + R"cpp(
 int main() {
@@ -559,6 +572,28 @@ int main() {
     const unsigned committed = fault < 0 ? 16 : fault == 3 ? 8 : 0;
     for (unsigned i = 0; i < 16; ++i)
       if (s.memory[64+i] != (i < committed ? i+1 : 0)) return 14;
+  }
+  for (int fault = -1; fault < 8; ++fault) {
+    RegisterState s;
+    s.x1 = 0;
+    s.x2 = 27;
+    s.x3 = 64;
+    for (unsigned i = 0; i < 16; ++i) s.memory[i] = i + 1;
+    s.fault = fault;
+    try {
+      function_30(s);
+      if (fault >= 0) return 15;
+      std::fwrite(s.memory.data() + 64, 1, 16, stdout);
+    } catch (int) {
+      if (fault < 0) return 16;
+    }
+    if (s.accesses != unsigned(fault < 0 ? 8 : fault + 1) || s.x30 != 30 || s.sp != 128) return 17;
+    if (s.x1 != (fault < 0 || fault >= 4 ? 16u : 0u) || s.x3 != (fault < 0 ? 91u : 64u)) return 18;
+    const unsigned committed = fault < 0 ? 16 : fault < 4 ? 0 : 4 * (fault - 4);
+    for (unsigned i = 0; i < 16; ++i) {
+      const unsigned source = (i % 8) / 4 * 8 + (i / 8) * 4 + i % 4;
+      if (s.memory[64+i] != (i < committed ? source + 1 : 0)) return 19;
+    }
   }
 }
 )cpp");

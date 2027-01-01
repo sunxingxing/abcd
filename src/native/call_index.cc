@@ -1295,14 +1295,15 @@ bool PlainTailWriter(const CallFrame& frame) {
       // ParameterWrites projects the full TransferSequence when bounded;
       // the callee still owns the register bank, ordered accesses and faults.
       // A scaled store additionally needs complete parameter provenance.
-      if (!op.PlainIntegerTransfer() && !op.PlainVectorDataTransfer()) {
+      const bool structure = op.PlainStructureTransfer();
+      if (!structure && !op.PlainIntegerTransfer() && !op.PlainVectorDataTransfer()) {
         if (!op.RuntimeAccessEnvelope()) return false;
         const auto inputs = frame.effects.parameter_writes.inputs;
         if (op.WritesMemory() && (!inputs || inputs == UINT32_MAX)) return false;
       }
       // The ABI has checked SP transitions and restoration. The local
       // range check above excludes transfers into the incoming frame.
-      if (op.memory.Writeback() && !op.memory.stack && !detail::PlainWriterUpdate(op))
+      if (!structure && op.memory.Writeback() && !op.memory.stack && !detail::PlainWriterUpdate(op))
         return false;
       writes |= op.WritesMemory() && !op.memory.stack;
     } else if (op.AdjustsStack()) {

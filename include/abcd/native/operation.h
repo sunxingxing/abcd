@@ -687,16 +687,21 @@ struct Operation {
     return op == Op::kStore &&
            (PlainFieldTransfer() || PlainFieldPair() || (!memory.stack && PlainVectorTransfer()));
   }
+  // The sequence starts at the old base. A register increment affects
+  // only later addresses and commits after the last successful element.
+  bool PlainStructureTransfer() const {
+    return (op == Op::kStore || op == Op::kLoad) && !memory.stack && !memory.pair &&
+           !memory.discard_result && OrdinaryAccessAttributes() &&
+           (memory.layout == StructureLayout::kContiguous ||
+            memory.layout == StructureLayout::kInterleaved || memory.layout == StructureLayout::kLane ||
+            (op == Op::kLoad && memory.layout == StructureLayout::kReplicate)) &&
+           (memory.mode == AddressMode::kPostIndex ||
+            (memory.mode == AddressMode::kOffset && !memory.register_post_index)) &&
+           TransferBytes() != 0;
+  }
   bool CheckableFieldStore() const {
-    // The structure renderer commits elements in transfer order and only
-    // then updates the base. A return guard needs the actual reloads, not
-    // a scalar field projection or a constant post-index increment.
     if (memory.layout != StructureLayout::kNone)
-      return op == Op::kStore && !memory.stack && !memory.pair && OrdinaryAccessAttributes() &&
-             (memory.layout == StructureLayout::kContiguous ||
-              memory.layout == StructureLayout::kInterleaved || memory.layout == StructureLayout::kLane) &&
-             (memory.mode == AddressMode::kPostIndex ||
-              (memory.mode == AddressMode::kOffset && !memory.register_post_index));
+      return op == Op::kStore && PlainStructureTransfer();
     // A checked exit compares actual reloads, even for a dynamic vector
     // address. Keep that address out of fixed field and footprint proofs.
     if (op == Op::kStore && !memory.stack && !memory.pair &&

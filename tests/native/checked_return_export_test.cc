@@ -255,11 +255,12 @@ using Rows = std::map<string, Json>;
 void CheckObservations(const Example& test, const Json& row) {
   const auto& facts = row.at("checked_return").at("observations");
   Require(facts.is_object() && facts.at("diagnostic_only") == true, row.dump());
-  if (test.name == "pair_store" || test.name == "wide_pair" || test.name == "pair_update") {
+  if (test.name == "pair_store" || test.name == "wide_pair" || test.name == "pair_update" ||
+      test.name.starts_with("structure_")) {
     const auto& alias = facts.at("stack_aliases").at(0);
     const auto& range = alias.at("writes").at(0);
     const int begin = test.name == "wide_pair" ? -8 : 0;
-    const int end = test.name == "pair_update" ? 16 : 8;
+    const int end = test.name == "pair_update" || test.name == "structure_interleave" ? 16 : 8;
     Require(alias.at("offset") == 4 && alias.at("known_footprint") == true &&
             alias.at("saves").at(0).at("register") == 30 &&
             alias.at("writes").size() == 1 && range.at("input") == 3 &&
@@ -350,7 +351,7 @@ void CheckBody(const Example& test, const Json& row, const Rows& rows, const fs:
   const auto instructions = 1 + std::ranges::count(test.body, '\n');
   CheckObservations(test, row);
   auto checked = row.at("checked_return");
-  if (test.name.starts_with("structure_") || test.name == "vector_index" ||
+  if (test.name == "vector_index" ||
       test.name == "vector_signed" || test.name == "vector_full") {
     const auto& alias = checked.at("observations").at("stack_aliases").at(0);
     Require(!alias.at("known_footprint").get<bool>() && !alias.contains("writes") &&

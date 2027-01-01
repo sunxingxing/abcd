@@ -175,14 +175,16 @@ void detail::ParameterWrites::Observe(std::size_t site, const Operation& op,
   // Observe sees the pre-transfer ABI state. AccessDisplacement excludes
   // the post-index increment. Later sites need fresh base provenance.
   const bool advances = op.op == Op::kStore && PlainWriterUpdate(op);
-  if (!op.PlainFieldStore() && !advances && (!dynamic || op.memory.Writeback())) return;
+  const bool structure = op.op == Op::kStore && op.PlainStructureTransfer();
+  if (!structure && !op.PlainFieldStore() && !advances && (!dynamic || op.memory.Writeback())) return;
+  const bool indexed_address = op.memory.Indexed() && !structure;
   auto base = op.left;
   std::uint64_t displacement = 0;
-  if (base >= 32 || !(available & (1u << base)) || op.memory.Indexed()) {
+  if (base >= 32 || !(available & (1u << base)) || indexed_address) {
     // Never drop a dynamic term or mistake a physical index for zero.
     const auto use = std::ranges::lower_bound(uses, site, {}, &AddressUse::site);
     if (use == uses.end() || use->site != site || use->index.width ||
-        (op.memory.Indexed() && !use->folded_offset)) return;
+        (indexed_address && !use->folded_offset)) return;
     base = use->input;
     displacement = use->displacement;
   }
