@@ -474,6 +474,42 @@ void EntryLoadIdentity() {
   CHECK(!call.MatchesEntryLoad(stop));
 }
 
+void ProfileTargetWindows() {
+  constexpr unsigned word = 0xd503245f;  // BTI C
+  const auto bytes = Code({word, kRet, word, 0xffffffff, word, kRet});
+  const artifact::CodeWindow windows[]{{0x1000, bytes}};
+  const VirtualAddress all[]{{0x1000}, {0x1004}, {0x1008}, {0x1010}};
+  const VirtualAddress joined[]{{0x1000}, {0x1008}, {0x1010}};
+  const native::CallIndex physical({}, native::AddressModel::kRebased, target,
+                                   native::detail::Solve<abi::Aapcs64>);
+  const auto verify = [&](std::span<const VirtualAddress> addresses, bool enabled) {
+    std::vector<std::uint64_t> selected, conditional;
+    unsigned probes = 0;
+    physical.RecoverCalledPrefixes(windows, addresses, [&](artifact::CalledPrefix&& prefix) {
+      selected.push_back(prefix.binding.entry);
+    }, {}, [&](const std::string& profile, artifact::CalledPrefix&& prefix) {
+      CHECK(profile == "arm64+bti" && prefix.binding.bytes == 8 && prefix.paths.CoversLoadedLeaf());
+      conditional.push_back(prefix.binding.entry);
+    }, [&](artifact::Bytes first) {
+      ++probes;
+      CHECK(first.size() == 4 && std::ranges::equal(first, windows[0].bytes.first(4)));
+      const std::string profile = enabled ? "arm64+bti" : "arm64";
+      return std::pair{profile, *arm64::SelectDecoder(profile)};
+    });
+    CHECK(probes == 3);
+    // A rejected neighbour still bounds the first target. Neither a
+    // disabled replay nor an unknown successor can publish a body.
+    const bool split = addresses.size() == std::size(all);
+    CHECK(selected.size() == unsigned(split) && (!split || selected.front() == 0x1004));
+    CHECK(conditional.size() == (enabled ? (split ? 1u : 2u) : 0u));
+    if (enabled) CHECK(conditional.front() == (split ? 0x1010 : 0x1000) && conditional.back() == 0x1010);
+  };
+  verify(all, true);
+  verify(joined, true);
+  verify(joined, false);
+  verify(all, true);
+}
+
 void DirectCalls() {
   using namespace artifact;
   const unsigned word = 0x94000003;
@@ -1201,5 +1237,6 @@ int main() {
   PhysicalLocations();
   EntryLoadIdentity();
   LoadAcrossResponses();
+  ProfileTargetWindows();
   DirectCalls();
 }

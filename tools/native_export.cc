@@ -2765,7 +2765,7 @@ struct LoadedEntryCounts {
 // a body, and a strict ABI definition alone cannot serve as a state leaf.
 class LoadedDispatch {
  public:
-  enum class Scope { kBody, kPrefix, kLeaf, kStateLeaf, kHandoff, kCallHandoff };
+  enum class Scope { kBody, kPrefix, kLeaf, kStateLeaf, kHandoff, kCallHandoff, kProfileExtent };
   struct Entry {
     std::uint64_t maximum_bias;
     unsigned alignment;
@@ -2786,7 +2786,8 @@ class LoadedDispatch {
   // the instruction PC and may go backwards. Both bindings use power-of-two alignment.
   bool IncludeHandoff(std::uint64_t from, const Entry& source, std::uint64_t to, const Entry& target,
                       const artifact::OpenImageBinding* span = nullptr, bool tail = false) {
-    if (scope_ == Scope::kCallHandoff ? span != nullptr : scope_ != Scope::kHandoff || from >= to || tail)
+    if (scope_ == Scope::kCallHandoff ? span != nullptr :
+        (scope_ != Scope::kHandoff && scope_ != Scope::kProfileExtent) || from >= to || tail)
       return false;
     if (source.destination || target.destination) return false;
     auto limit = std::min(source.maximum_bias, target.maximum_bias);
@@ -2837,10 +2838,12 @@ class LoadedDispatch {
     const bool prefix = scope_ == Scope::kPrefix;
     const bool state_leaf = scope_ == Scope::kStateLeaf;
     const bool call = scope_ == Scope::kCallHandoff;
-    if ((state_leaf || call) && !profile.empty()) return false;
+    const bool extent = scope_ == Scope::kProfileExtent;
+    if ((state_leaf && !profile.empty()) || (extent && profile.empty())) return false;
     const bool leaf = state_leaf || scope_ == Scope::kLeaf;
-    const bool handoff = call || scope_ == Scope::kHandoff;
-    const auto profile_type = handoff ? "LoadedProfileHandoffs" : prefix ? "LoadedProfilePrefixes" :
+    const bool handoff = call || extent || scope_ == Scope::kHandoff;
+    const auto profile_type = call ? "LoadedProfileCallHandoffs" : extent ? "LoadedProfileExtentHandoffs" :
+                              handoff ? "LoadedProfileHandoffs" : prefix ? "LoadedProfilePrefixes" :
                               leaf ? "LoadedProfileLeaves" : "LoadedProfileBodies";
     const std::string type = !profile.empty() ? profile_type + std::to_string(ordinal) :
                              call ? "LoadedCallHandoffs" : handoff ? "LoadedExtentHandoffs" :
@@ -2916,14 +2919,16 @@ template<class Enter>
       source << "  static void transfer_" << destination << "(RegisterState& s, " << type
              << "& env) {\n#include \"" << *path << "\"\n  }\n";
     source << "};\n";
-    const auto profile_file = handoff ? "loaded-profile-handoffs-" : prefix ? "loaded-profile-prefixes-" :
+    const auto profile_file = call ? "loaded-profile-call-handoffs-" : extent ? "loaded-profile-extent-handoffs-" :
+                              handoff ? "loaded-profile-handoffs-" : prefix ? "loaded-profile-prefixes-" :
                               leaf ? "loaded-profile-leaves-" : "loaded-profile-bodies-";
     const std::string file = !profile.empty() ? profile_file + std::to_string(ordinal) + ".inc" :
                              call ? "loaded-call-handoffs.inc" : handoff ? "loaded-extent-handoffs.inc" :
                              state_leaf ? "loaded-state-leaves.inc" :
                              leaf ? "loaded-leaves.inc" : prefix ? "loaded-prefixes.inc" : "loaded-dispatch.inc";
     if (!output.Store(file, std::move(source).str())) return false;
-    const auto profile_table = handoff ? "loaded_profile_handoffs" : prefix ? "loaded_profile_prefixes" :
+    const auto profile_table = call ? "loaded_profile_call_handoffs" : extent ? "loaded_profile_extent_handoffs" :
+                               handoff ? "loaded_profile_handoffs" : prefix ? "loaded_profile_prefixes" :
                                leaf ? "loaded_profile_leaves" : "loaded_profile_bodies";
     auto& table = !profile.empty() ? manifest[profile_table][profile] :
                   manifest[call ? "loaded_call_handoffs" : handoff ? "loaded_extent_handoffs" :
@@ -4515,9 +4520,15 @@ class CalledPrefixes {
     targets.reserve(sites_.size());
     LoadedDispatch handoffs(LoadedDispatch::Scope::kHandoff);
     LoadedDispatch transfers(LoadedDispatch::Scope::kCallHandoff);
+    struct ProfileTables {
+      LoadedDispatch ends{LoadedDispatch::Scope::kProfileExtent};
+      LoadedDispatch calls{LoadedDispatch::Scope::kCallHandoff};
+    };
+    std::map<std::string, ProfileTables> profiles;
     const auto describe_end = [&](std::uint64_t address, const auto& sites,
                                   const LoadedDispatch::Entry& target, Json destination,
-                                  const artifact::OpenImageBinding* span = nullptr) {
+                                  const artifact::OpenImageBinding* span = nullptr,
+                                  const std::string& profile = {}) {
       destination["maximum_bias"] = target.maximum_bias;
       destination["bias_alignment"] = target.alignment;
       destination["linked_destination"] = address;
@@ -4526,13 +4537,18 @@ class CalledPrefixes {
       destination["requires"] = {"host_confirmed_extent_handoff", "exact_runtime_pc",
                                  "same_loaded_instance_and_valid_bias"};
       if (span) DescribeInertSpan(destination, *span);
+      auto& table = profile.empty() ? handoffs : profiles[profile].ends;
+      if (!profile.empty()) {
+        destination["target_profile"] = profile;
+        destination["requires"].push_back("supports_target_profile");
+      }
       for (const auto& [function, from] : sites.ends) {
         const auto* source = prefixes.Find(from);
-        if (!source || !handoffs.IncludeHandoff(from, *source, address, target, span)) return false;
-        const auto* combined = handoffs.Find(from);
+        if (!source || !table.IncludeHandoff(from, *source, address, target, span)) return false;
+        const auto* combined = table.Find(from);
         destination["maximum_bias"] = combined->maximum_bias;
         destination["bias_alignment"] = combined->alignment;
-        entries.at(function)["extent_handoff"] = destination;
+        entries.at(function)[profile.empty() ? "extent_handoff" : "profile_extent_handoff"] = destination;
       }
       return true;
     };
@@ -4559,13 +4575,14 @@ class CalledPrefixes {
       if (!ok) return false;
     }
     const auto description = backend.Describe();
-    backend.RecoverCalledPrefixes(targets, [&](artifact::CalledPrefix&& prefix) {
+    const auto publish = [&](const std::string& profile, artifact::CalledPrefix&& prefix) {
       if (!ok) return;
       const auto& binding = prefix.binding;
       const auto& paths = prefix.paths;
       const auto& sites = sites_.at(binding.entry);
       const auto name = (sites.calls.empty() ? "extent_" : "called_") + std::to_string(binding.entry);
-      const auto group = sites.calls.empty() ? "extent_prefixes" : "called_prefixes";
+      const auto group = profile.empty() ? (sites.calls.empty() ? "extent_prefixes" : "called_prefixes") :
+                         (sites.calls.empty() ? "profile_extent_prefixes" : "profile_called_prefixes");
       const ProviderLinks::Prefix owner{group, name};
       const auto file = name + ".prefix.inc";
       Json proof{{"path", file}, {"scope", "until_first_abrupt_completion_or_handoff"},
@@ -4629,6 +4646,11 @@ class CalledPrefixes {
       DescribeAccessSites(proof, paths);
       DescribeAccessRequirements(proof, paths);
       std::string header = "// Physical destination only. No callable contract. Hand off at external transfers.\n";
+      if (!profile.empty()) {
+        proof["target_profile"] = profile;
+        proof["requires"].push_back("supports_target_profile");
+        header += "// Requires target profile " + profile + ".\n";
+      }
       if (paths.requests > paths.tails)
         header += "// Requires call_with_resume and redirect. Only the exact link resumes locally.\n";
       if (paths.range_bytes)
@@ -4652,10 +4674,12 @@ class CalledPrefixes {
       if (!ok) return;
       manifest[group][name] = std::move(proof);
       for (const auto& site : sites.calls)
-        entries.at(site.function).at("call_summary").at("calls").at(site.position)["called_prefix"] = name;
+        entries.at(site.function).at("call_summary").at("calls").at(site.position)
+            [profile.empty() ? "called_prefix" : "profile_called_prefix"] = name;
       if (!prefix.maximum_bias) return;
       const LoadedDispatch::Entry target{*prefix.maximum_bias, binding.stride, file, paths.requests > paths.tails};
-      if (!sites.ends.empty() && !describe_end(binding.entry, sites, target, {{"table", group}, {"prefix", name}})) {
+      if (!sites.ends.empty() && !describe_end(binding.entry, sites, target, {{"table", group}, {"prefix", name}},
+                                                nullptr, profile)) {
         ok = false;
         return;
       }
@@ -4668,16 +4692,28 @@ class CalledPrefixes {
         const auto* start = std::get_if<artifact::VirtualAddress>(&fn.start);
         if (!start || site.offset >= fn.code.size() || site.offset > UINT64_MAX - start->value) continue;
         const auto* source = (kind == LoadedEntry::kBody ? bodies : prefixes).Find(start->value);
-        if (!source || !transfers.IncludeHandoff(start->value + site.offset, *source, binding.entry,
-                                                   target, nullptr, site.tail)) {
+        auto& table = profile.empty() ? transfers : profiles[profile].calls;
+        if (!source || !table.IncludeHandoff(start->value + site.offset, *source, binding.entry,
+                                             target, nullptr, site.tail)) {
           ok = false;
           return;
         }
-        entries.at(site.function).at("call_summary").at("calls").at(site.position)["call_handoff"] = true;
+        auto& edge = entries.at(site.function).at("call_summary").at("calls").at(site.position);
+        if (profile.empty()) edge["call_handoff"] = true;
+        else edge["profile_call_handoff"] = profile;
       }
+    };
+    backend.RecoverCalledPrefixes(targets, [&](artifact::CalledPrefix&& prefix) {
+      publish({}, std::move(prefix));
     }, [&](const artifact::OpenImageBinding& span) {
       if (ok) indexed(span.entry, sites_.at(span.entry), &span);
-    });
+    }, publish);
+    std::size_t ordinal = 0;
+    for (const auto& [profile, tables] : profiles) {
+      if (!ok || !tables.calls.Publish(directory, manifest, profile, ordinal) ||
+          !tables.ends.Publish(directory, manifest, profile, ordinal)) return false;
+      ++ordinal;
+    }
     return ok && handoffs.Publish(directory, manifest) && transfers.Publish(directory, manifest);
   }
 

@@ -469,9 +469,21 @@ class NativeBackend final : public Backend {
     return Calls().RecoverOpenLeaf(index);
   }
   void RecoverCalledPrefixes(std::span<const VirtualAddress> targets,
-                             const VisitCalledPrefix& visit, const VisitInertSpan& inert) const override {
+                             const VisitCalledPrefix& visit, const VisitInertSpan& inert,
+                             const VisitProfilePrefix& conditional) const override {
     if (targets.empty() || !unbound_.empty() || inferred_ranges_) return;
-    Calls().RecoverCalledPrefixes(linkage_.object.call_windows, targets, visit, inert);
+    native::CallIndex::EntryDecoder replay;
+    if (conditional && decoder_ && description_.profile_origin != "explicit") {
+      replay = [&](Bytes word) -> std::optional<std::pair<std::string, native::Decoder>> {
+        // The exploratory decoder borrows the observation list. Release
+        // its lock before solving or invoking any consumer.
+        std::lock_guard lock(alternative_mutex_);
+        observed_.clear();
+        if (!std::holds_alternative<native::Operation>(native::DecodeWord(word, 0, *decoder_))) return {};
+        return ReplayDecoder(description_.profile, observed_);
+      };
+    }
+    Calls().RecoverCalledPrefixes(linkage_.object.call_windows, targets, visit, inert, conditional, replay);
   }
   std::optional<ProcedurePrefix> RecoverProcedurePrefix(VirtualAddress address) const override {
     if (model_ == native::AddressModel::kSections || !unbound_.empty() || inferred_ranges_) return {};

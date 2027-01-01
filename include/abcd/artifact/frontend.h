@@ -1537,6 +1537,8 @@ struct CalledPrefix {
   std::vector<RecoveryEvidence::InstructionBoundary> instruction_stops{};
 };
 using VisitCalledPrefix = std::function<void(CalledPrefix&&)>;
+// Never dispatch a conditional destination through the selected profile.
+using VisitProfilePrefix = std::function<void(const std::string&, CalledPrefix&&)>;
 // All instructions in this interval preserve machine state on normal
 // execution. This is neither a function nor permission to skip a fetch.
 using VisitInertSpan = std::function<void(const OpenImageBinding&)>;
@@ -1620,7 +1622,7 @@ class Backend {
   virtual std::optional<ProcedurePrefix> RecoverProcedurePrefix(VirtualAddress) const { return {}; }
   // Distinct observed destinations in increasing order. Synchronous visit.
   virtual void RecoverCalledPrefixes(std::span<const VirtualAddress>, const VisitCalledPrefix&,
-                                     const VisitInertSpan& = {}) const {}
+                                     const VisitInertSpan& = {}, const VisitProfilePrefix& = {}) const {}
   // Checked entries are in ascending directory order from this backend.
   // Additional groups must be ordered by strictly increasing byte offset.
   // Only one indirect site may remain for the primary candidates. Match its

@@ -1864,6 +1864,86 @@ int main(){
   RunChecked({"./" + name + "-host"});
 }
 
+void ProfileDestinations(const Tools& tools, bool big) {
+  using floating_guest::Function;
+  const string name = big ? "profile-target-be" : "profile-target-le";
+  const auto folder = name + "-out";
+  floating_guest::Assemble(name, Function("caller", "b .Ltarget") + Function("limit", "blr x4") +
+      ".Ltarget:\n.inst 0xd503245f\nadd x0,x0,#1\nblr x3\nret\n", big);
+  RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", "-s", name + ".o", "-o", name});
+  const auto rows = Export(tools, name, folder, 3);
+  const auto manifest = Json::parse(Read(folder + "/manifest.json"));
+  Require(rows.size() == 2 && !manifest.contains("loaded_call_handoffs") &&
+          !manifest.contains("loaded_extent_handoffs") && manifest.contains("profile_called_prefixes"),
+          manifest.dump());
+  const auto& edge = rows[0].at("call_summary").at("calls").at(0);
+  const auto& end = rows[1].at("profile_extent_handoff");
+  Require(!edge.contains("called_prefix") && !edge.contains("call_handoff") &&
+          !rows[1].contains("extent_handoff") && edge.at("profile_called_prefix") == end.at("prefix"),
+          rows.dump());
+  const auto& proof = manifest.at("profile_called_prefixes").at(edge.at("profile_called_prefix").get<string>());
+  const auto& calls = manifest.at("loaded_profile_call_handoffs").at("arm64+bti");
+  const auto& ends = manifest.at("loaded_profile_extent_handoffs").at("arm64+bti");
+  Require(proof.at("target_profile") == "arm64+bti" && proof.at("steps") == 4 &&
+          !proof.at("binding_verified") && proof.at("call_requests")[0].at("resume_offset") == 12 &&
+          calls.at("entries") == 1 && ends.at("entries") == 1, proof.dump());
+  const auto base = Export(tools, name, name + "-base", 3, "arm64");
+  Require(!base[0].at("call_summary").at("calls")[0].contains("profile_called_prefix") &&
+          !base[1].contains("profile_extent_handoff"), base.dump());
+  Write(name + ".cc", "#include <string_view>\nusing u64=unsigned long long;\nusing u32=unsigned;\n"
+      "constexpr u64 caller=" + rows[0].at("va").dump() + "ull, limit=" + rows[1].at("va").dump() +
+      "ull, entry=" + edge.at("target_va").dump() + R"cpp(ull;
+struct RegisterState {
+  u64 x0=6,x3=91,x30=72,landing=0;
+  void branch_target_identification_at(u64 pc,unsigned option){
+    if(option!=1 || landing)throw 1;
+    landing=pc;
+  }
+};
+struct Host {
+  u64 bias,returned=0;
+  bool enabled=false,confirmed=false;
+  explicit Host(u64 base):bias(base){}
+  u64 image_load_bias() const {return bias;}
+  bool supports_target_profile(std::string_view p) const {return enabled && p=="arm64+bti";}
+  bool confirm_call_handoff(const RegisterState&,u64,u64,bool){return confirmed;}
+  bool confirm_extent_handoff(const RegisterState&,u64,u64){return confirmed;}
+  struct Reply {bool resumed;u64 destination;};
+  Reply call_with_resume(RegisterState& s,u64 pc,u64 target){
+    if(pc!=bias+entry+8 || target!=91 || s.x0!=7 || s.x30!=pc+4)throw 2;
+    return {true,pc+4};
+  }
+  void redirect(RegisterState&,u64,u64){throw 3;}
+  void return_to(RegisterState&,u64 pc){returned=pc;}
+};
+)cpp" + "#include \"" + folder + "/" + calls.at("path").get<string>() + "\"\n#include \"" +
+      folder + "/" + ends.at("path").get<string>() + "\"\nusing Calls=" + calls.at("type").get<string>() +
+      "<Host>;\nusing Ends=" + ends.at("type").get<string>() + R"cpp(<Host>;
+int main(){
+  for(u64 bias:{0ull,0x10000ull}){
+    Calls call(bias);
+    Ends end(bias);
+    RegisterState s;
+    auto invoke=[&]{return call.try_call_handoff(s,bias+caller,bias+entry,true);};
+    auto resume=[&]{return end.try_handoff(s,bias+limit,bias+entry);};
+    call.confirmed=end.confirmed=true;
+    if(invoke()||resume()||s.landing||s.x0!=6)return 1;
+    call.enabled=end.enabled=true;
+    call.confirmed=end.confirmed=false;
+    if(invoke()||resume()||s.landing||s.x0!=6)return 2;
+    call.confirmed=end.confirmed=true;
+    if(call.try_call_handoff(s,bias+caller,bias+entry,false)||end.try_handoff(s,bias+limit,bias+entry+4))return 3;
+    if(!invoke()||s.landing!=bias+entry||call.returned!=bias+entry+12)return 4;
+    s={};
+    if(!resume()||s.landing!=bias+entry||end.returned!=bias+entry+12)return 5;
+  }
+}
+)cpp");
+  RunChecked({"ccache", tools.compiler, "-std=c++20", "-c", name + ".cc", "-o", name + "-host.o"});
+  RunChecked({tools.compiler, name + "-host.o", "-o", name + "-host"});
+  RunChecked({"./" + name + "-host"});
+}
+
 void CalledRanges(const Tools& tools, bool big) {
   using floating_guest::Function;
   const string name = big ? "direct-ranges-be" : "direct-ranges-le";
@@ -5036,6 +5116,7 @@ int main(int argc, char** argv) try {
     CalledPrefixReplies(tools, big);
     ItaniumDeclarations(tools, big);
     CalledInstructionStops(tools, big);
+    ProfileDestinations(tools, big);
     ExtentHandoffs(tools, big);
     CalledRanges(tools, big);
     SymbolicLookup(tools, big);

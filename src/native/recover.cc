@@ -693,7 +693,9 @@ std::vector<artifact::Function> DiscoverCalledFunctions(
 void CallIndex::RecoverCalledPrefixes(std::span<const artifact::CodeWindow> windows,
                                       std::span<const artifact::VirtualAddress> targets,
                                       const artifact::VisitCalledPrefix& visit,
-                                      const artifact::VisitInertSpan& inert) const {
+                                      const artifact::VisitInertSpan& inert,
+                                      const artifact::VisitProfilePrefix& conditional,
+                                      const EntryDecoder& replay) const {
   if (model_ == AddressModel::kSections || windows.empty() || !DisjointWindows(windows)) return;
   for (std::size_t i = 0; i < targets.size(); ++i)
     if (targets[i].value % 4 || (i && targets[i - 1].value >= targets[i].value)) return;
@@ -726,20 +728,41 @@ void CallIndex::RecoverCalledPrefixes(std::span<const artifact::CodeWindow> wind
     flow.graph.SetLimit(bytes.size() / 4);
     ReadingLimits::Stops cuts;
     ReadingLimits limits{cuts};
-    const auto failure = detail::ExtendFlow(bytes, target_.decode, flow, base, 0, nullptr, &limits);
+    auto failure = detail::ExtendFlow(bytes, target_.decode, flow, base, 0, nullptr, &limits);
+    std::optional<Target> alternative;
+    std::string profile;
+    if (failure && !failure->offset && failure->feature_disabled && conditional && replay &&
+        model_ == AddressModel::kRebased) {
+      // Keep the original ownership bounds. No primary graph, cut or
+      // conclusion can enter the alternate physical solve.
+      auto exact = replay(bytes.first(4));
+      if (!exact || exact->first.empty() || !exact->second) continue;
+      profile = std::move(exact->first);
+      alternative = target_;
+      alternative->decode = std::move(exact->second);
+      flow = {};
+      flow.graph.SetLimit(bytes.size() / 4);
+      cuts.clear();
+      limits = ReadingLimits{cuts};
+      failure = detail::ExtendFlow(bytes, alternative->decode, flow, base, 0, nullptr, &limits);
+    }
     // A stop sink also accepts arbitrary fallthrough. Only a final call
     // has a resume protocol at an inferred window end.
     if (failure || (limits.resume_outside && flow.graph[flow.graph.size() - 1].operation->op != Op::kCall)) {
       // A fully decoded inert window can end only by falling through.
       // Require the immediately following indexed entry, never a guessed
       // window boundary or the next unowned call target.
-      if (inert && model_ == AddressModel::kRebased && next != addresses_.end() &&
+      if (!alternative && inert && model_ == AddressModel::kRebased && next != addresses_.end() &&
           !next->ambiguous && !next->location.first && next->location.second == end &&
           flow.instructions == bytes.size() / 4 && flow.graph.InertSpan())
         inert({address, bytes.size(), 4});
       continue;
     }
-    if (!visit || flow.boundaries.environment_transfer || !flow.instructions) continue;
+    if ((!alternative && !visit) || flow.boundaries.environment_transfer || !flow.instructions) continue;
+    const auto publish = [&](artifact::CalledPrefix&& result) {
+      if (alternative) conditional(profile, std::move(result));
+      else visit(std::move(result));
+    };
     const bool leaf = !flow.has_register_jumps && flow.calls.empty() && cuts.empty();
     const auto words = flow.graph.extent();
     // A pre-instruction stop occupies a word but executes no instruction.
@@ -755,18 +778,19 @@ void CallIndex::RecoverCalledPrefixes(std::span<const artifact::CodeWindow> wind
     if (fragmented) prefix.fragmented_instructions = flow.instructions + skipped;
     // Never insert inferred stops into the address index or publish a
     // callee contract. The open lowering uses the linked PC, not index 0.
-    CallIndex isolated({&prefix, 1}, model_, target_, solve_, reading_);
+    const auto& selected = alternative ? *alternative : target_;
+    CallIndex isolated({&prefix, 1}, model_, selected, solve_, reading_);
     if (leaf || fragmented) {
       if (model_ != AddressModel::kRebased) continue;
       // Only the physical entry is known. A verified machine return does
       // not prove the calling convention or create a new function range.
       std::ranges::sort(cuts, {}, &artifact::RecoveryEvidence::InstructionBoundary::offset);
-      auto machine = isolated.RecoverOpenMachine(0, target_, cuts);
+      auto machine = isolated.RecoverOpenMachine(0, selected, cuts);
       if (!machine || !machine->binding || machine->requires_supervisor ||
           machine->paths.reachable != flow.instructions + skipped) continue;
       const auto& binding = *machine->binding;
-      visit({std::move(machine->body), binding, {}, {}, machine->paths, binding.ExtentBiasLimit(),
-             {}, std::move(cuts)});
+      publish({std::move(machine->body), binding, {}, {}, machine->paths, binding.ExtentBiasLimit(),
+               {}, std::move(cuts)});
       continue;
     }
     artifact::RecoveryEvidence evidence;
@@ -811,9 +835,9 @@ void CallIndex::RecoverCalledPrefixes(std::span<const artifact::CodeWindow> wind
         requests.back().offset != binding->bytes - binding->stride ||
         evidence.verification.open_paths.fallthrough_exit)) continue;
     for (auto& call : requests) DescribeFirstHop(call);
-    visit({std::move(evidence.open_body), *binding, std::move(stops), std::move(requests),
-           evidence.verification.open_paths, relation.maximum_bias, std::move(prior_loads),
-           std::move(evidence.reading_stops)});
+    publish({std::move(evidence.open_body), *binding, std::move(stops), std::move(requests),
+             evidence.verification.open_paths, relation.maximum_bias, std::move(prior_loads),
+             std::move(evidence.reading_stops)});
   }
 }
 

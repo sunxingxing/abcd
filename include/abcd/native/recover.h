@@ -1462,10 +1462,13 @@ class CallIndex {
   // Independent decode and solve. No call resolution or cached contracts.
   std::optional<artifact::CheckedSource> RecoverCheckedLeaf(std::size_t index) const;
   std::optional<artifact::EntryRegion> RecoverEntry(std::size_t index) const;
+  using EntryDecoder = std::function<std::optional<std::pair<std::string, Decoder>>(artifact::Bytes)>;
   void RecoverCalledPrefixes(std::span<const artifact::CodeWindow> windows,
                              std::span<const artifact::VirtualAddress> targets,
                              const artifact::VisitCalledPrefix& visit,
-                             const artifact::VisitInertSpan& inert = {}) const;
+                             const artifact::VisitInertSpan& inert = {},
+                             const artifact::VisitProfilePrefix& conditional = {},
+                             const EntryDecoder& replay = {}) const;
   std::optional<artifact::JumpRegion> RecoverJumpRegion(
       std::size_t index, std::span<const std::size_t> offsets) const;
   std::optional<artifact::OpenTailLeaf> RecoverOpenLeaf(std::size_t index) const {
