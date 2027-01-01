@@ -8,6 +8,7 @@
 #include <source_location>
 
 #include "abcd/ir/integer_use.h"
+#include "condition_values.h"
 #include "frame_origins.h"
 #include "parameter_origin.h"
 #include "scalar_transfer.h"
@@ -520,6 +521,29 @@ void CheckPredicates() {
     CheckInputs(op, {});
   }
 }
+void CheckExtendedPredicates() {
+  using abcd::native::detail::HasPredicateOperands;
+  constexpr unsigned zero = 31;
+  Operation op{Op::kSub, 32, zero, 2, 3};
+  op.flags = true;
+  op.right_extension = {16, true};
+  for (unsigned distance : {0u, 4u}) {
+    op.distance = distance;
+    Check(HasPredicateOperands(op, zero, true));
+    Check(!HasPredicateOperands(op, zero, false));
+    op.immediate = true;
+    Check(!HasPredicateOperands(op, zero, true));
+    op.immediate = false;
+  }
+  op.left_stack = true;
+  Check(!HasPredicateOperands(op, zero, true));
+  op.left_stack = false;
+  op.right_extension.width = 64;
+  Check(!HasPredicateOperands(op, zero, true));
+  op.right_extension.width = 16;
+  op.op = Op::kAnd;
+  Check(!HasPredicateOperands(op, zero, true));
+}
 }  // namespace
 
 int main() {
@@ -534,4 +558,5 @@ int main() {
   CheckProductTranslation();
   CheckTranslatedFlags();
   CheckPredicates();
+  CheckExtendedPredicates();
 }

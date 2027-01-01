@@ -271,6 +271,17 @@ std::vector<Probe> IntegerProbes() {
                       {"sub_flags(s,", " >= ", " >> 3)"}, {"s.c"}});
     result.push_back({"bics " + reg + "zr," + reg + "0," + reg + "1,ror #5\ncsel x0,x0,x1,ne",
                       {"logical_flags(s,", " & ~std::rotr(", ") != 0"}, {"s.z"}});
+    for (const string extension : {"uxtb", "uxth", "uxtw", "sxtb", "sxth", "sxtw"}) {
+      for (const string distance : {"", " #4"}) {
+        const string args = reg + "0,w1," + extension + distance;
+        result.push_back({"cmp " + args + "\ncsel x0,x0,x1,lt",
+                          {"sub_flags(s,", " < "}, {"s.n", "s.v"}});
+        result.push_back({"cmn " + args + "\ncsel x0,x0,x1,hs",
+                          {"add_flags(s,", " > (~" + width + " - "}, {"s.c"}});
+      }
+    }
+    result.push_back({"cbz x1,1f\ncmp " + reg + "0,w1,sxth #2\n1: csel x0,x0,x1,lo",
+                      {"sub_flags(s,", "short(", "!s.c"}, {" < "}, false});
     result.push_back({"cbz x1,1f\n" + add + "1: csel x0,x0,x1,hs",
                       {"s.c"}, {" > (~"}, false});
     // Every path overwrites Rd, but the last NZCV update survives.

@@ -1232,12 +1232,20 @@ string ArithmeticRight(unsigned bits, const string& value, const string& distanc
   return (bits == 32 ? "u32(" : "u64(") + SignedView(bits, value) + " >> " + distance + ")";
 }
 
+string Transfer(unsigned bits, native::BitField range, bool sign_extend, string field);
+
+string ExtendOperand(unsigned bits, native::Extension extension, string value) {
+  if (!extension.width) return value;
+  return Transfer(bits, {0, 0, extension.width}, extension.sign, std::move(value));
+}
+
 // The producer and a proven consumer use the same unsigned word, even
 // when the comparison subsequently interprets that word as signed.
 string ShiftOperand(const Operation& op, string value) {
   if (!op.distance) return value;
   const auto distance = to_string(op.distance);
-  switch (op.shift) {
+  // Extended arithmetic always shifts left after widening.
+  switch (op.right_extension.width ? native::Shift::kLeft : op.shift) {
     case native::Shift::kLeft:
     case native::Shift::kRight:
       return "(" + value + (op.shift == native::Shift::kLeft ? " << " : " >> ") + distance + ")";
@@ -1283,7 +1291,8 @@ string ProvenPredicate(native::PredicateCursor& predicates, std::size_t site,
       };
       auto left = operand(producer.left, binding.left);
       auto right = producer.immediate ? Constant(producer.value, bits)
-                                      : ShiftOperand(producer, operand(producer.right, binding.right));
+          : ShiftOperand(producer, ExtendOperand(bits, producer.right_extension,
+                                                operand(producer.right, binding.right)));
       if (producer.op == Op::kAnd || producer.op == Op::kAndNot) {
         if (condition > 1) return {};
         if (producer.op == Op::kAndNot) right = "~" + right;
@@ -2989,9 +2998,7 @@ string Assignment(const Operation& o, native::PredicateCursor& predicates,
       value = Reg(id, bits);
       if (register_word) *register_word = bits == 32 && id != kRegisters.zero;
     }
-    if (!extension.width) return value;
-    return Transfer(bits, {0, 0, extension.width}, extension.sign,
-                    std::move(value));
+    return ExtendOperand(bits, extension, std::move(value));
   };
   bool widened_word = false;
   auto left = o.op == Op::kStackAddress
@@ -3086,7 +3093,7 @@ string Assignment(const Operation& o, native::PredicateCursor& predicates,
   } else if (entry_index) {
     right += " * " + Constant(std::uint64_t{1} << o.distance, 64);
   } else if (o.right_extension.width && o.distance) {
-    right = "(" + right + " << " + to_string(o.distance) + ")";
+    right = ShiftOperand(o, std::move(right));
   } else if (!o.immediate && o.distance && o.op != Op::kInsert &&
              o.op != Op::kConstant) {
     factor = binding.SelfScale(o);
