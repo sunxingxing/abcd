@@ -177,6 +177,8 @@ Examples Mixed() {
       {"raw_split", "stp w1,w2,[x3],#8\nstrb w1,[x4,#2]\nret"},
       {"raw_local", save_link + "add x3,sp,#8\nbl raw_split\n" + restore_link,
        unproven, {30}, "raw_split", 8},
+      {"raw_mixed", save_link + "cbz x0,1f\nadd x3,sp,#8\n1: bl raw_split\n" + restore_link,
+       unproven, {}, "raw_split", 12},
       {"raw_local_join", save_link + "add x4,sp,#8\ncbz x0,1f\nadd x4,sp,#13\n"
                                     "1: bl raw_split\n" + restore_link, unproven, {30}, "raw_split", 16},
       {"raw_local_overrun", save_link + "add x3,sp,#9\nbl raw_split\n" + restore_link,
@@ -1099,6 +1101,15 @@ void CheckFrameContinuation(const string& cli, bool reverse) {
       {"write_save", save + "add x0,sp,#24\nbl copy_pair\n" + reload},
       {"local", save + "mov x0,sp\nbl write_index\n" + reload},
       {"joined", save + "mov x0,sp\ncbz x4,1f\nadd x0,sp,#8\n1: bl write_index\n" + reload},
+      {"mixed", save + "cbz x4,1f\nmov x0,sp\n1: bl write_index\n" + reload},
+      {"release_at", "add x0,x0,x2\nstlr x1,[x0]\nret"},
+      {"combined", save + "cbz x4,1f\nmov x0,sp\n1: bl write_index\n"
+                         "mov x0,sp\nbl release_at\n" + reload},
+      {"combined_save", save + "bl write_index\nadd x0,sp,#24\nbl release_at\n" + reload},
+      {"combined_open", save + "bl write_index\ncbz x4,1f\nmov x0,sp\n1: bl release_at\n" + reload},
+      {"mixed_select", save + "add x5,sp,#8\ncsel x0,x0,x5,eq\nbl write_index\n" + reload},
+      {"mixed_save", save + "cbz x4,1f\nadd x0,sp,#24\n1: bl write_index\n" + reload},
+      {"mixed_past", save + "cbz x4,1f\nadd x0,sp,#32\n1: bl write_index\n" + reload},
       {"save_base", save + "add x0,sp,#24\nbl write_index\n" + reload},
       {"joined_save", save + "mov x0,sp\ncbz x4,1f\nadd x0,sp,#24\n1: bl write_index\n" + reload},
       {"past", save + "add x0,sp,#32\nbl write_index\n" + reload}};
@@ -1111,8 +1122,24 @@ void CheckFrameContinuation(const string& cli, bool reverse) {
   Rows rows;
   for (const auto& row : manifest.at("entries")) rows.emplace(row.at("symbol").get<string>(), row);
   Require(rows.at("read_local").contains("checked_return"), rows.at("read_local").dump());
-  for (auto name : {"save_base", "joined_save", "past", "write_save"})
+  for (auto name : {"save_base", "joined_save", "past", "write_save", "mixed_save", "mixed_past",
+                    "combined_save", "combined_open"})
     Require(!rows.at(name).contains("checked_return"), rows.at(name).dump());
+  const auto& combined = rows.at("combined");
+  Require(combined.at("refused") == unproven && combined.contains("checked_return"), combined.dump());
+  const auto& sites = combined.at("checked_return").at("observations").at("stack_aliases");
+  Require(sites.size() == 2 && sites.at(0).at("possible_frame_arguments") == Json::array({0}) &&
+          sites.at(1).at("local_frame_arguments") == Json::array({0}) &&
+          !sites.at(1).at("known_footprint").get<bool>(), sites.dump());
+  for (auto name : {"mixed", "mixed_select"}) {
+    const auto& row = rows.at(name);
+    Require(row.at("refused") == unproven && row.contains("checked_return"), row.dump());
+    const auto& alias = row.at("checked_return").at("observations").at("stack_aliases").at(0);
+    const auto locals = name == string("mixed_select") ? Json::array({5}) : Json::array();
+    Require(alias.at("possible_frame_arguments") == Json::array({0}) &&
+            alias.value("local_frame_arguments", Json::array()) == locals &&
+            !alias.at("known_footprint").get<bool>(), alias.dump());
+  }
   for (auto name : {"local", "joined"}) {
     const auto& row = rows.at(name);
     Require(row.at("refused") == unproven && row.contains("checked_return"), row.dump());
@@ -1130,6 +1157,12 @@ struct RegisterState {
   u64 x0 = 0, x1 = 91, x2 = 0, x3 = 17, x4 = 0, x30 = 123, sp = 96;
   u64 words[12]{};
   unsigned reads = 0, writes = 0;
+  bool fault = false;
+  template<int Bits> void store_release_le(u64 p, u64 v, bool stack, bool tagged) {
+    if (stack || !tagged || writes != 4 || reads != 1 || sp != 64) throw 3;
+    if (fault) throw 4;
+    store_le<Bits>(p, v, stack, tagged);
+  }
   template<int Bits> void store_le(u64 p, u64 v, bool, bool) {
     if (Bits != 64 || p >= 96 || p % 8) throw 1;
     words[p/8] = v;
@@ -1142,13 +1175,41 @@ struct RegisterState {
   }
 };
 )cpp";
-  for (auto name : {"write_index", "local", "joined"}) {
+  out << Read(directory / rows.at("release_at").at("source").get<string>()) << '\n';
+  for (auto name : {"write_index", "local", "joined", "mixed", "combined"}) {
     const auto& checked = rows.at(name).at("checked_return");
     out << Read(directory / checked.at("path").get<string>()) << "\nconstexpr auto run_" << name
         << " = &" << checked.at("entry").get<string>() << ";\n";
   }
   out << R"cpp(
 int main() {
+  for (unsigned trial = 0; trial < 3; ++trial) {
+    RegisterState s;
+    s.x2 = trial == 1 ? 24 : 0;
+    s.fault = trial == 2;
+    try {
+      if (run_combined(s) != (trial == 0) || s.fault || s.writes != 5 || s.reads != 3 ||
+          s.sp != 96 || s.x30 != (trial == 1 ? 91 : 123) ||
+          s.x0 != (trial == 1 ? 17 : 91)) return 6;
+    } catch (int code) {
+      if (!s.fault || code != 4 || s.sp != 64 || s.writes != 4 || s.reads != 1) return 7;
+    }
+  }
+  for (unsigned trial = 0; trial < 5; ++trial) {
+    RegisterState s;
+    s.x4 = trial == 0;
+    s.x0 = trial < 2 ? 16 : 88;
+    if (trial == 3) s.x1 = s.x30;
+    if (trial == 4) {
+      s.x0 = 48;
+      if (run_mixed(s) || s.writes != 4 || s.reads != 1 ||
+          s.sp != 64 || s.x30 != 91 || s.x0 != 48) return 5;
+      continue;
+    }
+    if (run_mixed(s) != (trial != 2) || s.writes != 4 || s.reads != 3 ||
+        s.sp != 96 || s.x30 != (trial == 2 ? 91 : 123) ||
+        s.x0 != (trial == 0 ? 91 : 17) || s.words[2] != (trial == 1 ? 91 : 0)) return 4;
+  }
   for (unsigned trial = 0; trial < 5; ++trial) {
     RegisterState s;
     s.x4 = trial == 4;

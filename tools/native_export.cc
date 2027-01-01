@@ -870,6 +870,8 @@ void DescribeStackAliases(Json& observations, const artifact::CheckedSource& che
               {"known_footprint", !site.writes.empty()}};
     for (auto mask = site.local_frame_arguments; mask; mask &= mask - 1)
       item["local_frame_arguments"].push_back(std::countr_zero(mask));
+    for (auto mask = site.possible_frame_arguments; mask; mask &= mask - 1)
+      item["possible_frame_arguments"].push_back(std::countr_zero(mask));
     for (const auto& save : site.saves) {
       item["saves"].push_back({{save.vector_low64 ? "vector_low64" : "register", save.reg},
                                {"begin", save.begin}, {"end", save.end}});

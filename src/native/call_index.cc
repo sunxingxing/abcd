@@ -3833,8 +3833,12 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
       return attach_store_effect(caller, site, proof);
     if (op.op != Op::kTailCall) {
       if (!attach_leaf_writer(caller, site, false, proof.abi.StateWriteBases())) return false;
-      if (caller.effects.checked && proof.abi.Status() == Summary::kTailWriter && proof.record)
-        caller.effects.external_write_sites.back().raw_writes = proof.record->parameter_writes;
+      if (caller.effects.checked) {
+        auto& writer = caller.effects.external_write_sites.back();
+        if (proof.abi.Status() == Summary::kTailWriter && proof.record)
+          writer.raw_writes = proof.record->parameter_writes;
+        writer.state_return = proof.abi.Contract().Proves(ir::CallGuarantee::kReturnConvention);
+      }
       return true;
     }
     // The ABI walk still validates the outgoing frame. Leave this edge

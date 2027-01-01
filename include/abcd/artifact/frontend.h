@@ -632,6 +632,8 @@ struct CheckedWrite {
   std::vector<Write> writes{};
   // Argument bases in local storage, not a bound on the callee's writes.
   std::uint32_t local_frame_arguments = 0;
+  // Only some paths have a known local base. The full alias barrier applies.
+  std::uint32_t possible_frame_arguments = 0;
 };
 
 struct DispatchStop {

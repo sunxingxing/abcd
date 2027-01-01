@@ -103,7 +103,7 @@ struct FlowStorage {
 struct RegisterFacts {
   enum class Purpose {
     kStackIndex, kCallTarget, kFrameBase, kUnwindFrame, kAddressIndex, kLinkSite, kForwardedAddress,
-    kFrameArgument, kPossibleFrameArgument, kFrameMinimum, kFrameMaximum,
+    kFrameArgument, kPossibleFrameMinimum, kPossibleFrameMaximum, kFrameMinimum, kFrameMaximum,
     kStoredInput, kDerivedArgument, kForwardedWord, kAddressUpdate, kEntryTarget,
     kCodeArgument, kPointerSlot, kPointerIndex, kPointerTable, kCallbackInput, kTargetLoad,
     kTableBase, kTableAnchor, kTableIndexUpper, kTableBaseLoad, kTableEntryBase,
@@ -131,33 +131,39 @@ struct RegisterFacts {
   // Never borrow the solver arena across recovery or a call-index entry.
   struct FrameSources;
   std::shared_ptr<const FrameSources> frame_sources;
-  // One search per site. A closed join contributes its entire base
-  // interval. This checks pointer positions, never the extent of writes.
+  struct FrameBases {
+    std::uint32_t local = 0;
+    std::uint32_t possible = 0;
+  };
+  // Open joins contribute only their known frame leaves. The caller must
+  // explicitly accept unknown addresses as well as the reported interval.
   template<class Accept>
-  std::optional<std::uint32_t> LocalFrameBases(std::size_t site, std::uint32_t mask,
-                                               Accept accept) const {
-    std::uint32_t found = 0;
+  std::optional<FrameBases> LocalFrameBases(std::size_t site, std::uint32_t mask,
+                                            Accept accept) const {
+    FrameBases found;
     if (!mask) return found;
     auto it = std::ranges::lower_bound(reads, site, {}, &Read::instruction);
     for (; it != reads.end() && it->instruction == site; ++it) {
       if (it->argument >= 32 || !(mask & (1u << it->argument))) continue;
-      if (it->purpose == Purpose::kPossibleFrameArgument) return {};
-      if (it->purpose != Purpose::kFrameArgument && it->purpose != Purpose::kFrameMinimum) continue;
+      const bool open = it->purpose == Purpose::kPossibleFrameMinimum;
+      if (!open && it->purpose != Purpose::kFrameArgument && it->purpose != Purpose::kFrameMinimum)
+        continue;
       const auto first = std::bit_cast<std::int64_t>(it->value);
       auto last = first;
-      if (it->purpose == Purpose::kFrameMinimum) {
-        const auto upper = At(site, Purpose::kFrameMaximum, it->argument);
+      if (open || it->purpose == Purpose::kFrameMinimum) {
+        const auto upper = At(site, open ? Purpose::kPossibleFrameMaximum : Purpose::kFrameMaximum,
+                              it->argument);
         if (!upper) return {};
         last = std::bit_cast<std::int64_t>(*upper);
       }
-      if (first > last || last >= 0 || !accept(it->argument, {first, last + 1})) return {};
-      found |= 1u << it->argument;
+      if (first > last || last >= 0 || !accept(it->argument, {first, last + 1}, open)) return {};
+      (open ? found.possible : found.local) |= 1u << it->argument;
     }
     return found;
   }
   bool MayPassFrame(std::size_t site, unsigned slot) const {
     return At(site, Purpose::kFrameArgument, slot) || At(site, Purpose::kFrameMinimum, slot) ||
-           At(site, Purpose::kPossibleFrameArgument, slot);
+           At(site, Purpose::kPossibleFrameMinimum, slot);
   }
   const Read* Find(std::size_t instruction, Purpose purpose, unsigned argument = 0) const;
   std::optional<std::uint64_t> At(std::size_t instruction,
@@ -414,6 +420,9 @@ struct CallEffects {
     std::uint32_t inputs = UINT32_MAX;
     // Borrowed from the closed record for checked local ranges and diagnostics.
     std::span<const ParameterWriteRanges> raw_writes{};
+    // A closed full-state adapter can prove return without a footprint.
+    // This never proves that it preserves the caller's memory.
+    bool state_return = false;
   };
   std::vector<ExternalWrite> external_write_sites;
   std::span<const std::size_t> checked_dependencies{};
@@ -629,18 +638,23 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
         ? std::ranges::lower_bound(writers, i, {}, &CallEffects::ExternalWrite::site)
         : writers.end();
     bool external_writer = writer_site != writers.end() && writer_site->site == i;
-    std::uint32_t local_frame_arguments = 0;
+    RegisterFacts::FrameBases frame_bases;
     if (external_writer && possible_frame_inputs) {
       // A checked child can write through any verified local base. For a
       // closed raw writer also prove every local range, keeping the full
       // alias barrier for writes through the other arguments.
       const auto ranges = writer_site->raw_writes;
       const auto bases = reads.LocalFrameBases(i, possible_frame_inputs & writer_site->inputs,
-          [&](unsigned slot, ir::MemoryRange locations) {
+          [&](unsigned slot, ir::MemoryRange locations, bool open) {
             if (!Policy::AllowsFrameWrites(state, locations)) return false;
-            if (ranges.empty())
-              return effects.entry_region && effects.return_checks &&
-                  std::ranges::binary_search(effects.checked_dependencies, flow.graph[i].target);
+            if (ranges.empty()) {
+              if (!effects.entry_region || !effects.return_checks) return false;
+              // Keep actual writes and reloads in the full-state region.
+              // Open bases additionally require a checked child.
+              if (!open && writer_site->state_return) return true;
+              return std::ranges::binary_search(effects.checked_dependencies, flow.graph[i].target);
+            }
+            if (open) return false;
             const auto group = std::ranges::find(ranges, slot, &ParameterWriteRanges::slot);
             if (group == ranges.end() || group->bytes.empty()) return false;
             for (auto relative : group->bytes) {
@@ -651,7 +665,7 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
           });
       if (!bases)
         return std::string_view{"unproven_callee"};
-      local_frame_arguments = *bases;
+      frame_bases = *bases;
     }
     if (!calls.empty() && (op.PlainDirectCall() || flow.BoundRegisterCall(flow.graph[i]))) {
       auto call = std::ranges::lower_bound(calls, i, {}, &StateCall::site);
@@ -708,7 +722,8 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
           {flow.graph[i].Word(i) * 4, external_writer}, state.entry_inputs});
       // Save identities only disappear at merges. Retain the first
       // snapshot as a conservative superset, intersecting entry identities.
-      it->second.evidence.local_frame_arguments |= local_frame_arguments;
+      it->second.evidence.local_frame_arguments |= frame_bases.local;
+      it->second.evidence.possible_frame_arguments |= frame_bases.possible;
       if (writer_site != writers.end() && writer_site->site == i)
         it->second.raw_writes = writer_site->raw_writes;
       if (fresh) Policy::DescribeSaves(state, it->second.evidence);

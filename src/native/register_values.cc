@@ -955,14 +955,14 @@ class RegisterValues {
     for (auto id : work) seen[id] = false;
     work.clear();
     if (low > high) return;
-    if (!complete) {
-      result.reads.push_back({read.instruction, 0, Purpose::kPossibleFrameArgument, read.argument});
-      return;
-    }
+    // An open join bounds only the recognized frame leaves. Keep both
+    // endpoints separate from the closed proof consumed by typed stores.
     result.reads.push_back({read.instruction, static_cast<std::uint64_t>(low),
-                            Purpose::kFrameMinimum, read.argument});
+                            complete ? Purpose::kFrameMinimum : Purpose::kPossibleFrameMinimum,
+                            read.argument});
     result.reads.push_back({read.instruction, static_cast<std::uint64_t>(high),
-                            Purpose::kFrameMaximum, read.argument});
+                            complete ? Purpose::kFrameMaximum : Purpose::kPossibleFrameMaximum,
+                            read.argument});
   }
 
   RegisterFacts Run() {
@@ -6974,7 +6974,8 @@ const RegisterFacts::Read* RegisterFacts::Find(std::size_t instruction,
   for (auto it = found; it != reads.end() && it->instruction == instruction;
        ++it)
     if (it->purpose == purpose &&
-        ((purpose != Purpose::kFrameArgument && purpose != Purpose::kPossibleFrameArgument &&
+        ((purpose != Purpose::kFrameArgument && purpose != Purpose::kPossibleFrameMinimum &&
+          purpose != Purpose::kPossibleFrameMaximum &&
           purpose != Purpose::kFrameMinimum && purpose != Purpose::kFrameMaximum &&
           purpose != Purpose::kForwardedAddress &&
           purpose != Purpose::kDerivedArgument && purpose != Purpose::kForwardedWord &&
