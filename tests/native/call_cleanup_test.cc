@@ -289,12 +289,14 @@ struct Suite {
   void Run();
   void Actions(const string& body);
   void Frames();
+  void VectorFrames();
   void Slots();
   void Shared(const string& shared);
   void Control();
 };
 
 void Suite::Run() {
+  VectorFrames();
   const auto simple = Export("simple", program);
   Require(simple.Root().at("instructions") == 7 && simple.Root().at("cleanup_calls") == 1 &&
               simple.Root().at("unwind_contract") == "phase2_resume_v1", simple.rows.dump());
@@ -413,6 +415,83 @@ void Suite::Actions(const string& body) {
       {"no_pad", Action({0, 0}, {4, 4, 0, 1})},
   };
   for (const auto& input : bad) Export(input.name, input.operations, "unverified_exception_table");
+}
+
+void Suite::VectorFrames() {
+  auto frame = Replace(program, "str x30,[sp,#-16]!", "str x30,[sp,#-32]!");
+  frame = Replace(frame, ".cfi_def_cfa_offset 16\n.cfi_offset 30,-16",
+                  ".cfi_def_cfa_offset 32\n.cfi_offset 30,-32\nstr d8,[sp,#8]\n"
+                  ".cfi_offset 72,-24\nfmov d8,x0");
+  frame = Replace(frame, "ldr x30,[sp],#16", "ldr d8,[sp,#8]\nldr x30,[sp],#32");
+  frame = Replace(Replace(frame, store, "str x2,[sp,#24]"), "4,4,16,0", "12,4,28,0");
+  for (unsigned reg : {8u, 15u}) {
+    auto input = Replace(Replace(frame, "d8", "d" + to_string(reg)), "72,-24", to_string(64 + reg) + ",-24");
+    const auto result = Export("vector_frame_" + to_string(reg), input);
+    Require(result.Root().at("cleanup_calls") == 1, result.Root().dump());
+    string state = R"cpp(
+#include <array>
+#include <cassert>
+using u64 = unsigned long long;
+struct RegisterState {
+  struct Unwind {u64 object,selector;};
+  std::array<u64,2> vectors[32]{};
+  u64 x0=64,x1=0,x2=0,x30=55,sp=128,link=0,saved=0;
+  bool fail=false, resumed=false;
+  template<unsigned bits> void store_le(u64 at,u64 value,bool stack,bool){
+    assert(bits==64 && stack && sp==(at==96 ? 128 : 96));
+    if(at==96){assert(value==55);link=value;}
+    else if(at==104){assert(value==987);saved=value;}
+    else assert(at==120 && value==104 && fail);
+  }
+  template<unsigned bits> u64 load_le(u64 at,bool stack,bool){
+    assert(bits==64);
+    if(stack){assert(at==96 || at==104);return at==96?link:saved;}
+    assert(at==64 && saved==987 && vectors[REG][0]==64);
+    if(fail)throw Unwind{101,3};
+    return 77;
+  }
+  void enter_cleanup(const Unwind&,u64 landing,u64){
+    assert(landing==START+28 && link==55 && saved==987 && sp==96);
+  }
+  void prepare_resume(const Unwind&,u64){
+    assert(x0==101 && x1==3 && x2==104 && saved==987 && sp==96);
+    resumed=true;
+  }
+};
+)cpp";
+    string main = R"cpp(
+int main(){
+  for(bool fail:{false,true}){
+    RegisterState s;
+    s.vectors[REG]={987,654};
+    s.fail=fail;
+    try{
+      function_0(s);
+      assert(!fail && s.sp==128 && s.x30==55 && s.x0==77 && s.vectors[REG][0]==987);
+    }catch(const RegisterState::Unwind&){
+      assert(fail && s.resumed && s.saved==987);
+    }
+  }
+}
+)cpp";
+    state = Replace(state, "START", result.Root().at("va").dump());
+    if (big) state = Replace(state, "_le(", "_be(");
+    floating_guest::Write("vector.cc", Replace(state + result.code + main, "REG", to_string(reg)));
+    RunChecked({"ccache", tools.compiler, "-std=c++20", "-O2", "-UNDEBUG", "-c", "vector.cc", "-o", "vector.o"});
+    RunChecked({tools.compiler, "vector.o", "-o", "vector-host"});
+    RunChecked({"./vector-host"});
+    outcomes += 2;
+  }
+  constexpr auto refused = "unverified_unwind_frame";
+  Export("wrong_vector", Replace(frame, "72,-24", "73,-24"), refused, 12);
+  Export("wrong_slot", Replace(frame, "72,-24", "72,-16"), refused, 12);
+  Export("missing_vector", Replace(frame, ".cfi_offset 72,-24", ""), refused, 12);
+  Export("wrong_bank", Replace(frame, "72,-24", "8,-24"), refused, 12);
+  Export("internal_id", Replace(frame, "72,-24", "32,-24"), refused, 12);
+  Export("volatile_low", Replace(frame, "72,-24", "71,-24"), refused, 12);
+  Export("volatile_high", Replace(frame, "72,-24", "80,-24"), refused, 12);
+  const auto overwrite = Replace(frame, "fmov d8,x0", "str x0,[sp,#8]");
+  Export("overwritten_vector", Replace(overwrite, "ldr d8,[sp,#8]", "nop"), refused, 12);
 }
 
 void Suite::Frames() {

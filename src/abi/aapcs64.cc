@@ -16,6 +16,14 @@
 namespace abcd::abi {
 using native::Op;
 using Offset = std::int64_t;
+namespace {
+// Protected D8..D15 occupy IDs 32..39. Other low halves can carry copies.
+constexpr unsigned VectorLowId(unsigned reg) {
+  return 32u + (reg + 32u - 8u) % 32u;
+}
+static_assert(VectorLowId(8) == 32 && VectorLowId(15) == 39 && VectorLowId(7) == 63);
+}  // namespace
+
 Aapcs64::State Aapcs64::Entry(bool track_stack_reads) {
   State state;
   if (track_stack_reads) state.initialized.Enable();
@@ -139,10 +147,16 @@ bool Aapcs64::VerifyUnwind(const State& state,
   auto required = state.dirty | (std::uint64_t{1} << roles.link);
   std::uint64_t seen = 0;
   for (const auto& save : row.saves) {
-    const auto id = save.column;
-    if ((id != roles.link &&
-         (id < roles.first_preserved || id > roles.last_preserved)) ||
-        id >= 32 || save.offset < state.offset || save.offset > -8 ||
+    // AADWARF64 columns are not internal save IDs. Without an explicit
+    // wider context only the low doubleword is recoverable.
+    constexpr unsigned vector_base = 64;
+    auto id = save.column;
+    if (id >= vector_base + 8 && id <= vector_base + 15)
+      id = VectorLowId(id - vector_base);
+    else if (id >= 32 || (id != roles.link &&
+                          (id < roles.first_preserved || id > roles.last_preserved)))
+      return false;
+    if (save.offset < state.offset || save.offset > -8 ||
         save.offset % 8 || !state.Matches(save.offset, id))
       return false;
     const auto bit = std::uint64_t{1} << id;
@@ -588,16 +602,12 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
       access.stack && access.mode == native::AddressMode::kPreIndex;
   if (pre && location.next > state.offset)
     state.Invalidate(state.offset, location.next);
-  // Keep the existing protected IDs 32..39 for D8..D15. The remaining
-  // low halves wrap around in register order and can only carry copies.
-  constexpr auto vector_id = [](unsigned reg) { return 32u + (reg + 32u - 8u) % 32u; };
-  static_assert(vector_id(8) == 32 && vector_id(15) == 39 && vector_id(7) == 63);
   const unsigned untracked = state.register_saves.size();
   // An upper-lane insert does not modify the preserved value.
   const auto vector_access = native::VectorDataAccess(op);
   const auto data_id = [&](unsigned reg) {
     if (op.GeneralData()) return reg;
-    return vector_access.Touches(0) && reg < 32 ? vector_id(reg) : untracked;
+    return vector_access.Touches(0) && reg < 32 ? VectorLowId(reg) : untracked;
   };
   const auto protected_id = [&](unsigned id) {
     return (id >= 32 && id < 40) || id == roles.link ||
@@ -658,14 +668,14 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
       op.left_view == native::RegisterView::kVectorFull &&
       (op.bits == 64 || op.bits == 128) && op.left < 32 && op.right < 32 &&
       PreservesEqualLanes(op)) {
-    const auto left = entry_origin(vector_id(op.left));
-    if (left && left == entry_origin(vector_id(op.right))) copied = left;
+    const auto left = entry_origin(VectorLowId(op.left));
+    if (left && left == entry_origin(VectorLowId(op.right))) copied = left;
   }
   if (op.CopiesAddressWord() && op.left < 32) {
     if (op.left_view == native::RegisterView::kGeneral)
       copied = entry_origin(op.left);
     else if (op.left_view != native::RegisterView::kVectorHigh && !op.source_lane)
-      copied = entry_origin(vector_id(op.left));
+      copied = entry_origin(VectorLowId(op.left));
   }
   auto write = [&](unsigned id, Offset from, bool reload) -> std::string_view {
     if (id >= untracked) return {};
