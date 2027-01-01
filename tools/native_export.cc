@@ -1964,6 +1964,13 @@ std::string_view DescribeProvider(const artifact::VersionedImports& requests,
       matches.push_back({{"import_index", ref.import_index}, {"definition_index", ref.definition_index},
                          {"provider_function", ref.function}, {"provider_va", ref.address.value},
                          {"weak", ref.weak}, {"non_default", ref.non_default}});
+    auto& resolvers = item["resolver_declarations"] = Json::array();
+    for (const auto& ref : requests.MatchResolvers(provider)) {
+      Json row{{"import_index", ref.import_index}, {"definition_index", ref.definition_index},
+               {"resolver_va", ref.resolver.value}, {"weak", ref.weak}, {"non_default", ref.non_default}};
+      if (ref.resolver_function) row["resolver_function"] = *ref.resolver_function;
+      resolvers.push_back(std::move(row));
+    }
     return 0;
   });
   if (std::holds_alternative<artifact::Failure>(result)) return "invalid_provider";
@@ -2802,7 +2809,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
             {"functions", functions.size()}};
         if (description.module && (json || output))
           report["module"] = DescribeModule(*description.module);
-        std::size_t references = 0;
+        std::size_t references = 0, resolver_declarations = 0;
         if (!providers.empty()) {
           const artifact::VersionedImports requests(backend);
           auto& items = report["provider_references"] = Json::array();
@@ -2810,6 +2817,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
             Json item{{"provider_index", items.size()}, {"binding_verified", false}};
             if (auto error = DescribeProvider(requests, path, item); !error.empty()) return fail(error);
             references += item.at("matches").size();
+            resolver_declarations += item.at("resolver_declarations").size();
             items.push_back(std::move(item));
           }
         }
@@ -2820,7 +2828,9 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
           else {
             std::cout << description.format << " " << description.machine
                       << ", " << functions.size() << " function ranges";
-            if (!providers.empty()) std::cout << ", " << references << " versioned declaration matches";
+            if (!providers.empty())
+              std::cout << ", " << references << " versioned declaration matches, "
+                        << resolver_declarations << " resolver declarations";
             std::cout << '\n';
           }
           return 0;

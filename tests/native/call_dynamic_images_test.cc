@@ -495,7 +495,8 @@ ret
 )", big);
   Write(name + ".map", "ABI_1 { global: select_impl; };\n");
   RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", "-s",
-              "--eh-frame-hdr", "--version-script=" + name + ".map", name + ".o", "-o", name});
+              "--eh-frame-hdr", "-soname", "choose.abi",
+              "--version-script=" + name + ".map", name + ".o", "-o", name});
   Image image{Read(name), big};
   const auto tags = image.TagValues(true);
   const auto table = image.Offset(image.Get(tags.at(DT_RELA)));
@@ -564,6 +565,35 @@ ret
   const auto existing = run(partial, "-partial");
   Require(existing.size() == 1 && existing[0].at("symbol") == "known" &&
           existing[0].at("resolver_slots") == Json::array({image.Get(table)}), existing.dump());
+  const auto client = name + "-client";
+  floating_guest::Assemble(client, floating_guest::Function("invoke", "b select_impl"), big);
+  RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", client + ".o", name, "-o", client});
+  auto visibility = image;
+  visibility.Set(symbol + 5, STV_HIDDEN, 1);
+  Write(name + "-hidden", visibility.bytes);
+  visibility.Set(symbol + 5, STV_PROTECTED, 1);
+  Write(name + "-protected", visibility.bytes);
+  const auto baseline = Export(tools, client, client + "-out", 3);
+  const auto report = Json::parse(RunChecked({tools.engine, "d", client, "--json", "-o", client + "-refs",
+      "--elf-provider", name + "-valid", "--elf-provider", name + "-protected",
+      "--elf-provider", name + "-hidden", "--elf-provider", name + "-version",
+      "--elf-provider", name + "-bounded", "--elf-provider", name + "-shared"}, 3));
+  const auto& refs = report.at("provider_references");
+  const auto manifest = Json::parse(Read(client + "-refs/manifest.json"));
+  Require(manifest.at("entries") == baseline && refs.size() == 6 &&
+          manifest.at("provider_references") == refs, report.dump());
+  for (const auto& item : refs)
+    Require(item.at("matches").empty() && item.at("binding_verified") == false, item.dump());
+  const auto& link = baseline.at(0).at("call_summary").at("calls").at(0).at("link_symbol");
+  Json expected{{"import_index", link.at("index")}, {"definition_index", index},
+                {"resolver_va", rows[1].at("va")}, {"resolver_function", 1},
+                {"weak", false}, {"non_default", false}};
+  for (unsigned i : {0u, 1u, 5u})
+    Require(refs.at(i).at("resolver_declarations") == Json::array({expected}), refs.dump());
+  for (unsigned i : {2u, 3u})
+    Require(refs.at(i).at("resolver_declarations").empty(), refs.dump());
+  expected.erase("resolver_function");
+  Require(refs.at(4).at("resolver_declarations") == Json::array({expected}), refs.dump());
 }
 
 void LifecycleArrays(const Tools& tools, bool big) {

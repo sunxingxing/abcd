@@ -30,14 +30,49 @@ VersionedImports::VersionedImports(const Backend& consumer) : consumer_(consumer
   }
 }
 
-std::vector<VersionedImports::Reference> VersionedImports::Match(const Backend& provider) const {
+const ModuleInfo* VersionedImports::CompatibleModule(const Backend& provider) const {
   const auto description = provider.Describe();
   const auto* module = description.module;
   if (!module || !module->versioned_provider || description.format != consumer_.format ||
       description.bits != consumer_.bits || description.order != consumer_.order ||
       description.machine != consumer_.machine) return {};
   const auto first = requests_.lower_bound({module->name, {}, {}});
-  if (first == requests_.end() || std::get<0>(first->first) != module->name) return {};
+  return first == requests_.end() || std::get<0>(first->first) != module->name ? nullptr : module;
+}
+
+std::span<const std::uint64_t> VersionedImports::Find(
+    const ModuleInfo& module, const VersionedSymbol& symbol) const {
+  if (!symbol.externally_visible || !symbol.version) return {};
+  const auto found = requests_.find({module.name, symbol.name, *symbol.version});
+  if (found == requests_.end()) return {};
+  return found->second;
+}
+
+std::vector<VersionedImports::ResolverDeclaration> VersionedImports::MatchResolvers(
+    const Backend& provider) const {
+  const auto* module = CompatibleModule(provider);
+  if (!module) return {};
+  std::vector<ResolverDeclaration> result;
+  const auto functions = provider.Functions();
+  for (const auto& resolver : module->resolvers) {
+    const auto* symbol = std::get_if<VersionedSymbol>(&resolver.origin);
+    if (!symbol) continue;
+    const auto imports = Find(*module, *symbol);
+    if (imports.empty()) continue;
+    std::optional<std::size_t> entry;
+    if (auto location = provider.LocateCode(resolver.entry); location && !location->offset) {
+      const auto& fn = functions[location->function];
+      if (fn.refusal.empty() && !fn.code.empty()) entry = location->function;
+    }
+    for (auto index : imports)
+      result.push_back({index, symbol->index, resolver.entry, entry, symbol->weak, symbol->non_default});
+  }
+  return result;
+}
+
+std::vector<VersionedImports::Reference> VersionedImports::Match(const Backend& provider) const {
+  const auto* module = CompatibleModule(provider);
+  if (!module) return {};
   std::vector<Reference> result;
   const auto functions = provider.Functions();
   for (std::size_t i = 0; i < functions.size(); ++i) {
@@ -46,15 +81,14 @@ std::vector<VersionedImports::Reference> VersionedImports::Match(const Backend& 
     if (!address || !fn.refusal.empty() || fn.code.empty()) continue;
     bool located = false;
     for (const auto& symbol : fn.versioned_symbols) {
-      if (!symbol.externally_visible || !symbol.version) continue;
-      const auto found = requests_.find({module->name, symbol.name, *symbol.version});
-      if (found == requests_.end()) continue;
+      const auto imports = Find(*module, symbol);
+      if (imports.empty()) continue;
       if (!located) {
         const auto location = provider.LocateCode(*address);
         if (!location || location->offset || location->function != i) break;
         located = true;
       }
-      for (auto index : found->second)
+      for (auto index : imports)
         result.push_back({index, symbol.index, i, *address, symbol.weak, symbol.non_default});
     }
   }

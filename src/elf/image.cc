@@ -1531,12 +1531,15 @@ struct Parser {
       // body. Never enter it into dynamic_functions or bind a PLT to it.
       constexpr unsigned gnu_ifunc = 10;
       const auto binding = info >> 4;
+      const auto visibility = r.Get(p + 5, 1) & 3;
+      constexpr U64 default_visibility = 0, protected_visibility = 3;
+      const bool visible = visibility == default_visibility || visibility == protected_visibility;
       if (type == gnu_ifunc && dynamic && dynamic_header && !sections.empty() &&
           (binding == 1 || binding == 2) && !name.empty() &&
           value && !(value % 4) && value >= base &&
           Contains(sections[index].size, value - base, std::max<U64>(length, 4)) &&
           !Code(value, 4).empty()) {
-        resolvers.push_back({{value}, artifact::VersionedSymbol{off / 24, name, {}, false, binding == 2}});
+        resolvers.push_back({{value}, artifact::VersionedSymbol{off / 24, name, {}, false, binding == 2, visible}});
         if (length) {
           auto [it, added] = resolver_limits.emplace(value, length);
           if (!added) it->second = std::min(it->second, length);
@@ -1553,8 +1556,6 @@ struct Parser {
                 "mapping_conflict");
       }
       if (type != 2) continue;
-      const auto visibility = r.Get(p + 5, 1) & 3;
-      constexpr U64 default_visibility = 0, protected_visibility = 3;
       const bool preemptible = out.kind == Kind::kShared && !local && visibility == default_visibility;
       auto [it, inserted] = definitions.emplace(
           key, Symbol{index, value - base, length, name, preemptible});
@@ -1564,8 +1565,7 @@ struct Parser {
         it->second.ambiguous_dynamic_binding = true;
       if (dynamic && dynamic_header && (binding == 1 || binding == 2) && !name.empty()) {
         it->second.named_dynamic = true;
-        dynamic_functions.push_back({&it->second, off / 24, name, binding == 2, value,
-                                     visibility == default_visibility || visibility == protected_visibility});
+        dynamic_functions.push_back({&it->second, off / 24, name, binding == 2, value, visible});
       }
       if (inserted) continue;
       auto& symbol = it->second;

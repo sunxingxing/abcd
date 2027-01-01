@@ -22,10 +22,20 @@ class VersionedImports {
     VirtualAddress address;
     bool weak, non_default;
   };
+  // The loader invokes the resolver. Its result has no static coordinate.
+  struct ResolverDeclaration {
+    std::uint64_t import_index, definition_index;
+    VirtualAddress resolver;
+    std::optional<std::size_t> resolver_function;
+    bool weak, non_default;
+  };
   explicit VersionedImports(const Backend& consumer);
   std::vector<Reference> Match(const Backend& provider) const;
+  std::vector<ResolverDeclaration> MatchResolvers(const Backend& provider) const;
 
  private:
+  const ModuleInfo* CompatibleModule(const Backend& provider) const;
+  std::span<const std::uint64_t> Find(const ModuleInfo& module, const VersionedSymbol& symbol) const;
   using Key = std::tuple<std::string_view, std::string_view, std::string_view>;
   Description consumer_;
   std::map<Key, std::vector<std::uint64_t>> requests_;
