@@ -250,6 +250,23 @@ Json DescribeBaseOrigin(const artifact::ReadingCall::BaseSource& base) {
     case kLanding: return {{"kind", "landing"}, {"register", base.reg}};
     case kLatestResponse: return {{"kind", "latest_normal_return"}, {"register", base.reg}};
     case kLandingOrResponse: return {{"kind", "landing_or_normal_return"}, {"register", base.reg}};
+    case kSelection: {
+      const auto& pick = base.selection.value();
+      Json node{{"kind", "selection"}, {"byte_offset", base.offset}, {"nzcv_mask", pick.true_flags}};
+      if (pick.when_true) node["true_register"] = *pick.when_true;
+      else node["true_constant"] = 0;
+      if (pick.when_false) node["false_register"] = *pick.when_false;
+      else node["false_constant"] = 0;
+      using enum artifact::ReadingCall::BaseSource::Selection::Action;
+      switch (pick.action) {
+        case kIdentity: node["false_action"] = "identity"; break;
+        case kIncrement: node["false_action"] = "increment"; break;
+        case kInvert: node["false_action"] = "invert"; break;
+        case kNegate: node["false_action"] = "negate"; break;
+      }
+      if (base.value) node["addend"] = std::bit_cast<std::int64_t>(base.value);
+      return node;
+    }
     case kLoad: {
       Json node{{"kind", "load"}, {"byte_offset", base.offset}};
       DescribeLoadPart(node, base.part);
@@ -302,6 +319,20 @@ void WriteEntryAddress(std::ostream& out, const Json& base) {
 void WriteBaseSource(std::ostream& out, const Json& base) {
   out << ", base from ";
   if (base.at("kind") == "entry") WriteEntryAddress(out, base);
+  else if (base.at("kind") == "selection") {
+    const auto& action = base.at("false_action");
+    out << "selection at +" << base.at("byte_offset") << " (NZCV mask " << base.at("nzcv_mask") << " ? ";
+    if (base.contains("true_register")) out << "reg" << base.at("true_register");
+    else out << '0';
+    out << " : ";
+    if (action == "invert") out << '~';
+    if (action == "negate") out << '-';
+    if (base.contains("false_register")) out << "reg" << base.at("false_register");
+    else out << '0';
+    if (action == "increment") out << " + 1";
+    out << ')';
+    WriteAddressAddend(out, base);
+  }
   else if (base.at("kind") == "landing") out << "landing reg" << base.at("register");
   else if (base.at("kind") == "latest_normal_return")
     out << "reg" << base.at("register") << " after latest normal response";

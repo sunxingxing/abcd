@@ -3566,6 +3566,29 @@ bool ImmediateAddressStep(const Operation& op) {
          op.GeneralData();
 }
 
+// Capture the physical operands before the write. The flags and both
+// registers may have changed by the time the address is dereferenced.
+std::optional<artifact::ReadingCall::BaseSource::Selection> AddressSelection(
+    const Operation& op, const RegisterRoles& roles) {
+  using Selection = artifact::ReadingCall::BaseSource::Selection;
+  if (!detail::Selects(op.op) || op.bits != 64 || !op.GeneralData() ||
+      op.condition >= detail::conditions.size() || op.left_stack || op.right_stack ||
+      op.left >= roles.size || op.right >= roles.size) return {};
+  const auto operand = [&](unsigned reg) -> std::optional<std::uint8_t> {
+    if (reg == roles.zero) return {};
+    return static_cast<std::uint8_t>(reg);
+  };
+  Selection::Action action;
+  switch (op.op) {
+    case Op::kSelect: action = Selection::Action::kIdentity; break;
+    case Op::kSelectIncrement: action = Selection::Action::kIncrement; break;
+    case Op::kSelectInvert: action = Selection::Action::kInvert; break;
+    case Op::kSelectNegate: action = Selection::Action::kNegate; break;
+    default: return {};
+  }
+  return Selection{detail::conditions[op.condition], operand(op.left), operand(op.right), action};
+}
+
 // A full-width scalar producer can seed a table cursor. Its value is
 // captured where computed, never recomputed after an opaque call.
 bool OffsetBase(const Operation& op) {
@@ -4269,6 +4292,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
             const auto& point = flow.graph[value.first];
             if (ImmediateAddressStep(*point.operation) ||
                 detail::LocalIndex(*point.operation, roles) ||
+                AddressSelection(*point.operation, roles) ||
                 detail::StaticPointerBase(*point.operation, point.Word(value.first) * 4))
               return {source};
           }
@@ -4352,6 +4376,11 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
             break;
           }
           if (plan[value.first].destination != id) break;
+          if (auto selection = AddressSelection(op, roles_)) {
+            base = Source{point.Word(value.first) * 4, Source::Kind::kSelection};
+            base->selection = *selection;
+            break;
+          }
           if (!ImmediateAddressStep(op) && !detail::LocalIndex(op, roles_)) {
             base = detail::StaticPointerBase(op, point.Word(value.first) * 4);
             break;

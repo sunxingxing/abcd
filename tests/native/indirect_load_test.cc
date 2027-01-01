@@ -553,6 +553,26 @@ Json ComputedIndex(unsigned reg, unsigned offset, unsigned width = 64, bool sign
           {"sign_extend", sign}, {"stride_bytes", stride}, {"subtract", subtract}};
 }
 
+void SelectedPointer(const string& cli, const string& clang, const string& linker, bool big) {
+  cli_fixture::Workspace workspace;
+  const auto row = Export(cli, clang, linker,
+      "cmp x1,x2; csel x8,x8,x5,eq; mov x5,x0; cmp x2,x3; sub x8,x8,#8; "
+      "ldr x19,[x8,#24]; blr x19; blr x19; ret", big);
+  const Json source{{"kind", "selection"}, {"byte_offset", 4}, {"nzcv_mask", 0xf0f0},
+                    {"true_register", 8}, {"false_register", 5}, {"false_action", "identity"},
+                    {"addend", -8}};
+  for (const auto* key : {"call_summary", "reading"}) {
+    const auto& calls = row.at(key).at("calls");
+    Require(calls.size() == 2 && calls[0].at("target_base_source") == source &&
+            calls[0].at("target_load").at("displacement") == 24 &&
+            calls[1].at("conditional_target_load").at("base_source") == source &&
+            !calls[1].contains("target_base_source") && !calls[0].contains("target_root") &&
+            !calls[0].contains("target_slot_import") && !row.contains("source"), calls.dump());
+  }
+  const auto text = Read("out/" + row.at("reading").at("path").get<string>());
+  Require(text.find("selection at +4 (NZCV mask 61680 ? reg8 : reg5) -8") != string::npos, text);
+}
+
 void ComputedPointer(const string& cli, const string& clang, const string& linker, bool big) {
   cli_fixture::Workspace workspace;
   const auto row = Export(cli, clang, linker,
@@ -2402,6 +2422,19 @@ int main(int argc, char** argv) try {
                "pc(+0) + " + std::to_string(32 + count * 8));
   }
   for (bool big : {false, true}) ComputedPointer(argv[1], argv[2], argv[3], big);
+  for (bool big : {false, true}) SelectedPointer(argv[1], argv[2], argv[3], big);
+  BaseSource(argv[1], argv[2], argv[3], "csinc x8,xzr,x2,ne; ",
+             {{"kind","selection"},{"byte_offset",0},{"nzcv_mask",0x0f0f},{"true_constant",0},
+              {"false_register",2},{"false_action","increment"}}, "selection at +0 (NZCV mask 3855 ? 0 : reg2 + 1)");
+  BaseSource(argv[1], argv[2], argv[3], "csinv x8,x1,xzr,eq; ",
+             {{"kind","selection"},{"byte_offset",0},{"nzcv_mask",0xf0f0},{"true_register",1},
+              {"false_constant",0},{"false_action","invert"}}, "selection at +0 (NZCV mask 61680 ? reg1 : ~0)");
+  LoadBoundary(argv[1], argv[2], argv[3], "csneg x4,x1,x5,eq; ",
+               {{"kind","selection"},{"byte_offset",0},{"nzcv_mask",0xf0f0},{"true_register",1},
+                {"false_register",5},{"false_action","negate"}});
+  for (auto setup : {"csel w8,w1,w2,eq; ", "csel x8,x1,x2,eq; blr x4; ",
+                     "csel x8,x1,x2,eq; cbz x3,1f; csel x8,x1,x2,eq; 1: "})
+    BaseSource(argv[1], argv[2], argv[3], setup, nullptr);
   for (bool first : {false, true}) SharedIndex(argv[1], argv[2], argv[3], first);
   BaseSource(argv[1], argv[2], argv[3], "mov x8,#64; add x8,x8,x2,lsl #3; sub x8,x8,#8; ",
              {{"kind", "constant_term"}, {"byte_offset", 8}, {"value", 56},

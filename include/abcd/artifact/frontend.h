@@ -856,7 +856,16 @@ struct ReadingCall {
   // Historical value used as the base at the load, before indexing.
   struct BaseSource {
     enum class Kind : std::uint8_t {
-      kEntry, kLoad, kNormalResponse, kPcRelative, kConstant, kLanding, kLatestResponse, kLandingOrResponse
+      kEntry, kLoad, kNormalResponse, kPcRelative, kConstant, kLanding, kLatestResponse, kLandingOrResponse,
+      kSelection
+    };
+    // Bit i selects the first operand for the pre-write NZCV tuple i.
+    // An absent operand denotes the architectural zero, never an unknown.
+    struct Selection {
+      enum class Action : std::uint8_t { kIdentity, kIncrement, kInvert, kNegate };
+      std::uint16_t true_flags;
+      std::optional<std::uint8_t> when_true, when_false;
+      Action action;  // Applied only to the false operand, modulo 2^64.
     };
     std::size_t offset;  // producer byte offset only for a specific instruction
     Kind kind;
@@ -865,6 +874,7 @@ struct ReadingCall {
     std::uint64_t value = 0;  // absolute constant or modular addend to PC, entry, load or normal response
     LoadPart part = LoadPart::kSingle;  // kLoad only
     std::optional<EvaluatedIndex> computed_index{};
+    std::optional<Selection> selection{};  // kSelection only, sampled at offset
   };
   std::optional<BaseSource> target_base_source{};
   const ProcedureDefinition* procedure_definition = nullptr;  // Borrowed from the pinned image.
