@@ -84,6 +84,8 @@
 
 清单的 `semantic_verification.profile_body` 包含目标配置、正文和该配置下的调用边界证据。宿主通过 `loaded_profile_bodies` 选择表，调用 `try_entry` 时以无副作用的 `supports_target_profile` 确认完整配置。正文只处理一次调用者入口，继续要求相同的动态请求、显式恢复目的地和异常行为。条件表不参与默认分派或严格源码计数。
 
+当精确配置只证明无调用的机器状态返回时，`profile_body.state_leaf` 记录真实寄存器效果和返回交接要求，与 `profile_body.open_adapter` 互斥。两者共用配置表，分别计入 `state_leaves` 和 `open_adapters`。机器状态叶函数通过 `return_to` 交出实际返回目标，不提供调用约定的寄存器保留保证，也不进入 `loaded_profile_leaves`。扩展指令仍在原位置执行，故障时不提交后续写入。
+
 **扩展配置下的前缀和范围交接**。显式重跑仍受限时，按公共开放关系的 `HasPrefix()` 区分前缀与完整正文。`semantic_verification.profile_prefix` 沿用主配置的机器状态导出逻辑，按实际出口同时保留指令、寄存器跳转和范围末端的停止条件。清单中物理位置引用使用主配置的函数编号，执行证明由显式配置单独产生。`loaded_profile_prefixes` 的 `try_prefix` 仅在宿主确认完整配置后执行到首个停止点或异常。
 
 对范围末端，先查同一配置下已验证的条件表，再在该配置的地址索引中查找精确入口并独立求解。只有目的地的加载绑定和机器状态关系都成立时，才登记 `profile_prefix.extent_handoff`。仅作为交接目标恢复的正文不加入独立入口表。每次调用 `loaded_profile_handoffs` 的 `try_handoff` 都要检查完整配置、原入口、实际目的地及双方共同允许的加载偏移，再由宿主通过 `confirm_extent_handoff` 确认此次确实到达范围末端。遇到寄存器跳转不能仅凭相同的目标地址自动续行。缺少目的地证据时保留前缀及其停止协议。

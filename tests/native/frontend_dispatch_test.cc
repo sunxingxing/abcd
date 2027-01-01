@@ -2005,7 +2005,8 @@ void ProfileMachineBodies(const string& cli, const string& compiler, bool big) {
   const string name = big ? "body_be" : "body_le";
   Assemble(name, Function("invoke", "add x0,x0,#1\nbti c\nblr x3\nret") +
                  Function("partial", "add x0,x0,#2\nbti c\nblr x4\n.word 0xffffffff\nret") +
-                 Function("landing", "bti c\nadd x0,x0,#1\nblr x3\nret"),
+                 Function("landing", "bti c\nadd x0,x0,#1\nblr x3\nret") +
+                 Function("clobber", "bti c\nadd x19,x0,#2\nret"),
            big, "armv8.5-a");
   RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", name + ".o", "-o", name + ".so"});
   const auto dir = name + "-out";
@@ -2018,14 +2019,23 @@ void ProfileMachineBodies(const string& cli, const string& compiler, bool big) {
   Require(proof.contains("instruction_prefix") && rows.at(0).at("refused") == "requires_bti" &&
           !rows.at(0).contains("source") && !manifest.contains("loaded_dispatch") &&
           !rows.at(1).at("semantic_verification").contains("profile_body") &&
-          table.at("entries") == 2 && table.at("requires_explicit_resume") &&
+          table.at("entries") == 3 && table.at("requires_explicit_resume") &&
+          table.at("state_leaves") == 1 && table.at("open_adapters") == 2 &&
           !table.at("global_dispatch").get<bool>() && body.at("target_profile") == profile, manifest.dump());
   const auto exact = Export(cli, name + ".so", name + "-exact", 3, profile);
+  const auto& state = rows.at(3).at("semantic_verification").at("profile_body");
+  Require(rows.at(3).at("refused") == "requires_bti" && !rows.at(3).contains("source") &&
+          exact.at(3).at("refused") == "preserved_register_modified" &&
+          !state.contains("open_adapter") && state.at("target_profile") == profile &&
+          state.at("state_leaf").at("scope") == "leaf_machine_state" &&
+          Read(fs::path(dir) / state.at("state_leaf").at("path").get<string>()) ==
+          Read(fs::path(name + "-exact") / exact.at(3).at("semantic_verification").at("state_leaf")
+                                              .at("path").get<string>()), state.dump());
   const auto& landing = rows.at(2).at("semantic_verification");
   Require(rows.at(2).at("refused") == "requires_bti" && !rows.at(2).contains("source") &&
           !landing.contains("instruction_prefix") && landing.at("feature_disabled") &&
           landing.at("profile_body").at("target_profile") == profile &&
-          manifest.at("loaded_entry_coverage").at("refused").at("profile_only") == 1 &&
+          manifest.at("loaded_entry_coverage").at("refused").at("profile_only") == 2 &&
           Read(fs::path(dir) / landing.at("profile_body").at("open_adapter").at("path").get<string>()) ==
           Read(fs::path(name + "-exact") / exact.at(2).at("open_adapter").at("path").get<string>()), landing.dump());
   Require(Read(fs::path(dir) / body.at("open_adapter").at("path").get<string>()) ==
@@ -2035,9 +2045,10 @@ void ProfileMachineBodies(const string& cli, const string& compiler, bool big) {
   Export(cli, name + ".so", name + "-limited", 3, "arm64");
   Require(!Json::parse(Read(name + "-limited/manifest.json")).contains("loaded_profile_bodies"), name);
   Write(name + ".cc", "#include <string_view>\nusing u64=unsigned long long;\nconstexpr u64 entry=" +
-      rows.at(0).at("va").dump() + "ull, landing_entry=" + rows.at(2).at("va").dump() + R"cpp(ull;
+      rows.at(0).at("va").dump() + "ull, landing_entry=" + rows.at(2).at("va").dump() +
+      "ull, state_entry=" + rows.at(3).at("va").dump() + R"cpp(ull;
 struct RegisterState {
-  u64 x0=4,x3=91,x30=72,landing=0;
+  u64 x0=4,x3=91,x19=11,x30=72,landing=0;
   void branch_target_identification_at(u64 pc,unsigned option) {
     if(option!=1 || landing)throw 1;
     landing=pc;
@@ -2078,6 +2089,20 @@ int main(){
     other.redirect_reply=redirect;
     if(!other.try_entry(first,base+landing_entry) || first.landing!=base+landing_entry || first.x0!=6)return 6;
     if(other.returned!=(redirect?0:base+landing_entry+12) || other.redirected!=(redirect?37:0))return 7;
+    Image leaf(base);
+    RegisterState local;
+    if(leaf.try_entry(local,base+state_entry) || local.landing || local.x19!=11 || leaf.returned)return 10;
+    leaf.enabled=true;
+    if(!leaf.try_entry(local,base+state_entry) || local.landing!=base+state_entry ||
+       local.x19!=6 || local.x30!=72 || leaf.returned!=72)return 11;
+    leaf.returned=0;
+    local.x19=11;
+    try {
+      leaf.try_entry(local,base+state_entry);
+      return 12;
+    } catch(int code) {
+      if(code!=1 || local.x19!=11 || leaf.returned)return 13;
+    }
     RegisterState fault;
     fault.landing=1;
     try {

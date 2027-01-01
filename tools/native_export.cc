@@ -3450,13 +3450,19 @@ class ProfileEntries {
             result["target_profile"] = profile;
             result["requires"].push_back("supports_target_profile");
             if (open.range_prefix) ends.emplace_back(index, binding);
-          } else if (open.modular) {
+          } else if (open.modular || open.state_leaf) {
             auto& result = proof["profile_body"];
-            error = WriteOpenAdapter(directory, id + ".profile-open.inc", facts, open, table, result);
+            // Replay may establish a machine return without ABI preservation.
+            // Keep this body in the profile's dispatch, outside callable leaves.
+            if (open.state_leaf)
+              error = WriteMachineState(directory, id + ".profile-state-leaf.inc", primary, function.start,
+                                        facts, open, table, result["state_leaf"]);
+            else
+              error = WriteOpenAdapter(directory, id + ".profile-open.inc", facts, open, table, result);
             if (error) return 1;
             result["target_profile"] = profile;
             result["global_dispatch"] = false;
-            result["open_adapter"]["requires"].push_back("supports_target_profile");
+            result[open.state_leaf ? "state_leaf" : "open_adapter"]["requires"].push_back("supports_target_profile");
           } else continue;
           if (loaded[index] == LoadedEntry::kNone) loaded[index] = LoadedEntry::kProfileOnly;
         }
