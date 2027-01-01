@@ -48,6 +48,10 @@ constexpr FrameCase accepted[]{
     {"identity_meet", "mov x8,x22\nadd x9,x22,#0\nmov x22,x0\nand x22,x8,x9"},
     {"identity_select", "mov x8,x23\nmov x9,x23\nmov x23,x0\ncmp x1,#0\ncsel x23,x8,x9,eq"},
     {"identity_alias", "add x8,xzr,x24\nmov x24,x0\norr x8,x8,x8\neor x24,x8,xzr"},
+    {"extract_low", "extr x8,x1,x19,#0\nmov x19,x0\nextr x19,x19,x8,#0"},
+    {"extract_link", "extr x8,xzr,x30,#0\nmov x30,x0\nextr x30,x1,x8,#0"},
+    {"merge_equal", "mov x8,x20\nmov x9,x20\nbfxil x8,x9,#0,#23\nmov x9,x0\nmov x20,x1\nmov x20,x8"},
+    {"merge_entry", "mov x8,x21\nbfxil x21,x8,#0,#63"},
     {"vector_copy", "fmov d0,x20\nmov x20,x1\nfmov d31,d0\nfmov x20,d31"},
     {"vector_origin", "fmov x9,d8\nfmov d8,x2\nfmov d8,x9"},
     {"vector_call", "str d15,[sp,#16]\nfmov d15,x23\nmov x23,#7\nbl leaf\nfmov x23,d15\nldr d15,[sp,#16]"},
@@ -89,6 +93,13 @@ constexpr FrameCase accepted[]{
 
 constexpr auto modified = "preserved_register_modified";
 constexpr FrameCase unsafe_saves[]{
+    {"extract_high", "extr x8,x19,x0,#0\nmov x19,x1\nmov x19,x8", modified},
+    {"extract_shifted", "extr x8,x1,x19,#1\nmov x19,x0\nmov x19,x8", modified},
+    {"extract_narrow", "extr w8,w0,w20,#0\nmov x20,x1\nmov x20,x8", modified},
+    {"merge_mixed", "mov x8,x20\nbfxil x8,x21,#0,#23\nmov x20,x1\nmov x20,x8", modified},
+    {"merge_shifted", "mov x8,x20\nbfxil x8,x20,#1,#23\nmov x20,x1\nmov x20,x8", modified},
+    {"merge_narrow", "mov x8,x20\nbfxil w8,w20,#0,#23\nmov x20,x1\nmov x20,x8", modified},
+    {"merge_stale", "mov x8,x20\nmov x9,x20\n1: bfxil x8,x9,#0,#23\nmov x9,x1\ncbnz x0,1b\nmov x20,x1\nmov x20,x8", modified},
     {"identity_increment", "add x8,x19,#1\nmov x19,x1\nmov x19,x8", modified},
     {"identity_narrow", "sub w8,w20,#0\nmov x20,x1\nmov x20,x8", modified},
     {"identity_shift", "eor x8,xzr,x21,lsl #1\nmov x21,x1\nmov x21,x8", modified},
@@ -331,6 +342,14 @@ int main() {
   const auto repeated = floating_guest::Export(tools, identity, identity + "-out", 0);
   Require(repeated.size() == 1 && repeated.front().contains("source"), repeated.dump());
   compare(identity, floating_guest::Source(identity + "-out", repeated.front()));
+  const auto fields = name + "-fields";
+  Link(fields, start + Function("probe",
+      "extr x8,x1,x19,#0\nextr x9,xzr,x30,#0\nbfxil x8,x19,#0,#51\n"
+      "mov x19,#7\nmov x30,#11\nadd x0,x19,x30\nmov x1,x19\nmov x2,x30\n"
+      "extr x19,x19,x8,#0\nextr x30,x0,x9,#0\nmov x3,x19\nret"), big);
+  const auto extracted = floating_guest::Export(tools, fields, fields + "-out", 0);
+  Require(extracted.size() == 1 && extracted.front().contains("source"), extracted.dump());
+  compare(fields, floating_guest::Source(fields + "-out", extracted.front()));
   const auto mixed = name + "-mixed";
   Link(mixed, start + Function("probe",
       "fmov x8,d8\nfmov d8,x19\nfmov d31,x30\nmov x19,#31\nmov x30,#13\n"

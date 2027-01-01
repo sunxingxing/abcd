@@ -138,8 +138,21 @@ auto CopiedOrigin(const native::Operation& op, const native::RegisterRoles& role
     return {};
   if (op.PreservesLeftPrefix() && (op.immediate ? !op.value : op.right == roles.zero))
     return lookup(op.left);
-  if (op.immediate || op.distance || op.right_extension.width || op.right >= roles.size)
+  if (op.immediate || op.distance || op.right_extension.width)
     return {};
+  // A field merge reads the old destination, not the encoded right
+  // operand. Equal origins preserve every bit only at matching positions.
+  if (op.op == Op::kMergeField) {
+    const auto [source, destination, width] = op.field;
+    if (!width || source != destination || source + width > op.bits || op.dst >= roles.size)
+      return {};
+    const auto input = lookup(op.left);
+    if (width == op.bits || (input && input == lookup(op.dst))) return input;
+    return {};
+  }
+  if (op.right >= roles.size) return {};
+  // At offset zero none of the high word reaches the result.
+  if (op.op == Op::kExtractPair && !op.value) return lookup(op.right);
   if (op.left == roles.zero && (op.op == Op::kOr || op.op == Op::kAdd || op.op == Op::kXor))
     return lookup(op.right);
   if (op.op == Op::kSelect || op.op == Op::kAnd || op.op == Op::kOr) {
