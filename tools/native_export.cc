@@ -35,6 +35,34 @@ namespace abcd::tools {
 namespace {
 using Json = nlohmann::json;
 
+using RequiredChain = artifact::RecoveryEvidence::ConditionalBody::NonreturningCall::LocalChain;
+
+const char* RequiredBinding(RequiredChain::Binding binding) {
+  using Binding = RequiredChain::Binding;
+  switch (binding) {
+    case Binding::kLocalEntry: return "local_entry";
+    case Binding::kPreemptible: return "preemptible";
+    case Binding::kProcedureDefinition: return "procedure_definition";
+  }
+  throw std::logic_error("invalid required call binding");
+}
+
+// One selected suffix per physical implementation in this image. Stop at
+// the first published step so long chains with many callers stay compact.
+void DescribeRequiredPath(Json& steps, Json& endpoint, const RequiredChain& chain) {
+  endpoint["entry_function"] = "function_" + std::to_string(chain.EntryFunction());
+  endpoint["entry_binding"] = RequiredBinding(chain.entry_binding);
+  for (auto* path = &chain; path->step;) {
+    const auto& step = *path->step;
+    const auto owner = "function_" + std::to_string(step.function);
+    if (steps.contains(owner)) break;
+    path = &step.suffix.get();
+    steps[owner] = {{"byte_offset", step.offset}, {"tail", step.tail},
+                    {"target_function", "function_" + std::to_string(path->EntryFunction())},
+                    {"binding", RequiredBinding(step.binding)}};
+  }
+}
+
 void DescribeEventSites(Json& record, const artifact::OpenPathEvidence& paths) {
   if (paths.data_barriers) record["data_barriers"] = paths.data_barriers;
   if (paths.other_barriers) record["other_barriers"] = paths.other_barriers;
@@ -5334,6 +5362,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
           if (!provider_sources[i].Publish(*output, i)) return fail("write_provider_source");
         std::size_t emitted = 0, regions = 0, checked_returns = 0, conditional = 0;
         Json entries = Json::array();
+        Json required_steps = Json::object();
         std::vector<CallBlocker> blockers(functions.size());
         entries.get_ref<Json::array_t&>().reserve(functions.size());
         artifact::ReturnUseIndex return_uses;
@@ -5763,6 +5792,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                   const auto function = "function_" + std::to_string(chain->endpoint_function);
                   endpoint = {{"hops", chain->hops}, {"endpoint_function", function},
                               {"endpoint_offset", chain->endpoint_offset}, {"normal_paths_only", true}};
+                  DescribeRequiredPath(required_steps, endpoint, *chain);
                   if (chain->local_tail_hops) endpoint["local_tail_hops"] = chain->local_tail_hops;
                   if (chain->assumed_local_bindings)
                     endpoint["assumed_local_bindings"] = chain->assumed_local_bindings;
@@ -6772,6 +6802,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
         if (!dispatch_tables.empty()) manifest["dispatch_tables"] = std::move(dispatch_tables);
         if (!relative_groups.empty()) manifest["relative_jump_tables"] = std::move(relative_groups);
         if (!callback_tables.empty()) manifest["callback_tables"] = std::move(callback_tables);
+        if (!required_steps.empty()) manifest["required_call_steps"] = std::move(required_steps);
         manifest["entries"] = std::move(entries);
         ResolveBlockers(blockers);
         if (!WriteManifest(*output / "manifest.json", std::move(manifest), labels, blockers))

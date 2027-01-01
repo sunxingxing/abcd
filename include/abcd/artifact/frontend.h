@@ -1258,6 +1258,18 @@ struct RecoveryEvidence {
         bool endpoint_tail = false;
         // Includes the edge into the first local body, never the declaration.
         std::size_t assumed_local_bindings = 0;
+        enum class Binding { kLocalEntry, kPreemptible, kProcedureDefinition };
+        Binding entry_binding = Binding::kLocalEntry;
+        // Only settled suffixes, borrowed from this backend during Visit.
+        // A declaration ends the chain without another local transfer.
+        struct Step {
+          std::size_t function, offset;
+          bool tail;
+          Binding binding;
+          std::reference_wrapper<const LocalChain> suffix;
+        };
+        std::optional<Step> step{};
+        std::size_t EntryFunction() const { return step ? step->function : endpoint_function; }
       };
       std::optional<LocalChain> local_chain{};
     };

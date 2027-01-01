@@ -5,6 +5,7 @@
 
 #include <fstream>
 #include <iostream>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -231,7 +232,7 @@ void CheckChains(const string& cli, const string& clang, const string& linker, b
   emit("exposed", ".Lexposed:\ncbz x1,1f\nnop\n1: bl abort\nret");
   emit("direct_export_root", "bl .Lexposed");
   emit("via_interior", "bl .Lexposed+4");
-  emit("relay_export", "b exposed");
+  emit("relay_export", imported ? "b exposed" : "b .Lexposed");
   emit("relay_root", "bl relay_export");
   emit("internal_relay", "bl relay_export\nret");
   emit("internal_root", "bl internal_relay");
@@ -239,6 +240,12 @@ void CheckChains(const string& cli, const string& clang, const string& linker, b
   // A longer path with no interposition assumption is preferable.
   emit("prefer_root", "bl prefer");
   emit("prefer", "bl exposed\nbl nested\nret");
+  emit("tie_root", "bl tie");
+  emit("tie", "bl first_choice\nbl second_choice\nret");
+  // Reverse function order while keeping the caller's physical order.
+  if (imported) emit("first_choice", "bl joined\nret");
+  emit("second_choice", "bl joined\nret");
+  if (!imported) emit("first_choice", "bl joined\nret");
   emit("returning_export", "cbz x1,1f\nbl abort\n1: ret");
   emit("cyclic_export", "bl cyclic_export\nret");
   emit("via_returning_export", "bl returning_export");
@@ -357,14 +364,41 @@ void CheckChains(const string& cli, const string& clang, const string& linker, b
   RunChecked(link);
   const auto result = cli_fixture::RunSeparate({cli, "d", "chain.so", "-o", "out", "--json"});
   Require(result.status == 0 || result.status == 3, result.error);
-  const auto rows = Json::parse(Read("out/manifest.json")).at("entries");
+  const auto manifest = Json::parse(Read("out/manifest.json"));
+  const auto& rows = manifest.at("entries");
+  const auto& steps = manifest.at("required_call_steps");
+  std::map<string, string> ids;
+  for (const auto& row : rows) ids.emplace(row.at("symbol").get<string>(), row.at("id").get<string>());
+  auto step = [&](const string& from, unsigned offset, const string& to, bool tail, const string& binding) {
+    const auto& edge = steps.at(ids.at(from));
+    Require(edge == Json{{"byte_offset", offset}, {"target_function", ids.at(to)},
+                         {"tail", tail}, {"binding", binding}}, edge.dump());
+  };
+  step("tie", 0, "first_choice", false, "local_entry");
+  step("first_choice", 0, "joined", false, "local_entry");
+  step("prefer", 4, "nested", false, "local_entry");
+  step("relay_export", 0, "exposed", true, imported ? "procedure_definition" : "preemptible");
+  step("internal_relay", 0, "relay_export", false, "procedure_definition");
+  step("relay", 0, "final_tail", true, "local_entry");
+  step("nested", 0, "joined", false, "local_entry");
+  step("late", 4, "joined", false, "local_entry");
+  step("feedback", 4, "joined", false, "local_entry");
+  step("feedback_pair", 0, "feedback", false, "local_entry");
+  step("shortest", 4, "joined", false, "local_entry");
+  Require(!steps.contains(ids.at("second_choice")) && !steps.contains(ids.at("cyclic_export")) &&
+          !steps.contains(ids.at("exposed")) && !steps.contains(ids.at("returning_export")),
+          "unused, terminal or rejected suffix published");
+  for (int i = 0; i + 1 < depth; ++i)
+    step("step" + std::to_string(i), 0, "step" + std::to_string(i + 1), false, "local_entry");
+  Require(!steps.contains(ids.at("step" + std::to_string(depth - 1))) && steps.size() == depth - 1 + 11,
+          "suffixes not shared");
   int accepted = 0, rejected = 0, additional = 0;
   for (const auto& row : rows) {
     const auto name = row.at("symbol").get<string>();
     const auto view = row.value("conditional_reading", Json::object());
     if (name == "exposed_root" || name == "exposed_again" || name == "direct_export_root" || name == "relay_root" ||
-        name == "internal_root" || name == "prefer_root") {
-      const bool prefer = name == "prefer_root";
+        name == "internal_root" || name == "prefer_root" || name == "tie_root") {
+      const bool prefer = name == "prefer_root" || name == "tie_root";
       const bool relay = name == "relay_root" || name == "internal_root";
       Require(!row.contains("source") && row.at("refused") == "fallthrough_outside" &&
               view.contains("requires_no_normal_return") && !view.at("executable").get<bool>() &&
@@ -373,6 +407,11 @@ void CheckChains(const string& cli, const string& clang, const string& linker, b
       const auto& chain = condition.at("local_chain");
       const auto text = Read("out/" + view.at("path").get<string>());
       const auto& edge = view.at("calls").at(0);
+      const auto first = name == "internal_root" ? "internal_relay" : name == "tie_root" ? "tie" :
+                         prefer ? "prefer" : relay ? "relay_export" : "exposed";
+      Require(chain.at("entry_function") == ids.at(first) &&
+              chain.at("entry_binding") == (prefer || name == "internal_root" ? "local_entry" :
+                  name == "direct_export_root" ? "preemptible" : "procedure_definition"), chain.dump());
       if (name == "direct_export_root")
         Require(!edge.contains("procedure_definition") && edge.at("implementation") == "preemptible", edge.dump());
       if (name == "exposed_root" || name == "exposed_again")
@@ -431,6 +470,8 @@ void CheckChains(const string& cli, const string& clang, const string& linker, b
     Require(!row.contains("source") && row.at("refused") == "fallthrough_outside" &&
             row.at("reading").at("incomplete_before") == 4 && condition.at("binding_verified") == false &&
             condition.at("byte_offset") == 0 && chain.at("hops") == hops &&
+            chain.at("entry_function") == rows.at(depth + 1 - hops).at("id") &&
+            chain.at("entry_binding") == "local_entry" &&
             chain.at("endpoint_function") == rows.at(depth).at("id") && chain.at("endpoint_offset") == 8 &&
             chain.at("normal_paths_only") && chain.at(imported ? "import" : "definition").at("name") == "abort",
             row.dump());
@@ -439,7 +480,7 @@ void CheckChains(const string& cli, const string& clang, const string& linker, b
     else Require(chain.at("soname") == "libc.so", row.dump());
     ++accepted;
   }
-  Require(accepted == depth + 1 && rejected == 33 && additional == 34, "missing chain cases");
+  Require(accepted == depth + 1 && rejected == 33 && additional == 35, "missing chain cases");
 }
 
 void CheckDefinition(const string& cli, const string& clang, const string& linker) {

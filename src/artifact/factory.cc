@@ -184,6 +184,13 @@ std::optional<Declaration> TerminalDeclaration(const Backend& backend, const Mod
 // One primary decode and immutable linkage per backend. Cache both closed
 // suffixes and refusals. A cycle without a declaration cannot seed itself.
 class TerminalChains {
+  using Binding = Terminal::LocalChain::Binding;
+  // Only after Target has verified the physical entry.
+  static Binding BindingOf(const ReadingCall& call) {
+    if (call.function) return Binding::kLocalEntry;
+    return call.procedure_definition ? Binding::kProcedureDefinition : Binding::kPreemptible;
+  }
+
  public:
   explicit TerminalChains(bool allow_local) : allow_local_(allow_local) {}
 
@@ -195,7 +202,10 @@ class TerminalChains {
     std::lock_guard lock(mutex_);
     auto chain = Suffix(backend, module, calls, entries, *index);
     // Only the physical suffix is shared. The caller owns its incoming edge.
-    if (chain && !initial.function) ++chain->assumed_local_bindings;
+    if (chain) {
+      chain->entry_binding = BindingOf(initial);
+      chain->assumed_local_bindings += chain->entry_binding != Binding::kLocalEntry;
+    }
     return chain;
   }
 
@@ -216,13 +226,13 @@ class TerminalChains {
                                              std::size_t index) {
     if (auto it = suffixes_.find(index); it != suffixes_.end()) return it->second;
     using Chain = Terminal::LocalChain;
-    struct Caller { std::size_t function; bool tail, assumes_binding; };
+    struct Caller { std::size_t function, offset; bool tail; Binding binding; };
     struct Witness {
       std::size_t function;
       Chain chain;
       auto Key() const {
         return std::tuple{chain.assumed_local_bindings, chain.hops, chain.endpoint_function, chain.endpoint_offset,
-                          chain.local_tail_hops, function};
+                          chain.local_tail_hops, function, chain.step ? chain.step->offset : 0};
       }
       bool operator>(const Witness& other) const { return Key() > other.Key(); }
     };
@@ -230,10 +240,12 @@ class TerminalChains {
     std::map<std::size_t, std::vector<Caller>> callers;
     std::vector<std::size_t> work{index};
     callers.try_emplace(index);
-    const auto propagate = [&](Caller caller, Chain chain) {
+    const auto propagate = [&](Caller caller, const Chain& suffix) {
+      auto chain = suffix;
+      chain.step = Chain::Step{caller.function, caller.offset, caller.tail, caller.binding, std::cref(suffix)};
       ++chain.hops;
       chain.local_tail_hops += caller.tail;
-      chain.assumed_local_bindings += caller.assumes_binding;
+      chain.assumed_local_bindings += caller.binding != Binding::kLocalEntry;
       ready.push({caller.function, chain});
     };
     // A declaration in the function itself is always a shortest witness.
@@ -254,7 +266,7 @@ class TerminalChains {
       for (const auto& call : required) {
         const auto child = Target(entries, call);
         if (!child) continue;
-        const Caller caller{owner, call.tail, !call.function};
+        const Caller caller{owner, call.offset, call.tail, BindingOf(call)};
         if (auto it = suffixes_.find(*child); it != suffixes_.end()) {
           if (it->second) propagate(caller, *it->second);
           continue;
@@ -269,8 +281,10 @@ class TerminalChains {
     while (!ready.empty()) {
       const auto best = ready.top();
       ready.pop();
-      if (!suffixes_.emplace(best.function, best.chain).second) continue;
-      for (auto caller : callers.at(best.function)) propagate(caller, best.chain);
+      // Link only to immutable map nodes, never to a queue temporary.
+      const auto [stored, fresh] = suffixes_.emplace(best.function, best.chain);
+      if (!fresh) continue;
+      for (auto caller : callers.at(best.function)) propagate(caller, *stored->second);
     }
     // Only now can a cycle without a declaration be cached as a refusal.
     for (auto id : work) suffixes_.try_emplace(id, std::nullopt);
