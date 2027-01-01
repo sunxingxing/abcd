@@ -3069,10 +3069,15 @@ class CalledPrefixes {
         proof["requires"].push_back("call_with_resume");
         proof["resume_protocol"] = {{"normal", "pc_plus_4"}, {"mismatch", "redirect_once_and_exit"},
                                     {"host_stop", "exit_without_reading_destination"}};
+        if (paths.range_bytes) proof["requires"].push_back("redirect_on_extent_end");
       }
       for (const auto& call : prefix.requests) {
         auto edge = DescribeTransfer(artifact::VirtualAddress{binding.entry}, call, description, procedures, &stubs);
-        if (!call.tail) edge["resume_offset"] = call.offset + binding.stride;
+        if (!call.tail) {
+          const auto resume = call.offset + binding.stride;
+          edge["resume_offset"] = resume;
+          if (resume == paths.range_bytes) edge["resume_scope"] = "redirect_only";
+        }
         proof[call.tail ? "tail_requests" : "call_requests"].push_back(std::move(edge));
       }
       if (prefix.maximum_bias) {
@@ -3085,6 +3090,8 @@ class CalledPrefixes {
       std::string header = "// Partial direct destination. No callable contract. Hand off at external transfers.\n";
       if (paths.requests > paths.tails)
         header += "// Requires call_with_resume and redirect. Only the exact link resumes locally.\n";
+      if (paths.range_bytes)
+        header += "// At the extent end redirect every resumed call, including the exact link.\n";
       for (const auto& stop : prefix.stops) {
         const auto* reg = std::get_if<artifact::RegisterDestination>(&stop.destination);
         if (!reg || stop.kind != artifact::EntryStop::Kind::kJump) return;

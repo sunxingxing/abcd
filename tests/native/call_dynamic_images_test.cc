@@ -962,15 +962,15 @@ void CalledPrefixReplies(const Tools& tools, bool big) {
   };
   floating_guest::Assemble(name, Function("direct", caller(".Ldirect")) +
       Function("indirect", caller(".Lindirect")) + Function("missing", caller(".Lmissing")) +
-      Function("boundary", caller(".Lboundary")) +
+      Function("last_reg", caller(".Llast_reg")) + Function("boundary", caller(".Lboundary")) +
       ".Ldirect:\nbl service\nadd x0,x0,#4\ncbz x2,1f\nbr x3\n1: ret\n"
       ".Lindirect:\nblr x30\nadd x0,x0,#4\nb service\n"
-      ".Lmissing:\nbl service\n.Lboundary:\nbr x4\n", big);
+      ".Lmissing:\nbl service\n.Llast_reg:\nblr x30\n.Lboundary:\nbr x4\n", big);
   RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", "-s", name + ".o", "-o", name});
   const auto rows = Export(tools, name, folder, 3);
   const auto catalog = Json::parse(Read(folder + "/manifest.json"));
-  Require(rows.size() == 4 && catalog.contains("called_prefixes") &&
-          catalog.at("called_prefixes").size() == 2, catalog.dump());
+  Require(rows.size() == 5 && catalog.contains("called_prefixes") &&
+          catalog.at("called_prefixes").size() == 4, catalog.dump());
   string code = R"cpp(
 using u64=unsigned long long;
 using u32=unsigned;
@@ -980,6 +980,7 @@ struct Env {
   u64 bias,entry,service;
   bool indirect;
   unsigned mode,requests=0,redirects=0,tails=0,returns=0,jumps=0;
+  bool terminal=false;
   u64 image_load_bias(){return bias;}
   Reply call_with_resume(RegisterState& s,u64 pc,u64 target){
     if(++requests!=1||pc!=entry+bias||s.x30!=pc+4||target!=(indirect?41:bias+service))throw 9;
@@ -988,7 +989,7 @@ struct Env {
     return {mode!=3,mode==2?pc+8:pc+4};
   }
   void redirect(RegisterState& s,u64 pc,u64 destination){
-    if(++redirects!=1||pc!=entry+bias||destination!=pc+8||s.x0!=13)throw 8;
+    if(++redirects!=1||pc!=entry+bias||destination!=pc+(terminal&&mode!=2?4:8)||s.x0!=13)throw 8;
   }
   void tail(RegisterState& s,u64 pc,u64 target){
     if(++tails!=1||pc!=entry+bias+8||target!=bias+service||s.x30!=73)throw 7;
@@ -1003,7 +1004,7 @@ struct Env {
     const auto& edge = row.at("call_summary").at("calls").at(0);
     Require(!row.contains("source") && !edge.contains("function"), row.dump());
     const auto symbol = row.at("symbol").get<string>();
-    if (symbol == "missing" || symbol == "boundary") {
+    if (symbol == "boundary") {
       Require(!edge.contains("called_prefix"), row.dump());
       continue;
     }
@@ -1012,8 +1013,14 @@ struct Env {
     Require(proof.at("resume_protocol").at("normal") == "pc_plus_4" &&
             call.at("byte_offset") == 0 && call.at("resume_offset") == 4 && !call.at("tail") &&
             !call.contains("function") && !proof.at("global_dispatch"), proof.dump());
-    const bool indirect = symbol == "indirect";
-    if (indirect) {
+    const bool indirect = symbol == "indirect" || symbol == "last_reg";
+    const bool terminal = symbol == "missing" || symbol == "last_reg";
+    if (terminal) {
+      Require(call.at("resume_scope") == "redirect_only" && proof.at("extent_bytes") == 4 &&
+              !proof.contains("tail_requests") && !proof.contains("jump_boundaries"), proof.dump());
+      if (indirect) Require(call.at("target_register") == 30 && !call.contains("target_va"), call.dump());
+    } else if (indirect) {
+      Require(!call.contains("resume_scope"), call.dump());
       Require(call.at("target_register") == 30 && !call.contains("target_va") &&
               proof.at("tail_requests").at(0).at("byte_offset") == 8, proof.dump());
     } else {
@@ -1021,26 +1028,32 @@ struct Env {
       Require(jump.at("target_register") == 3 && !jump.contains("target_entry_register") &&
               !jump.contains("target_nonzero"), proof.dump());
     }
-    const auto& service = indirect ? proof.at("tail_requests").at(0) : call;
-    Require(service.at("link_symbol").at("name") == "service", proof.dump());
+    const auto& service = indirect && !terminal ? proof.at("tail_requests").at(0) : call;
+    if (!(terminal && indirect)) Require(service.at("link_symbol").at("name") == "service", proof.dump());
     code += "constexpr u64 " + symbol + "_entry=" + edge.at("target_va").dump() + "ull," +
-            symbol + "_service=" + service.at("target_va").dump() + "ull;\n";
+            symbol + "_service=" + (terminal && indirect ? "0" : service.at("target_va").dump()) + "ull;\n";
     code += "void " + symbol + "(RegisterState& s,Env& env){\n" +
             Read(std::filesystem::path(folder) / proof.at("path").get<string>()) + "\n}\n";
   }
   Write(name + ".cc", code + R"cpp(
 int main(){
-  for(unsigned i=0;i<20;++i){
-    bool reg=i>=10;
+  for(unsigned i=0;i<40;++i){
+    bool reg=i%20>=10,terminal=i>=20;
     unsigned mode=i%5;
     RegisterState s;
     Env env{i%10<5?0ull:0x100000000ull,reg?indirect_entry:direct_entry,
             reg?indirect_service:direct_service,reg,mode};
     bool fault=false;
-    try{(reg?indirect:direct)(s,env);}catch(int code){if(code!=4)return 1;fault=true;}
-    if(fault!=(mode==4)||env.requests!=1||env.redirects!=(mode==2)||
-       env.tails!=(reg&&mode<2)||env.returns!=(!reg&&mode==0)||env.jumps!=(!reg&&mode==1)||
-       s.x0!=(mode<2?17:13)||s.x30!=73)return 2;
+    if(terminal){
+      env.terminal=true;
+      env.entry=reg?last_reg_entry:missing_entry;
+      env.service=reg?last_reg_service:missing_service;
+    }
+    try{(terminal?(reg?last_reg:missing):(reg?indirect:direct))(s,env);}
+    catch(int code){if(code!=4)return 1;fault=true;}
+    if(fault!=(mode==4)||env.requests!=1||env.redirects!=(mode==2||(terminal&&mode<2))||
+       env.tails!=(!terminal&&reg&&mode<2)||env.returns!=(!terminal&&!reg&&mode==0)||
+       env.jumps!=(!terminal&&!reg&&mode==1)||s.x0!=(!terminal&&mode<2?17:13)||s.x30!=73)return 2;
   }
 }
 )cpp");

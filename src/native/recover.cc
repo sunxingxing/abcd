@@ -654,7 +654,10 @@ void CallIndex::RecoverCalledPrefixes(std::span<const artifact::CodeWindow> wind
     const CodeBase base = model_ == AddressModel::kFixed ? CodeBase{targets[i]} : CodeBase{FunctionBase{0}};
     detail::SparseFlow flow;
     flow.graph.SetLimit(bytes.size() / 4);
-    if (detail::ExtendFlow(bytes, target_.decode, flow, base, 0, nullptr) ||
+    // Without a stop sink only the normal edge of a final call may
+    // leave this window. The isolated lowering must witness it again.
+    ReadingLimits limits;
+    if (detail::ExtendFlow(bytes, target_.decode, flow, base, 0, nullptr, &limits) ||
         flow.instructions != flow.graph.extent() || flow.boundaries.environment_transfer ||
         (!flow.has_register_jumps && flow.calls.empty())) continue;
     const artifact::Function prefix{targets[i], artifact::Evidence::kDirectCall, {},
@@ -667,7 +670,8 @@ void CallIndex::RecoverCalledPrefixes(std::span<const artifact::CodeWindow> wind
     const auto relation = evidence.VisitCalls([](const auto&) {});
     const auto& binding = evidence.verification.open_binding;
     if (!binding || binding->entry != address || binding->bytes != prefix.code.size() ||
-        !evidence.reading_stops.empty() || evidence.summary.incomplete_continuation ||
+        !evidence.reading_stops.empty() || relation.range_prefix != limits.resume_outside ||
+        evidence.summary.incomplete_continuation != limits.resume_outside ||
         relation.maximum_bias.has_value() != (model_ == AddressModel::kRebased)) continue;
     auto& requests = evidence.summary.calls;
     // A request must be present at each observed call. An isolated self
@@ -689,9 +693,12 @@ void CallIndex::RecoverCalledPrefixes(std::span<const artifact::CodeWindow> wind
           stops.push_back({jump.offset, artifact::EntryStop::Kind::kJump,
                            artifact::RegisterDestination{jump.target_register, false}});
       }
-    } else if (!relation.modular || requests.empty()) {
+    } else if ((!relation.modular && !relation.range_prefix) || requests.empty()) {
       continue;
     }
+    if (relation.range_prefix && (requests.empty() || requests.back().tail ||
+        requests.back().offset != binding->bytes - binding->stride ||
+        evidence.verification.open_paths.fallthrough_exit)) continue;
     for (auto& call : requests) DescribeFirstHop(call);
     visit({std::move(evidence.open_body), *binding, std::move(stops), std::move(requests),
            evidence.verification.open_paths, relation.maximum_bias});
