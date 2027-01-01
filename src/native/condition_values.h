@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <optional>
 
+#include "abcd/ir/integer_constraint.h"
 #include "abcd/native/operation.h"
 
 namespace abcd::native::detail {
@@ -64,11 +65,15 @@ inline bool Selects(Op op) {
 inline bool SelectPreservesBase(const Operation& op) {
   return op.bits == 64 && (op.op == Op::kSelect || op.op == Op::kSelectIncrement);
 }
+inline ir::KnownBits SelectAlternative(const Operation& op, ir::KnownBits value) {
+  using ir::KnownBits;
+  if (op.op == Op::kSelectIncrement) value = value.Add(KnownBits::Exact(1));
+  if (op.op == Op::kSelectNegate) value = KnownBits::Exact(0).Subtract(value);
+  if (op.op == Op::kSelectInvert) value = value.Invert();
+  return op.bits == 32 ? value.And(KnownBits::Exact(UINT32_MAX)) : value;
+}
 inline std::uint64_t SelectAlternative(const Operation& op, std::uint64_t value) {
-  if (op.op == Op::kSelectIncrement) ++value;
-  if (op.op == Op::kSelectNegate) value = 0 - value;
-  if (op.op == Op::kSelectInvert) value = ~value;
-  return op.bits == 32 ? static_cast<std::uint32_t>(value) : value;
+  return SelectAlternative(op, ir::KnownBits::Exact(value)).value;
 }
 inline bool ConditionalCompare(Op op) {
   return op == Op::kCompareAdd || op == Op::kCompareSub;

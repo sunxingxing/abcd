@@ -2984,12 +2984,12 @@ class RegisterValues {
               left.origin, left.index};
     const auto right =
         cancel ? zero : node.input_count >= 2 ? input(1) : Fact{op.value, Kind::kExact};
+    const auto operand = [&](Fact fact, unsigned index) {
+      const auto mask = masks.empty() || index >= node.input_count || cancel
+                            ? 0 : masks[uses_[node.first_use + index].definition];
+      return Contribution{fact, mask}.Integer();
+    };
     const auto partial = [&] {
-      auto operand = [&](Fact fact, unsigned index) {
-        const auto mask = masks.empty() || index >= node.input_count || cancel
-                              ? 0 : masks[uses_[node.first_use + index].definition];
-        return Contribution{fact, mask}.Integer();
-      };
       return PartialResult(op, operand(left, 0), operand(right, 1));
     };
     if (op.op == Op::kAnd || op.op == Op::kAndNot) {
@@ -3031,12 +3031,20 @@ class RegisterValues {
             return b;
           }
         }
-        if (yes && left.kind != Kind::kExact) return left;
-        if (no && right.kind != Kind::kExact) return right;
-        const auto other = detail::SelectAlternative(op, right.bits);
-        if (yes && no && ((left.bits ^ other) & mask))
-          return {0, Kind::kUnknown};
-        return {(yes ? left.bits : other) & mask, Kind::kExact};
+        if ((!yes && !no) || (yes && left.kind == Kind::kPending) ||
+            (no && right.kind == Kind::kPending)) return {};
+        // The false arm transforms its operand before the join. Only
+        // agreeing bits survive when the flag set admits both outcomes.
+        auto bits = operand(left, 0);
+        if (op.bits == 32) bits = bits.And(ir::KnownBits::Exact(mask));
+        if (no) {
+          const auto other = detail::SelectAlternative(op, operand(right, 1));
+          if (yes) bits.Join(other);
+          else bits = other;
+        }
+        if (bits.Covers(UINT64_MAX)) return {bits.value, Kind::kExact};
+        output_mask = bits.known;
+        return {bits.value, Kind::kUnknown};
       }
       if (detail::ConditionalCompare(op.op) && !yes)
         return {detail::Tuple(op.fallback_flags), Kind::kExact};

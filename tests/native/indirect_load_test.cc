@@ -1583,6 +1583,22 @@ int main(int argc, char** argv) try {
     RelativeTable(argv[1], argv[2], argv[3], big, ".data", false);
   }
   RelativeCoordinates(argv[1], argv[2], argv[3]);
+  GuardedIndex(argv[1], argv[2], argv[3], "cmp x0,#0; cset w3,ne", 1);
+  GuardedIndex(argv[1], argv[2], argv[3], "cmp x0,#0; cset x3,eq; lsl x3,x3,#4", 16, true);
+  GuardedIndex(argv[1], argv[2], argv[3],
+      "and w1,w1,#3; mov w2,#4; cmp x0,#0; csel w3,w1,w2,ne", 7);
+  GuardedIndex(argv[1], argv[2], argv[3],
+      "and w2,w2,#3; cmp x0,#0; csinc w3,wzr,w2,eq", 7);
+  GuardedIndex(argv[1], argv[2], argv[3],
+      "mov w2,#-6; cmp x0,#0; csinv w3,wzr,w2,eq", 5);
+  GuardedIndex(argv[1], argv[2], argv[3],
+      "mov x2,#-9; cmp x0,#0; csneg x3,xzr,x2,eq", 9, true);
+  GuardedIndex(argv[1], argv[2], argv[3],
+      "mov w2,#-1; cmp x0,#0; csinc w3,wzr,w2,eq", 0, true);
+  GuardedIndex(argv[1], argv[2], argv[3], "cmp x0,#0; csetm w3,ne", {});
+  GuardedIndex(argv[1], argv[2], argv[3], "cmp x0,#0; csel w3,wzr,w1,ne", {});
+  GuardedIndex(argv[1], argv[2], argv[3],
+      "mov w1,#3; 1: cmp x0,#0; csel w3,wzr,w1,ne; mov w1,w2; cbnz x0,1b", {});
   GuardedIndex(argv[1], argv[2], argv[3], "cmp w3,#86; b.hi 3f", 86);
   GuardedIndex(argv[1], argv[2], argv[3], "cmp w3,#14; b.gt 3f; ldr x1,[x0]; b.hi 3f", 14);
   GuardedIndex(argv[1], argv[2], argv[3], "cmp x3,#23; cbz x1,3f; b.hs 3f", 22, true);
