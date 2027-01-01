@@ -42,6 +42,15 @@ struct FrameCase {
 };
 
 constexpr FrameCase accepted[]{
+    {"high_contiguous", "ins v0.d[1],x23\nsub sp,sp,#32\nst1 {v31.8h,v0.8h},[sp]\nfmov d0,x0\n"
+                        "str x0,[sp,#16]\nmov x23,x1\nld1 {v1.8h,v2.8h},[sp],#32\numov x23,v2.d[1]"},
+    {"high_lane_spill", "ins v1.d[1],x20\nadd x8,sp,#16\nst1 {v1.d}[1],[x8]\nfmov d1,x0\n"
+                        "mov x20,x1\nld1 {v3.d}[1],[x8]\numov x20,v3.d[1]"},
+    {"high_replicate", "str x24,[sp,#16]\nmov x24,x0\nadd x8,sp,#16\nld1r {v3.2d},[x8]\numov x24,v3.d[1]"},
+    {"high_pair_spill", "ins v31.d[1],x21\nstp q0,q31,[sp,#-32]!\nbl leaf\nmov x21,x0\n"
+                        "ldp q1,q2,[sp],#32\numov x21,v2.d[1]"},
+    {"high_interleave", "ins v0.d[1],x22\nsub sp,sp,#32\nst2 {v31.16b,v0.16b},[sp]\nfmov d0,x0\n"
+                        "strb w1,[sp,#30]\nmov x22,x1\nld2 {v1.16b,v2.16b},[sp],#32\numov x22,v2.d[1]"},
     {"identity_add", "add x8,x19,#0\nmov x19,x0\nsub x19,x8,xzr"},
     {"identity_zero", "eor x8,xzr,x20\nmov x20,x1\nbic x20,x8,xzr,lsl #5"},
     {"identity_flags", "adds x8,x21,#0\nmov x21,x1\norr x21,x8,xzr"},
@@ -103,6 +112,16 @@ constexpr FrameCase accepted[]{
 
 constexpr auto modified = "preserved_register_modified";
 constexpr FrameCase unsafe_saves[]{
+    {"high_loop_lost", "ins v3.d[1],x23\nstr q3,[sp,#16]\nfmov d3,x0\n1: mov x23,x1\n"
+                       "ldr q2,[sp,#16]\numov x23,v2.d[1]\nfmov d2,x1\nstrb w1,[sp,#31]\ncbnz x0,1b", modified},
+    {"high_byte_lost", "ins v0.d[1],x22\nsub sp,sp,#32\nst2 {v31.16b,v0.16b},[sp]\nfmov d0,x0\n"
+                       "strb w1,[sp,#31]\nmov x22,x1\nld2 {v1.16b,v2.16b},[sp],#32\numov x22,v2.d[1]", modified},
+    {"high_wrong_layout", "ins v0.d[1],x22\nsub sp,sp,#32\nst2 {v31.16b,v0.16b},[sp]\nfmov d0,x0\n"
+                          "mov x22,x1\nld2 {v1.8h,v2.8h},[sp]\numov x22,v2.d[1]\nadd sp,sp,#32", "unrestored_register"},
+    {"high_short_load", "str x24,[sp,#16]\nmov x24,x0\nadd x8,sp,#16\nld1r {v3.1d},[x8]\n"
+                        "umov x24,v3.d[1]", "unrestored_register"},
+    {"high_join_lost", "ins v3.d[1],x23\nstr q3,[sp,#16]\nfmov d3,x0\ncbz x0,1f\nstrb w1,[sp,#25]\n"
+                       "1: mov x23,x1\nldr q2,[sp,#16]\numov x23,v2.d[1]", modified},
     {"extract_high", "extr x8,x19,x0,#0\nmov x19,x1\nmov x19,x8", modified},
     {"extract_shifted", "extr x8,x1,x19,#1\nmov x19,x0\nmov x19,x8", modified},
     {"extract_narrow", "extr w8,w0,w20,#0\nmov x20,x1\nmov x20,x8", modified},
@@ -462,6 +481,29 @@ int main() {
   const auto spill_rows = floating_guest::Export(tools, spills, spills + "-out", 3);
   Require(spill_rows.size() == 2 && spill_rows[0].contains("source") &&
           spill_rows[1].at("refused") == "unrestored_register", spill_rows.dump());
+  const auto high = name + "-high-spills";
+  const string high_offset = big ? "0" : "8";
+  Link(high, start + Function("probe",
+      "ins v31.d[1],x19\nstr q31,[sp,#-16]!\nfmov d31,x0\nmov x19,#7\n"
+      "ldr x1,[sp,#" + high_offset + "]\nldr q2,[sp],#16\numov x19,v2.d[1]\n"
+      "ins v0.d[1],x19\nsub sp,sp,#32\nst2 {v31.2d,v0.2d},[sp]\nfmov d0,x0\nmov x19,#11\n"
+      "ldr x2,[sp,#24]\nld2 {v1.2d,v2.2d},[sp],#32\numov x19,v2.d[1]\nmov x3,x19\nmov x0,#18\nret"), big);
+  const auto high_rows = floating_guest::Export(tools, high, high + "-out", 0);
+  Require(high_rows.size() == 1 && high_rows.front().contains("source"), high_rows.dump());
+  const auto runtime = cli_fixture::Read(fs::path(tools.include).parent_path() / "tests/native/memory_state.inc");
+  const auto high_result = CompareFrame(tools, big, high, runtime + "\n#include \"abcd/native/vector.h\"\n" +
+      floating_guest::Source(high + "-out", high_rows.front()) + R"cpp(
+int main() {
+  RegisterState s;
+  s.x19 = 1ull << 48;
+  const auto before = s;
+  function_0(s);
+  if (s.sp != before.sp || s.x19 != before.x19 || s.x30 != before.x30) return 1;
+  u64 values[]{s.x0, s.x1, s.x2, s.x3};
+  return std::fwrite(values, 8, 4, stdout) != 4;
+}
+)cpp");
+  Require(high_result == Snapshot{18, 1ll << 48, 1ll << 48, 1ll << 48}, high + Json(high_result).dump());
   const auto links = name + "-links";
   Link(links, Function("stale", "mov x8,x30\npaciasp\nmov x30,x8\nret") +
               Function("signed_copy", "paciasp\nmov x8,x30\nmov x30,x0\nmov x30,x8\nret") +

@@ -33,7 +33,7 @@ Aapcs64::State Aapcs64::Entry(bool track_stack_reads) {
 
 struct Aapcs64::State::Saves {
   // Key by the first byte of the saved value. A structure can interleave
-  // up to four low doublewords without sharing any of their bytes.
+  // up to four doublewords without sharing any of their bytes.
   static constexpr unsigned max_fields = 4;
   static constexpr Offset max_span = 8 * max_fields;
   struct Origin {
@@ -636,19 +636,29 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
   const unsigned element_bits =
       narrow_elements && (interleaved || data_order == artifact::ByteOrder::kBig) ? access.bits : 64;
   const unsigned fields = narrow_elements && interleaved ? op.register_count : 1;
-  const bool doubleword =
-      access.bits == 64 && (structure ? (op.GeneralData() || vector_access.Touches(0))
-                                      : op.bits == 64);
+  const bool doubleword = access.bits == 64 &&
+      (structure ? op.GeneralData() || vector_access.Touches(0) || vector_access.Touches(1)
+                 : op.bits == 64);
   // Locate checks SP alignment separately. On the normal edge an ordinary
   // transfer preserves the addressed bytes even at a non-word displacement.
   // Keep the instruction's alignment faults and special access rules intact.
   const bool ordinary = (op.op == Op::kLoad || op.op == Op::kStore) && op.OrdinaryAccessAttributes();
   const bool full = stack_access && (location.start % 8 == 0 || ordinary) &&
                     (quad || narrow_elements || doubleword);
+  // Offset from the low slot to the first piece of the high doubleword.
+  // A single high lane and a replicated doubleword use the access itself.
+  // A 64-bit vector load clears the high half and must not reload a save.
+  std::optional<Offset> high_delta;
+  if (full && vector_access.Touches(1)) {
+    if (quad) high_delta = data_order == artifact::ByteOrder::kBig ? -8 : 8;
+    else if (structure && op.bits == 128) {
+      if (contiguous) high_delta = 8;
+      else if (interleaved) high_delta = 8 * op.register_count;
+      else if (doubleword && native::SingleElement(access.layout)) high_delta = 0;
+    }
+  }
   const unsigned stride = contiguous ? op.bits / 8 : access.bits / 8;
-  const auto data_register = [&](unsigned i) {
-    return data_id(i ? (op.dst + i) % 32 : op.dst);
-  };
+  const auto data_register = [&](unsigned i) { return i ? (op.dst + i) % 32 : op.dst; };
   const unsigned count = structure || op.AtomicBlock() ? op.register_count : 1;
   // A dirty carrier can still hold a different register's entry value.
   // Never attribute the carrier's own identity to that value.
@@ -799,9 +809,13 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
       };
       // Neither a computed value nor a conditional write establishes a save.
       if (!transfer.atomic_update && !transfer.conditional && !transfer.guarded_stack) {
+        const auto save_register = [&](unsigned reg, Offset at) {
+          save(data_id(reg), at);
+          if (high_delta && reg < 32) save(VectorHighId(reg), at + *high_delta);
+        };
         for (unsigned i = 0; i < count; ++i)
-          save(data_register(i), slot + i * stride);
-        if (access.pair) save(data_id(access.second), slot + access.bits / 8);
+          save_register(data_register(i), slot + i * stride);
+        if (access.pair) save_register(access.second, slot + access.bits / 8);
       }
     }
   }
@@ -819,22 +833,25 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
     // Scalar results clear the upper half. Lane inserts only kill the
     // bytes they touch. Pair and structure loads can overwrite several
     // carriers, including a structure that wraps from V31 to V0.
-    if (vector_access.Touches(1)) {
-      for (unsigned i = 0; i < count; ++i)
-        state.register_saves[VectorHighId((op.dst + i) % 32)] =
-            !i && upper && !upper->link ? upper->id + 1 : 0;
-      if (op.HasPairedResult() && op.SecondResult() < 32)
-        state.register_saves[VectorHighId(op.SecondResult())] = 0;
+    const auto write_register = [&](unsigned reg, Offset at, bool reload, bool first) {
+      if (reg < 32 && vector_access.Touches(1)) {
+        const auto high = VectorHighId(reg);
+        if (reload && high_delta) {
+          if (auto error = write(high, at + *high_delta, true); !error.empty()) return error;
+        } else {
+          state.register_saves[high] = first && upper && !upper->link ? upper->id + 1 : 0;
+        }
+      }
+      return write(data_id(reg), at, reload);
+    };
+    for (unsigned i = 0; i < count; ++i) {
+      const bool load = op.op == Op::kLoad || op.op == Op::kAtomicBlockLoad;
+      if (auto error = write_register(data_register(i), slot + i * stride, load, !i);
+          !error.empty()) return error;
     }
-    for (unsigned i = 0; i < count; ++i)
-      if (auto error =
-              write(data_register(i), slot + i * stride,
-                    op.op == Op::kLoad || op.op == Op::kAtomicBlockLoad);
-          !error.empty())
-        return error;
     if (op.HasPairedResult()) {
-      if (auto error = write(data_id(op.SecondResult()), slot + access.bits / 8,
-                             op.op == Op::kLoad);
+      if (auto error = write_register(op.SecondResult(), slot + access.bits / 8,
+                                      op.op == Op::kLoad, false);
           !error.empty())
         return error;
     }
