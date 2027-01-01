@@ -656,11 +656,7 @@ void CallIndex::RecoverCalledPrefixes(std::span<const artifact::CodeWindow> wind
     flow.graph.SetLimit(bytes.size() / 4);
     if (detail::ExtendFlow(bytes, target_.decode, flow, base, 0, nullptr) ||
         flow.instructions != flow.graph.extent() || flow.boundaries.environment_transfer ||
-        (!flow.has_register_jumps && flow.calls.empty()) ||
-        !std::ranges::all_of(flow.calls, [&](auto site) {
-          const auto& op = *flow.graph[site].operation;
-          return op.op == Op::kTailCall && !op.register_target;
-        })) continue;
+        (!flow.has_register_jumps && flow.calls.empty())) continue;
     const artifact::Function prefix{targets[i], artifact::Evidence::kDirectCall, {},
                                     bytes.first(flow.instructions * 4), {}};
     // Never insert inferred stops into the address index or publish a
@@ -671,25 +667,33 @@ void CallIndex::RecoverCalledPrefixes(std::span<const artifact::CodeWindow> wind
     const auto relation = evidence.VisitCalls([](const auto&) {});
     const auto& binding = evidence.verification.open_binding;
     if (!binding || binding->entry != address || binding->bytes != prefix.code.size() ||
-        !evidence.reading_stops.empty() || relation.ordinary ||
+        !evidence.reading_stops.empty() || evidence.summary.incomplete_continuation ||
         relation.maximum_bias.has_value() != (model_ == AddressModel::kRebased)) continue;
-    auto& tails = evidence.summary.calls;
+    auto& requests = evidence.summary.calls;
+    // A request must be present at each observed call. An isolated self
+    // binding must never escape as function zero of the enclosing image.
+    if (requests.size() != flow.calls.size() ||
+        std::ranges::any_of(requests, [](const auto& call) {
+          return call.function || (!call.address && !call.target_register);
+        })) continue;
     std::vector<artifact::EntryStop> stops;
     if (flow.has_register_jumps) {
-      auto& region = evidence.prepared_entry;
-      if (!relation.jump_prefix || !region || !tails.empty() || region->stops.empty() ||
-          region->stops.size() != evidence.reading_jumps.size()) continue;
-      stops = std::move(region->stops);
-    } else {
-      // The physical branch out of the window is an environment handoff,
-      // not a claim about the destination's calling convention.
-      if (!relation.modular || tails.empty() || tails.size() != flow.calls.size() ||
-          !std::ranges::all_of(tails, [](const auto& call) {
-            return call.tail && call.address && !call.target_register && !call.function;
-          })) continue;
-      for (auto& call : tails) DescribeFirstHop(call);
+      if (!relation.jump_prefix || evidence.reading_jumps.empty()) continue;
+      if (auto& region = evidence.prepared_entry; region && requests.empty()) {
+        if (region->stops.size() != evidence.reading_jumps.size()) continue;
+        stops = std::move(region->stops);
+      } else {
+        // VisitCalls checked each physical stop against the lowering.
+        // A reply can replace all incoming values, including the target.
+        for (const auto& jump : evidence.reading_jumps)
+          stops.push_back({jump.offset, artifact::EntryStop::Kind::kJump,
+                           artifact::RegisterDestination{jump.target_register, false}});
+      }
+    } else if (!relation.modular || requests.empty()) {
+      continue;
     }
-    visit({std::move(evidence.open_body), *binding, std::move(stops), std::move(tails),
+    for (auto& call : requests) DescribeFirstHop(call);
+    visit({std::move(evidence.open_body), *binding, std::move(stops), std::move(requests),
            evidence.verification.open_paths, relation.maximum_bias});
   }
 }

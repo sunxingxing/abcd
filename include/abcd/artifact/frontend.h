@@ -1503,7 +1503,9 @@ struct CalledPrefix {
   std::string body;
   OpenImageBinding binding;
   std::vector<EntryStop> stops;
-  std::vector<ReadingCall> tails;
+  // Physical order within this prefix. Ordinary requests require explicit
+  // resume destinations. Any declaration borrows the enclosing image.
+  std::vector<ReadingCall> requests;
   OpenPathEvidence paths;
   std::optional<std::uint64_t> maximum_bias;
 };

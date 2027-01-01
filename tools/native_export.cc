@@ -3064,11 +3064,16 @@ class CalledPrefixes {
                                "stop_before_local_unwind", "stable_executable_bytes"}}};
       if (paths.returns) proof["requires"].push_back("return_to");
       if (!prefix.stops.empty()) proof["requires"].push_back("stop_before_register_jump");
-      if (!prefix.tails.empty()) {
-        proof["requires"].push_back("tail_handoff");
-        for (const auto& call : prefix.tails)
-          proof["tail_requests"].push_back(DescribeTransfer(artifact::VirtualAddress{binding.entry}, call,
-                                                           description, procedures, &stubs));
+      if (paths.tails) proof["requires"].push_back("tail_handoff");
+      if (paths.requests > paths.tails) {
+        proof["requires"].push_back("call_with_resume");
+        proof["resume_protocol"] = {{"normal", "pc_plus_4"}, {"mismatch", "redirect_once_and_exit"},
+                                    {"host_stop", "exit_without_reading_destination"}};
+      }
+      for (const auto& call : prefix.requests) {
+        auto edge = DescribeTransfer(artifact::VirtualAddress{binding.entry}, call, description, procedures, &stubs);
+        if (!call.tail) edge["resume_offset"] = call.offset + binding.stride;
+        proof[call.tail ? "tail_requests" : "call_requests"].push_back(std::move(edge));
       }
       if (prefix.maximum_bias) {
         proof["bias_alignment"] = binding.stride;
@@ -3078,6 +3083,8 @@ class CalledPrefixes {
       DescribeAccessSites(proof, paths);
       DescribeAccessRequirements(proof, paths);
       std::string header = "// Partial direct destination. No callable contract. Hand off at external transfers.\n";
+      if (paths.requests > paths.tails)
+        header += "// Requires call_with_resume and redirect. Only the exact link resumes locally.\n";
       for (const auto& stop : prefix.stops) {
         const auto* reg = std::get_if<artifact::RegisterDestination>(&stop.destination);
         if (!reg || stop.kind != artifact::EntryStop::Kind::kJump) return;
