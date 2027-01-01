@@ -4335,6 +4335,40 @@ void VersionedSymbols(const Tools& tools, bool big) {
   const string pointer = "adrp x10,.Lpointer\nldr x9,[x10,:lo12:.Lpointer]\n";
   {
     using floating_guest::Function;
+    const auto image = plain + "-choices";
+    const string choose = pointer + "cmp x0,#0\ncsel x9,x9,x1,eq\n";
+    assemble(image, Function("choice", choose + "cbz x2,1f\nbr x9\n1: br x9") +
+             Function("derived", choose + "eor x9,x9,x3\nbr x9") +
+             Function("inside", "bl .Lchoose\nret") + ".Lchoose:\n" + choose + "br x9\n"
+             ".data\n.balign 8\n.Lpointer: .quad shared_value\n");
+    RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", "-s", "--no-as-needed",
+                image + ".o", plain + dependency, plain + "another.abi", "-o", image});
+    const auto original = Export(tools, image, image + "-alone", 3);
+    RunChecked({tools.engine, "d", image, "-o", image + "-refs",
+                "--elf-provider", plain + dependency, "--elf-provider", plain + "another.abi"}, 3);
+    const auto joined = Json::parse(Read(image + "-refs/manifest.json"));
+    const auto& groups = joined.at("provider_links");
+    Require(joined.at("entries") == original && groups.size() == 1, joined.dump());
+    const auto& group = groups.front();
+    Require(!group.at("binding_verified") && group.at("references").size() == 2 &&
+            group.at("sites").empty() && !group.contains("prefix_sites") &&
+            group.at("source_candidates").size() == 2, group.dump());
+    unsigned functions = 0;
+    for (const auto& source : group.at("source_candidates")) {
+      const bool function = source.contains("function");
+      functions += function;
+      const auto& region = function ? original.at(source.at("function").get<size_t>()).at("entry_region")
+          : joined.at("called_prefixes").at(source.at("prefix").get<string>());
+      const auto& slot = region.at("target_sources").at(source.at("target_source").get<size_t>()).at("slot_import");
+      Require((function ? region.at("transfers").size() == 2 : source.at("group") == "called_prefixes") &&
+              !source.contains("byte_offset") && slot.at("slot_va") == source.at("slot_va") &&
+              source.at("requires_bias_multiple_of") == 4096 && slot.at("index") == group.at("import_index"),
+              source.dump());
+    }
+    Require(functions == 1, group.dump());
+  }
+  {
+    using floating_guest::Function;
     const auto image = plain + "-fragments";
     assemble(image, Function("one", "bl .Lshared\nret") + Function("two", "b .Lshared") +
              Function("lookup", "bl .Llookup\nret") + Function("changed", "bl .Lchanged\nret") +

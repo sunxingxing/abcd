@@ -2268,6 +2268,28 @@ class ProviderLinks {
   struct LandingPath {
     std::size_t function;
   };
+  // A shared source can reach many stops. Keep its graph coordinate
+  // separate from observed transfer sites, without expanding those paths.
+  struct Source {
+    ProviderLinks* links;
+    std::variant<std::size_t, Prefix> owner;
+    std::size_t node;
+
+    void Observe(const artifact::ImportWrite& write, std::uint64_t alignment) const {
+      if (!links) return;
+      const auto it = links->groups_.find(write.symbol_index);
+      if (it == links->groups_.end()) return;
+      Json origin{{"target_source", node}, {"slot_va", write.destination.value},
+                  {"requires_bias_multiple_of", alignment}};
+      if (const auto* prefix = std::get_if<Prefix>(&owner)) {
+        origin["group"] = prefix->group;
+        origin["prefix"] = prefix->name;
+      } else {
+        origin["function"] = std::get<std::size_t>(owner);
+      }
+      it->second["source_candidates"].push_back(std::move(origin));
+    }
+  };
   struct Site {
     ProviderLinks* links;
     std::variant<std::size_t, Prefix, LandingPath> owner;
@@ -2323,7 +2345,7 @@ class ProviderLinks {
     for (auto& [symbol, group] : groups_) {
       if (!group.contains("sites")) {
         if (!group.contains("prefix_sites") && !group.contains("landing_sites") &&
-            !group.contains("personality_uses")) continue;
+            !group.contains("personality_uses") && !group.contains("source_candidates")) continue;
         group["sites"] = Json::array();
       }
       group["import_index"] = symbol;
@@ -2409,7 +2431,7 @@ std::optional<TargetSlot> DescribeLinkedSlot(const artifact::ModuleInfo* module,
 std::optional<TargetSlot> DescribeTargetSlot(const artifact::ModuleInfo& module, const artifact::Address& start,
                                              const artifact::TargetLoadOperand& load,
                                              const artifact::TargetLoad::TableBase& address,
-                                             artifact::ProcedureEntries& entries, ProviderLinks::Site site,
+                                             artifact::ProcedureEntries& entries, const auto& site,
                                              ImageSite image = {}) {
   const auto base = LinkedLoad(start, load, address);
   if (!base) return {};
@@ -4537,7 +4559,7 @@ std::string_view TargetShift(artifact::Shift shift) {
 
 void DescribeEntrySlot(Json& item, std::string& header, const artifact::Address& start,
                        const artifact::TargetLoad& load, const artifact::ModuleInfo* module,
-                       artifact::ProcedureEntries& entries, ProviderLinks::Site site = {}) {
+                       artifact::ProcedureEntries& entries, const auto& site) {
   if (!module || !load.table_base) return;
   if (auto slot = DescribeTargetSlot(*module, start, load, *load.table_base, entries, site)) {
     header += ", " + SlotNote(slot->declaration);
@@ -4563,7 +4585,8 @@ void DescribeTargetLocation(Json& item, std::string& header, const artifact::Add
 void DescribeEntrySources(Json& view, std::string& header, const artifact::TargetSources& sources,
                           std::span<const artifact::TargetLoad> loads, const artifact::Address& start,
                           const artifact::Backend& backend, const artifact::ModuleInfo* module,
-                          std::span<const artifact::EntryStop> stops, artifact::ProcedureEntries& entries) {
+                          std::span<const artifact::EntryStop> stops, artifact::ProcedureEntries& entries,
+                          ProviderLinks::Source origin = {}) {
   if (!sources.nodes.empty()) {
     const auto direct = artifact::DirectTargetSources(sources, stops);
     auto& nodes = view["target_sources"] = Json::array();
@@ -4577,8 +4600,10 @@ void DescribeEntrySources(Json& view, std::string& header, const artifact::Targe
           nodes.push_back({{"prior_load", source.prior_load}});
           header += "prior load #" + std::to_string(source.prior_load);
           // A choice cannot register an observed call to any individual provider.
-          if (candidate && source.prior_load < loads.size())
-            DescribeEntrySlot(nodes.back(), header, start, loads[source.prior_load], module, entries);
+          if (candidate && source.prior_load < loads.size()) {
+            origin.node = nodes.size() - 1;
+            DescribeEntrySlot(nodes.back(), header, start, loads[source.prior_load], module, entries, origin);
+          }
         } else if constexpr (std::is_same_v<T, artifact::TargetSources::ScalarRead>) {
           auto read = DescribeTargetLoad(source.operand, source.bits);
           read["result_bits"] = source.result_bits;
@@ -4894,7 +4919,7 @@ class CalledPrefixes {
         header += "// At the extent end redirect every resumed call, including the exact link.\n";
       DescribeEntrySources(proof, header, prefix.target_sources, prefix.prior_loads,
                            artifact::VirtualAddress{binding.entry}, backend, description.module,
-                           prefix.stops, procedures);
+                           prefix.stops, procedures, {&links, owner, 0});
       for (const auto& stop : prefix.stops) {
         const auto* reg = std::get_if<artifact::RegisterDestination>(&stop.destination);
         if (!reg || stop.kind != artifact::EntryStop::Kind::kJump) {
@@ -5902,7 +5927,8 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                 entry = {{"path", path}, {"instructions", region->instructions},
                          {"stop_offsets", std::move(offsets)}, {"transfers", std::move(transfers)}};
                 DescribeEntrySources(entry, header, region->target_sources, region->prior_loads,
-                                     f.start, backend, description.module, region->stops, procedure_entries);
+                                     f.start, backend, description.module, region->stops, procedure_entries,
+                                     {window ? nullptr : &links, entries.size(), 0});
                 header += region->text;
                 if (!Write(*output / path, header)) return fail("write_entry_region");
                 prefix_eligible[entries.size()] = !window && !f.exceptions && region->stops_or_faults_only;
