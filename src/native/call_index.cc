@@ -806,7 +806,7 @@ Failure UnboundRegisterTarget(const Point& point, std::size_t site, const Regist
 std::optional<Failure> ResolveSealedCalls(Flow& flow,
                                           const Target& target,
                                           CallDomain domain, artifact::RecoveryEvidence* observation,
-                                          std::uint32_t guard_inputs, bool may_prune,
+                                          std::uint32_t guard_inputs, std::size_t* first_deferred,
                                           std::vector<RegisterFacts::Read>& report_only) {
   const bool collect_partial = observation != nullptr;
   const auto& roles = target.roles;
@@ -823,7 +823,6 @@ std::optional<Failure> ResolveSealedCalls(Flow& flow,
   domain.project_frame_candidate = observation && guard_inputs && domain.fixed &&
                                    (flow.calls.size() > 1 || flow.leaders > 1);
   auto reads = ProveRegisterReads(flow, roles, domain, copies, {}, environment);
-  bool deferred = false;
   for (auto i : flow.calls) {
     auto& point = flow.graph[i];
     auto& op = *point.operation;
@@ -832,9 +831,9 @@ std::optional<Failure> ResolveSealedCalls(Flow& flow,
     if (!read || read->value % 4) {
       // A target defect belongs to the invocation, not to decoding.
       // Keep it unbound until the normal frontier demands this site.
-      if (may_prune && i != flow.calls.front()) {
+      if (first_deferred && i != flow.calls.front()) {
         point.target = SIZE_MAX;
-        deferred = true;
+        if (*first_deferred == SIZE_MAX) *first_deferred = i;
         continue;
       }
       auto failure = UnboundRegisterTarget(point, i, reads, read, observation,
@@ -850,7 +849,8 @@ std::optional<Failure> ResolveSealedCalls(Flow& flow,
     point.target = SIZE_MAX;  // Register address available, entry not yet bound.
     point.target_observed = true;
   }
-  if (deferred || flow.NeedsRegisterFacts() || copies || environment || (collect_partial && flow.calls.size() > 1))
+  if ((first_deferred && *first_deferred != SIZE_MAX) || flow.NeedsRegisterFacts() || copies ||
+      environment || (collect_partial && flow.calls.size() > 1))
     flow.sealed_reads.emplace(std::move(reads));
   else if (collect_partial)
     report_only = std::move(reads.reads);
@@ -1233,6 +1233,9 @@ struct CallFrame {
   }
   // Original binding diagnostic, independent of the projected call order.
   std::size_t first_unbound = SIZE_MAX;
+  // Preserve the original SSA refusal until a closed call actually
+  // changes reachability. Another arm's binding failure cannot erase it.
+  std::size_t deferred_register = SIZE_MAX;
   std::unique_ptr<CallFrontier> frontier{};
   bool AdvanceCall() {
     if (!frontier) {
@@ -2468,8 +2471,7 @@ static Result SolveClosedCalls(CallFrame& frame, const Target& target, CallIndex
     const auto& point = flow.graph[site];
     if (!live[site])
       return Failure{point.Word(site) * 4, "unreachable_call_dependency", Stage::kControl};
-    if (point.operation->register_target &&
-        (!flow.BoundRegisterCall(point) || !point.independent_target))
+    if (point.operation->register_target && !flow.IndependentRegisterCall(point))
       return Failure{point.Word(site) * 4, "unproven_register_target", Stage::kControl};
   }
 
@@ -3225,7 +3227,7 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
     const auto& fn = functions_[frame.id];
     return !return_checks && !fn.exceptions && !fn.fragmented_instructions &&
            !flow.has_register_jumps && !flow.has_authenticated_calls &&
-           (!flow.has_register_targets || model_ == AddressModel::kFixed) &&
+           (!flow.has_register_targets || model_ != AddressModel::kSections) &&
            !flow.boundaries.environment_transfer && !flow.boundaries.other_exit;
   };
   // Only a rejected reading owns a synthetic continuation boundary.
@@ -3286,10 +3288,11 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
           }
           return failure;
         }
-        // Direct calls can be bound without traversing the missing edge.
-        // Register propagation still requires a closed physical domain.
+        // The only missing edge is the final call's normal resumption.
+        // It cannot feed any pre-call operand in this range. The sealed
+        // register walk follows only in-range successors and reads the
+        // target before the link write, even when both use the same slot.
         if (!limits->resume_outside || (limits->stops && !limits->stops->empty()) ||
-            frame.flow.has_register_targets ||
             !may_prune(frame) || !frame.flow.graph.back().operation ||
             frame.flow.graph.back().operation->op != Op::kCall) {
           if (observing) expose_prefix(limits->resume_outside);
@@ -3307,9 +3310,11 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
         const auto failure = sealed
             ? ResolveSealedCalls(frame.flow, target_,
                                  {start, std::holds_alternative<artifact::VirtualAddress>(base)},
-                                 observing ? evidence : nullptr, guard_inputs, may_prune(frame), report_only)
+                                 observing && !frame.pending_resume ? evidence : nullptr,
+                                 guard_inputs, may_prune(frame) ? &frame.deferred_register : nullptr, report_only)
             : detail::ProveRegisterTargets(frame.flow, start, base, fn.code, target_);
         if (failure) {
+          if (frame.pending_resume) return frame.MissingResume();
           if (observing)
             evidence->summary = DescribeCalls(id, frame.flow, sealed ? CallResolution::kPartial
                                                                      : CallResolution::kProvisional,
@@ -3322,6 +3327,17 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
                                     may_prune(frame) ? &frame.first_unbound : nullptr);
     if (resolution) {
       if (frame.pending_resume) return frame.MissingResume();
+      if (frame.deferred_register != SIZE_MAX) {
+        const auto site = frame.deferred_register;
+        const auto& reads = *frame.flow.sealed_reads;
+        auto* observation = &frame == &root ? evidence : nullptr;
+        const auto failure = UnboundRegisterTarget(frame.flow.graph[site], site, reads,
+            reads.Find(site, RegisterFacts::Purpose::kCallTarget), observation, inputs);
+        if (observation)
+          observation->summary = DescribeCalls(id, frame.flow, CallResolution::kPartial,
+                                                observation, failure.offset, inputs);
+        return failure;
+      }
       if (evidence && &frame == &root && !fn.fragmented_instructions)
         evidence->summary = rejected_summary();
       return resolution;
@@ -3458,6 +3474,8 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
       for (auto& frame : frames) publish(frame.id, rejected);
     publish(root.id, rejected);
     if (root.pending_resume) return root.MissingResume();
+    if (!projected && root.deferred_register != SIZE_MAX)
+      return unbound_root(root.deferred_register);
     if (route_failure) return *route_failure;
     // With no closed projection the original binding failure still
     // governs. Never forward argument facts through an unbound site.
@@ -3627,7 +3645,7 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
     const auto& fn = functions_[caller.id];
     const auto& exits = caller.flow.boundaries;
     const auto& point = caller.flow.graph[site];
-    const bool sealed_target = point.independent_target && caller.flow.BoundRegisterCall(point);
+    const bool sealed_target = caller.flow.IndependentRegisterCall(point);
     if ((!op.PlainDirectCall() && !sealed_target) || fn.exceptions ||
         fn.fragmented_instructions || exits.environment_transfer || exits.other_exit ||
         caller.effects.return_checks || contract.MayReturnNormally() ||
@@ -3656,7 +3674,8 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
       if (frame.first_unbound != SIZE_MAX && RequiresBinding(id)) {
         blocked_before_abi = true;
         preemptible_dependency = id != SIZE_MAX;
-        if (!current) route_failure = unbound_root(site);
+        if (!current && !frame.pending_resume && (frame.terminal_calls || frame.deferred_register == SIZE_MAX))
+          route_failure = unbound_root(site);
         return {Step::kReject};
       }
       frame.returning_tails += point.operation->op == Op::kTailCall;

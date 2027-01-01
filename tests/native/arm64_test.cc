@@ -12186,6 +12186,18 @@ void TestClosedExitContract() {
       RecoveryEvidence report;
       const auto body = calls.Recover(2, nullptr, 0, {}, &report);
       const auto& summary = report.summary;
+      if (refusal == "fallthrough_outside") {
+        const auto direct = calls.Recover(2);
+        for (const auto* result : {&body, &direct}) {
+          CHECK(std::holds_alternative<Failure>(*result));
+          CHECK(std::get<Failure>(*result).reason == refusal && std::get<Failure>(*result).offset == offset);
+        }
+        CHECK(!summary.entry_guarantees.no_normal_return && summary.incomplete_continuation);
+        CHECK(report.HasReading() && !report.open_body.empty() && !summary.calls.empty());
+        const auto& last = summary.calls.back();
+        CHECK(!last.tail && last.offset == offset && last.target_register == 8 && !last.function);
+        continue;
+      }
       if (refusal == "misaligned_target" || refusal == "unproven_register_target" ||
           refusal == "call_address_overflow") {
         const auto direct = calls.Recover(2);
@@ -12281,6 +12293,16 @@ void TestClosedExitContract() {
   check_binding({0x97ffff80u, outside, ret}, {}, 0, high);
   check_binding({choose, 0x97ffff7fu, outside, ret}, "call_address_overflow", 8, high);
   constexpr auto stop_address = 0xd2860008u, invoke_x8 = 0xd63f0100u;  // MOV X8,#0x3000 / BLR X8.
+  // Target resolution reads the pre-call state. The missing successor
+  // is discharged only by a closed, non-returning invocation.
+  check_binding({stop_address, invoke_x8}, {}, 0);
+  check_binding({stop_address, invoke_x8, invoke_x8}, {}, 0);
+  check_binding({0x97ffff80u, invoke_x8}, {}, 0);
+  check_binding({invoke_x8}, "fallthrough_outside", 0);
+  check_binding({0xd2866008u, invoke_x8}, "fallthrough_outside", 4);  // Returns.
+  check_binding({0xd2862008u, invoke_x8}, "fallthrough_outside", 4);  // Interposable.
+  check_binding({0xd2864008u, invoke_x8}, "fallthrough_outside", 4);  // Recursive.
+  check_binding({choose, 0x97ffff7fu, invoke_x8}, "fallthrough_outside", 8);
   check_binding({stop_address, invoke_x8, ret}, {}, 0);
   check_binding({stop_address, invoke_x8, invoke_x8, ret}, {}, 0);
   check_binding({0x97ffff80u, invoke_x8, ret}, {}, 0);

@@ -128,6 +128,7 @@ transferred_fault:
   program += Function("private_or_return", "cbz x0,1f\nbl indirect_stop\nblr x9\n1: ret");
   program += Function("forward_private", "b private_or_return");
   program += Function("final_bl", "bl stop");
+  program += Function("final_blr", "adr x30,stop\nblr x30");
   return program;
 }
 
@@ -207,6 +208,7 @@ struct RegisterState {
 )";
   for (const auto& row : rows) host += floating_guest::Source(folder, row) + "\n";
   host += "constexpr u64 final_link = " + rows.at(21).at("va").dump() + "ull + 4;\n";
+  host += "constexpr u64 final_register_link = " + rows.at(22).at("va").dump() + "ull + 8;\n";
   host += "constexpr u64 link_stop = " + rows.at(11).at("va").dump() + "ull + 4;\n";
   host += "constexpr u64 link_shared = " + rows.at(12).at("va").dump() + "ull + 8;\n";
   host += "constexpr u64 indirect_link = " + rows.at(14).at("va").dump() + "ull + 12;\n";
@@ -318,6 +320,11 @@ int main() {
     catch (unsigned imm) {
         if (imm || s.x30 != final_link || s.accesses) return 49;
     }
+    s = RegisterState{};
+    try { function_22(s); return 50; }
+    catch (unsigned imm) {
+        if (imm || s.x30 != final_register_link || s.accesses) return 51;
+    }
 }
 )";
   floating_guest::Write("trap.cc", host);
@@ -328,7 +335,68 @@ int main() {
   RunChecked({"./trap-host"});
 }
 
+void CheckSharedBoundary(const Tools& tools, bool big) {
+  const string folder = big ? "boundary-be" : "boundary-le";
+  // The constant equals the link-time address of stop,
+  // but cannot track the load bias. Only the ADR cases bind locally.
+  floating_guest::Assemble("boundary", ".hidden stop\n" + Function("stop", "udf #7") +
+      Function("by_register", "adr x9,stop\nblr x9") +
+      Function("earlier", "adr x9,stop\nblr x9\nblr x0") +
+      Function("constant", "mov x9,#0x3000\nblr x9") +
+      Function("alternate", "cbz x0,1f\nbl .+0x10000\nret\n1: blr x1\nret"), big);
+  RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", "-z", "max-page-size=4096",
+              "-Ttext=0x3000", "-o", "boundary.so", "boundary.o"});
+  const auto rows = floating_guest::Export(tools, "boundary.so", folder, 3);
+  Require(rows.size() == 5 && rows[0].at("va") == 0x3000, rows.dump());
+  for (auto i : {1, 2}) {
+    const auto& row = rows.at(i);
+    Require(row.contains("source"), row.dump());
+    const auto& summary = row.at("call_summary");
+    const auto& calls = summary.at("calls");
+    const auto& guarantees = summary.at("entry_guarantees");
+    Require(calls.size() == 1 && calls[0].at("function") == 0 &&
+                calls[0].at("target_source") == "indirect" && calls[0].at("target_register") == 9 &&
+                calls[0].at("address_domain") == "image" && calls[0].at("tail") == false &&
+                std::count(guarantees.begin(), guarantees.end(), "no_normal_return") == 1, row.dump());
+  }
+  Require(!rows[3].contains("source") && rows[3].at("refused") == "fallthrough_outside", rows[3].dump());
+  // A failed direct binding on the other arm cannot erase the first
+  // unresolved register operand or its independently observed entry slot.
+  Require(rows[4].at("refused") == "unproven_register_target" && rows[4].at("byte_offset") == 12 &&
+              rows[4].at("indirect_call_origin").at("target_entry_register") == 1 &&
+              rows[4].at("call_summary").at("calls").at(1).at("target_input").at("entry_register") == 1,
+          rows[4].dump());
+  string host = R"(
+using u64 = unsigned long long;
+struct RegisterState {
+  u64 bias, x9 = 0, x30 = 0;
+  [[noreturn]] void undefined_instruction(unsigned n) { throw n; }
+  u64 function_address(unsigned i) const {
+    constexpr u64 addresses[] = {)";
+  for (const auto& row : rows) host += row.at("va").dump() + "ull,";
+  host += "}; return bias + addresses[i]; }\n};\n";
+  for (auto i : {0, 1, 2}) host += floating_guest::Source(folder, rows[i]) + "\n";
+  host += R"(
+int main() {
+  for (u64 bias : {0x100000ull, 0x100000000ull}) {
+    for (unsigned i = 1; i <= 2; ++i) {
+      RegisterState s{bias};
+      try { (i == 1 ? function_1 : function_2)(s); return 1; }
+      catch (unsigned n) {
+        if (n != 7 || s.x9 != s.function_address(0) || s.x30 != s.function_address(i) + 8) return 2;
+      }
+    }
+  }
+}
+)";
+  floating_guest::Write("boundary.cc", "#include <initializer_list>\n" + host);
+  RunChecked({"ccache", tools.compiler, "-std=c++20", "-c", "boundary.cc", "-o", "host.o"});
+  RunChecked({tools.compiler, "host.o", "-o", "boundary-host"});
+  RunChecked({"./boundary-host"});
+}
+
 void TrapOrder(const Tools& tools, bool big) {
+  CheckSharedBoundary(tools, big);
   const string order = big ? "be" : "le";
   const auto emulator = floating_guest::Emulator(big);
   const auto endian = big ? "-EB" : "-EL";
@@ -340,14 +408,14 @@ void TrapOrder(const Tools& tools, bool big) {
                              "via_stop", "via_two", "via_choice", "return_or_stop", "tail_or_stop",
                              "write_stop", "write_or_return", "call_stop", "shared_return", "split_calls", "indirect_stop",
                              "after_choice", "nested_fault", "return_then_stop", "through_calls",
-                             "private_or_return", "forward_private", "final_bl"};
+                             "private_or_return", "forward_private", "final_bl", "final_blr"};
   Require(rows.size() == names.size(), folder + ": " + rows.dump());
   for (std::size_t i = 0; i < names.size(); ++i) {
     const auto& row = rows.at(i);
     Require(row.at("symbol") == names[i] && !row.contains("scalar_projection"), folder + ": " + row.dump());
     const auto& summary = row.at("call_summary");
     const auto& guarantees = summary.at("entry_guarantees");
-    const bool trap_only = i == 1 || (i >= 3 && i <= 6) || i == 9 || i == 11 || (i >= 13 && i <= 18) || i == 21;
+    const bool trap_only = i == 1 || (i >= 3 && i <= 6) || i == 9 || i == 11 || (i >= 13 && i <= 18) || i == 21 || i == 22;
     if (i == 17 || i == 18) {
       const auto& calls = summary.at("calls");
       if (i == 17)
@@ -361,11 +429,11 @@ void TrapOrder(const Tools& tools, bool big) {
       Require(calls.size() == 1 && calls.front().at("function") == (i == 15 ? 0 : 15) &&
               calls.front().at("byte_offset") == 0 && calls.front().at("tail") == false, row.dump());
     }
-    if (i == 14) {
+    if (i == 14 || i == 22) {
       const auto& calls = summary.at("calls");
       Require(calls.size() == 1 && calls.at(0).at("target_source") == "indirect" &&
               calls.at(0).at("target_register") == 30 &&
-              calls.at(0).at("byte_offset") == 8 && calls.at(0).at("function") == 1 &&
+              calls.at(0).at("byte_offset") == (i == 14 ? 8 : 4) && calls.at(0).at("function") == 1 &&
               calls.at(0).at("tail") == false, row.dump());
     }
     if (i == 13) {
@@ -473,16 +541,19 @@ void TrapOrder(const Tools& tools, bool big) {
             read("X30=") == rows.at(17).at("va").get<std::uint64_t>() + 12,
             folder + ": lost state at the second call");
   }
-  constexpr Trap final_bl{"final_bl", "stop", 0, 0, SIGILL};
-  RunChecked({"aarch64-linux-gnu-ld", endian, "-static", "-Ttext=0x400000", "-e", final_bl.entry,
-              "-o", final_bl.entry, "trap.o"});
-  const auto final_fault = VerifyInstruction(final_bl);
-  for (const auto* cpu : cpus) {
-    TraceFault(emulator, cpu, step, final_bl, final_fault);
-    const auto trace = cli_fixture::Read("fault.trace");
-    const auto link = trace.find("X30=", trace.rfind("PC="));
-    Require(link != string::npos && std::stoull(trace.substr(link + 4), nullptr, 16) ==
-            rows.at(21).at("va").get<std::uint64_t>() + 4, folder + ": missing final link");
+  for (const auto& [entry, index] : {std::pair{"final_bl", 21}, std::pair{"final_blr", 22}}) {
+    const Trap last{entry, "stop", 0, 0, SIGILL};
+    RunChecked({"aarch64-linux-gnu-ld", endian, "-static", "-Ttext=0x400000", "-e", entry,
+                "-o", entry, "trap.o"});
+    const auto final_fault = VerifyInstruction(last);
+    for (const auto* cpu : cpus) {
+      TraceFault(emulator, cpu, step, last, final_fault);
+      const auto trace = cli_fixture::Read("fault.trace");
+      const auto link = trace.find("X30=", trace.rfind("PC="));
+      Require(link != string::npos && std::stoull(trace.substr(link + 4), nullptr, 16) ==
+              rows.at(index).at("va").get<std::uint64_t>() + (index == 21 ? 4 : 8),
+              folder + ": missing final link");
+    }
   }
   CheckHost(tools, folder, rows);
   if (!tools.evidence.empty())

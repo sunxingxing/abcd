@@ -170,7 +170,13 @@ struct Flow : FlowStorage<std::vector<Point>> {
   // Query only after Resolve has bound the exact SSA target to a local
   // entry. The architectural target read and link write remain observable.
   bool BoundRegisterCall(const Point& point) const {
-    return !has_register_jumps && !has_authenticated_calls && point.HasBoundRegisterEntry();
+    return !has_register_jumps && !has_authenticated_calls && point.HasFixedRegisterEntry();
+  }
+  // For completion only. On a movable image target resolution accepts
+  // only an image-relative SSA value. Frame proofs remain fixed-address.
+  bool IndependentRegisterCall(const Point& point) const {
+    return !has_register_jumps && !has_authenticated_calls &&
+           point.independent_target && point.HasBoundRegisterEntry();
   }
   bool BareDirectTail() const {
     return instructions == 1 && !graph.empty() && graph.front().operation &&

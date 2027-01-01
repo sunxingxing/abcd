@@ -1201,8 +1201,11 @@ struct Point {
   bool HasBoundRegisterEntry() const {
     if (!target_observed || target == SIZE_MAX || !operation) return false;
     const auto& op = *operation;
-    return op.op == Op::kCall && op.register_target && !op.symbolic_pc &&
+    return op.op == Op::kCall && op.register_target &&
            !op.relocated_call && !op.AuthenticatesTarget() && !op.TransformsLink();
+  }
+  bool HasFixedRegisterEntry() const {
+    return HasBoundRegisterEntry() && !operation->symbolic_pc;
   }
   // The closed projection prunes an ordinary call's continuation. It
   // supplies no completion facts for a replacement tail or a non-call.
