@@ -470,7 +470,8 @@ class NativeBackend final : public Backend {
   }
   void RecoverCalledPrefixes(std::span<const VirtualAddress> targets,
                              const VisitCalledPrefix& visit, const VisitInertSpan& inert,
-                             const VisitProfilePrefix& conditional) const override {
+                             const VisitProfilePrefix& conditional,
+                             const IsDirectDestination& direct) const override {
     if (targets.empty() || !unbound_.empty() || inferred_ranges_) return;
     native::CallIndex::EntryDecoder replay;
     if (conditional && decoder_ && description_.profile_origin != "explicit") {
@@ -483,7 +484,7 @@ class NativeBackend final : public Backend {
         return ReplayDecoder(description_.profile, observed_);
       };
     }
-    Calls().RecoverCalledPrefixes(linkage_.object.call_windows, targets, visit, inert, conditional, replay);
+    Calls().RecoverCalledPrefixes(linkage_.object.call_windows, targets, visit, inert, conditional, replay, direct);
   }
   std::optional<ProcedurePrefix> RecoverProcedurePrefix(VirtualAddress address) const override {
     if (model_ == native::AddressModel::kSections || !unbound_.empty() || inferred_ranges_) return {};

@@ -141,11 +141,16 @@ void DescribeAccessSites(Json& record, const artifact::OpenPathEvidence& paths) 
 }
 
 // Physical containment supplies no callable binding.
+void DescribeLanding(Json& view, const char* field, artifact::CodeLocation location,
+                     artifact::VirtualAddress target) {
+  view[field] = {{"linked_target_va", target.value}, {"function", "function_" + std::to_string(location.function)},
+                 {"byte_offset", location.offset}, {"scope", "physical_only"}};
+}
+
 void DescribeLanding(Json& view, const char* field, const artifact::Backend& backend,
                      artifact::VirtualAddress target) {
   if (const auto location = backend.LocateCode(target))
-    view[field] = {{"linked_target_va", target.value}, {"function", "function_" + std::to_string(location->function)},
-                   {"byte_offset", location->offset}, {"scope", "physical_only"}};
+    DescribeLanding(view, field, *location, target);
 }
 
 void DescribeLanding(Json& view, const char* field, const artifact::Backend& backend,
@@ -4593,6 +4598,8 @@ class CalledPrefixes {
                  {"global_dispatch", false}, {"binding_verified", false},
                  {"requires", {"equal_entry_state", "faithful_local_primitives", "same_dynamic_replies_and_effects",
                                "stop_before_local_unwind", "stable_executable_bytes"}}};
+      if (prefix.interior)
+        DescribeLanding(proof, "interior_landing", *prefix.interior, artifact::VirtualAddress{binding.entry});
       if (paths.returns) proof["requires"].push_back("return_to");
       if (paths.CoversLoadedLeaf()) {
         proof["scope"] = "leaf_machine_state";
@@ -4678,8 +4685,8 @@ class CalledPrefixes {
             [profile.empty() ? "called_prefix" : "profile_called_prefix"] = name;
       if (!prefix.maximum_bias) return;
       const LoadedDispatch::Entry target{*prefix.maximum_bias, binding.stride, file, paths.requests > paths.tails};
-      if (!sites.ends.empty() && !describe_end(binding.entry, sites, target, {{"table", group}, {"prefix", name}},
-                                                nullptr, profile)) {
+      if (!prefix.interior && !sites.ends.empty() &&
+          !describe_end(binding.entry, sites, target, {{"table", group}, {"prefix", name}}, nullptr, profile)) {
         ok = false;
         return;
       }
@@ -4707,7 +4714,7 @@ class CalledPrefixes {
       publish({}, std::move(prefix));
     }, [&](const artifact::OpenImageBinding& span) {
       if (ok) indexed(span.entry, sites_.at(span.entry), &span);
-    }, publish);
+    }, publish, [&](artifact::VirtualAddress address) { return !sites_.at(address.value).calls.empty(); });
     std::size_t ordinal = 0;
     for (const auto& [profile, tables] : profiles) {
       if (!ok || !tables.calls.Publish(directory, manifest, profile, ordinal) ||

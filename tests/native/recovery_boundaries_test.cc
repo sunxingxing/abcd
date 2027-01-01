@@ -520,6 +520,59 @@ void SparsePhysicalCalls() {
   }
 }
 
+void InteriorTargetWindows() {
+  constexpr unsigned word = kRet;
+  using artifact::Evidence;
+  const auto bytes = Code({kNop, kNop, kRet});
+  artifact::Function owner{VirtualAddress{0x1000}, Evidence::kDefinedFunction, {}, bytes, {}};
+  const VirtualAddress targets[]{{0x1000}, {0x1004}, {0x1008}};
+  const auto recover = [&](std::span<const artifact::Function> functions,
+                           std::span<const VirtualAddress> addresses,
+                           const artifact::IsDirectDestination& direct) {
+    const native::CallIndex physical(functions, native::AddressModel::kRebased, target,
+                                     native::detail::Solve<abi::Aapcs64>);
+    std::vector<std::uint64_t> offsets;
+    physical.RecoverCalledPrefixes({}, addresses, [&](artifact::CalledPrefix&& prefix) {
+      CHECK(prefix.interior && !prefix.interior->function && prefix.paths.CoversLoadedLeaf());
+      CHECK(prefix.binding.entry == 0x1000 + prefix.interior->offset);
+      offsets.push_back(prefix.interior->offset);
+    }, [&](const auto&) { CHECK(false); }, {}, {}, direct);
+    return offsets;
+  };
+  const auto direct = [](VirtualAddress) { return true; };
+  const auto single = std::span(&owner, 1);
+  CHECK(recover(single, targets, {}).empty());
+  CHECK(recover(single, targets, direct) == std::vector<std::uint64_t>{8});
+  CHECK(recover(single, targets, [](VirtualAddress a) { return a.value == 0x1004; }).empty());
+  CHECK(recover(single, std::span(targets).first(2), direct) == std::vector<std::uint64_t>{4});
+  const artifact::Function overlapping[]{owner, owner};
+  CHECK(recover(overlapping, targets, direct).empty());
+  const auto reject = [&](auto change) {
+    auto invalid = owner;
+    change(invalid);
+    CHECK(recover({&invalid, 1}, targets, direct).empty());
+  };
+  reject([](auto& fn) { fn.fragmented_instructions = 2; });
+  reject([](auto& fn) { fn.refusal = "invalid"; });
+  reject([](auto& fn) { fn.calls.emplace_back(); });
+  reject([](auto& fn) { fn.exceptions = std::make_shared<artifact::ExceptionTable>(); });
+  reject([](auto& fn) { fn.embedded_data.push_back({8, 12}); });
+  reject([](auto& fn) { fn.evidence = Evidence::kEntry; });
+  for (unsigned count : {200u, 201u, 402u, 804u}) {
+    auto body = Code({kNop});
+    const auto ret = Code({kRet});
+    std::vector<VirtualAddress> addresses;
+    for (unsigned i = 0; i < count; ++i) {
+      addresses.push_back({0x1000 + body.size()});
+      body.insert(body.end(), ret.begin(), ret.end());
+    }
+    const artifact::Function frame{VirtualAddress{0x1000}, Evidence::kFrameRange, {}, body, {}};
+    const auto offsets = recover({&frame, 1}, addresses, direct);
+    CHECK(offsets.size() == count);
+    for (unsigned i = 0; i < count; ++i) CHECK(offsets[i] == (i + 1) * 4);
+  }
+}
+
 void ProfileTargetWindows() {
   constexpr unsigned word = 0xd503245f;  // BTI C
   const auto bytes = Code({word, kRet, word, 0xffffffff, word, kRet});
@@ -1283,6 +1336,7 @@ int main() {
   PhysicalLocations();
   EntryLoadIdentity();
   LoadAcrossResponses();
+  InteriorTargetWindows();
   ProfileTargetWindows();
   SparsePhysicalCalls();
   DirectCalls();

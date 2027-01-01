@@ -1774,6 +1774,62 @@ void ItaniumDeclarations(const Tools& tools, bool big) {
   Require(found && tails.empty(), rows.dump());
 }
 
+void InteriorDestinations(const Tools& tools, bool big) {
+  using floating_guest::Function;
+  const string name = big ? "inside-be" : "inside-le";
+  const auto folder = name + "-out";
+  floating_guest::Assemble(name, Function("caller", "b .Linside") +
+      Function("owner", "mov x0,#42\n.Linside:\nadd x0,x0,#7\nret"), big);
+  RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", "-s", name + ".o", "-o", name});
+  const auto rows = Export(tools, name, folder, 3);
+  const auto manifest = Json::parse(Read(folder + "/manifest.json"));
+  Require(rows.size() == 2 && manifest.contains("called_prefixes"), manifest.dump());
+  const auto& caller = rows.at(0);
+  const auto& owner = rows.at(1);
+  const auto& edge = caller.at("call_summary").at("calls").at(0);
+  const auto& proof = manifest.at("called_prefixes").at(edge.at("called_prefix").get<string>());
+  const auto& landing = proof.at("interior_landing");
+  Require(!edge.contains("function") && edge.at("call_handoff") &&
+          proof.at("linked_entry") == owner.at("va").get<unsigned long long>() + 4 &&
+          landing.at("function") == "function_1" && landing.at("byte_offset") == 4 &&
+          landing.at("scope") == "physical_only" && proof.at("extent_bytes") == 8 &&
+          !proof.at("global_dispatch") && !proof.at("binding_verified"), proof.dump());
+  string code = "constexpr auto caller=" + caller.at("va").dump() +
+                "ull, entry=" + edge.at("target_va").dump() + "ull;\n";
+  code += R"cpp(
+using u64=unsigned long long;
+using u32=unsigned;
+struct RegisterState {u64 x0=1,x30=99;};
+struct Env {
+  explicit Env(u64 b):bias(b){}
+  u64 bias,returned=0;
+  bool allowed=false;
+  u64 image_load_bias(){return bias;}
+  bool confirm_call_handoff(const RegisterState&,u64,u64,bool){return allowed;}
+  void return_to(RegisterState&,u64 pc){returned=pc;}
+};
+)cpp";
+  code += "#include \"" + folder + "/" + manifest.at("loaded_call_handoffs").at("path").get<string>() + "\"\n";
+  Write(name + ".cc", code + R"cpp(
+int main(){
+  for(unsigned i=0;i<2;++i){
+    RegisterState s;
+    const u64 bias=i?0x100000000ull:0;
+    LoadedCallHandoffs<Env> host{bias};
+    const auto pc=bias+caller,to=bias+entry;
+    if(host.try_call_handoff(s,pc,to,true))return 1;
+    host.allowed=true;
+    if(host.try_call_handoff(s,pc+4,to,true)||host.try_call_handoff(s,pc,to-4,true)||
+       host.try_call_handoff(s,pc,to,false)||host.returned||s.x0!=1)return 2;
+    if(!host.try_call_handoff(s,pc,to,true)||host.returned!=99||s.x0!=8||s.x30!=99)return 3;
+  }
+}
+)cpp");
+  RunChecked({"ccache", tools.compiler, "-std=c++20", "-c", name + ".cc", "-o", name + "-host.o"});
+  RunChecked({tools.compiler, name + "-host.o", "-o", name + "-host"});
+  RunChecked({"./" + name + "-host"});
+}
+
 void CalledInstructionStops(const Tools& tools, bool big) {
   using floating_guest::Function;
   const string name = big ? "called-stops-be" : "called-stops-le";
@@ -5128,6 +5184,7 @@ int main(int argc, char** argv) try {
     if (!big) FixedProcedureLookup(tools);
     CalledPrefixReplies(tools, big);
     ItaniumDeclarations(tools, big);
+    InteriorDestinations(tools, big);
     CalledInstructionStops(tools, big);
     ProfileDestinations(tools, big);
     ProfileDestinations(tools, big, true);

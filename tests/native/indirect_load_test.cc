@@ -1182,7 +1182,8 @@ outputs: mov w8,#7
     if (direct) link.push_back("-Bsymbolic-functions");
     RunChecked(link);
     RunChecked({cli, "d", out + ".so", "-o", out, "--json"});
-    const auto rows = Json::parse(Read(out + "/manifest.json")).at("entries");
+    const auto manifest = Json::parse(Read(out + "/manifest.json"));
+    const auto& rows = manifest.at("entries");
     const auto& region = rows.at(0).at("relative_continuation");
     const auto& calls = region.at("calls");
     const auto& jumps = region.at("jumps");
@@ -1202,6 +1203,17 @@ outputs: mov w8,#7
         edge.erase("projection");
       }
       Require(edge.at("byte_offset") == 32 + 4 * i && edge.at("image_relative"), edge.dump());
+      if (i == 2) {
+        // Only the ordinary caller has an independently verified handoff.
+        // Both transfers must still describe the same physical landing.
+        Require(!edge.contains("called_prefix") && !edge.contains("call_handoff"), edge.dump());
+        const string name = "called_" + edge.at("target_va").dump();
+        const auto& proof = manifest.at("called_prefixes").at(name);
+        Require(proof.at("interior_landing") == edge.at("target_location") &&
+                !proof.at("binding_verified") && !proof.at("global_dispatch"), proof.dump());
+        edge["called_prefix"] = name;
+        edge["call_handoff"] = true;
+      }
       edge["byte_offset"] = 4 * i;
       for (auto field : {"image_relative", "resume_offset", "target_location"}) edge.erase(field);
       Require(edge == reference[i], edge.dump() + reference[i].dump());

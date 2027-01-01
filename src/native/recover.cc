@@ -695,8 +695,9 @@ void CallIndex::RecoverCalledPrefixes(std::span<const artifact::CodeWindow> wind
                                       const artifact::VisitCalledPrefix& visit,
                                       const artifact::VisitInertSpan& inert,
                                       const artifact::VisitProfilePrefix& conditional,
-                                      const EntryDecoder& replay) const {
-  if (model_ == AddressModel::kSections || windows.empty() || !DisjointWindows(windows)) return;
+                                      const EntryDecoder& replay,
+                                      const artifact::IsDirectDestination& direct) const {
+  if (model_ == AddressModel::kSections || (windows.empty() && !direct) || !DisjointWindows(windows)) return;
   for (std::size_t i = 0; i < targets.size(); ++i)
     if (targets[i].value % 4 || (i && targets[i - 1].value >= targets[i].value)) return;
 
@@ -713,8 +714,22 @@ void CallIndex::RecoverCalledPrefixes(std::span<const artifact::CodeWindow> wind
       occupied = std::max(occupied, start + size);
       ++next;
     }
-    if (address < occupied) continue;
-    auto bytes = WindowAt(windows, address);
+    artifact::Bytes bytes;
+    std::optional<artifact::CodeLocation> interior;
+    if (address < occupied) {
+      if (model_ != AddressModel::kRebased || !direct || !direct(targets[i])) continue;
+      interior = LocateCode(targets[i]);
+      if (!interior || !interior->offset) continue;
+      const auto& owner = functions_[interior->function];
+      // Never discard relocation, data or unwind evidence when rebasing
+      // the isolated decoder to an interior physical destination.
+      if ((owner.evidence != artifact::Evidence::kDefinedFunction &&
+           owner.evidence != artifact::Evidence::kFrameRange) ||
+          !owner.calls.empty() || !owner.embedded_data.empty() || owner.exceptions) continue;
+      bytes = owner.code.subspan(interior->offset);
+    } else {
+      bytes = WindowAt(windows, address);
+    }
     if (bytes.empty()) continue;
     auto end = address + bytes.size();
     if (i + 1 < targets.size()) end = std::min(end, targets[i + 1].value);
@@ -752,7 +767,7 @@ void CallIndex::RecoverCalledPrefixes(std::span<const artifact::CodeWindow> wind
       // A fully decoded inert window can end only by falling through.
       // Require the immediately following indexed entry, never a guessed
       // window boundary or the next unowned call target.
-      if (!alternative && inert && model_ == AddressModel::kRebased && next != addresses_.end() &&
+      if (!interior && !alternative && inert && model_ == AddressModel::kRebased && next != addresses_.end() &&
           !next->ambiguous && !next->location.first && next->location.second == end &&
           flow.instructions == bytes.size() / 4 && flow.graph.InertSpan())
         inert({address, bytes.size(), 4});
@@ -760,6 +775,7 @@ void CallIndex::RecoverCalledPrefixes(std::span<const artifact::CodeWindow> wind
     }
     if ((!alternative && !visit) || flow.boundaries.environment_transfer || !flow.instructions) continue;
     const auto publish = [&](artifact::CalledPrefix&& result) {
+      result.interior = interior;
       if (alternative) conditional(profile, std::move(result));
       else visit(std::move(result));
     };

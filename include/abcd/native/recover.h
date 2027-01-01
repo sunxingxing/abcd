@@ -1468,7 +1468,8 @@ class CallIndex {
                              const artifact::VisitCalledPrefix& visit,
                              const artifact::VisitInertSpan& inert = {},
                              const artifact::VisitProfilePrefix& conditional = {},
-                             const EntryDecoder& replay = {}) const;
+                             const EntryDecoder& replay = {},
+                             const artifact::IsDirectDestination& direct = {}) const;
   std::optional<artifact::JumpRegion> RecoverJumpRegion(
       std::size_t index, std::span<const std::size_t> offsets) const;
   std::optional<artifact::OpenTailLeaf> RecoverOpenLeaf(std::size_t index) const {
