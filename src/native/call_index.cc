@@ -1291,18 +1291,19 @@ bool PlainTailWriter(const CallFrame& frame) {
     const auto& op = *point.operation;
     if (op.AccessesMemory()) {
       // Reads still execute and can fault, but do not enlarge the write set.
-      // A plain integer pair has the same address contract as a scalar.
-      // ParameterWrites projects both elements through TransferSequence;
-      // the callee still owns the two ordered accesses and their faults.
+      // Integer and fixed-width vector operands share the address contract.
+      // ParameterWrites projects the full TransferSequence when bounded;
+      // the callee still owns the register bank, ordered accesses and faults.
       // A scaled store additionally needs complete parameter provenance.
-      if (!op.PlainIntegerTransfer()) {
+      if (!op.PlainIntegerTransfer() && !op.PlainVectorDataTransfer()) {
         if (!op.RuntimeAccessEnvelope()) return false;
         const auto inputs = frame.effects.parameter_writes.inputs;
         if (op.WritesMemory() && (!inputs || inputs == UINT32_MAX)) return false;
       }
       // The ABI has checked SP transitions and restoration. The local
       // range check above excludes transfers into the incoming frame.
-      if (op.memory.Writeback() && !op.memory.stack && !detail::ScalarPostIndex(op))
+      if (op.memory.Writeback() && !op.memory.stack &&
+          (!op.GeneralData() || !detail::ScalarPostIndex(op)))
         return false;
       writes |= op.WritesMemory() && !op.memory.stack;
     } else if (op.AdjustsStack()) {

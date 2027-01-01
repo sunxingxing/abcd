@@ -440,6 +440,83 @@ int main() {
   RunChecked({"./saves"});
 }
 
+void CheckVectorWriters(const string& engine, bool big, const string& emulator,
+                        const string& compiler, const string& include, const fs::path& state) {
+  const auto caller = [](unsigned offset) {
+    return "sub sp,sp,#64\nstr x30,[sp,#32]\nadd x3,sp,#" + to_string(offset) +
+           "\nbl relay\nldr x30,[sp,#32]\nadd sp,sp,#64\nret";
+  };
+  Assemble("writers",
+      Function("copy_pair", "ldr q0,[x1]\nldr q1,[x1,#16]\nstp q0,q1,[x3]\nret") +
+      Function("relay", "b copy_pair") + Function("forward", "b relay") +
+      Function("safe", caller(0)) + Function("second_hits_link", caller(16)) +
+      Function("second_escapes", caller(48)) +
+      Function("dynamic_store", "str d0,[x3,x2]\nret") +
+      Function("dynamic_tail", "b dynamic_store") +
+      Function("unknown_extent", "str x30,[sp,#-16]!\nmov x3,sp\nbl dynamic_tail\nldr x30,[sp],#16\nret") +
+      Function("ordered", "str q1,[x3]\ndmb ish\nret") + Function("ordered_tail", "b ordered"), big);
+  RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-static", "-e", "forward",
+              "-o", "writers.elf", "writers.o"});
+  const auto rows = Export(engine, "writers.elf", "writers");
+  Require(rows.size() == 11, rows.dump());
+  for (auto id : {0, 1, 2, 3, 6, 7, 9}) Require(rows.at(id).contains("source"), rows.at(id).dump());
+  for (auto id : {4, 5, 8, 10}) {
+    const auto& row = rows.at(id);
+    Require(!row.contains("source") && row.at("refused") == "unproven_callee" &&
+            row.at("byte_offset") == (id == 10 ? 0 : id == 8 ? 8 : 12), row.dump());
+  }
+  for (auto id : {1, 2, 7}) {
+    const auto& guarantees = rows.at(id).at("call_summary").at("entry_guarantees");
+    Require(std::find(guarantees.begin(), guarantees.end(), "return_convention") != guarantees.end() &&
+            !rows.at(id).contains("scalar_projection"), rows.at(id).dump());
+    for (auto fact : {"preserves_caller_frame", "no_memory_write", "no_fault"})
+      Require(std::find(guarantees.begin(), guarantees.end(), fact) == guarantees.end(), rows.at(id).dump());
+  }
+
+  Assemble("writer_guest", ".text\n.global _start\n_start:\nsub sp,sp,#32\nmov x3,sp\n"
+      "adr x1,input\nbl forward\nmov x0,#1\nmov x1,sp\nmov x2,#32\nmov x8,#64\nsvc #0\n"
+      "mov x0,#0\nmov x8,#93\nsvc #0\n.balign 16\ninput:\n"
+      ".rept 32\n.byte .-input+1\n.endr\n", big);
+  RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-static", "-o", "writer_guest",
+              "writer_guest.o", "writers.o"});
+  const auto expected = RunChecked({emulator, "writer_guest"});
+  Require(expected.size() == 32, "vector output size");
+  string code = Read(state) + "\n#include \"abcd/native/vector.h\"\n";
+  for (auto id : {0, 1, 2}) code += Read(fs::path("writers") / rows.at(id).at("source").get<string>()) + "\n";
+  Write("writer.cc", code + R"cpp(
+int main() {
+  for (int fault = -1; fault < 4; ++fault) {
+    RegisterState s;
+    s.x1 = 0;
+    s.x3 = 64;
+    for (unsigned i = 0; i < 32; ++i) s.memory[i] = i + 1;
+    auto initial = s;
+    s.fault = fault;
+    try {
+      function_2(s);
+      if (fault >= 0) return 1;
+      std::fwrite(s.memory.data() + 64, 1, 32, stdout);
+    } catch (int) {
+      if (fault < 0) return 2;
+    }
+    if (s.accesses != unsigned(fault < 0 ? 4 : fault + 1) || s.x30 != 30 || s.sp != 128) return 3;
+    for (unsigned i = 0; i < 2; ++i) {
+      const auto expected = fault < 0 || fault > int(i)
+          ? initial.read<128, )cpp" + (big ? "true" : "false") + R"cpp(>(16*i, false, true)
+          : std::array<u64, 2>{};
+      if (s.vectors[i] != expected) return 5;
+    }
+    const unsigned committed = fault < 0 ? 32 : fault == 3 ? 16 : 0;
+    for (unsigned i = 0; i < 32; ++i)
+      if (s.memory[64+i] != (i < committed ? i+1 : 0)) return 4;
+  }
+}
+)cpp");
+  RunChecked({"ccache", compiler, "-std=c++20", "-I", include, "-c", "writer.cc", "-o", "writer.o"});
+  RunChecked({compiler, "writer.o", "-o", "writer"});
+  Require(RunChecked({"./writer"}) == expected, "forwarded vector writes");
+}
+
 std::size_t CheckBounds(const string& engine, bool big, const string& compiler,
                         const string& include, const fs::path& state) {
   const unsigned low = big ? 8 : 0;
@@ -642,6 +719,7 @@ int main(int argc, char** argv) try {
     }
   }
   cli_fixture::Workspace workspace;
+  CheckVectorWriters(engine, big, emulator, compiler, include, state);
   const Matrix matrix;
   Assemble("structures", matrix.Assembly(), big);
   const auto baseline = Export(engine, "structures.o", "baseline");
