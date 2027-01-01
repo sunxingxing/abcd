@@ -1408,7 +1408,8 @@ class CallIndex {
   class LocalDefinitionReading;
   using Solver = Result (*)(const Flow&, const Target&, detail::CallEffects&);
   // An immutable image declaration, never a runtime binding or an ABI proof.
-  using Procedure = std::variant<const artifact::ImportWrite*, const artifact::ProcedureDefinition*>;
+  using Procedure = std::variant<const artifact::ImportWrite*, const artifact::ProcedureDefinition*,
+                                 const artifact::ProcedureResolver*>;
   using ProcedureLookup = std::function<Procedure(artifact::VirtualAddress)>;
   CallIndex(std::span<const artifact::Function> functions, AddressModel model,
             Target target, Solver solve, ScalarConvention reading = {0, 32},

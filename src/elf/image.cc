@@ -1230,6 +1230,13 @@ struct Parser {
     std::ranges::sort(procedures, {}, slot);
     std::erase_if(out.procedure_definitions, [&](const auto& d) { return ambiguous(d.destination.value); });
     std::ranges::sort(out.procedure_definitions, {}, [](const auto& d) { return d.destination.value; });
+    // Preserve entry order in the module. Stub lookup needs a separate
+    // slot order and only accepts independently validated loader writes.
+    for (const auto& ref : out.module->resolvers)
+      if (const auto* slot = std::get_if<artifact::VirtualAddress>(&ref.origin);
+          slot && !ambiguous(slot->value))
+        out.resolver_slots.push_back({*slot, ref.entry});
+    std::ranges::sort(out.resolver_slots, {}, [](const auto& d) { return d.destination.value; });
     auto& functions = out.module->function_slots;
     auto& others = out.module->other_pointer_slots;
     for (std::size_t id = 0; id < writes.size(); ++id) {

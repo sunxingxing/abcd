@@ -241,7 +241,7 @@ void ProjectTerminalCall(const Backend& backend, const ModuleInfo& module, std::
     return;
   Terminal terminal{call.offset};
   if (call.function) {
-    if (!chains || call.preemptible || call.imported || call.procedure_definition) return;
+    if (!chains || call.preemptible || call.imported || call.procedure_definition || call.procedure_resolver) return;
     terminal.local_chain = chains->Find(backend, module, calls, *call.function);
     if (!terminal.local_chain) return;
   } else {
@@ -869,6 +869,10 @@ class ElfFactory final : public FrontendFactory {
         const auto it = std::ranges::lower_bound(definitions, slot, {},
             [](const auto& d) { return d.destination.value; });
         if (it != definitions.end() && it->destination.value == slot) return &*it;
+        const auto& slots = object.resolver_slots;
+        const auto resolver = std::ranges::lower_bound(slots, slot, {},
+            [](const auto& d) { return d.destination.value; });
+        if (resolver != slots.end() && resolver->destination.value == slot) return &*resolver;
         return {};
       }
       struct Stub {

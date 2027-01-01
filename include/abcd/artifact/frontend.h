@@ -790,12 +790,13 @@ struct ReadingCall {
     std::uint32_t slots;
   };
   std::optional<TargetRoot> target_root{};
+  const ProcedureResolver* procedure_resolver = nullptr;  // Borrowed from the pinned image.
 
   // The declaration explains why we show caller-side observations. It
   // cannot prove that the runtime provider reads any particular slot.
   bool HasUnboundDeclaration() const {
     return !function && !requires_preservation &&
-           (imported || procedure_definition || (preemptible && !symbol.empty()));
+           (imported || procedure_definition || procedure_resolver || (preemptible && !symbol.empty()));
   }
 
   // Compare independent projections of the same function in this visit.

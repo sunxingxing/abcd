@@ -2359,6 +2359,42 @@ void DefinedProcedures(const Tools& tools, bool big) {
             body.find("declared import") == string::npos, body);
   };
   check("-full", true);
+  {
+    auto indirect = image;
+    const auto table = image.TagValues(true);
+    const auto symbol = image.Offset(image.Get(table.at(DT_SYMTAB))) + 24 * (image.Get(relocation + 8) >> 32);
+    const auto resolver = image.Get(symbol + 8);
+    const auto slot = image.Get(relocation);
+    indirect.Set(relocation + 8, R_AARCH64_IRELATIVE);
+    indirect.Set(relocation + 16, resolver);
+    auto verify = [&](const Image& input, const string& variant, bool valid) {
+      const auto path = name + "-resolver-" + variant;
+      Write(path, input.bytes);
+      const auto rows = Export(tools, path, path + "-out", 3);
+      const auto& calls = rows.at(0).at("call_summary").at("calls");
+      Require(calls.size() == 2 && !rows.at(0).contains("source"), rows.dump());
+      for (const auto& edge : calls) {
+        Require(edge.contains("procedure_resolver") == valid && edge.contains("procedure_prefix") == valid &&
+                !edge.contains("function") && !edge.contains("procedure_definition") &&
+                !edge.contains("link_symbol") && edge.at("implementation") == "unknown", edge.dump());
+        if (valid)
+          Require(edge.at("procedure_resolver").at("resolver_va") == resolver &&
+                  edge.at("procedure_resolver").at("slot_va") == slot && edge.at("target_va") != resolver &&
+                  edge.at("transfer_owner") == "internal", edge.dump());
+      }
+      const auto body = Read(std::filesystem::path(path + "-out") / rows.at(0).at("reading").at("path").get<string>());
+      Require((body.find("receives result of resolver") != string::npos) == valid, body);
+    };
+    verify(indirect, "full", true);
+    auto conflict = indirect;
+    conflict.Set(image.Offset(image.Get(table.at(DT_RELA))), slot);
+    verify(conflict, "overlap", false);
+    auto invalid = indirect;
+    invalid.Set(relocation + 16, resolver + 1);
+    verify(invalid, "unaligned", false);
+    indirect.RemoveSections();
+    verify(indirect, "bare", false);
+  }
   image.RemoveSections();
   check("-bare", true);
   image.Set(relocation + 16, 4);

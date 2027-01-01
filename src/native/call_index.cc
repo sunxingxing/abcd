@@ -524,11 +524,12 @@ std::optional<ir::CallBinding> ProjectBinding(const artifact::ReadingCall& call)
   if (call.target_input && (!call.target_register || call.address || call.section_target ||
                             !call.symbol.empty())) return {};
   const bool local = call.function.has_value() || call.preemptible;
-  const bool procedure = call.imported || call.procedure_definition;
+  const bool procedure = call.imported || call.procedure_definition || call.procedure_resolver;
   if ((call.section_target && (call.address || call.image_relative)) ||
       (call.function && call.preemptible) || (local && !call.address && !call.section_target) ||
       (procedure && (local || !call.address || !call.symbol.empty())) ||
-      (call.imported && call.procedure_definition)) return {};
+      (call.imported && call.procedure_definition) ||
+      (call.procedure_resolver && (call.imported || call.procedure_definition))) return {};
   ir::CallBinding facts{call.target_register ? ir::TargetSource::kIndirect : ir::TargetSource::kDirect};
   if (call.requires_preservation) {
     if (!call.target_register || local || procedure || call.relocation ||
@@ -1281,8 +1282,10 @@ void CallIndex::DescribeFirstHop(artifact::ReadingCall& call) const {
     const auto procedure = procedures_(*call.address);
     if (const auto* imported = std::get_if<const artifact::ImportWrite*>(&procedure))
       call.imported = *imported;
+    else if (const auto* definition = std::get_if<const artifact::ProcedureDefinition*>(&procedure))
+      call.procedure_definition = *definition;
     else
-      call.procedure_definition = std::get<const artifact::ProcedureDefinition*>(procedure);
+      call.procedure_resolver = std::get<const artifact::ProcedureResolver*>(procedure);
   }
 }
 

@@ -1515,7 +1515,7 @@ void WriteTargetLoad(std::ostream& out, const Json& edge, const Json& load) {
     out << ", " << SlotNote(*pointer);
 }
 
-enum class DeclarationKind { kNone, kUnnamedImport, kImport, kDefinition, kPreemptible };
+enum class DeclarationKind { kNone, kUnnamedImport, kImport, kDefinition, kResolver, kPreemptible };
 
 DeclarationKind DeclarationOf(const Json& edge) {
   if (edge.contains("function")) return DeclarationKind::kNone;
@@ -1523,6 +1523,7 @@ DeclarationKind DeclarationOf(const Json& edge) {
       link->contains("linkage") && link->at("linkage") == "external")
     return link->contains("name") ? DeclarationKind::kImport : DeclarationKind::kUnnamedImport;
   if (edge.contains("procedure_definition")) return DeclarationKind::kDefinition;
+  if (edge.contains("procedure_resolver")) return DeclarationKind::kResolver;
   if (edge.contains("entry_symbol") && edge.at("implementation") == "preemptible")
     return DeclarationKind::kPreemptible;
   return DeclarationKind::kNone;
@@ -1544,6 +1545,10 @@ void WriteDeclaration(std::ostream& out, const Json& edge, DeclarationKind kind)
   } else if (kind == DeclarationKind::kDefinition) {
     out << "PLT definition "
         << edge.at("procedure_definition").at("name").dump(-1, ' ', true, Json::error_handler_t::replace);
+  } else if (kind == DeclarationKind::kResolver) {
+    const auto& resolver = edge.at("procedure_resolver");
+    out << "PLT slot " << resolver.at("slot_va") << " receives result of resolver at "
+        << resolver.at("resolver_va");
   } else if (kind == DeclarationKind::kPreemptible) {
     out << "preemptible entry "
         << edge.at("entry_symbol").dump(-1, ' ', true, Json::error_handler_t::replace);
@@ -2717,8 +2722,9 @@ class ProcedurePrefixes {
 
   void Describe(const artifact::ReadingCall& call, Json& edge) {
     if (!call.address || call.target_register || call.requires_preservation ||
-        (!call.imported && !call.procedure_definition)) return;
-    const auto slot = call.imported ? call.imported->destination : call.procedure_definition->destination;
+        (!call.imported && !call.procedure_definition && !call.procedure_resolver)) return;
+    const auto slot = call.imported ? call.imported->destination :
+        call.procedure_definition ? call.procedure_definition->destination : call.procedure_resolver->destination;
     const auto address = call.address->value;
     auto [it, fresh] = slots_.try_emplace(address);
     const auto name = "procedure_" + std::to_string(address);
@@ -2898,6 +2904,9 @@ Json DescribeTransfer(const artifact::Address& start, const artifact::ReadingCal
   if (prefixes) prefixes->Describe(call, edge);
   if (call.procedure_definition)
     edge["procedure_definition"] = describe_definition(*call.procedure_definition);
+  if (const auto* resolver = call.procedure_resolver)
+    edge["procedure_resolver"] = {{"slot_va", resolver->destination.value},
+                                  {"resolver_va", resolver->resolver.value}};
   if (call.imported) {
     site.Observe(*call.imported);
     edge["link_symbol"] = {{"table", "dynamic"}, {"index", call.imported->symbol_index},
@@ -3034,7 +3043,7 @@ class CalledPrefixes {
  public:
   void Observe(const artifact::ReadingCall& call, std::size_t function, std::size_t position) {
     if (!call.address || call.tail || call.target_register || call.requires_preservation ||
-        call.function || call.preemptible || call.imported || call.procedure_definition ||
+        call.function || call.preemptible || call.imported || call.procedure_definition || call.procedure_resolver ||
         call.relocation || call.section_target) return;
     sites_[call.address->value].emplace_back(function, position);
   }

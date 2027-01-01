@@ -263,6 +263,10 @@ struct ProcedureDefinition {
   std::string_view name;
   bool weak = false;
 };
+// The loader stores the resolver's result, never an inferred direct callee.
+struct ProcedureResolver {
+  VirtualAddress destination, resolver;
+};
 // Initial image coordinates only. An earlier callback may rewrite a slot.
 struct LifecycleSlot {
   enum class Array { kPreinit, kInit, kFini };

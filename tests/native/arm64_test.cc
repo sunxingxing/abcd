@@ -804,6 +804,20 @@ void CallViews() {
   via_stub.requires_preservation = false;
   via_stub.function = 0;
   CHECK(!native::ProjectBinding(via_stub));
+  const artifact::ProcedureResolver resolver{{2064}, {784}};
+  auto selected = edge;
+  selected.procedure_resolver = &resolver;
+  CHECK(!native::ProjectBinding(selected));
+  selected.imported = nullptr;
+  selected.procedure_definition = &definition;
+  CHECK(!native::ProjectBinding(selected));
+  selected.procedure_definition = nullptr;
+  const auto indirect_result = native::ProjectBinding(selected);
+  CHECK(indirect_result && indirect_result->ExactTransfer() && !indirect_result->ExactLocalEntry() &&
+        indirect_result->first_hop == ir::TargetOwner::kInternal &&
+        indirect_result->implementation == ir::Implementation::kUnknown);
+  selected.function = 0;
+  CHECK(!native::ProjectBinding(selected));
   auto resolved = edge;
   resolved.imported = nullptr;
   CHECK(!native::ProjectBinding(resolved)->ExactLocalEntry());

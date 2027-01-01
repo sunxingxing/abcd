@@ -25,12 +25,15 @@ struct Object {
   std::vector<artifact::CodeWindow> call_windows{};
   std::optional<artifact::ModuleInfo> module{};
   std::vector<artifact::ProcedureDefinition> procedure_definitions{};
+  std::vector<artifact::ProcedureResolver> resolver_slots{};
   bool HasProcedureSlots() const {
-    return (module && !module->procedure_slots.empty()) || !procedure_definitions.empty();
+    return (module && !module->procedure_slots.empty()) || !procedure_definitions.empty() ||
+           !resolver_slots.empty();
   }
   void ClearProcedureSlots() {
     if (module) module->procedure_slots.clear();
     procedure_definitions.clear();
+    resolver_slots.clear();
   }
   std::vector<artifact::CodeWindow> linkage_code{};
   std::vector<artifact::DataWindow> read_only_data{};
