@@ -142,6 +142,13 @@ inline bool MatchesFoldedCopy(std::uint32_t word, unsigned bits, unsigned dst, u
   const auto left = (word >> 5) & 31, right = (word >> 16) & 31;
   constexpr auto zero = kRegisters.zero;
   const auto distance = (word >> 10) & 63;
+  // EXTR #0 takes Rm alone. N must match sf even for a self-copy.
+  if ((word & 0x7fa0fc00u) == 0x13800000u)
+    return ((word >> 22) & 1) == (word >> 31) && source == right;
+  // ADD/SUB #0 permits either immediate shift. Rn and Rd must not
+  // denote SP, and a flag-setting variant is not a plain copy.
+  if ((word & 0x3fbffc00u) == 0x11000000u)
+    return left != zero && dst != zero && source == left;
   if ((word & 0x1f000000u) == 0x0a000000u) {
     // Shifting ZR preserves zero at any legal distance. Equal register
     // numbers alone prove idempotence only for an unshifted operand.
@@ -223,7 +230,7 @@ inline bool MatchesExtract(std::uint32_t word, const native::Operation& op) {
   if (op.flags || op.distance || shift >= op.bits ||
       ((word >> 22) & 1) != (word >> 31)) return false;
   if (op.op == Op::kConstant)
-    return shift && high == kRegisters.zero && low == kRegisters.zero &&
+    return (!shift || high == kRegisters.zero) && low == kRegisters.zero &&
            !op.immediate && !op.value;
   if (op.op == Op::kUnsignedField) {
     // Check both ends of the surviving slice against the original pair.

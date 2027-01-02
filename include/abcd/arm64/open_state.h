@@ -545,10 +545,7 @@ inline bool MatchesControlStep(std::uint32_t word, std::size_t site, const nativ
     // W writes clear upper bits. Exclude SP, flag writes and symbolic operands.
     if (op.bits != 64 || op.flags || op.dst >= kRegisters.zero || !op.GeneralData() ||
         op.symbolic_pc || op.relocated_call || op.destination_stack) return false;
-    const auto reg = op.dst;
-    // A folded register copy or ADD/SUB Xd, Xd, #0 with either immediate shift.
-    return MatchesFoldedCopy(word, op.bits, reg, reg) ||
-           (word & ~0x40400000u) == (0x91000000u | (reg << 5) | reg);
+    return MatchesFoldedCopy(word, op.bits, op.dst, op.dst);
   }
   if (op.PlainReturn()) return MatchesStateStep(word, op);
   if (op.register_target || op.TransformsLink() || op.flags) return false;

@@ -1016,14 +1016,14 @@ void FoldScalarInputs(Operation& op) {
   };
   switch (op.op) {
     case Op::kExtractPair:
-      // EXTR reads both halves before writing Rd. Equal halves form
-      // a single rotation, including when the destination aliases them.
-      // Zero distance already has a single low operand in ScalarTransfer.
-      if (op.value && same) {
+      // At zero distance the high half contributes no bits. Normalize
+      // before building register identities, even when Rd aliases Rn.
+      if (!op.value) return copy(op.right);
+      if (same) {
         if (left_zero) return constant(0);
         op.op = Op::kRor;
         op.immediate = true;
-      } else if (op.value && (left_zero || right_zero)) {
+      } else if (left_zero || right_zero) {
         // A zero high half leaves the top bits of the low operand.
         // A zero low half moves the low bits of the high operand to the top.
         const auto shift = static_cast<std::uint8_t>(op.value);
@@ -1302,15 +1302,13 @@ native::Decoded DecodeInstruction(std::uint32_t w, std::size_t pc,
     if (form == IntegerForm::kAddShifted || form == IntegerForm::kLogicalShifted ||
         form == IntegerForm::kProduct || form == IntegerForm::kRegisterData ||
         form == IntegerForm::kAddExtended || form == IntegerForm::kMinMax ||
-        form == IntegerForm::kBitfield || form == IntegerForm::kExtract)
+        form == IntegerForm::kBitfield || form == IntegerForm::kExtract ||
+        form == IntegerForm::kAddImmediate)
       FoldScalarInputs(*op);
     // A W-register write clears the upper word. Only a full-width copy
     // preserves the register and its incoming ABI and address proofs.
     if (op->bits == 64 && !op->flags && !op->distance &&
-        ((op->op == Op::kOr && !op->immediate && op->left == kRegisters.zero &&
-          op->right == op->dst) ||
-         ((op->op == Op::kAdd || op->op == Op::kSub) && op->immediate &&
-          !op->value && op->left == op->dst))) {
+        op->RegisterMove(kRegisters.zero) && op->right == op->dst) {
       Operation identity{Op::kNop, 64, op->dst};
       identity.identity_write = true;
       return identity;

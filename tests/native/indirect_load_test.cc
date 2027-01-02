@@ -1289,6 +1289,9 @@ void BaseCalculation(const string& cli, const string& clang, const string& linke
         {{"byte_offset",12},{"register",4},{"computed_index",ComputedIndex(5,12,32,true,8)}},
         "+12 using reg4 + i32(reg5) * 8");
   check(choice + "mov x8,x4; ", {{"byte_offset",12},{"register",4}}, "+12 using reg4");
+  check(choice + "extr x8,x8,x4,#0; ", {{"byte_offset",12},{"register",4}}, "+12 using reg4");
+  check(choice + "extr x8,x2,x4,#1; ", nullptr);
+  check(choice + "extr w8,w2,w4,#0; ", nullptr);
   check(choice + "add x8,x4,#8; cbz x1,2f; add x8,x4,#8; 2: ", nullptr);
   check(choice + "add w8,w4,#8; ", nullptr);
   check(choice + "add x8,x4,#8; blr x1; ", nullptr);
@@ -1324,6 +1327,10 @@ void EntryLoadBase(const string& cli, const string& clang, const string& linker,
   struct Case { string setup; std::optional<unsigned> input; int delta = 0; bool indexed = false; };
   const Case cases[] = {
       {"mov x6,x0", 0},
+      {"extr x6,x6,x2,#0", 2},
+      {"extr x6,x2,x3,#0", 3},
+      {"extr x6,x2,x3,#1", {}},
+      {"extr w6,w2,w3,#0", {}},
       {"sub x6,x2,#24", 2, -24},
       {"add x6,x2,w1,sxtw #3; add x6,x6,#8", 2, 8, true},
       {"cbz x4,1f; mov x6,x2; b 2f; 1: add x6,x2,#0; 2:", 2},

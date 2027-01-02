@@ -2586,7 +2586,19 @@ void TestOpenOperandEvidence() {
                           (high << 5) | (low << 16) | (shift << 10);
         const auto raw = decode(word);
         auto lifted = std::get<native::Operation>(lift_extract(word, 0));
-        CHECK(MatchesStateStep(word, raw) && MatchesStateStep(word, lifted));
+        const auto matches_lift = [&](unsigned encoding) {
+          if (!shift && width == 64 && low == 2) {
+            native::Point point{};
+            point.operation = lifted;
+            return lifted.identity_write && arm64::MatchesControlStep(encoding, 0, point);
+          }
+          return MatchesStateStep(encoding, lifted);
+        };
+        CHECK(MatchesStateStep(word, raw) && matches_lift(word));
+        if (!shift) {
+          CHECK(!matches_lift(word ^ (1u << 16)));
+          if (high != 31 || low != 31) CHECK(!matches_lift(word | (1u << 10)));
+        }
         if (shift && (high == 31) != (low == 31)) {
           CHECK(lifted.op == native::Op::kUnsignedField && lifted.left == (high == 31 ? low : high));
           CHECK(lifted.field.source == (high == 31 ? shift : 0) &&
@@ -2605,10 +2617,10 @@ void TestOpenOperandEvidence() {
         }
         for (unsigned bit = 0; bit < 32; ++bit)
           CHECK(!MatchesStateStep(word ^ (1u << bit), raw));
-        CHECK(!MatchesStateStep(word ^ (1u << 22), lifted));
+        CHECK(!matches_lift(word ^ (1u << 22)));
         if (width == 32) CHECK(!MatchesStateStep(word | (1u << 15), lifted));
         lifted.flags = true;
-        CHECK(!MatchesStateStep(word, lifted));
+        CHECK(!matches_lift(word));
         auto bad = raw;
         bad.op = native::Op::kRor;
         bad.immediate = true;
@@ -10561,6 +10573,26 @@ void TestScalarIdentityWrites() {
   // An immediate sharing encoding bits with XZR is still nonzero.
   CHECK(operation(0x91cfe273).op == Op::kMinUnsigned);
   CHECK(operation(0x91c7e273).op == Op::kMaxUnsigned);
+  // EXTR at bit zero reads Rm, even when Rd aliases the unused Rn.
+  for (unsigned size : {0u, 1u}) {
+    const auto extract = 0x13800000u | (size << 31) | (size << 22);
+    const auto word = extract | (7u << 16) | (3u << 5) | 3u;
+    CHECK(std::get<native::Operation>(arm64::Baseline(word, 0)).op == Op::kExtractPair);
+    for (auto move : {word, (size << 31) | 0x110000e3u, (size << 31) | 0x514000e3u}) {
+      const auto op = operation(move);
+      CHECK(op.RegisterMove(31) && op.right == 7 && op.dst == 3 && op.bits == (size ? 64 : 32));
+      CHECK(arm64::MatchesStateStep(move, op));
+      CHECK(!arm64::MatchesStateStep(move | (1u << 10), op));
+      CHECK(!arm64::MatchesStateStep(move ^ (1u << 29), op));
+    }
+    const auto self = operation(extract | (3u << 16) | 3u);
+    CHECK(size ? self.op == Op::kNop && self.identity_write : self.RegisterMove(31) && self.bits == 32);
+    CHECK(operation(word | (1u << 10)).op == Op::kExtractPair);
+    CHECK(operation(word | (31u << 16)).op == Op::kConstant);
+    CHECK(operation((size << 31) | 0x310000e3u).flags);
+    CHECK(operation((size << 31) | 0x110003e3u).op == Op::kStackAddress);
+    CHECK(operation((size << 31) | 0x110000ffu).op == Op::kSetStack);
+  }
 }
 
 void TestDiscardedResults() {
