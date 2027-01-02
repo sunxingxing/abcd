@@ -1042,6 +1042,11 @@ void ReadingControl(const Tools& tools, bool big) {
       Function("loaded_offset", "ldr x9,[x0,#8]\nsub x10,x9,#24\nldr w8,[x10,#4]\nblr x3\nret") +
       Function("loaded_post", "ldr x9,[x0,#8]\nldr w8,[x9],#4\nblr x3\nret") +
       Function("loaded_post_jump", "ldr x9,[x0,#8]\nldr w8,[x9],#4\nbr x3") +
+      Function("cursor_pre_jump", "ldr x9,[x0,#8]!\nmov x12,x9\nbr x12") +
+      Function("cursor_post_jump", "mov x8,x0\nldr x10,[x8],#16\nbr x10") +
+      Function("cursor_base_jump", "mov x8,x0\nldr x10,[x8],#16\nbr x8") +
+      Function("cursor_narrow_jump", "mov x8,x0\nldr w10,[x8],#16\nbr x10") +
+      Function("cursor_kill_jump", "mov x8,x0\nldr x10,[x8],#16\nmov x10,x2\nbr x10") +
       Function("loaded_pre", "ldr x9,[x0,#8]\nmov x10,x9\nstrh w8,[x10,#-2]!\nblr x3\nret") +
       Function("loaded_vector", "ldr x9,[x0,#8]\nldr q9,[x9],#16\nblr x3\nret") +
       Function("loaded_pair", "ldr x9,[x0,#8]\nldp x6,x7,[x9,#16]!\nblr x3\nret") +
@@ -1362,6 +1367,22 @@ void ReadingControl(const Tools& tools, bool big) {
   Require(!rows.at("loaded_lost_base").at("reading").contains("entry_bases") &&
           body("loaded_lost_base").find("entry0_field_8") == string::npos, body("loaded_lost_base"));
   const auto& cursor_jump = rows.at("loaded_post_jump");
+  for (string name : {"cursor_pre_jump", "cursor_post_jump", "cursor_base_jump",
+                      "cursor_narrow_jump", "cursor_kill_jump"}) {
+    const auto& row = rows.at(name);
+    Require(row.contains("reading"), name + row.dump());
+    const auto& view = row.at("reading");
+    const auto& field = view.at("entry_bases").front().at("fixed_access");
+    const auto code = cli_fixture::Read(fs::path(output) / view.at("path").get<string>());
+    const bool address = name == "cursor_pre_jump" || name == "cursor_post_jump";
+    Require(!row.contains("source") && row.at("refused") == "unproven_register_target" &&
+            !view.at("executable").get<bool>() && field.at("read") && !field.at("write") &&
+            field.at("displacement") == (name == "cursor_pre_jump" ? 8 : 0) &&
+            field.at("bits") == (name == "cursor_narrow_jump" ? 32 : 64) &&
+            (field.contains("uses") && field.at("uses").value("address", false)) == address &&
+            (code.find("GuestAddressField entry0_field_") != string::npos) == address,
+            name + row.dump() + code);
+  }
   const auto& cursor_view = cursor_jump.at("reading");
   const auto cursor_text = cli_fixture::Read(fs::path(output) / cursor_view.at("path").get<string>());
   const auto& cursor_field = cursor_view.at("entry_bases").front().at("fixed_access");

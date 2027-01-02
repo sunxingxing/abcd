@@ -5883,10 +5883,16 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       if (site >= plan.size() || !plan[site].entry_object) continue;
       const auto& point = flow_.graph[site];
       if (point.Word(site) != site) continue;
-      if (point.operation->memory.pair)
-        plan[site].ObserveFieldAddress(target->load->part);
-      else if (point.operation->ScalarOffsetRead() && point.operation->memory.bits == 64)
+      const auto& op = *point.operation;
+      const auto part = target->load->part;
+      const auto reg = part == artifact::LoadPart::kSecond ? op.memory.second : op.dst;
+      if (detail::PointerResult(op, reg, roles_) != part) continue;
+      // A physical result can supply the jump even when writeback
+      // prevents naming its scalar storage as a fixed-offset local.
+      if (op.ScalarOffsetRead())
         plan[site].loaded_address = true;
+      else
+        plan[site].ObserveFieldAddress(part);
     }
   }
   for (auto& binding : plan) {
