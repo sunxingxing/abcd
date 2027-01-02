@@ -290,8 +290,13 @@ Json DescribeBaseOrigin(const artifact::ReadingCall::BaseSource& base) {
       if (base.value) node["addend"] = std::bit_cast<std::int64_t>(base.value);
       return node;
     }
-    case kStackPointer: {
-      Json node{{"kind", "stack_pointer"}, {"byte_offset", base.offset}};
+    case kStackPointer:
+    case kResponseStackPointer:
+    case kLatestResponseStackPointer: {
+      Json node{{"kind", base.kind == kStackPointer ? "stack_pointer" :
+                         base.kind == kResponseStackPointer ? "response_stack_pointer" :
+                                                             "latest_response_stack_pointer"}};
+      if (base.kind != kLatestResponseStackPointer) node["byte_offset"] = base.offset;
       if (base.value) node["addend"] = std::bit_cast<std::int64_t>(base.value);
       return node;
     }
@@ -385,6 +390,11 @@ void WriteBaseSource(std::ostream& out, const Json& base, std::string_view role 
   if (base.at("kind") == "entry") WriteEntryAddress(out, base);
   else if (base.at("kind") == "stack_pointer") {
     out << "sp at +" << base.at("byte_offset");
+    WriteAddressAddend(out, base);
+  }
+  else if (base.at("kind") == "response_stack_pointer" || base.at("kind") == "latest_response_stack_pointer") {
+    if (base.contains("byte_offset")) out << "sp after normal response at +" << base.at("byte_offset");
+    else out << "sp after latest normal response";
     WriteAddressAddend(out, base);
   }
   else if (base.at("kind") == "selection") {

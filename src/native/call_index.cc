@@ -3877,6 +3877,93 @@ void CallIndex::VerifyOpenCaller(std::size_t index, artifact::RecoveryEvidence& 
   strict.open_body = std::move(physical.open_body);
 }
 
+// Only the normal reading has arbitrary replies. ABI frame coordinates
+// cannot be borrowed here, even for a call to a known local entry.
+static void DescribeStackBases(const Flow& flow, artifact::CallSummary& summary) {
+  if (summary.reading_environment_boundary ||
+      (!std::ranges::any_of(summary.calls, [](const auto& call) {
+         const auto& load = call.HistoricalTargetLoad();
+         return load && load->stack;
+       }) && !std::ranges::any_of(summary.target_base_loads, [](const auto& load) {
+         return load.operand.stack;
+       }))) return;
+  enum class Anchor { kUnseen, kEntry, kReply, kLatestReply, kUnknown };
+  struct Position {
+    Anchor anchor = Anchor::kUnseen;
+    std::size_t offset = 0;
+    std::uint64_t delta = 0;
+    bool operator==(const Position&) const = default;
+    bool Merge(Position other) {
+      if (anchor == Anchor::kUnknown || *this == other) return false;
+      if (anchor == Anchor::kUnseen) {
+        *this = other;
+      } else if (anchor != Anchor::kEntry && other.anchor != Anchor::kEntry &&
+                 other.anchor != Anchor::kUnknown && delta == other.delta) {
+        if (anchor == Anchor::kLatestReply) return false;
+        *this = {Anchor::kLatestReply, 0, delta};
+      } else {
+        *this = {Anchor::kUnknown};
+      }
+      return true;
+    }
+  };
+  struct State {
+    Position before;
+    bool queued = false;
+  };
+  PhaseArena scratch;
+  std::pmr::vector<State> states(flow.graph.size(), &scratch);
+  std::pmr::vector<std::size_t> pending(&scratch);
+  graph::PropagateValues(pending, [&](std::size_t site, Position next) {
+    return site < states.size() && flow.graph[site].operation && states[site].before.Merge(next);
+  }, [](auto, const auto& offer) {
+    offer(0, Position{Anchor::kEntry});
+  }, [&](std::size_t site, const auto& offer) {
+    const auto& point = flow.graph[site];
+    const auto& op = *point.operation;
+    auto next = states[site].before;
+    if (op.op == Op::kCall) {
+      next = {Anchor::kReply, point.Word(site) * 4};
+    } else if (op.AdjustsStack() || (op.memory.stack && op.memory.Writeback())) {
+      // The load itself observes the old base. Its own pre-index or
+      // post-index displacement belongs to the physical operand.
+      const bool fixed = op.AdjustsStack()
+          ? op.op == Op::kAdjustStack && op.bits == 64 && op.immediate && !op.StackRegisterOffset()
+          : !op.memory.Indexed() && !op.memory.Authenticated();
+      if (fixed) next.delta += static_cast<std::uint64_t>(op.displacement);
+      else next = {Anchor::kUnknown};
+    }
+    point.VisitNormalSuccessors(site, [&](unsigned, ir::FlowEdgeKind, std::size_t target) {
+      offer(target, next);
+    });
+  }, [&](std::size_t site) -> bool& { return states[site].queued; });
+
+  using Source = artifact::ReadingCall::BaseSource;
+  const auto describe = [&](const artifact::TargetLoadOperand& load, std::optional<Source>& output) {
+    const auto site = load.offset / 4;
+    if (output || !load.stack || load.offset % 4 || site >= states.size() ||
+        flow.graph[site].Word(site) != site) return;
+    const auto& position = states[site].before;
+    using enum Source::Kind;
+    switch (position.anchor) {
+      case Anchor::kUnseen:
+      case Anchor::kUnknown: return;
+      case Anchor::kEntry:
+        if (site) output = Source{0, kStackPointer, 0, 0, position.delta};
+        return;
+      case Anchor::kReply:
+        output = Source{position.offset, kResponseStackPointer, 0, 0, position.delta};
+        return;
+      case Anchor::kLatestReply:
+        output = Source{0, kLatestResponseStackPointer, 0, 0, position.delta};
+        return;
+    }
+  };
+  for (auto& call : summary.calls)
+    if (const auto& load = call.HistoricalTargetLoad()) describe(*load, call.target_base_source);
+  for (auto& load : summary.target_base_loads) describe(load.operand, load.base_source);
+}
+
 void CallIndex::ReadControl(std::size_t index, Flow& flow,
                             artifact::RecoveryEvidence& evidence,
                             std::optional<std::size_t> resume_point) const {
@@ -4085,6 +4172,7 @@ void CallIndex::ReadControl(std::size_t index, Flow& flow,
                                                                  load.part),
                                                     load.source, std::move(load.pointee), std::move(load.accesses),
                                                     !load.address});
+    if (!fragmented && !evidence.reading_window) DescribeStackBases(flow, evidence.summary);
     evidence.reading_addresses = {origins.entry_bases, std::move(origins.records),
                                   std::move(origins.fixed_accesses), origins.EntryStrides()};
     evidence.reading_stack_writes = std::move(origins.stack_writes);

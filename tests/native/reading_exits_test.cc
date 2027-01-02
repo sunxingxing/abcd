@@ -38,6 +38,25 @@ void Check(const string& cli, const string& clang, const string& linker, bool bi
   function("loaded_end", "ldr x8,[x3,#16]; mov x30,x8; blr x30");
   function("loaded_again", "blr x1; ldp x8,x9,[x3]; blr x9");
   function("single_base", "blr x1; ldr x9,[x19,#16]; blr x9");
+  function("stack_entry", "sub sp,sp,#32; ldr x9,[sp,#16]; blr x9");
+  function("stack_reply", "sub sp,sp,#32; blr x1; ldr x9,[sp,#16]; blr x9");
+  function("stack_join", "cbz x0,1f; blr x2; sub sp,sp,#16; b 2f; 1: blr x3; stp x4,x5,[sp,#-16]!; 2: ldr x9,[sp,#8]; blr x9");
+  function("stack_mixed", "cbz x0,1f; blr x2; 1: ldr x9,[sp]; blr x9");
+  function("stack_split", "blr x2; cbz x0,1f; sub sp,sp,#16; 1: ldr x9,[sp]; blr x9");
+  function("stack_changed", "blr x1; mov sp,x4; ldr x9,[sp]; blr x9");
+  function("stack_narrow", "blr x1; sub wsp,wsp,#16; ldr x9,[sp]; blr x9");
+  function("stack_loop", "blr x1; 1: ldr x9,[sp],#16; blr x9; cbnz x0,1b; ret");
+  function("stack_drift", "blr x1; 1: sub sp,sp,#16; cbnz x2,1b; ldr x9,[sp]; blr x9");
+  function("stack_dynamic", "blr x1; add sp,sp,x3; ldr x9,[sp]; blr x9");
+  function("stack_restart", "mov sp,x4; blr x1; ldp x5,x6,[sp],#16; ldr x9,[sp,#-8]!; blr x9");
+  function("stack_chain", "blr x1; ldr x8,[sp,#16]; ldr x9,[x8,#8]; blr x9");
+  function("stack_history", "blr x1; ldr x20,[sp,#8]; blr x2; blr x20");
+  constexpr int lengths[]{200, 201, 402, 804};
+  for (int count : lengths) {
+    string body = "blr x1\n";
+    for (int i = 0; i < count; ++i) body += "sub sp,sp,#16\n";
+    function("stack_steps_" + std::to_string(count), body + "ldr x9,[sp]; blr x9");
+  }
   function("historical_base", "blr x1; ldr x20,[x24,#8]; blr x2; blr x20");
   function("second_reply", "blr x1; blr x2; ldr x10,[x25]; blr x10; ret");
   function("split_base", "cbz w0,1f; blr x1; 1: ldr x9,[x19]; blr x9");
@@ -105,6 +124,43 @@ void Check(const string& cli, const string& clang, const string& linker, bool bi
             resume < stop && stop != string::npos, row.dump() + text);
   }
   const auto service = body("service");
+  for (int count : lengths) {
+    const auto& row = rows.at("stack_steps_" + std::to_string(count));
+    const auto& call = row.at("call_summary").at("calls").back();
+    Require(call.at("target_base_source") == Json{{"kind", "response_stack_pointer"},
+                {"byte_offset", 0}, {"addend", -16 * count}} &&
+            call.at("target_load").at("byte_offset") == 4 * (count + 1), call.dump());
+  }
+  for (const string name : {"stack_entry", "stack_reply", "stack_join", "stack_mixed", "stack_split",
+                            "stack_changed", "stack_narrow", "stack_loop", "stack_drift", "stack_dynamic",
+                            "stack_restart"}) {
+    const auto& row = rows.at(name);
+    Json expected;
+    if (name == "stack_entry") expected = {{"kind","stack_pointer"},{"byte_offset",0},{"addend",-32}};
+    if (name == "stack_reply") expected = {{"kind","response_stack_pointer"},{"byte_offset",4}};
+    if (name == "stack_restart")
+      expected = {{"kind","response_stack_pointer"},{"byte_offset",4},{"addend",16}};
+    if (name == "stack_join") expected = {{"kind","latest_response_stack_pointer"},{"addend",-16}};
+    if (name == "stack_loop") expected = {{"kind","latest_response_stack_pointer"}};
+    for (const auto* view : {"reading", "call_summary"}) {
+      const auto& call = row.at(view).at("calls").back();
+      const auto& load = call.at("target_load");
+      if (name == "stack_restart") Require(load.at("displacement") == -8, load.dump());
+      Require(load.at("stack_base") && !load.at("value_known") && !call.contains("target_va") &&
+              !call.contains("target_root") && !row.contains("source") &&
+              call.value("target_base_source", Json()) == expected, name + call.dump());
+    }
+    const auto text = Read("out/" + row.at("reading").at("path").get<string>());
+    if (name == "stack_reply") Require(text.find("sp after normal response at +4") != string::npos, text);
+    if (name == "stack_join") Require(text.find("sp after latest normal response -16") != string::npos, text);
+  }
+  const auto& chain = rows.at("stack_chain").at("call_summary");
+  const Json reply_stack{{"kind","response_stack_pointer"},{"byte_offset",0}};
+  Require(chain.at("calls").back().at("target_base_source") == Json{{"kind","load"},{"byte_offset",4}} &&
+          chain.at("target_base_loads").at(0).at("base_source") == reply_stack, chain.dump());
+  const auto& saved = rows.at("stack_history").at("call_summary").at("calls").back();
+  Require(saved.at("conditional_target_load").at("base_source") == reply_stack &&
+          !saved.contains("target_base_source") && !saved.contains("target_va"), saved.dump());
   const auto& historical = rows.at("historical_base");
   for (const auto* view : {"reading", "call_summary"}) {
     const auto& call = historical.at(view).at("calls").back();

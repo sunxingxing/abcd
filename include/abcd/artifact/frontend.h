@@ -873,7 +873,10 @@ struct ReadingCall {
       kSelection, kStackPointer,  // SP sampled at offset, before any later adjustments.
       // Only the final address calculation is known. Read reg at offset,
       // never from entry, a call response or the later memory operation.
-      kRegisterAtCalculation
+      kRegisterAtCalculation,
+      // SP sampled on a normal reply, before subsequent adjustments.
+      // Only the first kind identifies the request by byte offset.
+      kResponseStackPointer, kLatestResponseStackPointer
     };
     // Bit i selects the first operand for the pre-write NZCV tuple i.
     // An absent operand denotes the architectural zero, never an unknown.
