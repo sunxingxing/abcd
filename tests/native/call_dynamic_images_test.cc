@@ -2787,6 +2787,36 @@ void UnsizedProcedures(const Tools& tools, bool big) {
   const auto entry = [](const string& symbol, const string& body) {
     return ".text\n.global " + symbol + "\n.type " + symbol + ",%function\n" + symbol + ":\n" + body + "\n";
   };
+  const auto profile = name + "-profile";
+  floating_guest::Assemble(profile, entry("scratch", "b 1f\n.inst 0xffffffff\n1: add x18,x0,#7\nmov x0,x18\nret"),
+                           big);
+  RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", profile + ".o", "-o", profile});
+  const auto folder = profile + "-out";
+  const auto leaves = Export(tools, profile, folder, 3);
+  Require(leaves.size() == 1, leaves.dump());
+  const auto& scratch = leaves.at(0);
+  const auto& verification = scratch.at("semantic_verification");
+  Require(scratch.at("refused") == "platform_register_modified" && !scratch.contains("source") &&
+          scratch.at("reachable_instructions") == 4 && !verification.at("strict").get<bool>() &&
+          verification.contains("profile_leaf"), scratch.dump());
+  const auto& proof = verification.at("profile_leaf");
+  Require(proof.at("target_profile") == "arm64+x18-scratch" &&
+          proof.at("requires_caller_saved_platform_register") == 18 &&
+          !proof.at("global_dispatch").get<bool>(), proof.dump());
+  Write(profile + ".cc", "using u64=unsigned long long;\nstruct RegisterState { u64 x0,x18; };\n" +
+      Read(std::filesystem::path(folder) / proof.at("path").get<string>()) + R"(
+int main() {
+  const u64 inputs[] = {0, 4, 1ull << 63, ~0ull};
+  for (auto input : inputs) {
+    RegisterState s{input, 0};
+    function_0(s);
+    if (s.x0 != input + 7 || s.x18 != s.x0) return 1;
+  }
+}
+)");
+  RunChecked({"ccache", tools.compiler, "-std=c++20", "-c", profile + ".cc", "-o", profile + "-host.o"});
+  RunChecked({tools.compiler, profile + "-host.o", "-o", profile + "-host"});
+  RunChecked({"./" + profile + "-host"});
   const auto caller = floating_guest::Function("caller", "bl leaf\nb scattered");
   const auto leaf = entry("leaf", "add x0,x0,#7\nret\n.inst 0") +
                     ".weak synonym\n.set synonym,leaf\n";

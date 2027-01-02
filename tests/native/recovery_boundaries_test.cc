@@ -779,6 +779,36 @@ void DirectCalls() {
   boundary({0xb4000040, word}, 1, "external_target");  // separate taken and resume exits
   boundary({0xb4000040, 0x14000002, 0xffffffff, word}, 0);  // invalid sibling
   for (unsigned gap : {1u, 200u, 201u, 400u, 800u}) {
+    auto scratch = target;
+    scratch.roles.platform_use = native::PlatformRegisterUse::kCallerSaved;
+    const auto replay = [&](unsigned count, unsigned first, bool trailing = false) {
+      auto bytes = Code({0x14000000u | (gap + 1)});
+      bytes.resize((gap + 1) * 4, 0xff);
+      const auto tail = Code({first, 0xaa1203e0, kRet});  // MOV X0, X18
+      bytes.insert(bytes.end(), tail.begin(), tail.end());
+      if (trailing) bytes.resize(bytes.size() + 4);
+      Function fn{VirtualAddress{0x1000}, Evidence::kDefinedFunction, {}, bytes, {}};
+      fn.fragmented_instructions = count;
+      native::CallIndex index(std::span(&fn, 1), native::AddressModel::kRebased, target,
+                              native::detail::Solve<abi::Aapcs64>);
+      auto source = index.RecoverIndependentLeaf(0, scratch);
+      CHECK(!index.RecoverIndependentLeaf(0, target));
+      CHECK(!index.RecoverIndependentLeaf(1, scratch));
+      auto again = index.RecoverIndependentLeaf(0, scratch);
+      CHECK(bool(again) == bool(source));
+      if (source) CHECK(again->text == source->text && source->instructions == count);
+      return bool(source);
+    };
+    constexpr unsigned write_platform = 0xaa0003f2;  // MOV X18, X0
+    CHECK(replay(4, write_platform));
+    CHECK(!replay(3, write_platform));
+    CHECK(!replay(5, write_platform));
+    CHECK(!replay(4, write_platform, true));
+    CHECK(!replay(4, 0x94000001));  // BL
+    CHECK(!replay(4, 0xd61f0060));  // BR X3
+    CHECK(!replay(4, 0xffffffff));
+  }
+  for (unsigned gap : {1u, 200u, 201u, 400u, 800u}) {
     auto bytes = Code({0x14000000u | (gap + 1)});
     bytes.resize((gap + 1) * 4, 0xff);
     const auto tail = Code({0xf9400013, kRet});  // LDR X19, [X0] clobbers a preserved register.

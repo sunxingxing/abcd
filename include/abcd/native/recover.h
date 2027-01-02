@@ -1627,6 +1627,7 @@ class CallIndex {
       std::size_t index, std::span<const std::size_t> available = {},
       std::optional<Failure>* refusal = nullptr, std::vector<std::size_t>* bound_targets = nullptr) const;
   // Independent decode and solve. No call resolution or cached contracts.
+  std::optional<artifact::Source> RecoverIndependentLeaf(std::size_t index, const Target& target) const;
   std::optional<artifact::CheckedSource> RecoverCheckedLeaf(std::size_t index) const;
   std::optional<artifact::EntryRegion> RecoverEntry(std::size_t index) const;
   using EntryDecoder = std::function<std::optional<std::pair<std::string, Decoder>>(artifact::Bytes)>;

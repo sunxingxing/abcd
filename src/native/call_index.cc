@@ -3979,16 +3979,35 @@ std::optional<artifact::CheckedSource> CallIndex::RecoverChecked(
   return source;
 }
 
+static bool DecodeIndependentLeaf(const artifact::Function& fn, const CodeBase& base,
+                                  const Target& target, Flow& flow) {
+  if (!fn.refusal.empty() || fn.exceptions || !fn.calls.empty() || !fn.embedded_data.empty()) return false;
+  if (fn.fragmented_instructions) {
+    if (DecodeFragmented(fn, base, target, flow)) return false;
+    // Compaction preserves operations, but not the dense register target flags.
+    for (const auto& point : flow.graph)
+      if (point.operation && point.operation->register_target) return false;
+  } else if (DecodeFlow(fn.code, target.decode, flow, base)) return false;
+  return !flow.has_register_jumps && flow.calls.empty();
+}
+
+std::optional<artifact::Source> CallIndex::RecoverIndependentLeaf(std::size_t index, const Target& target) const {
+  if (index >= functions_.size()) return {};
+  const auto& fn = functions_[index];
+  Flow flow;
+  if (!DecodeIndependentLeaf(fn, FunctionCodeBase(fn, index, model_), target, flow)) return {};
+  detail::CallEffects effects;
+  auto result = solve_(flow, target, effects);
+  if (auto* source = std::get_if<artifact::Source>(&result)) return std::move(*source);
+  return {};
+}
+
 std::optional<artifact::CheckedSource> CallIndex::RecoverCheckedLeaf(std::size_t index) const {
   if (index >= functions_.size() || target_.roles.link >= 32) return {};
   const auto& fn = functions_[index];
-  if (!fn.refusal.empty() || fn.exceptions || !fn.calls.empty() || !fn.embedded_data.empty()) return {};
   Flow flow;
-  const auto base = FunctionCodeBase(fn, index, model_);
-  if (fn.fragmented_instructions) {
-    if (DecodeFragmented(fn, base, target_, flow)) return {};
-  } else if (DecodeFlow(fn.code, target_.decode, flow, base)) return {};
-  if (!flow.has_exit || !flow.calls.empty() || flow.has_register_targets) return {};
+  if (!DecodeIndependentLeaf(fn, FunctionCodeBase(fn, index, model_), target_, flow) ||
+      !flow.has_exit || flow.has_register_targets) return {};
   for (const auto& point : flow.graph)
     if (point.operation && (point.operation->register_target ||
                             !SupportsCheckedReturn(*point.operation, false))) return {};

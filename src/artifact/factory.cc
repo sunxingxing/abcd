@@ -756,14 +756,8 @@ class NativeBackend final : public Backend {
 
   void VerifyProfileLeaf(std::size_t index, const native::Target& target, std::string profile,
                          std::size_t instructions, RecoveryEvidence::ConditionalBody& view) const {
-    if (!unbound_.empty() || inferred_ranges_ || index >= image_.functions.size()) return;
-    const auto& fn = image_.functions[index];
-    if (!fn.calls.empty() || !fn.embedded_data.empty() || fn.fragmented_instructions ||
-        fn.exceptions || !fn.refusal.empty()) return;
-    // Preserve the physical PC or original symbolic function identity,
-    // without any other functions or cached callee summaries.
-    auto independent = native::Recover<Policy>(fn.code, target, native::FunctionCodeBase(fn, index, model_));
-    if (auto* leaf = std::get_if<Source>(&independent); leaf && leaf->instructions == instructions) {
+    if (!unbound_.empty() || inferred_ranges_) return;
+    if (auto leaf = Calls().RecoverIndependentLeaf(index, target); leaf && leaf->instructions == instructions) {
       DefineFunction(*leaf, index);
       if (leaf->text != view.text) return;
       view.verified_leaf_profile = std::move(profile);
