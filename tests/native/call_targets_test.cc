@@ -325,6 +325,10 @@ void LocalText(const Tools& tools, bool big) {
       caller("local_code", "adr x2,.Lservice", "reader") +
       caller("page_code", "adrp x8,.Lservice\nadd x2,x8,:lo12:.Lservice", "number") +
       Function("service", ".Lservice: nop\nadd x0,x0,#1\nret") +
+      Function("inside_call", "bl .Lservice+4\nret") +
+      Function("inside_tail", "mov x1,x0\nb .Lservice+8") +
+      Function("inside_data", "bl .Lliteral\nret") +
+      Function("with_data", "ret\n.Lliteral: .word 0") +
       Function("external_code", "adr x9,.Lservice\nmov x2,x9\nmov x9,x1\nbl observer\nret") +
       Function("tail_code", "adrp x9,.Lservice+4\nadd x2,x9,:lo12:.Lservice+4\nb observer") +
       Function("unaligned", "adr x2,.Lservice+1\nbl observer\nret") +
@@ -337,6 +341,24 @@ void LocalText(const Tools& tools, bool big) {
   cli_fixture::RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", "--no-relax",
               "-o", name, name + ".o"});
   const auto rows = Entries(tools, name, output);
+  for (const string symbol : {"inside_call", "inside_tail", "inside_data"}) {
+    const auto& row = rows.at(symbol);
+    const auto& view = row.at("reading");
+    const auto& call = view.at("calls").back();
+    const auto& edge = row.at("call_summary").at("calls").back();
+    const auto text = cli_fixture::Read(std::filesystem::path(output) / view.at("path").get<string>());
+    const bool code = symbol != "inside_data";
+    Require(!row.contains("source") && !edge.contains("function") && edge.at("implementation") == "unknown" &&
+            !call.contains("entry_interface") && call.contains("target_location") == code &&
+            (text.find("physical location function_") != string::npos) == code, row.dump() + text);
+    if (!code) continue;
+    const auto& location = call.at("target_location");
+    const auto offset = symbol == "inside_call" ? 4 : 8;
+    Require(location.at("scope") == "physical_only" && location.at("function") == rows.at("service").at("id") &&
+            location.at("byte_offset") == offset && location.at("linked_target_va") == edge.at("target_va") &&
+            text.find("physical location " + rows.at("service").at("id").get<string>() + " +" +
+                      std::to_string(offset) + " (binding unknown)") != string::npos, text);
+  }
   for (const string symbol : {"local_code", "page_code", "external_code", "tail_code", "unaligned", "replaced"}) {
     const auto& row = rows.at(symbol);
     const auto& view = row.at("reading");

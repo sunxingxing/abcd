@@ -5183,15 +5183,13 @@ native::Result Render(const native::StructuredFunction& function) {
         body += ", s, site=+";
         append_number(offset);
         body += ");";
-        // A named first hop can be annotated even without visible inputs.
-        // Later callers can still supply callback evidence for a register.
-        if (call->HasUnboundDeclaration() ||
-            call->function || call->target_register || origins.output.size() != first_input)
-          origins.positions.push_back({
-              offset, position, body.size(),
-              static_cast<std::size_t>(call - plan.reading_calls.data()),
-              origins.output.size(), statement_start, static_cast<std::size_t>(indent + 2),
-              call->function.value_or(SIZE_MAX)});
+        // Keep the position of every rendered transfer. Even an unnamed
+        // address without visible inputs may have a physical landing.
+        origins.positions.push_back({
+            offset, position, body.size(),
+            static_cast<std::size_t>(call - plan.reading_calls.data()),
+            origins.output.size(), statement_start, static_cast<std::size_t>(indent + 2),
+            call->function.value_or(SIZE_MAX)});
         body += '\n';
         if (!call->tail && origins.vector_words) {
           const auto index = static_cast<std::size_t>(call - plan.reading_calls.data());

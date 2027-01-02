@@ -1481,16 +1481,19 @@ const char* ReadingInterface(const Json& callee) {
          callee.contains("register_projection") ? "register_projection" : "scalar_projection";
 }
 
-std::string PhysicalLocation(Json& item, const char* field, artifact::LoadCoordinate linked,
-                             artifact::ProcedureEntries& entries) {
-  const artifact::VirtualAddress target{linked.address};
+std::string PhysicalLocation(Json& item, const char* field, artifact::VirtualAddress target,
+                             artifact::ProcedureEntries& entries,
+                             std::optional<std::uint64_t> alignment = {}) {
   const auto location = entries.Locate(target);
   if (!location) return {};
   DescribeLanding(item, field, *location, target);
-  item[field]["requires_bias_multiple_of"] = linked.bias_alignment;
-  return "physical location function_" + std::to_string(location->function) +
-         " +" + std::to_string(location->offset) + " if load bias is a multiple of " +
-         std::to_string(linked.bias_alignment) + " (binding unknown)";
+  auto text = "physical location function_" + std::to_string(location->function) +
+              " +" + std::to_string(location->offset);
+  if (alignment) {
+    item[field]["requires_bias_multiple_of"] = *alignment;
+    text += " if load bias is a multiple of " + std::to_string(*alignment);
+  }
+  return text + " (binding unknown)";
 }
 
 struct ReadingImage {
@@ -1508,7 +1511,8 @@ struct ReadingImage {
     if (!key) return;
     const auto initial = allow_text ? texts.Observe(*key) : std::nullopt;
     if (!initial) {
-      const auto location = PhysicalLocation(value, "code_location", *key, locations);
+      const auto location = PhysicalLocation(value, "code_location", artifact::VirtualAddress{key->address},
+                                             locations, key->bias_alignment);
       if (location.empty()) return;
       if (identify_slot) text += "; reg[" + std::to_string(input.reg) + "]";
       text += " [" + location + "]";
@@ -2189,6 +2193,14 @@ bool WriteProjection(ReadingImage image, std::ostream& out, const Json& entries,
       const auto declaration = DeclarationOf(edge);
       const bool named = declaration != DeclarationKind::kNone && declaration != DeclarationKind::kUnnamedImport;
       const bool procedure = image.procedures && edge.contains("procedure_prefix");
+      // A known first hop can land inside a range without identifying a
+      // callable entry. Conditional addresses stay under their own guard.
+      std::string landing;
+      if (!local && edge.contains("target_va") && edge.at("transfer_owner") == "unknown" &&
+          edge.at("transfer_resolution") == "exact")
+        landing = PhysicalLocation(notes, "target_location",
+                                   artifact::VirtualAddress{edge.at("target_va").get<std::uint64_t>()},
+                                   image.locations);
       const bool observed = caller && !local &&
           (edge.contains("candidate_group") || edge.contains("forwarded_group"));
       const auto state = ReadingState(image, edge, notes, inputs, uses.Registers(),
@@ -2198,7 +2210,7 @@ bool WriteProjection(ReadingImage image, std::ostream& out, const Json& entries,
       const auto historical = edge.find("conditional_target_load");
       const bool show_history = historical != edge.end() &&
           (historical->contains("base_source") || historical->contains("base_calculation"));
-      if (state.empty() && !uses.Registers() && !observed && !named && !procedure &&
+      if (state.empty() && landing.empty() && !uses.Registers() && !observed && !named && !procedure &&
           load == edge.end() && !show_history) continue;
       if (!cursor && !bind) header(true);
       if (observed || !declarations.empty()) {
@@ -2256,7 +2268,8 @@ bool WriteProjection(ReadingImage image, std::ostream& out, const Json& entries,
         }
         WriteImageInterface(out, notes, implementation);
       }
-      if (!state.empty()) out << (named || load != edge.end() || show_history ? "; " : " // ")
+      if (!landing.empty()) out << (named || load != edge.end() || show_history ? "; " : " // ") << landing;
+      if (!state.empty()) out << (named || load != edge.end() || show_history || !landing.empty() ? "; " : " // ")
                               << "pre-transfer state only: " << state;
       bool first = true;
       for (const auto* group : {&uses.local, &uses.forwarded, &uses.derived}) {
@@ -5225,7 +5238,8 @@ void DescribeTargetLocation(Json& item, std::string& header, const artifact::Add
                             artifact::ProcedureEntries& entries) {
   const auto linked = artifact::LoadCoordinate::LinkedTarget(start, expression);
   if (!linked) return;
-  const auto location = PhysicalLocation(item, "target_location", *linked, entries);
+  const auto location = PhysicalLocation(item, "target_location", artifact::VirtualAddress{linked->address},
+                                         entries, linked->bias_alignment);
   if (!location.empty()) header += ", " + location;
 }
 
