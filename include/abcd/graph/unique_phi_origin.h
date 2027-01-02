@@ -48,6 +48,21 @@ class PhiOriginSearch {
   std::pmr::vector<Id> active_;
   Id next_ = 0;
 
+  // A projection may translate a resolved origin into another canonical
+  // origin. The translation must be stable and strict on unknown inputs.
+  // Only identity rows can share one result inside a cycle.
+  void Translate(Frame& frame, bool cyclic) {
+    if constexpr (requires { projection_.Transforms(frame.id); }) {
+      if (frame.conflict || !projection_.Transforms(frame.id)) return;
+      if (cyclic || frame.definition == absent) {
+        frame.conflict = true;
+        return;
+      }
+      frame.definition = projection_.Transform(frame.id, frame.definition);
+      frame.conflict = frame.definition == absent;
+    }
+  }
+
   void Enter(Id id) {
     nodes_[id].number = nodes_[id].low = next_++;
     active_.push_back(id);
@@ -68,15 +83,19 @@ class PhiOriginSearch {
         Enter(input.join);
         return {Step::kChild, input.join};
       }
-      if (target.low != absent) return {Step::kActive, target.number};
+      if (target.low != absent) {
+        if (input.join == frame.id) Translate(frame, true);
+        return {Step::kActive, target.number};
+      }
       frame.Include(target.result);
     }
     return {Step::kEnd};
   }
 
   bool Finish(Id id, bool closes, Id& parent) {
-    const auto frame = search_.back();
+    auto frame = search_.back();
     search_.pop_back();
+    Translate(frame, !closes || active_.back() != id);
     const Id result = frame.conflict ? absent : frame.definition;
     if (closes) {
       // No external definition means a self-supporting cycle, not proof.
@@ -112,7 +131,11 @@ class PhiOriginSearch {
       if (!row.count) return absent;
       if (row.count == 1) {
         const auto input = projection_.Input(row.first);
-        if (input.join == absent) return input.definition;
+        if (input.join == absent) {
+          Frame leaf{origin.join, {}, input.definition};
+          Translate(leaf, false);
+          return leaf.conflict ? absent : leaf.definition;
+        }
       }
       nodes_.resize(projection_.size());
     }

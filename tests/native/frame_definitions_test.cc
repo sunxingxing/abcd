@@ -225,6 +225,26 @@ void CheckPhiOrigins() {
   Check(lazy({UINT32_MAX, 0}) == UINT32_MAX && visits == 2);
   Check(lazy({UINT32_MAX, 2}) == 21 && visits == 3);
   Check(lazy({UINT32_MAX, 1}) == UINT32_MAX && visits == 4);
+  // Only identity cycles may publish a single origin for all members.
+  // Exercise both root orders, a self edge, a transformed leaf and a
+  // transformed input that agrees with a separate terminal.
+  struct TranslatedTable : abcd::graph::PhiOriginTable {
+    bool Transforms(std::uint32_t id) const { return id % 2 == 0; }
+    std::uint32_t Transform(std::uint32_t, std::uint32_t value) const { return value + 1; }
+  };
+  constexpr std::array<PhiRow, 7> translated{{{0, 1}, {1, 2}, {3, 1}, {4, 2}, {6, 2}, {8, 2}, {10, 1}}};
+  constexpr std::array<PhiOrigin, 11> arguments{{
+      {16}, {17}, {UINT32_MAX, 0}, {UINT32_MAX, 3}, {16}, {UINT32_MAX, 2},
+      {UINT32_MAX, 4}, {16}, {UINT32_MAX, 5}, {UINT32_MAX, 1}, {UINT32_MAX, 5}}};
+  for (auto first : {2u, 3u}) {
+    abcd::graph::PhiOriginSearch translated_search(TranslatedTable{{translated, arguments}});
+    Check(translated_search({UINT32_MAX, 0}) == 17);
+    Check(translated_search({UINT32_MAX, first}) == UINT32_MAX);
+    Check(translated_search({UINT32_MAX, 5 - first}) == UINT32_MAX);
+    Check(translated_search({UINT32_MAX, 4}) == UINT32_MAX);
+    Check(translated_search({UINT32_MAX, 6}) == 18);
+    Check(translated_search({UINT32_MAX, 5}) == 17);
+  }
   constexpr std::array<PhiRow, 3> rows{{{0, 2}, {2, 2}, {4, 2}}};
   constexpr std::array<PhiOrigin, 6> operands{{
       {0}, {17}, {}, {UINT32_MAX, 0}, {UINT32_MAX, 1}, {UINT32_MAX, 2}}};

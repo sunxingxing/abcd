@@ -387,6 +387,10 @@ void ImageBases(const Tools& tools, bool big) {
       Function("equal_origin", "cbz x2,1f\nadd x9,x0,#16\nb 2f\n1: add x9,x0,#24\nsub x9,x9,#8\n"
                                "2: mov x0,x1\nldr x6,[x9,#8]\nblr x6\nret") +
       Function("equal_loop", "add x9,x0,#16\n1: ldr x6,[x9,#8]\nadd x9,x0,#16\ncbnz x2,1b\nblr x6\nret") +
+      Function("adjust_join", "add x9,x0,#16\ncbz x2,1f\nadd x9,x0,#16\n1: sub x10,x9,#8\n"
+                              "cbz x1,2f\nadd x10,x0,#8\n2: add x11,x10,#12\nldr w6,[x11,#4]\nblr x3\nret") +
+      Function("adjust_narrow", "add x9,x0,#16\ncbz x2,1f\nadd x9,x0,#16\n"
+                                "1: sub w10,w9,#8\nldr w6,[x10,#4]\nblr x3\nret") +
       Function("equal_array", "add x9,x0,#16\ncbz x2,1f\nadd x9,x0,#16\n"
                               "1: mov x10,x9\nldr w6,[x10,x1,lsl #2]\nblr x3\nret") +
       Function("different_delta", "add x9,x0,#16\ncbz x2,1f\nadd x9,x0,#24\n1: ldr x6,[x9,#8]\nblr x6\nret") +
@@ -439,9 +443,12 @@ void ImageBases(const Tools& tools, bool big) {
   Require(overlap.at("read") && overlap.at("write") && !overlap.contains("fixed_access") &&
           !overlap.contains("repeated_access") && !overlap.contains("members"), overlap.dump());
   for (auto symbol : {"shifted_join", "shifted_narrow", "shifted_expired", "different_delta",
-                      "different_epoch", "changing_loop"})
+                      "different_epoch", "changing_loop", "adjust_narrow"})
     Require(!rows.at(symbol).at("reading").contains("entry_bases"), reading_text(symbol));
   const auto joined = reading_text("equal_origin");
+  const auto& adjusted_join = bases_of("adjust_join").front();
+  Require(adjusted_join.at("register") == 0 && adjusted_join.at("fixed_access").at("displacement") == 24,
+          adjusted_join.dump());
   Require(reading_text("equal_loop").find("entry0_field_24.load_") != string::npos, reading_text("equal_loop"));
   Require(reading_text("equal_array").find("entry0_plus_16_elements32") != string::npos, reading_text("equal_array"));
   Require(joined.find("GuestAddressField entry0_field_24{s.x0 + 24ull}") != string::npos &&
@@ -640,12 +647,16 @@ void RepeatedFieldScale(const Tools& tools, bool big) {
     const auto id = std::to_string(count);
     const string reads = ".rept " + id + "\nldr w8,[x2,#12]\n.endr\n";
     const string joins = ".rept " + id + "\ncbz x1,1f\nadd x9,x2,#8\n1: ldr w8,[x9,#4]\n.endr\nblr x3\nret";
+    const string adjusted = ".rept " + id + "\ncbz x1,1f\nadd x9,x2,#8\n1: add x9,x9,#4\n"
+                            "ldr w8,[x9]\nsub x9,x9,#4\n.endr\nblr x3\nret";
     string arrays;
     for (unsigned i = 1; i <= count; ++i)
       arrays += "add x9,x4,#" + std::to_string(i) + "\nldr w8,[x9,x1,lsl #2]\nstr w8,[x9,x2,lsl #2]\n";
     program += ".hidden reads" + id + "\n" +
                Function("joins" + id, "add x9,x2,#8\n" + joins) +
                Function("diverging" + id, "add x9,x2,#16\n" + joins) +
+               Function("adjusted" + id, "add x9,x2,#8\n" + adjusted) +
+               Function("conflicting" + id, "add x9,x2,#16\n" + adjusted) +
                Function("arrays" + id, arrays + "blr x3\nret") +
                Function("steps" + id, "mov x9,x2\n.rept " + id +
                         "\nadd x9,x9,#8\n.endr\nldr x8,[x9,#8]\nblr x3\nret") +
@@ -661,6 +672,9 @@ void RepeatedFieldScale(const Tools& tools, bool big) {
     const auto id = std::to_string(count);
     const auto& base = rows.at("reads" + id).at("reading").at("entry_bases").front();
     const auto& joined = rows.at("joins" + id).at("reading").at("entry_bases").front();
+    const auto& adjusted = rows.at("adjusted" + id).at("reading").at("entry_bases").front();
+    Require(adjusted == joined && !rows.at("conflicting" + id).at("reading").contains("entry_bases"),
+            adjusted.dump());
     Require(joined.at("register") == 2 && joined.at("repeated_access").at("sites") == count &&
             joined.at("repeated_access").at("displacement") == 12 &&
             !rows.at("diverging" + id).at("reading").contains("entry_bases"), joined.dump());

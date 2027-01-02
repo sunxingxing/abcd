@@ -4938,20 +4938,49 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     // Different writers can still compute the same entry-relative address.
     // Only this field query may equate them. A historical load or a call
     // argument still needs its own physical definition.
-    std::pmr::map<std::pair<unsigned, std::uint64_t>, Id> representatives(&memory_);
-    const auto entry_address = [&](Id definition) -> Id {
-      const auto base = adjusted_base(definition).source;
-      if (!base || base->kind != Source::Kind::kEntry || base->computed_index) return absent;
-      return representatives.try_emplace(std::pair{base->reg, base->value}, definition).first->second;
-    };
+    using EntryAddress = std::pair<Id, std::uint64_t>;
+    std::pmr::map<EntryAddress, Id> representatives(&memory_);
+    std::pmr::vector<EntryAddress> addresses(&memory_);
     struct EntryAddresses {
       const EntryOrigins& origins;
-      const decltype(entry_address)& canonical;
+      decltype(representatives)& ids;
+      std::pmr::vector<EntryAddress>& values;
+      Id Canonical(EntryAddress address) const {
+        auto [it, added] = ids.try_emplace(address, static_cast<Id>(values.size()));
+        if (added) values.push_back(address);
+        return it->second;
+      }
       auto size() const { return origins.size(); }
-      auto Row(Id id) const { return origins.Row(id); }
+      bool Transforms(Id id) const {
+        const auto& value = origins.info[id];
+        const auto site = value.first;
+        return !value.count && site < origins.bindings.size() &&
+               origins.bindings[site].destination == id && origins.UnaryStep(site) &&
+               ImmediateAddressStep(*origins.flow.graph[site].operation);
+      }
+      Id Transform(Id id, Id input) const {
+        const auto& op = *origins.flow.graph[origins.info[id].first].operation;
+        const auto [entry, delta] = values[input];
+        return Canonical({entry, ScalarTransfer::Evaluate(op, delta, 0)});
+      }
+      ir::PhiRow Row(Id id) const {
+        if (!Transforms(id)) return origins.Row(id);
+        const auto site = origins.info[id].first;
+        if (origins.uses.size() >= absent - site) return {};
+        return {static_cast<Id>(origins.uses.size() + site), 1};
+      }
       ir::PhiOrigin Input(Id ordinal) const {
-        auto input = origins.Input(ordinal);
-        if (input.definition != absent) input.definition = canonical(input.definition);
+        ir::PhiOrigin input;
+        if (ordinal >= origins.uses.size()) {
+          const auto site = ordinal - origins.uses.size();
+          const auto& binding = origins.bindings[site];
+          input = origins.Origin(ImmediateAddressStep(*origins.flow.graph[site].operation)
+                                     ? binding.left : binding.right);
+        } else input = origins.Input(ordinal);
+        if (input.definition != absent) {
+          if (!origins.info[input.definition].entry_phi) return {};
+          input.definition = Canonical({input.definition, 0});
+        }
         return input;
       }
     };
@@ -5004,13 +5033,17 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
         if (origin == absent && (!indexed || detail::ReadingElementBytes(access, roles_))) {
           if (!search) search.emplace(bases, &memory_);
           const auto input = bases.Origin(id);
-          auto definition = (*search)(input);
-          if (definition == absent && input.join != absent && bases.Row(input.join).count) {
+          auto [base, producer] = adjusted_base((*search)(input));
+          if (!base) {
             if (!address_search)
-              address_search.emplace(EntryAddresses{bases, entry_address}, &memory_);
-            definition = (*address_search)(input);
+              address_search.emplace(EntryAddresses{sealed, representatives, addresses}, &memory_);
+            const auto address = (*address_search)({absent, id});
+            if (address != absent) {
+              const auto [root, delta] = addresses[address];
+              base = adjusted_base(root).source;
+              if (base) base->value = delta;
+            }
           }
-          const auto [base, producer] = adjusted_base(definition);
           // A register sum establishes an address for the result only.
           // Either addend could be the offset, even for two lanes of one load.
           if (base && base->kind == Source::Kind::kLoad && !base->computed_index &&
