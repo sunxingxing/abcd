@@ -842,6 +842,32 @@ struct ScalarTransfer {
   }
 };
 
+struct TranslatedWord {
+  std::uint64_t value;
+  bool relative;
+};
+
+// ADC adds C and SBC subtracts 1-C. A definite incoming carry changes
+// the offset only. Subtracting two image coordinates cancels the bias
+// even before a narrow write, but narrowing a single address loses it.
+inline std::optional<TranslatedWord> CarryWord(const Operation& op, FlagSet prior,
+                                               std::optional<std::uint64_t> left,
+                                               std::optional<std::uint64_t> right,
+                                               bool left_relative, bool right_relative) {
+  if (!UsesCarry(op.op) || !op.GeneralData() || op.left_view != RegisterView::kGeneral ||
+      (op.bits != 32 && op.bits != 64) || !ScalarTransfer::PlainRegisterPair(op) ||
+      op.left_extension.width || op.right_extension.width) return {};
+  const bool carry = prior & conditions[2];
+  if (carry == bool(prior & ~conditions[2])) return {};
+  if (ScalarTransfer::CancelsInputs(op)) left = right = 0;
+  if (!left || !right) return {};
+  const bool subtract = op.op == Op::kSubCarry;
+  const int coefficient = int(left_relative) + (subtract ? -int(right_relative) : int(right_relative));
+  if (coefficient != 0 && (coefficient != 1 || op.bits != 64)) return {};
+  return TranslatedWord{AddWithFlags(op.bits, *left, subtract ? ~*right : *right, carry).result,
+                        coefficient == 1};
+}
+
 // An unknown operand may be immaterial even when backward bit demand
 // alone cannot prove it. The other operands, including any accumulator,
 // must be exact. Apply the encoded width and extension before testing them.

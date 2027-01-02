@@ -22,7 +22,7 @@ bool PureScalarWriter(const Operation& op, const RegisterRoles& roles);
 
 // Both register operands and the condition flags belong to the same
 // pre-write snapshot. Reading just the two registers is insufficient.
-bool ConditionalScalarWriter(const Operation& op, const RegisterRoles& roles);
+bool FlagDependentScalarWriter(const Operation& op, const RegisterRoles& roles);
 
 // The decoded mask repeats in each active lane. A 64-bit result still
 // clears the upper word, even with a zero mask.

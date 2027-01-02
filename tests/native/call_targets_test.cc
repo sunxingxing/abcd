@@ -2131,6 +2131,17 @@ void SealedReads(const Tools& tools, bool big) {
       {"as_index", "adr x8,.Lleaf\nldr x7,[sp,x8]\nblr x8", nullptr, "unproven_stack_index"},
       {"lost_base", "adr x8,.Lleaf\nmov w8,w8\nblr x8", nullptr, unknown_target},
       {"selected", "adr x8,.Lleaf\ncmp xzr,xzr\ncsel x8,x8,x0,eq\nblr x8"},
+      {"carry_left", "adr x8,.Lleaf-1\ncmp xzr,xzr\nadc x9,x8,xzr\nblr x9"},
+      {"carry_right", "adr x8,.Lleaf-1\ncmp xzr,xzr\nadc x9,xzr,x8\nblr x9"},
+      {"carry_borrow", "adr x9,.Lleaf+1\ntst x1,x1\nsbcs x9,x9,xzr\nblr x9"},
+      {"carry_difference", "adr x8,.Lleaf-1\nadr x9,.Lleaf+1\ncmp xzr,xzr\nsbc x10,x9,x8\n"
+                           "adr x8,.Lleaf-2\nadd x9,x8,x10\nblr x9"},
+      {"carry_uncertain", "adr x8,.Lleaf\ncmp x1,x2\nadc x9,x8,xzr\nblr x9", unknown_target},
+      {"carry_narrow", "adr x8,.Lleaf\ntst x1,x1\nadc w9,w8,wzr\nblr x9", nullptr, unknown_target},
+      {"carry_double_bias", "adr x8,.Lleaf\nadr x10,.Lleaf\ntst x1,x1\nadc x9,x8,x10\n"
+                            "sub x9,x9,x10\nblr x9", nullptr, unknown_target},
+      {"carry_negative_bias", "adr x8,.Lleaf\ncmp xzr,xzr\nsbc x9,xzr,x8\nneg x9,x9\nblr x9",
+                              nullptr, unknown_target},
       {"compare_zero", "adr x8,.Lleaf\ncmp x0,#0\ncsel x8,x8,x1,cs\nblr x8"},
       {"edge_taken", "adr x8,.Lleaf\ncmp x0,x1\nb.eq 1f\nb 2f\n1: csel x8,x8,x1,eq\n2: blr x8"},
       {"edge_fallthrough", "adr x8,.Lleaf\ncmp x0,x1\nb.hi 1f\ncsel x8,x1,x8,hi\n1: blr x8"},
@@ -2208,9 +2219,27 @@ void SealedReads(const Tools& tools, bool big) {
   const auto linked = Entries(tools, "sealed.so", shared);
   std::ostringstream definitions, checks;
   definitions << cli_fixture::Read(tools.include) << "\n#include \"abcd/native/vector.h\"\n"
+              << R"cpp(
+u64 add_carry_flags(RegisterState& s, u64 a, u64 b, bool carry) {
+  const auto sum = a + b;
+  const auto value = sum + carry;
+  s.n = value >> 63;
+  s.z = value == 0;
+  s.c = sum < a || value < sum;
+  s.v = (~(a ^ b) & (a ^ value)) >> 63;
+  return value;
+}
+void sub_flags(RegisterState& s, u64 a, u64 b) { add_carry_flags(s, a, ~b, true); }
+void logical_flags(RegisterState& s, u64 value) {
+  s.n = value >> 63;
+  s.z = value == 0;
+  s.c = s.v = false;
+}
+)cpp"
               << Source(shared, linked.at("leaf"));
   for (const auto& test : cases) {
-    if (!test.name.starts_with("vector") && !test.name.starts_with("neutral")) continue;
+    if (!test.name.starts_with("vector") && !test.name.starts_with("neutral") &&
+        !test.name.starts_with("carry_")) continue;
     const auto& row = linked.at(test.name);
     Check(row, test.movable, shared);
     if (test.movable) continue;
@@ -3023,6 +3052,11 @@ void RegisterJumps(const Tools& tools, bool big) {
       {"select_truncate", "adr x8,.Lentry\nmov x9,#0x100000000\ncmp w9,#0\ncsel x8,x8,x0,eq\nbr x8"},
       {"select_fallback", "adr x8,.Lentry\ncmp x0,x0\nccmp x1,x2,#0,ne\ncsel x8,x8,x1,ne\nbr x8"},
       {"select_carry", "adr x8,.Lentry\ncmp x0,x0\nsbcs xzr,x1,x1\ncsel x8,x8,x0,eq\nbr x8"},
+      {"carry_adjust", "adr x8,.Lentry-1\ncmp x0,x0\nadcs x8,x8,xzr\nbr x8"},
+      {"carry_borrow", "adr x8,.Lentry+1\ntst x0,x0\nsbc x8,x8,xzr\nbr x8"},
+      {"carry_unknown", "adr x8,.Lentry\ncmp x0,x1\nadc x8,x8,xzr\nbr x8", unknown_target},
+      {"carry_revoked", "adr x8,.Lentry\ncmp x0,x0\ncbz x1,1f\ntst x2,x2\n1: sbc x8,x8,xzr\nbr x8",
+       unknown_target},
       {"select_phi", "adr x8,.Lentry\ncbz x0,1f\ncmp x1,x1\nb 2f\n1: tst x1,#7\n2: csel x8,x8,x1,ge\nbr x8"},
       {"select_lost", "adr x8,leaf\ncmp x0,x0\ncmp x1,x2\ncsel x8,x8,x0,eq\nbr x8", unknown_target},
       {"select_msr", "adr x8,leaf\ncmp x0,x0\nmsr nzcv,x1\ncsel x8,x8,x0,eq\nbr x8", unknown_target},
@@ -3058,7 +3092,7 @@ void RegisterJumps(const Tools& tools, bool big) {
     const auto movable = Entries(tools, "jumps" + suffix, output + suffix);
     for (const auto name : {"select_same", "select_increment", "select_equal", "select_false", "select_mask",
                             "select_alias", "select_truncate", "select_fallback", "select_carry", "select_phi",
-                            "edge_taken", "edge_next", "edge_chain", "edge_pair"})
+                            "edge_taken", "edge_next", "edge_chain", "edge_pair", "carry_adjust", "carry_borrow"})
       Check(movable.at(name), nullptr, output + suffix);
     for (const auto name : {"select_word", "zero_alias"})
       Check(movable.at(name), unknown_target, output + suffix);

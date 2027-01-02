@@ -3464,6 +3464,20 @@ class RegisterValues {
           detail::conditions[detail::UsesCarry(op.op) ? 2 : op.condition];
       yes = possible & test;
       no = possible & ~test;
+      if (!node.flag_set && detail::UsesCarry(op.op)) {
+        const auto& a = cancel ? zero : raw_input(0);
+        const auto& b = cancel ? zero : raw_input(1);
+        if (a.kind == Kind::kPending || b.kind == Kind::kPending) return {};
+        const auto known = [](const Fact& value) {
+          return value.kind == Kind::kExact || value.kind == Kind::kRelative;
+        };
+        if (known(a) && known(b)) {
+          if (auto result = detail::CarryWord(op, static_cast<detail::FlagSet>(possible), a.bits, b.bits,
+                                              a.kind == Kind::kRelative, b.kind == Kind::kRelative))
+            return {result->value, result->relative ? Kind::kRelative : Kind::kExact};
+        }
+        return {0, Kind::kUnknown};
+      }
       if (detail::Selects(op.op)) {
         // Frame offsets share the entry SP origin across paths. Merge the
         // full address facts after any increment, never just offsets from
@@ -3545,11 +3559,6 @@ class RegisterValues {
       return {
           ScalarTransfer::Evaluate(op, left.bits, right.bits, accumulator.bits),
           Kind::kExact};
-    }
-    if (detail::UsesCarry(op.op)) {
-      if (yes && no) return {0, Kind::kUnknown};
-      const auto rhs = op.op == Op::kSubCarry ? ~right.bits : right.bits;
-      return {detail::AddWithFlags(op.bits, left.bits, rhs, yes).result, Kind::kExact};
     }
     return {ScalarTransfer::Evaluate(op, left.bits, right.bits), Kind::kExact};
   }
@@ -7851,8 +7860,8 @@ RegisterFacts ProveCleanupReads(const CleanupPath& path,
   return RegisterValues(projection, roles, {}).Run();
 }
 
-bool ConditionalScalarWriter(const Operation& op, const RegisterRoles& roles) {
-  return detail::Selects(op.op) && op.GeneralData() && !op.flags &&
+bool FlagDependentScalarWriter(const Operation& op, const RegisterRoles& roles) {
+  return ((detail::Selects(op.op) && !op.flags) || detail::UsesCarry(op.op)) && op.GeneralData() &&
          !op.left_stack && !op.right_stack && !op.destination_stack &&
          op.left_view == RegisterView::kGeneral && (op.bits == 32 || op.bits == 64) &&
          op.left < roles.size && op.right < roles.size && op.dst < roles.size && op.dst != roles.zero;

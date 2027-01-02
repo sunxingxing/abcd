@@ -1044,13 +1044,10 @@ detail::FlagSet StructuralFlags(const Operation& op, ir::FlowEdgeKind edge, deta
   return prior ? prior : UINT16_MAX;
 }
 
-struct SelectedWord {
-  std::uint64_t value;
-  bool relative;
-};
+using detail::TranslatedWord;
 
 // Every feasible arm must agree in both bits and load-bias coefficient.
-std::optional<SelectedWord> SelectWord(const Operation& op, detail::FlagSet flags,
+std::optional<TranslatedWord> SelectWord(const Operation& op, detail::FlagSet flags,
                                        std::optional<std::uint64_t> left,
                                        std::optional<std::uint64_t> right,
                                        bool left_relative, bool right_relative) {
@@ -1062,8 +1059,8 @@ std::optional<SelectedWord> SelectWord(const Operation& op, detail::FlagSet flag
       (no && (!right || (right_relative && !detail::SelectPreservesBase(op)))) ||
       (yes && no && (left_relative != right_relative ||
                      (*left & mask) != detail::SelectAlternative(op, *right)))) return {};
-  return SelectedWord{yes ? *left & mask : detail::SelectAlternative(op, *right),
-                      yes ? left_relative : right_relative};
+  return TranslatedWord{yes ? *left & mask : detail::SelectAlternative(op, *right),
+                        yes ? left_relative : right_relative};
 }
 
 // A reaching writer and the set of possible NZCV tuples are independent
@@ -1260,6 +1257,7 @@ std::optional<Failure> detail::ProveRegisterTargets(FlowStorage<Graph>& flow,
       if (!known(reg)) return {};
       return state.address[reg];
     };
+    const auto prior_flags = state.flags;
     if (op.flags) {
       const auto integer = [&](unsigned reg) -> std::optional<std::uint64_t> {
         if (!fixed && address_known(reg)) return {};
@@ -1314,9 +1312,10 @@ std::optional<Failure> detail::ProveRegisterTargets(FlowStorage<Graph>& flow,
     bool integer = false;
     if (op.op == Op::kRelativeAddress && op.symbolic_pc && !op.distance) {
       dst = start + i * 4 + static_cast<std::uint64_t>(op.displacement);
-    } else if (Selects(op.op)) {
-      const auto selected = SelectWord(op, state.flags, operand(op.left), operand(op.right),
-                                       !fixed && address_known(op.left), !fixed && address_known(op.right));
+    } else if (Selects(op.op) || UsesCarry(op.op)) {
+      const auto evaluate = UsesCarry(op.op) ? CarryWord : SelectWord;
+      const auto selected = evaluate(op, prior_flags, operand(op.left), operand(op.right),
+                                     !fixed && address_known(op.left), !fixed && address_known(op.right));
       if (!selected) {
         state.known &= ~bit(op.dst);
         return {};
@@ -2017,6 +2016,7 @@ static std::vector<LocalArgument> JumpProducers(std::span<const Point> points,
       if (reg >= roles.size || !after.constants.Has(reg)) return {};
       return after.constants.words[reg];
     };
+    const auto prior_flags = after.constants.flags;
     if (op.flags)
       after.constants.flags = DiscoveryFlags(op, roles, after.constants.flags,
           op.left_stack ? std::nullopt : operand(op.left),
@@ -2036,13 +2036,13 @@ static std::vector<LocalArgument> JumpProducers(std::span<const Point> points,
       });
     } else if (!Branch(op.op) && !op.PreservesRegisterFile() && !op.AdjustsStack()) {
       const auto rule = detail::ScalarTransfer::Describe(op, roles);
-      const bool selection = ConditionalScalarWriter(op, roles);
-      if (selection) {
-        if (auto selected = SelectWord(op, after.constants.flags, operand(op.left), operand(op.right),
-                                       false, false))
+      const bool reads_flags = FlagDependentScalarWriter(op, roles);
+      if (reads_flags) {
+        const auto evaluate = detail::UsesCarry(op.op) ? detail::CarryWord : SelectWord;
+        if (auto selected = evaluate(op, prior_flags, operand(op.left), operand(op.right), false, false))
           after.result = selected->value;
       }
-      if (op.DerivesFrameAddress() || op.op == Op::kRelativeAddress || rule || selection) {
+      if (op.DerivesFrameAddress() || op.op == Op::kRelativeAddress || rule || reads_flags) {
         if (op.dst < roles.size && op.dst != roles.zero && !op.NoDataResult()) {
           if (rule && !op.destination_stack) {
             std::array<std::uint64_t, detail::ScalarTransfer::max_inputs> values{};
