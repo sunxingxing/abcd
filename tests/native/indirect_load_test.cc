@@ -2570,6 +2570,12 @@ choose:
   adds x0,x8,x9,lsl #2
   cmp x9,#1
   bl scalar
+  sub x1,x2,x3
+  madd x0,x4,x5,x6
+  mov x3,x8
+  bl opaque_entry
+  sub x1,x2,x3
+  bl opaque_entry
   ldr x0,[x2,#8]
   str x0,[x2,#8]
   b scalar
@@ -2586,6 +2592,10 @@ scalar: add x0,x0,#1
 sum: add x0,x0,x1
   ret
 .size sum,.-sum
+.type opaque_entry,%function
+opaque_entry: .inst 0xffffffff
+  ret
+.size opaque_entry,.-opaque_entry
 )";
   RunChecked({"ccache", clang, big ? "--target=aarch64_be-linux-gnu" : "--target=aarch64-linux-gnu",
               "-c", "inputs.s"});
@@ -2597,13 +2607,13 @@ sum: add x0,x0,x1
   const auto& first = calls.at(0).at("projection").at("input_origins");
   const auto& wide = calls.at(3).at("projection").at("input_origins");
   const auto& loaded = region.at("jumps").at(0).at("projection").at("input_origins");
-  Require(region.at("offsets") == Json::array({32, 36}) && calls.size() == 44 &&
+  Require(region.at("offsets") == Json::array({32, 36}) && calls.size() == 46 &&
           first.size() == 1 && first[0].at("register") == 4 && first[0].at("definition_offset") == 36 &&
           !calls[1].at("projection").contains("input_origins") &&
           !calls[2].at("projection").contains("input_origins") &&
           wide.size() == 1 && wide[0].at("definition_offset") == 76 &&
           wide[0].at("conversion") == "zero_extend64" && wide[0].at("evaluation") == "immutable" &&
-          loaded.size() == 1 && loaded[0].at("definition_offset") == 720 &&
+          loaded.size() == 1 && loaded[0].at("definition_offset") == 744 &&
           loaded[0].at("evaluation") == "definition", region.dump());
   const auto& declared = calls[4].at("pre_transfer_values");
   const auto& indirect = calls[5].at("pre_transfer_values");
@@ -2662,6 +2672,14 @@ sum: add x0,x0,x1
           inputs(42).at(0).at("expression") == "s.x4 + s.x2 * s.x3" &&
           inputs(43).at(0).at("evaluation") == "definition" &&
           inputs(43).at(0).at("expression") == "s.x8 + (s.x9 << 2)", calls.dump());
+  const auto& opaque = calls.at(44);
+  Require(opaque.contains("function") && !opaque.contains("projection") &&
+          opaque.contains("pre_transfer_values") &&
+          !calls.at(45).contains("pre_transfer_values"), opaque.dump() + calls.at(45).dump());
+  const auto& slots = opaque.at("pre_transfer_values");
+  Require(slots.at(0).at("register") == 0 && slots.at(1).at("register") == 1 &&
+          slots.at(0).at("expression") == "at(+724, s.x6 + s.x4 * s.x5)" &&
+          slots.at(1).at("expression") == "at(+720, s.x2 - s.x3)", slots.dump());
   for (unsigned i = 12; i < 16; ++i) {
     const auto& address = inputs(i).back();
     Require(address.at("register") == 4 && address.contains("initial_ascii") == (i < 14), address.dump());
@@ -2700,7 +2718,8 @@ sum: add x0,x0,x1
           text.find("\"scalar\"(zero_extend64(5u))") != string::npos &&
           text.find("\"scalar\"(at(+572, (s.z) ? s.x8 : s.x9))") != string::npos &&
           text.find("\"scalar\"(at(+696, s.x4 + s.x2 * s.x3))") != string::npos &&
-          text.find("\"scalar\"(at(+720, read_u64(s.x2 + 8ull)))") != string::npos, text);
+          text.find("reg[1]:64=at(+720, s.x2 - s.x3)") != string::npos &&
+          text.find("\"scalar\"(at(+744, read_u64(s.x2 + 8ull)))") != string::npos, text);
 }
 
 void JumpTargets(const string& cli, const string& clang, const string& linker, bool big, unsigned depth) {

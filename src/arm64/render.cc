@@ -3524,12 +3524,13 @@ void DescribeReadingInputs(const native::StructuredFunction& function, std::size
           scalars.ImmutableReadingOperand(binding->left) &&
           (op.immediate || scalars.ImmutableReadingOperand(binding->right)))
         evaluation = Evaluation::kImmutable;
-      else if (reads_flags || state_only || (op.immediate && !op.symbolic_pc && op.GeneralData() &&
-                              (op.op == Op::kAdd || op.op == Op::kSub) &&
+      // A known entry can lack a callable interface. Physical operands
+      // share one read point. Keep mixed local/register expressions in
+      // the projection unless a separate state or offset proof applies.
+      else if (!binding || (!binding->left && !binding->right && !binding->accumulator) ||
+               state_only || (op.immediate && (op.op == Op::kAdd || op.op == Op::kSub) &&
                               native::ScalarBinding::PlainBinary(op, kRegisters)))
         evaluation = Evaluation::kRegisterRead;
-      // A mutable web may change by the transfer. Keep its local name
-      // under the original evaluation point, just like a physical read.
       native::PredicateCursor local(function, kRegisters);
       expression = Assignment(op, local, index, 0, nullptr, true);
       if (expression.empty()) evaluation = Evaluation::kAtDefinition;

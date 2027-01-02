@@ -1291,6 +1291,7 @@ void ReadingControl(const Tools& tools, bool big) {
                "mov w1,#8\nblr x3\nret") +
       Function("prepared_offset", "blr x3\nadd x0,x19,#24\nmov x19,#1\nmov w2,#7\nbl opaque\nret") +
       Function("mixed_offset", "blr x3\nadd x0,x19,x5\nmov w2,#7\nbl opaque\nret") +
+      Function("physical_product", "madd x0,x8,x9,x10\nmov x10,x11\nmov w2,#7\nbl opaque\nret") +
       Function("old_register", "mov w0,w8\nsub x1,x9,#16\nmov x8,#9\nmov x9,#4\nblr x10\nret") +
       Function("joined_register", "cbz w3,1f\nmov w0,w8\nb 2f\n1: mov w0,w9\n2: mov w2,#7\nblr x10\nret") +
       Function("mutable_offset", "cbz w1,1f\nblr x3\nb 2f\n1: blr x4\n2: add x0,x19,#24\nmov w2,#7\nbl opaque\nret") +
@@ -1948,6 +1949,11 @@ void ReadingControl(const Tools& tools, bool big) {
   const auto old = body("old_register");
   Require(old.find("reg[0]:32=at(+0, u32(s.x8)), reg[1]:64=at(+4, s.x9 - 16ull)") != string::npos, old);
   const auto after_join = body("mutable_offset");
+  const auto product_state = body("physical_product");
+  const auto& product_call = rows.at("physical_product").at("reading").at("calls").front();
+  Require(product_state.find("reg[0]:64=at(+0, s.x10 + s.x8 * s.x9), reg[2]:32=7u") != string::npos &&
+          !product_call.contains("entry_interface") && !product_call.contains("input_origins") &&
+          product_call.at("pre_transfer_values").front().at("definition_offset") == 0, product_state);
   Require(after_join.find("reg[0]:64=at(+16, s.x19 + 24ull), reg[2]:32=7u") != string::npos, after_join);
   const auto flags_join = body("mutable_flags");
   const auto subtraction = flags_join.find("sub_flags(");
