@@ -2450,17 +2450,39 @@ static void ProveNonzeroTargets(const Flow& flow, const RegisterRoles& roles,
   // For each register, overapproximate the NZCV tuples possible when
   // that register is zero. An empty set excludes zero independently of
   // subsequent flag writes. Never combine operands from different paths.
-  using State = std::array<detail::FlagSet, 32>;
+  struct State {
+    std::array<detail::FlagSet, 32> flags;
+    // If a result is nonzero, these live registers must also be nonzero.
+    // The converse need not hold, in particular after narrowing a word.
+    std::array<std::uint32_t, 32> required{};
+
+    void Constrain(unsigned reg, detail::FlagSet allowed) {
+      for (auto mask = required[reg]; mask; mask &= mask - 1)
+        flags[std::countr_zero(mask)] &= allowed;
+    }
+
+    void Write(unsigned reg, std::uint32_t inputs = 0) {
+      const auto bit = std::uint32_t{1} << reg;
+      for (auto& mask : required) mask &= ~bit;
+      required[reg] = inputs | bit;
+      flags[reg] = UINT16_MAX;
+    }
+  };
   constexpr auto any = std::numeric_limits<detail::FlagSet>::max();
   State initial;
-  initial.fill(any);
+  initial.flags.fill(any);
+  for (unsigned reg = 0; reg < initial.required.size(); ++reg)
+    initial.required[reg] = std::uint32_t{1} << reg;
   const auto valid = [&](unsigned reg) {
-    return reg < roles.size && reg < initial.size() && reg != roles.zero;
+    return reg < roles.size && reg < initial.flags.size() && reg != roles.zero;
   };
   const auto join = [](State& old, const State& incoming) {
     const auto before = old;
-    for (std::size_t i = 0; i < old.size(); ++i) old[i] |= incoming[i];
-    return JoinResult{old != before};
+    for (std::size_t i = 0; i < old.flags.size(); ++i) {
+      old.flags[i] |= incoming.flags[i];
+      old.required[i] &= incoming.required[i];
+    }
+    return JoinResult{old.flags != before.flags || old.required != before.required};
   };
   const auto transfer = [&](std::size_t i, const Operation& op, State& zero) -> std::string_view {
     if (op.op == Op::kRegionExit && op.register_target) {
@@ -2469,46 +2491,71 @@ static void ProveNonzeroTargets(const Flow& flow, const RegisterRoles& roles,
       if (it != stops.end() && it->offset == offset) {
         auto* reg = std::get_if<artifact::RegisterDestination>(&it->destination);
         if (reg && !reg->authenticated && reg->number == op.left)
-          reg->proven_nonzero = valid(op.left) && !zero[op.left];
+          reg->proven_nonzero = valid(op.left) && !zero.flags[op.left];
       }
     } else if (!Branch(op.op) && !op.PreservesRegisterFile()) {
       if (op.PlainIntegerTransfer() || op.PlainVectorDataTransfer()) {
         detail::VisitTransferWrites(op, [&](unsigned reg, detail::TransferWrite) {
-          if (valid(reg)) zero[reg] = any;
+          if (valid(reg)) zero.Write(reg);
         });
-      } else if (op.op == Op::kRelativeAddress || detail::ScalarTransfer::Describe(op, roles)) {
+      } else if (const auto inputs = detail::ScalarTransfer::Describe(op, roles);
+                 op.op == Op::kRelativeAddress || inputs) {
         if (op.flags) {
-          for (auto& flags : zero)
+          for (auto& flags : zero.flags)
             if (flags) flags = any;
           // Evaluate under the hypothesis that one input is zero.
           // Constrain old operands before replacing an aliased destination.
           if (op.op == Op::kAnd || op.op == Op::kAndNot) {
             const auto cleared = detail::LogicalFlags(op.bits, 0, 0);
-            if (valid(op.left)) zero[op.left] &= cleared;
+            if (valid(op.left)) zero.Constrain(op.left, cleared);
             if (!op.immediate && op.op == Op::kAnd && valid(op.right))
-              zero[op.right] &= cleared;
+              zero.Constrain(op.right, cleared);
           } else if (op.op == Op::kSub || op.op == Op::kAdd) {
             const bool sub = op.op == Op::kSub;
             if (valid(op.left) && (op.immediate || op.right == roles.zero || op.right == op.left)) {
               const auto rhs = detail::ScalarTransfer::RightOperand(op, 0);
-              zero[op.left] &= detail::AddWithFlags(op.bits, 0, sub ? ~rhs : rhs, sub).flags;
+              zero.Constrain(op.left, detail::AddWithFlags(op.bits, 0, sub ? ~rhs : rhs, sub).flags);
             }
             if (!op.immediate && op.left == roles.zero && valid(op.right))
-              zero[op.right] &= detail::AddWithFlags(op.bits, 0, sub ? UINT64_MAX : 0, sub).flags;
+              zero.Constrain(op.right, detail::AddWithFlags(op.bits, 0, sub ? UINT64_MAX : 0, sub).flags);
           }
         }
         if (valid(op.dst)) {
           const bool copy = op.bits == 64 && op.RegisterMove(roles.zero) && valid(op.right);
-          zero[op.dst] = copy ? zero[op.right] : any;
-          if (op.flags) zero[op.dst] &= detail::conditions[0];  // A zero result sets Z.
+          if (copy && op.dst == op.right) return {};
+          if (copy) {
+            const auto source = zero.required[op.right];
+            const auto flags = zero.flags[op.right];
+            zero.Write(op.dst, source);
+            zero.flags[op.dst] = flags;
+            // A full copy also inherits every guard on its source.
+            for (auto& mask : zero.required)
+              if (mask & (1u << op.right)) mask |= 1u << op.dst;
+          } else {
+            std::uint32_t required = 0;
+            // Hypothesize a zero operand. Leave unrelated operands unknown,
+            // including the accumulator of a multiply-add.
+            for (unsigned n = 0; inputs && n < inputs->count; ++n) {
+              const auto reg = inputs->inputs[n];
+              if (!valid(reg)) continue;
+              unsigned missing = 0;
+              for (unsigned k = 0; k < inputs->count; ++k)
+                if (inputs->inputs[k] != reg && inputs->inputs[k] != roles.zero)
+                  missing |= 1u << k;
+              if (detail::ExactScalarValue(op, *inputs, {}, missing) == 0)
+                required |= zero.required[reg];
+            }
+            zero.Write(op.dst, required);
+          }
+          if (op.flags) zero.Constrain(op.dst, detail::conditions[0]);  // A zero result sets Z.
         }
       } else if (LocalRegisterEffect(op)) {
         // A new flag tuple invalidates correlations, but a register
         // already known nonzero cannot become zero through NZCV alone.
         if (op.flags)
-          for (auto& flags : zero)
+          for (auto& flags : zero.flags)
             if (flags) flags = any;
-        if (op.GeneralData() && valid(op.dst)) zero[op.dst] = any;
+        if (op.GeneralData() && valid(op.dst)) zero.Write(op.dst);
       } else {
         zero = initial;
       }
@@ -2521,11 +2568,11 @@ static void ProveNonzeroTargets(const Flow& flow, const RegisterRoles& roles,
     const bool taken = kind == ir::FlowEdgeKind::kTaken;
     if (op.op == Op::kConditional && op.condition < detail::conditions.size()) {
       const auto selected = detail::BranchFlags(op.condition, taken);
-      for (auto& flags : zero) flags &= selected;
+      for (auto& flags : zero.flags) flags &= selected;
     } else if (valid(op.left) &&
                ((op.op == Op::kZero && !taken) || (op.op == Op::kNonzero && taken) ||
                 (op.op == Op::kBitClear && !taken) || (op.op == Op::kBitSet && taken))) {
-      zero[op.left] = 0;
+      zero.Constrain(op.left, 0);
     }
   };
   // Neither transfer nor intersection can fail.

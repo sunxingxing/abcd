@@ -954,6 +954,23 @@ void GuardedRegisterStops(const Tools& tools, bool big) {
   add("guard_jump", "cbz x9,1f\nbr x9\n1: ret", {true});
   add("guard_call", "cbz x9,1f\nblr x9\n1: ret", {true});
   add("guard_copy", "cbnz w5,1f\nret\n1: mov x9,x5\nbr x9", {true});
+  add("guard_original", "mov x8,x9\ncbz x8,1f\nbr x9\n1: ret", {true});
+  add("guard_sibling", "mov x8,x9\nmov x7,x9\nmov x9,x0\ncbz x8,1f\nblr x7\n1: ret", {true});
+  add("guard_slice", "ubfx x8,x9,#41,#7\ncbz x8,1f\nbr x9\n1: ret", {true});
+  add("guard_narrow_input", "mov w8,w9\ntbz x8,#5,1f\nbr x9\n1: ret", {true});
+  add("guard_narrow_output", "mov w8,w9\ncbz x9,1f\nbr x8\n1: ret", {false});
+  add("guard_mask_input", "and x8,x9,x2\ncmp x8,#0\nb.eq 1f\nbr x9\n1: ret", {true});
+  add("guard_mask_output", "and x8,x9,x2\ncbz x9,1f\nbr x8\n1: ret", {false});
+  add("guard_inverted_input", "bic x8,x2,x9\ncbz x8,1f\nbr x9\n1: ret", {false});
+  add("guard_bias", "add x8,x9,#1\ncbz x8,1f\nbr x9\n1: ret", {false});
+  add("guard_replaced", "mov x8,x9\nmov w9,w1\ncbz x8,1f\nbr x9\n1: ret", {false});
+  add("guard_reloaded", "mov x8,x9\nldp x0,x9,[x1]\ncbz x8,1f\nbr x9\n1: ret", {false});
+  add("guard_backedge", "mov x8,x9\n1: cbz x2,2f\nmov x8,x1\nb 1b\n2: cbz x8,3f\nbr x9\n3: ret", {false});
+  add("guard_product", "mul x8,x9,x2\ncbz x8,1f\nbr x9\n1: ret", {true});
+  add("guard_accumulator", "madd x8,x9,x2,x1\ncbz x8,1f\nbr x9\n1: ret", {false});
+  add("guard_old_input", "mov x8,x9\nands x8,x8,x3\nb.eq 1f\nbr x9\n1: ret", {true});
+  add("guard_alternatives", "cbz x2,1f\nmov x8,x9\nb 2f\n1: and x8,x9,x1\n2: cbz x8,3f\nbr x9\n3: ret", {true});
+  add("guard_alternative_loss", "cbz x2,1f\nmov x8,x9\nb 2f\n1: orr x8,x9,x1\n2: cbz x8,3f\nbr x9\n3: ret", {false});
   add("guard_high", "tbnz x9,#51,1f\nret\n1: br x9", {true});
   add("guard_low", "tbz w9,#2,1f\nbr x9\n1: ret", {true});
   add("guard_cmp", "cmp x9,#0\nb.eq 1f\nbr x9\n1: ret", {true});
@@ -995,6 +1012,9 @@ void GuardedRegisterStops(const Tools& tools, bool big) {
     string body;
     for (int i = 0; i < count; ++i) body += "cbz x9,1f\n";
     add("guard_chain_" + std::to_string(count), body + "br x9\n1: ret", {true});
+    string aliases = "mov x8,x9\n";
+    for (int i = 0; i < count; ++i) aliases += "and x8,x8,x1\n";
+    add("guard_derived_" + std::to_string(count), aliases + "cbz x8,1f\nbr x9\n1: ret", {true});
   }
   Write(name + ".S", source);
   RunChecked({"ccache", "aarch64-linux-gnu-gcc", big ? "-mbig-endian" : "-mlittle-endian",
