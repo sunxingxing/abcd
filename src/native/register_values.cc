@@ -843,7 +843,7 @@ ir::KnownBits PartialResult(const Operation& op, ir::KnownBits left, ir::KnownBi
   return {~mask, 0};
 }
 
-// Partial integers remain unknown to address, vector and flag consumers.
+// A partial integer is not itself an address, vector or flag fact.
 // Only the solver keeps masks, allocated lazily on the first partial fact.
 struct Contribution {
   Fact fact;
@@ -3215,8 +3215,23 @@ class RegisterValues {
     if (!node.vector && !node.flag_set && node.input_count == 2 && op.bits == 64) {
       const auto& a = values_[uses_[node.first_use].definition].fact;
       const auto& b = values_[uses_[node.first_use + 1].definition].fact;
-      if (a.SymbolicAddress() && b.Bytes() == 0xff && ScalarTransfer::PreservesOperand(op, 0, b.bits))
-        return a;
+      if (a.SymbolicAddress()) {
+        if (b.Bytes() == 0xff) {
+          if (ScalarTransfer::PreservesOperand(op, 0, b.bits)) return a;
+        } else if (b.kind == Kind::kUnknown && !masks.empty() && !op.immediate) {
+          // Only the effective right operand must be constant. Unknown
+          // bits discarded by the operation may use zero locally. Never
+          // publish this representative as a fact about the register.
+          const auto right = Contribution{b, masks[uses_[node.first_use + 1].definition]}.Integer();
+          const bool offset = (op.op == Op::kAdd || op.op == Op::kSub) && !op.left_extension.width;
+          if ((offset || ScalarTransfer::PreservesOperand(op, 0, right.value)) &&
+              right.Covers(ScalarTransfer::RequiredBits(op, 1, UINT64_MAX))) {
+            auto result = a;
+            if (offset) result.bits = ScalarTransfer::Evaluate(op, a.bits, right.value);
+            return result;
+          }
+        }
+      }
       if (b.SymbolicAddress() && a.Bytes() == 0xff && ScalarTransfer::PreservesOperand(op, 1, a.bits))
         return b;
     }

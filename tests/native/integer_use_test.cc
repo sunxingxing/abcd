@@ -332,6 +332,31 @@ void CheckRotateDemand() {
   }
 }
 
+void CheckCountDemand() {
+  using abcd::native::Shift;
+  Operation op{};
+  op.left = 1;
+  op.right = 2;
+  for (unsigned width : {32u, 64u}) {
+    op.bits = width;
+    for (Op kind : {Op::kLsl, Op::kLsr, Op::kAsr, Op::kRor}) {
+      op.op = kind;
+      for (Shift shift : {Shift::kLeft, Shift::kRight, Shift::kArithmetic, Shift::kRotate}) {
+        op.shift = shift;
+        for (unsigned distance : {0u, 1u, width - 1}) {
+          op.distance = distance;
+          const auto required = ScalarTransfer::RequiredBits(op, 1, UINT64_MAX);
+          // Any nonzero effective count changes a word containing only bit zero.
+          for (unsigned bit = 0; bit < width; ++bit) {
+            const auto value = std::uint64_t{1} << bit;
+            Check(bool(required & value) == (ScalarTransfer::Evaluate(op, 1, value) != 1));
+          }
+        }
+      }
+    }
+  }
+}
+
 void CheckShiftedPrefixes() {
   using abcd::native::Shift;
   Operation op{};
@@ -659,6 +684,7 @@ int main() {
   CheckFrameOrigins();
   CheckFieldPrefixes();
   CheckRotateDemand();
+  CheckCountDemand();
   CheckShiftedPrefixes();
   CheckArithmetic();
   CheckNeutralOperands();

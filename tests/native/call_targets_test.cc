@@ -2165,6 +2165,23 @@ void SealedReads(const Tools& tools, bool big) {
       {"neutral_complement", "adr x8,.Lleaf\nmov x10,#-1\neon x9,x8,x10\nblr x9"},
       {"neutral_extract", "adr x8,.Lleaf\nextr x9,x0,x8,#0\nblr x9"},
       {"neutral_shift", "adr x8,.Lleaf\nmov x10,#128\nlsr x9,x8,x10\nblr x9"},
+      {"neutral_low_count", "adr x8,.Lleaf\nand x10,x0,#-64\nror x9,x8,x10\nblr x9"},
+      {"neutral_shift_join", "mov x10,#64\ncbz x0,1f\nmov x10,#192\n"
+                             "1: adr x8,.Lleaf\nasr x9,x8,x10\nblr x9"},
+      {"neutral_masked_left", "adr x8,.Lleaf\nand x10,x0,#-256\neor x9,x8,x10,lsl #56\nblr x9"},
+      {"neutral_masked_right", "adr x8,.Lleaf\nand x10,x0,#255\nbic x9,x8,x10,lsr #8\nblr x9"},
+      {"neutral_byte_add", "adr x8,.Lleaf-12\nand x10,x0,#-256\norr x10,x10,#3\n"
+                           "add x9,x8,w10,uxtb #2\nblr x9"},
+      {"neutral_byte_sub", "adr x8,.Lleaf-4\norr x10,x0,#255\nsub x9,x8,w10,sxtb #2\nblr x9"},
+      {"neutral_count_loop", "mov x1,#2\nmov x10,#64\n1: adr x8,.Lleaf\nlsl x9,x8,x10\n"
+                             "mov x10,#128\nsub x1,x1,#1\ncbnz x1,1b\nblr x9"},
+      {"neutral_lost_sign", "adr x8,.Lleaf-4\norr x10,x0,#127\nsub x9,x8,w10,sxtb #2\nblr x9",
+                            unknown_target},
+      {"neutral_missing_bit", "adr x8,.Lleaf\nand x10,x0,#-32\nror x9,x8,x10\nblr x9", unknown_target},
+      {"neutral_shift_revoke", "mov x10,#64\n1: adr x8,.Lleaf\nlsr x9,x8,x10\n"
+                               "mov x10,#65\ncbnz x0,1b\nblr x9", unknown_target},
+      {"neutral_mask_revoke", "adr x8,.Lleaf\nand x10,x0,#-128\neor x9,x8,x10,lsl #56\nblr x9",
+                               unknown_target},
       {"neutral_divide", "adr x8,.Lleaf\nmov x10,#1\nudiv x9,x8,x10\nblr x9"},
       {"neutral_join", "mov x10,#0\ncbz x0,1f\nsub x10,x0,x0\n"
                        "1: adr x8,.Lleaf\norr x9,x8,x10\nblr x9"},

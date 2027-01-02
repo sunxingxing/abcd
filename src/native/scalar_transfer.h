@@ -488,7 +488,10 @@ struct ScalarTransfer {
         // top bit. Any other observed bit can distinguish two counts.
         if (index) {
           if (op.op == Op::kAsr && demand == (std::uint64_t{1} << (op.bits - 1))) return 0;
-          return op.bits - 1;
+          // The count is masked after the right operand is transformed.
+          // Map those bits back through the same shift or extension below.
+          demand = op.bits - 1;
+          break;
         }
         if (op.op == Op::kRor) return mask;
         // Right shifts can only draw from the lowest observed position
