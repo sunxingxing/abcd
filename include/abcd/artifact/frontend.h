@@ -1289,6 +1289,13 @@ struct RecoveryEvidence {
         std::size_t EntryFunction() const { return step ? step->function : endpoint_function; }
       };
       std::optional<LocalChain> local_chain{};
+      // The historical read must supply this import at runtime. The
+      // declaration is borrowed from the same pinned module as the call.
+      struct LoadedImport {
+        std::reference_wrapper<const UndefinedSymbol> declaration;
+        std::uint64_t address, bias_alignment;
+      };
+      std::optional<LoadedImport> loaded_import{};
     };
     std::optional<NonreturningCall> nonreturning_call{};
     std::vector<TargetBaseLoad> target_base_loads{};

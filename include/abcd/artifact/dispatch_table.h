@@ -45,6 +45,14 @@ struct LoadCoordinate {
     return key;
   }
 
+  // Only an unindexed, anchored load identifies one linked slot. The
+  // coordinate still assumes the recorded alignment of the load bias.
+  static std::optional<LoadCoordinate> LinkedSlot(const Address& start, const TargetLoadOperand& load,
+                                                  const TargetLoad::TableBase& base) {
+    if (load.index_width || load.stack || !base.pc_offset) return {};
+    return From(start, load, base);
+  }
+
   // For code containment do not infer an image coordinate by wrapping
   // the linked PC. Absolute constants have no load-bias provenance.
   static std::optional<LoadCoordinate> LinkedTarget(const Address& start,

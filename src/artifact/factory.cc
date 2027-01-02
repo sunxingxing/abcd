@@ -15,6 +15,7 @@
 #include "abcd/abi/sysv_arm64.h"
 #include "abcd/arm64/decode.h"
 #include "abcd/artifact/call_binding.h"
+#include "abcd/artifact/dispatch_table.h"
 #include "abcd/artifact/frontend.h"
 #include "abcd/artifact/return_uses.h"
 #include "abcd/elf/image.h"
@@ -312,9 +313,10 @@ class TerminalChains {
 };
 
 // Keep the ABI assumption out of the solver and its transitive contracts.
-void ProjectTerminalCall(const Backend& backend, const ModuleInfo& module, std::size_t bytes,
+void ProjectTerminalCall(const Backend& backend, const ModuleInfo& module, const Function& function,
                          RecoveryEvidence& evidence, const native::CallIndex& calls,
                          TerminalChains* chains = nullptr) {
+  const auto bytes = function.code.size();
   const auto& summary = evidence.summary;
   const auto stop = evidence.resume_stop;
   if (module.incomplete || module.incomplete_versions || evidence.conditional_body || !summary.incomplete_continuation ||
@@ -322,11 +324,24 @@ void ProjectTerminalCall(const Backend& backend, const ModuleInfo& module, std::
       summary.calls.empty() || bytes < 4 || stop.begin >= stop.end || stop.end > evidence.reading.size())
     return;
   const auto& call = summary.calls.back();
-  if (call.tail || call.target_register || call.requires_preservation ||
-      call.offset != bytes - 4)
+  if (call.tail || call.requires_preservation || call.offset != bytes - 4)
     return;
   Terminal terminal{call.offset};
-  if (const auto declaration = TerminalDeclaration(backend, module, call)) {
+  if (call.target_register) {
+    // A loader declaration describes the slot, not the runtime operand.
+    // Never feed this assumption to direct binding or to local chains.
+    const auto& base = call.target_base_source;
+    if (!call.target_load || call.conditional_target_load || call.address || call.section_target ||
+        call.function || call.HasUnboundDeclaration() || DescribeBinding(call).conflicting ||
+        !base || base->kind != ReadingCall::BaseSource::Kind::kPcRelative || base->computed_index) return;
+    const auto slot = LoadCoordinate::LinkedSlot(function.start, *call.target_load,
+        {base->value, base->offset, base->alignment_shift});
+    if (!slot) return;
+    const auto* write = module.FindFunctionSlot({slot->address});
+    const auto* symbol = write ? module.FindUndefined(write->symbol_index) : nullptr;
+    if (!symbol || !abi::DeclaresNoNormalReturn(*symbol)) return;
+    terminal.loaded_import.emplace(std::cref(*symbol), slot->address, slot->bias_alignment);
+  } else if (const auto declaration = TerminalDeclaration(backend, module, call)) {
     if (auto* definition = std::get_if<std::reference_wrapper<const VersionedSymbol>>(&*declaration))
       terminal.definition = &definition->get();
   } else {
@@ -409,7 +424,7 @@ class NativeBackend final : public Backend {
     }
     if (evidence && description_.module && index < image_.functions.size() &&
         std::holds_alternative<Failure>(result))
-      ProjectTerminalCall(*this, *description_.module, image_.functions[index].code.size(), *evidence,
+      ProjectTerminalCall(*this, *description_.module, image_.functions[index], *evidence,
                           Calls(), &terminal_chains_);
     if (evidence && !evidence->conditional_body && unbound_.empty() &&
         model_ == native::AddressModel::kRebased) {
@@ -817,7 +832,7 @@ class NativeBackend final : public Backend {
       // Compose assumptions only within this decode. The original evidence
       // may refer to different instruction boundaries and renderer spans.
       if (description_.module && unbound_.empty() && index < image_.functions.size()) {
-        ProjectTerminalCall(*this, *description_.module, image_.functions[index].code.size(), local,
+        ProjectTerminalCall(*this, *description_.module, image_.functions[index], local,
                             *alternate_calls_);
         if (local.conditional_body) {
           local.conditional_body->extensions = observed_;

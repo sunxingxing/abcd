@@ -208,6 +208,64 @@ void Check(const Case& test, const string& cli, const string& clang, const strin
           text.find("normal_return_of") < stop &&
           (text.find("return_to(") != string::npos) == (test.branch || test.sibling), text);
 }
+void CheckSlot(const string& cli, const string& clang, const string& linker, bool big) {
+  cli_fixture::Workspace workspace;
+  const auto assemble = [&](const string& name, const string& body) {
+    std::ofstream(name + ".s") << ".text\n" << body;
+    RunChecked({"ccache", clang, big ? "--target=aarch64_be-linux-gnu" : "--target=aarch64-linux-gnu",
+                "-c", name + ".s", "-o", name + ".o"});
+  };
+  // These definitions deliberately return. A relocation cannot bind the loaded word.
+  assemble("provider", ".global abort,observer,exit\n.type abort,%function\n.type observer,%function\n"
+                       ".type exit,%function\nabort: ret\nobserver: ret\nexit: ret\n");
+  std::ofstream("exports") << "LIBC { global: abort; observer; exit; };\n";
+  RunChecked({linker, "-shared", "provider.o", "-soname", "libc.so",
+              "--version-script=exports", "-o", "provider.so"});
+  const auto load = [](string symbol) {
+    return "adrp x11,:got:" + symbol + "\nldr x19,[x11,:got_lo12:" + symbol + "]\n";
+  };
+  string code = ".weak exit\n";
+  const auto emit = [&](string name, string body) {
+    code += ".global " + name + "\n.type " + name + ",%function\n" + name + ":\n" +
+            body + "\n.size " + name + ",.-" + name + "\n";
+  };
+  emit("via_slot", load("abort") + "mov x11,x0\nblr x19");
+  emit("via_copy", "cbz x1,1f\nret\n1: " + load("abort") + "mov x8,x19\nblr x8");
+  emit("ordinary", load("observer") + "blr x19");
+  emit("weak_import", load("exit") + "blr x19");
+  emit("overwritten", load("abort") + "mov x19,x0\nblr x19");
+  emit("after_reply", load("abort") + "blr x1\nblr x19");
+  emit("resumes", load("abort") + "blr x19\nret");
+  emit("indexed", "adrp x11,:got:abort\nadd x11,x11,x1\nldr x19,[x11,:got_lo12:abort]\nblr x19");
+  assemble("caller", code);
+  RunChecked({linker, "-shared", "caller.o", "provider.so", "-o", "caller.so"});
+  const auto result = cli_fixture::RunSeparate({cli, "d", "caller.so", "-o", "out", "--json"});
+  Require(result.status == 0 || result.status == 3, result.output + result.error);
+  const auto rows = Json::parse(Read("out/manifest.json")).at("entries");
+  Require(rows.size() == 8, rows.dump());
+  for (const auto& row : rows) {
+    const bool copy = row.at("symbol") == "via_copy";
+    const bool expected = copy || row.at("symbol") == "via_slot";
+    const auto view = row.value("conditional_reading", Json::object());
+    Require(!row.contains("source") && view.contains("requires_no_normal_return") == expected, row.dump());
+    if (!expected) continue;
+    const auto& call = row.at("call_summary").at("calls").back();
+    const auto& slot = call.at("target_slot_import");
+    const auto& condition = view.at("requires_no_normal_return");
+    Require(!view.at("executable") && !condition.at("binding_verified") &&
+            condition.at("byte_offset") == (copy ? 20 : 12) &&
+            condition.at("requires_loaded_import") == slot && slot.at("name") == "abort" &&
+            slot.at("requires_bias_multiple_of") == 4096 && !slot.at("value_known") &&
+            call.at("implementation") == "unknown" && !call.contains("target_va") &&
+            !call.contains("import") && call.at("target_load").at("byte_offset") == (copy ? 12 : 4), row.dump());
+    const auto text = Read("out/" + view.at("path").get<string>());
+    const auto original = Read("out/" + row.at("reading").at("path").get<string>());
+    Require(text.find("loaded word") != string::npos && text.find("unexpected_normal_return") != string::npos &&
+            original.find("incomplete_before") != string::npos &&
+            original.find("unexpected_normal_return") == string::npos, text);
+  }
+}
+
 void CheckChains(const string& cli, const string& clang, const string& linker, bool imported) {
   cli_fixture::Workspace workspace;
   const auto assemble = [&](const string& stem) {
@@ -601,6 +659,7 @@ void CheckDefinition(const string& cli, const string& clang, const string& linke
 
 int main(int argc, char** argv) try {
   Require(argc == 4, "expected abcd, clang and ld.lld");
+  for (bool big : {false, true}) CheckSlot(argv[1], argv[2], argv[3], big);
   for (bool imported : {true, false}) CheckChains(argv[1], argv[2], argv[3], imported);
   CheckDefinition(argv[1], argv[2], argv[3]);
   for (const string symbol : {"runtime_error", "runtime_error_at", "os_error", "stop_numeric",

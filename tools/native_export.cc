@@ -2344,16 +2344,6 @@ Json DescribeUndefined(const artifact::UndefinedSymbol& symbol) {
   return item;
 }
 
-std::optional<artifact::LoadCoordinate> LinkedLoad(const artifact::Address& start,
-                                                  const artifact::TargetLoadOperand& load,
-                                                  const artifact::TargetLoad::TableBase& address) {
-  // An absolute constant in a rebased image is not a linked address.
-  if (load.index_width) return {};
-  const auto base = artifact::LoadCoordinate::From(start, load, address);
-  if (!base || !base->bias_alignment) return {};
-  return base;
-}
-
 Json DescribeObjectSlot(const artifact::ObjectDefinition& object) {
   return {{"table", "dynamic"}, {"index", object.symbol_index}, {"name", object.name},
           {"weak", object.weak}, {"slot_va", object.destination.value},
@@ -2394,7 +2384,7 @@ std::optional<BaseSlotObservation> DescribeBaseSlot(
     Json& node, const artifact::Address& start, const artifact::TargetLoadOperand& load,
     const artifact::TargetLoad::TableBase& address, const artifact::Backend& backend,
     const artifact::ModuleInfo* module) {
-  const auto base = LinkedLoad(start, load, address);
+  const auto base = artifact::LoadCoordinate::LinkedSlot(start, load, address);
   if (!base) return {};
   node["linked_address"] = {{"va", base->address}, {"requires_bias_multiple_of", base->bias_alignment}};
   return DescribeLinkedData(node, *base, backend, module, DataSlotRole::kLoadBase);
@@ -2564,6 +2554,17 @@ struct TargetSlot {
   }
 };
 
+Json DescribeSlotImport(const artifact::UndefinedSymbol& declaration, artifact::LoadCoordinate base) {
+  Json slot{{"table", "dynamic"}, {"index", declaration.index}, {"name", declaration.name},
+            {"slot_va", base.address}, {"requires_bias_multiple_of", base.bias_alignment}};
+  slot["weak"] = declaration.weak;
+  slot["value_known"] = false;
+  if (declaration.kind == artifact::SymbolKind::kUntyped) slot["untyped"] = true;
+  DescribeSpelling(slot, declaration.name);
+  DescribeVersion(slot, declaration);
+  return slot;
+}
+
 std::optional<TargetSlot> DescribeLinkedSlot(const artifact::ModuleInfo* module, artifact::LoadCoordinate base,
                                              artifact::ProcedureEntries& entries, const auto& site,
                                              ImageSite image = {})
@@ -2594,13 +2595,7 @@ std::optional<TargetSlot> DescribeLinkedSlot(const artifact::ModuleInfo* module,
   // This read cannot create a provider candidate. An untyped declaration
   // can join an existing group only through an independent procedure slot.
   site.Observe(*write, base.bias_alignment);
-  Json slot{{"table", "dynamic"}, {"index", write->symbol_index}, {"name", declaration->name},
-            {"slot_va", base.address}, {"requires_bias_multiple_of", base.bias_alignment}};
-  slot["weak"] = declaration->weak;
-  slot["value_known"] = false;
-  if (declaration->kind == kUntyped) slot["untyped"] = true;
-  DescribeSpelling(slot, declaration->name);
-  DescribeVersion(slot, *declaration);
+  auto slot = DescribeSlotImport(*declaration, base);
   return TargetSlot{declaration->kind == kUntyped ? TargetSlot::Kind::kUntyped : TargetSlot::Kind::kImport,
                     std::move(slot)};
 }
@@ -2610,7 +2605,7 @@ std::optional<TargetSlot> DescribeTargetSlot(const artifact::ModuleInfo& module,
                                              const artifact::TargetLoad::TableBase& address,
                                              artifact::ProcedureEntries& entries, const auto& site,
                                              ImageSite image = {}) {
-  const auto base = LinkedLoad(start, load, address);
+  const auto base = artifact::LoadCoordinate::LinkedSlot(start, load, address);
   if (!base) return {};
   return DescribeLinkedSlot(&module, *base, entries, site, image);
 }
@@ -5892,6 +5887,13 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                   }
                   header += " after " + std::to_string(chain->hops) +
                             " local call(s).\n// Assumes the local call at +";
+                } else if (const auto& slot = terminal->loaded_import) {
+                  condition["requires_loaded_import"] = DescribeSlotImport(
+                      slot->declaration.get(), {slot->address, slot->bias_alignment});
+                  header += "// Assumes load bias is a multiple of " + std::to_string(slot->bias_alignment) +
+                            " and the loaded word at linked slot " + std::to_string(slot->address) +
+                            " selects the declared import. Slot contents are unknown.\n"
+                            "// Assumes the indirect call at +";
                 } else if (terminal->definition) {
                   condition["definition"] = DescribeSymbol(*terminal->definition);
                   condition["soname"] = description.module->name;
