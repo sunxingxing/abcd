@@ -1370,6 +1370,9 @@ void PointerChain(const string& cli, const string& clang, const string& linker, 
   const auto& summary = row.at("call_summary");
   const auto& nodes = summary.at("target_base_loads");
   Require(nodes.size() == depth + 1 && summary.at("calls").size() == 2, summary.dump());
+  const auto& entry = row.at("entry_region");
+  const auto& prior = entry.at("prior_loads");
+  Require(prior.size() == depth && entry.at("transfers").size() == 2, entry.dump());
   auto base = nodes.back().at("initial_data_va").get<std::uint64_t>();
   for (unsigned i = depth; i; --i) {
     const auto& node = nodes.at(i - 1);
@@ -1383,8 +1386,26 @@ void PointerChain(const string& cli, const string& clang, const string& linker, 
     base += 16;
     if (!broken) Require(candidate.at("initial_data_va") == base, candidate.dump());
   }
-  for (const auto& call : summary.at("calls")) {
+  for (unsigned i = 0; i < 2; ++i) {
+    const auto& call = summary.at("calls").at(i);
     const auto& target = call.at("target_load");
+    const auto& stop = entry.at("transfers").at(i);
+    const auto& load = stop.at("target_load");
+    Require(!stop.contains("target_va") && !load.contains("initial_code_slot") &&
+            load.contains("slot_candidate") == !broken &&
+            (broken || (load.at("slot_candidate") == target.at("slot_candidate") &&
+                        !load.at("slot_candidate").at("initial_code_slot").at("value_known"))), stop.dump());
+    const Json* read = &load.at("base_load");
+    for (unsigned level = 0; level < depth; ++level) {
+      const auto& expected = nodes.at(level);
+      Require(!read->at("value_known") && !read->contains("linked_address") &&
+              read->at("byte_offset") == expected.at("byte_offset") &&
+              read->contains("base_candidate") == expected.contains("base_candidate") &&
+              (!expected.contains("base_candidate") ||
+               read->at("base_candidate") == expected.at("base_candidate")), read->dump());
+      read = &prior.at(read->at("base_read").get<unsigned>());
+    }
+    Require(read->at("initial_data_va") == nodes.back().at("initial_data_va"), read->dump());
     Require(!call.contains("target_va") && call.at("implementation") == "unknown" &&
             target.contains("slot_candidate") == !broken, call.dump());
     if (!broken) Require(target.at("slot_candidate").at("initial_code_slot").at("slot_va") ==
@@ -1392,6 +1413,33 @@ void PointerChain(const string& cli, const string& clang, const string& linker, 
   }
   const auto text = Read("out/" + row.at("reading").at("path").get<string>());
   Require(text.find("candidate if loaded base equals initial data") != string::npos, text);
+  const auto header = Read("out/" + entry.at("path").get<string>());
+  Require(header.find("candidate if loaded base equals initial data") != string::npos, header);
+}
+
+void PairedPointerChain(const string& cli, const string& clang, const string& linker, bool big) {
+  for (const auto& [bytes, indexed] : {std::pair{15u, false}, {16u, false}, {16u, true}}) {
+    cli_fixture::Workspace workspace;
+    const auto row = Export(cli, clang, linker,
+        "here: .pushsection .data\n.balign 8\n.global middle\n.type middle,%object\n.size middle," +
+        std::to_string(bytes) + "\nslots: .quad 0,middle\nmiddle: .quad 0,table\ntable: .quad 0,here\n"
+        ".popsection\nadr x5,slots; ldp x7,x8,[x5]; ldp x9,x10,[x8]; " +
+        (indexed ? "cmp w3,#1; b.hi 1f; ldr x11,[x10,w3,uxtw #3]; br x11; 1: ret"
+                 : "ldr x11,[x10,#8]; br x11"), big);
+    const auto& entry = row.at("entry_region");
+    const auto& stop = entry.at("transfers").at(0);
+    const auto& load = stop.at("target_load");
+    const auto& base = load.at("base_load");
+    const auto& seed = entry.at("prior_loads").at(base.at("base_read").get<unsigned>());
+    Require(!row.contains("source") && !stop.contains("target_va") &&
+            seed.at("pair_element") == 1 && base.at("pair_element") == 1 &&
+            base.contains("base_candidate") == (bytes == 16) &&
+            !load.contains("dispatch_table") && load.contains("initial_dispatch_table") == indexed &&
+            load.contains("slot_candidate") == (bytes == 16 && !indexed), entry.dump());
+    if (bytes == 16)
+      Require(base.at("base_candidate").at("requires_base") == "object_definition" &&
+              (indexed || load.at("slot_candidate").at("requires_base") == "initial_data"), entry.dump());
+  }
 }
 
 void FixedPointerSlot(const string& cli, const string& clang, const string& linker, bool big) {
@@ -3257,6 +3305,7 @@ int main(int argc, char** argv) try {
     RetainedPointers(argv[1], argv[2], argv[3], big);
     PointerChain(argv[1], argv[2], argv[3], big, 2);
     PointerChain(argv[1], argv[2], argv[3], big, 3, true);
+    PairedPointerChain(argv[1], argv[2], argv[3], big);
     ComputedTargets(argv[1], argv[2], argv[3], big);
     EntryChoices(argv[1], argv[2], argv[3], big);
     EntryLocations(argv[1], argv[2], argv[3], big);

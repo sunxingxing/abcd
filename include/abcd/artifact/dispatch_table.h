@@ -101,19 +101,39 @@ struct BaseSlotObservation {
 // wakes its consumers once, even when several calls share a long suffix.
 using BaseSlotIndex = std::map<std::pair<std::size_t, LoadPart>, BaseSlotObservation>;
 
-inline void FollowBaseSlots(std::span<const TargetBaseLoad> loads, BaseSlotIndex& slots, auto observe)
-    requires requires(std::size_t index, const BaseSlotObservation& base, LoadCoordinate address) {
+// Both projections name a physical read by offset and pair element.
+// Entry regions link by local index, call summaries by producer identity.
+inline const TargetLoadOperand* PriorBase(std::span<const TargetLoad> loads, const TargetLoad& load) {
+  if (load.table_base || !load.base_read || *load.base_read >= loads.size()) return nullptr;
+  return &loads[*load.base_read];
+}
+
+template<class Load>
+inline void FollowBaseSlots(std::span<const Load> loads, BaseSlotIndex& slots, auto observe)
+    requires (std::same_as<Load, TargetBaseLoad> || std::same_as<Load, TargetLoad>) &&
+    requires(std::size_t index, const BaseSlotObservation& base, LoadCoordinate address) {
       { observe(index, base, address) } -> std::same_as<std::optional<BaseSlotObservation>>;
     }
 {
   if (slots.empty()) return;
   using Key = BaseSlotIndex::key_type;
-  std::multimap<Key, std::size_t> consumers;
+  struct Consumer {
+    std::size_t index;
+    const TargetLoadOperand& operand;
+    std::uint64_t addend;
+  };
+  std::multimap<Key, Consumer> consumers;
   for (std::size_t i = 0; i < loads.size(); ++i) {
-    const auto& source = loads[i].base_source;
-    if (!loads[i].selection_input_only && source && !source->computed_index &&
-        source->kind == ReadingCall::BaseSource::Kind::kLoad)
-      consumers.emplace(Key{source->offset, source->part}, i);
+    const auto& load = loads[i];
+    if constexpr (std::same_as<Load, TargetLoad>) {
+      if (const auto* source = PriorBase(loads, load))
+        consumers.emplace(Key{source->offset, source->part}, Consumer{i, load, 0});
+    } else {
+      const auto& source = load.base_source;
+      if (!load.selection_input_only && source && !source->computed_index &&
+          source->kind == ReadingCall::BaseSource::Kind::kLoad)
+        consumers.emplace(Key{source->offset, source->part}, Consumer{i, load.operand, source->value});
+    }
   }
   if (consumers.empty()) return;
   std::vector<BaseSlotIndex::const_iterator> pending;
@@ -123,11 +143,11 @@ inline void FollowBaseSlots(std::span<const TargetBaseLoad> loads, BaseSlotIndex
     pending.pop_back();
     const auto [first, last] = consumers.equal_range(key);
     for (auto it = first; it != last; ++it) {
-      const auto& load = loads[it->second];
-      const auto address = base.FixedSlot(load.operand, load.base_source->value);
+      const auto& [index, operand, addend] = it->second;
+      const auto address = base.FixedSlot(operand, addend);
       if (!address) continue;
-      if (auto next = observe(it->second, base, *address)) {
-        const auto [position, inserted] = slots.emplace(Key{load.operand.offset, load.operand.part}, *next);
+      if (auto next = observe(index, base, *address)) {
+        const auto [position, inserted] = slots.emplace(Key{operand.offset, operand.part}, *next);
         if (inserted) pending.push_back(position);
       }
     }

@@ -2618,6 +2618,14 @@ Json DescribeBaseCondition(const BaseSlotObservation& base) {
           {"base_va", base.coordinate.address}};
 }
 
+std::optional<BaseSlotObservation> DescribeBaseCandidate(
+    Json& node, const BaseSlotObservation& base, artifact::LoadCoordinate address,
+    const artifact::Backend& backend, const artifact::ModuleInfo* module) {
+  auto& candidate = node["base_candidate"] = DescribeBaseCondition(base);
+  candidate["linked_address"] = {{"va", address.address}, {"requires_bias_multiple_of", address.bias_alignment}};
+  return DescribeLinkedData(candidate, address, backend, module, DataSlotRole::kLoadBase);
+}
+
 BaseSlotIndex DescribeBaseLoads(Json& view, std::span<const artifact::TargetBaseLoad> loads,
                                 const artifact::Address& start, const artifact::Backend& backend,
                                 const artifact::ModuleInfo* module,
@@ -2652,9 +2660,7 @@ BaseSlotIndex DescribeBaseLoads(Json& view, std::span<const artifact::TargetBase
   }
   artifact::FollowBaseSlots(loads, result, [&](std::size_t index, const BaseSlotObservation& base,
                                                artifact::LoadCoordinate address) {
-    auto& candidate = table.at(index)["base_candidate"] = DescribeBaseCondition(base);
-    candidate["linked_address"] = {{"va", address.address}, {"requires_bias_multiple_of", address.bias_alignment}};
-    return DescribeLinkedData(candidate, address, backend, module, DataSlotRole::kLoadBase);
+    return DescribeBaseCandidate(table.at(index), base, address, backend, module);
   });
   return result;
 }
@@ -5281,11 +5287,35 @@ void DescribeTargetLocation(Json& item, std::string& header, const artifact::Add
   if (!location.empty()) header += ", " + location;
 }
 
-void DescribeEntrySources(Json& view, std::string& header, const artifact::TargetSources& sources,
+struct EntryBaseSlots {
+  std::span<const artifact::TargetLoad> loads;
+  BaseSlotIndex slots;
+
+  const BaseSlotObservation* BaseOf(const artifact::TargetLoad& load) const {
+    const auto* prior = artifact::PriorBase(loads, load);
+    if (!prior) return nullptr;
+    const auto found = slots.find({prior->offset, prior->part});
+    return found == slots.end() ? nullptr : &found->second;
+  }
+};
+
+std::optional<BaseSlotObservation> EntryBaseCandidate(
+    Json& read, std::string& header, const BaseSlotObservation& base, artifact::LoadCoordinate address,
+    const artifact::Backend& backend, const artifact::ModuleInfo* module) {
+  auto result = DescribeBaseCandidate(read, base, address, backend, module);
+  const auto& candidate = read.at("base_candidate");
+  std::ostringstream note;
+  note << ", " << CandidateCondition(candidate);
+  WriteBaseSlot(note, candidate);
+  header += note.str();
+  return result;
+}
+
+EntryBaseSlots DescribeEntrySources(Json& view, std::string& header, const artifact::TargetSources& sources,
                           std::span<const artifact::TargetLoad> loads, const artifact::Address& start,
                           const artifact::Backend& backend, const artifact::ModuleInfo* module,
                           std::span<const artifact::EntryStop> stops, artifact::ProcedureEntries& entries,
-                          ProviderLinks::Source origin = {}) {
+                          ProviderLinks::Source origin = {}, bool window = false) {
   if (!sources.nodes.empty()) {
     const auto direct = artifact::DirectTargetSources(sources, stops);
     auto& nodes = view["target_sources"] = Json::array();
@@ -5355,23 +5385,34 @@ void DescribeEntrySources(Json& view, std::string& header, const artifact::Targe
       header += "\n";
     }
   }
-  if (loads.empty()) return;
+  EntryBaseSlots history{loads, {}};
+  if (loads.empty()) return history;
   auto& rows = view["prior_loads"] = Json::array();
   for (const auto& load : loads) {
     auto read = DescribeTargetLoad(load);
     header += "// prior load #" + std::to_string(rows.size()) + " at +" +
               std::to_string(load.offset) + " from " + LoadAddressText(read);
-    DescribeEntryRead(read, header, load, start, backend, module);
+    if (auto seed = DescribeEntryRead(read, header, load, start, backend, module))
+      history.slots.emplace(std::pair{load.offset, load.part}, *seed);
     header += ", value unknown\n";
     rows.push_back(std::move(read));
   }
+  if (!window)
+    artifact::FollowBaseSlots(loads, history.slots, [&](std::size_t index, const BaseSlotObservation& base,
+                                                        artifact::LoadCoordinate address) {
+      header += "// prior load #" + std::to_string(index);
+      auto next = EntryBaseCandidate(rows.at(index), header, base, address, backend, module);
+      header += ", value unknown\n";
+      return next;
+    });
+  return history;
 }
 
 std::optional<BaseSlotObservation> DescribeRegisterStop(
     const artifact::Backend& backend, Json& item, std::string& header, const artifact::EntryStop& stop,
     const artifact::RegisterDestination& reg, const artifact::Address& start,
     const artifact::Description& description, artifact::ProcedureEntries& entries, bool window,
-    ProviderLinks::Site site = {}) {
+    const EntryBaseSlots& history, ProviderLinks::Site site = {}) {
   const bool call = stop.kind == artifact::EntryStop::Kind::kCall;
   item["target_register"] = reg.number;
   if (reg.proven_nonzero) {
@@ -5411,6 +5452,11 @@ std::optional<BaseSlotObservation> DescribeRegisterStop(
     header += ", reg" + std::to_string(load.base) + " loaded at +" +
               std::to_string(base.offset) + " from " + LoadAddressText(read);
     observation = DescribeEntryRead(read, header, base, start, backend, description.module);
+    if (!window && !reg.authenticated && !load.table_base) {
+      if (const auto* prior = history.BaseOf(base))
+        if (auto address = prior->FixedSlot(base, 0))
+          observation = EntryBaseCandidate(read, header, *prior, *address, backend, description.module);
+    }
     if (load.table_base) {
       read["value_source"] = "frame_reload";
       header += ", base recovered from frame on normal load";
@@ -5623,7 +5669,7 @@ class CalledPrefixes {
         header += "// Hand off sequential execution at the next physical destination via env.fallthrough.\n";
       else if (paths.range_bytes)
         header += "// At the extent end redirect every resumed call, including the exact link.\n";
-      DescribeEntrySources(proof, header, prefix.target_sources, prefix.prior_loads,
+      const auto history = DescribeEntrySources(proof, header, prefix.target_sources, prefix.prior_loads,
                            artifact::VirtualAddress{binding.entry}, backend, description.module,
                            prefix.stops, procedures, {&links, owner, 0});
       for (const auto& stop : prefix.stops) {
@@ -5635,7 +5681,7 @@ class CalledPrefixes {
         Json item{{"byte_offset", stop.offset}};
         const ProviderLinks::Site site{&links, owner, stop.offset, ProviderLinks::Transfer::kJump};
         DescribeRegisterStop(backend, item, header, stop, *reg, artifact::VirtualAddress{binding.entry},
-                             description, procedures, false, site);
+                             description, procedures, false, history, site);
         if (reg->load) header += "\n";
         proof["jump_boundaries"].push_back(std::move(item));
       }
@@ -5705,13 +5751,13 @@ bool WriteEntryReading(const artifact::Backend& backend, std::ostream& out, Json
                        artifact::ProcedureEntries& entries) {
   if (region.text.empty() || region.stops.empty()) return false;
   std::string header;
-  DescribeEntrySources(view, header, region.target_sources, region.prior_loads, f.start, backend,
+  const auto history = DescribeEntrySources(view, header, region.target_sources, region.prior_loads, f.start, backend,
                        description.module, region.stops, entries);
   for (const auto& stop : region.stops) {
     const auto* reg = std::get_if<artifact::RegisterDestination>(&stop.destination);
     if (!reg || stop.kind != artifact::EntryStop::Kind::kJump) return false;
     Json boundary{{"byte_offset", stop.offset}};
-    DescribeRegisterStop(backend, boundary, header, stop, *reg, f.start, description, entries, false);
+    DescribeRegisterStop(backend, boundary, header, stop, *reg, f.start, description, entries, false, history);
     if (reg->load) header += "\n";
     view["jump_boundaries"].push_back(std::move(boundary));
   }
@@ -6557,6 +6603,13 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                 if (window) header += "// Overlapping extents. Transfers below are not executed.\n";
                 auto offsets = Json::array();
                 auto transfers = Json::array();
+                auto& entry = row["entry_region"];
+                entry = {{"path", path}, {"instructions", region->instructions}};
+                std::string source_header;
+                const auto history = DescribeEntrySources(
+                    entry, source_header, region->target_sources, region->prior_loads, f.start, backend,
+                    description.module, region->stops, procedure_entries,
+                    {window ? nullptr : &links, entries.size(), 0}, window);
                 // Both collections are in physical order. The reference
                 // stays local to this entry and never enters call binding.
                 std::size_t call_index = 0;
@@ -6589,7 +6642,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                     const ProviderLinks::Site site{call || window ? nullptr : &links, entries.size(),
                                                    stop.offset, ProviderLinks::Transfer::kJump};
                     const auto base_slot = DescribeRegisterStop(
-                        backend, item, header, stop, reg, f.start, description, procedure_entries, window, site);
+                        backend, item, header, stop, reg, f.start, description, procedure_entries, window, history, site);
                     if (reg.relative_target) {
                       const auto& target = *reg.relative_target;
                       auto& relative = item.at("relative_target");
@@ -6678,12 +6731,9 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                                                                   description.module, procedure_entries);
                   entry_jumps.Observe(entries.size(), *region, plan, transfers);
                 }
-                auto& entry = row["entry_region"];
-                entry = {{"path", path}, {"instructions", region->instructions},
-                         {"stop_offsets", std::move(offsets)}, {"transfers", std::move(transfers)}};
-                DescribeEntrySources(entry, header, region->target_sources, region->prior_loads,
-                                     f.start, backend, description.module, region->stops, procedure_entries,
-                                     {window ? nullptr : &links, entries.size(), 0});
+                entry["stop_offsets"] = std::move(offsets);
+                entry["transfers"] = std::move(transfers);
+                header += source_header;
                 header += region->text;
                 if (!Write(*output / path, header)) return fail("write_entry_region");
                 prefix_eligible[entries.size()] = !window && !f.exceptions && region->stops_or_faults_only;
