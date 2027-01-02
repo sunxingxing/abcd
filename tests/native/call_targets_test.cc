@@ -374,6 +374,8 @@ void ImageBases(const Tools& tools, bool big) {
       Function("pair_call", "ldp x6,x7,[x2,#8]\nblr x7\nret") +
       Function("pair_data", "ldp x6,x7,[x2,#8]\nldr w9,[x6]\nblr x3\nret") +
       Function("pair_adjusted", "ldp x6,x7,[x2,#8]\nadd x10,x6,#16\nldr w9,[x10]\nblr x3\nret") +
+      Function("pair_sum", "ldp x6,x7,[x2,#8]\nadd x10,x6,x7\nldr w9,[x10]\nblr x3\nret") +
+      Function("pair_reverse_sum", "ldp x6,x7,[x2,#8]\nadd x10,x7,x6\nldr w9,[x10]\nblr x3\nret") +
       Function("pair_preserved", "ldp x19,x20,[x2,#8]\nblr x3\nblr x19\nret") +
       Function("pair_both", "ldp x6,x7,[x2,#8]\nldr w9,[x7]\nblr x6\nret") +
       Function("pair_killed", "ldp x6,x7,[x2,#8]\nmov x6,x1\nblr x6\nret") +
@@ -403,7 +405,7 @@ void ImageBases(const Tools& tools, bool big) {
           reading_text("shifted").find("entry0_field_minus_4.store_") != string::npos, shifted.dump());
   const auto& pair = bases_of("shifted_pair").front();
   for (const string symbol : {"pair_call", "pair_data", "pair_adjusted", "pair_both",
-                              "pair_killed", "pair_preserved"}) {
+                              "pair_killed", "pair_preserved", "pair_sum", "pair_reverse_sum"}) {
     const auto& fields = bases_of(symbol).front().at("members");
     const auto text = reading_text(symbol);
     Require(fields.size() == 2, fields.dump());
@@ -768,6 +770,13 @@ void ReadingControl(const Tools& tools, bool big) {
       Function("stack_loop", "1: add x8,sp,#24\ncbnz x1,1b\nmov x0,x8\nbl open_base\nret") +
       Function("stack_saved", "add x19,sp,#24\nsub x19,x19,#8\nblr x3\nadd x0,x19,x2\nret") +
       Function("loaded_target", "ldr x9,[x0,#8]\nblr x9\nret") +
+      Function("loaded_copy", "ldr x9,[x0,#8]\nmov x10,x9\nblr x10\nret") +
+      Function("loaded_saved_base", "mov x19,x0\nmov x0,x2\nldr x9,[x19,#8]\nmov x10,x9\nblr x10\nret") +
+      Function("loaded_lost_base", "mov x19,x0\nblr x3\nldr x9,[x19,#8]\nmov x10,x9\nblr x10\nret") +
+      Function("loaded_offset", "ldr x9,[x0,#8]\nsub x10,x9,#24\nldr w8,[x10,#4]\nblr x3\nret") +
+      Function("loaded_sum", "ldr x9,[x0,#8]\nadd x10,x9,x1\nldr w8,[x10]\nblr x3\nret") +
+      Function("loaded_narrow", "ldr x9,[x0,#8]\nadd w10,w9,#8\nldr w8,[x10]\nblr x3\nret") +
+      Function("loaded_changed", "ldr x9,[x0,#8]\ncbz x1,1f\nmov x9,x2\n1: ldr w8,[x9]\nblr x3\nret") +
       Function("loaded_data", "ldr x9,[x0,#8]\nmov x1,x9\nblr x3\nret") +
       Function("loaded_replaced", "ldr x9,[x0,#8]\nmov x9,x1\nblr x9\nret") +
       Function("single_fixed", "ldr w8,[x0,#12]\nstrh w8,[x1,#2]\nblr x3\nret") +
@@ -1070,16 +1079,21 @@ void ReadingControl(const Tools& tools, bool big) {
   }
   for (auto name : {"pair_conflict", "pair_writeback"})
     Require(body(name).find("EntryRecord") == string::npos, body(name));
-  for (auto name : {"loaded_target", "loaded_data", "loaded_replaced"}) {
+  Require(!rows.at("loaded_lost_base").at("reading").contains("entry_bases") &&
+          body("loaded_lost_base").find("entry0_field_8") == string::npos, body("loaded_lost_base"));
+  for (auto name : {"loaded_target", "loaded_data", "loaded_replaced", "loaded_copy", "loaded_offset",
+                    "loaded_saved_base",
+                    "loaded_sum", "loaded_narrow", "loaded_changed"}) {
     const auto code = body(name);
-    const bool address = string(name) == "loaded_target";
+    const bool address = string(name) == "loaded_target" || string(name) == "loaded_copy" ||
+                         string(name) == "loaded_offset" || string(name) == "loaded_saved_base";
     Require((code.find("GuestAddressField entry0_field_8{s.x0 + 8ull}") != string::npos) == address &&
             (code.find("entry0_field_8.load_") != string::npos) == address, code);
     const auto& access = rows.at(name).at("reading").at("entry_bases").front().at("fixed_access");
     Require(access.at("bits") == 64 && access.at("displacement") == 8 &&
             access.at("read") && !access.at("write") &&
             (access.contains("uses") && access.at("uses").value("address", false)) ==
-                (string(name) == "loaded_target"), string(name) + access.dump() + body(name));
+                address, string(name) + access.dump() + code);
   }
   const auto& fixed = rows.at("single_fixed").at("reading").at("entry_bases");
   Require(fixed.size() == 2 && !fixed.front().contains("members") &&

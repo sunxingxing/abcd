@@ -1392,13 +1392,9 @@ void PlanReadingElements(const Flow& flow, const RegisterRoles& roles, ControlLa
   };
   // A record here is a set of observations relative to a specific
   // address, not a claim that the address starts an allocation.
-  auto addresses = [](const Operation& op, const ScalarBinding& access) {
-    return std::array{op.memory.pair ? access.first_address : access.loaded_address,
-                      access.second_address};
-  };
   auto append = [&](AddressMembers& members, std::size_t site, std::int64_t delta = 0) {
     const auto& op = *flow.graph[site].operation;
-    return VisitReadingMembers(op, addresses(op, bindings[site]),
+    return VisitReadingMembers(op, bindings[site].FieldAddresses(op.memory.pair),
                                [&](const auto& field) { members.push_back(field); }, delta);
   };
   auto element_bytes = [&](const Operation& op) { return ReadingElementBytes(op, roles); };
@@ -1453,7 +1449,7 @@ void PlanReadingElements(const Flow& flow, const RegisterRoles& roles, ControlLa
     const bool fixed = op.memory.mode == AddressMode::kOffset && op.ReadingFieldAccess();
     auto collect = [&] {
       if (!MemoryRange::Project(op.AccessDisplacement(), op.TransferSequence())) return;
-      const auto uses = addresses(op, access);
+      const auto uses = access.FieldAddresses(op.memory.pair);
       reading.loaded_fields.push_back({.definition = access.right, .site = site, .address = uses[0]});
       if (op.memory.pair)
         reading.loaded_fields.push_back({.definition = access.right, .site = site,

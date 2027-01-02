@@ -148,12 +148,17 @@ struct ScalarBinding {
   // A later scalar operand refers to the immutable result of this pair.
   bool named_pair : 1 = false;
   bool capture_pair : 1 = false;
-  // A pair has two independent SSA results and no scalar destination.
+  // A physical read can feed an address through a copy or displacement.
+  // This does not make its scalar storage an immutable pointer local.
+  // A single result and the first lane are exclusive at any one site.
   bool first_address : 1 = false;
   bool second_address : 1 = false;
-  void ObservePairAddress(artifact::LoadPart part) {
-    first_address |= part == artifact::LoadPart::kFirst;
+  void ObserveFieldAddress(artifact::LoadPart part) {
+    first_address |= part == artifact::LoadPart::kSingle || part == artifact::LoadPart::kFirst;
     second_address |= part == artifact::LoadPart::kSecond;
+  }
+  std::array<bool, 2> FieldAddresses(bool pair) const {
+    return {first_address || (!pair && loaded_address), second_address};
   }
   bool returned_address : 1 = false;
   // Destination points directly to a defining local, a literal producer

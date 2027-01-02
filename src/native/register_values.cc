@@ -4713,7 +4713,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
         if (site >= plan.size() || flow_.graph[site].Word(site) != site) continue;
         // A conditional historical load does not prove a target on the
         // unconstrained normal-return projection.
-        if (layout->reading_calls[i].target_load) plan[site].ObservePairAddress(load->part);
+        if (layout->reading_calls[i].target_load) plan[site].ObserveFieldAddress(load->part);
         if (auto source = base_source(site)) origins->target_bases.emplace_back(i, *source);
       }
       // Both queues can grow during either query. A selection operand
@@ -4983,8 +4983,11 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
         if (origin == absent && (!indexed || detail::ReadingElementBytes(access, roles_))) {
           if (!search) search.emplace(bases, &memory_);
           const auto [base, producer] = adjusted_base((*search)(bases.Origin(id)));
-          if (base && base->kind == Source::Kind::kLoad && producer < plan.size())
-            plan[producer].ObservePairAddress(base->part);
+          // A register sum establishes an address for the result only.
+          // Either addend could be the offset, even for two lanes of one load.
+          if (base && base->kind == Source::Kind::kLoad && !base->computed_index &&
+              producer < plan.size())
+            plan[producer].ObserveFieldAddress(base->part);
           if (base && base->kind == Source::Kind::kEntry && !base->computed_index) {
             const auto delta = std::bit_cast<std::int64_t>(base->value);
             const auto offset = ir::MemoryRange::Shift(access.AccessDisplacement(), delta);
@@ -5789,7 +5792,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       const auto& point = flow_.graph[site];
       if (point.Word(site) != site) continue;
       if (point.operation->memory.pair)
-        plan[site].ObservePairAddress(target->load->part);
+        plan[site].ObserveFieldAddress(target->load->part);
       else if (point.operation->ScalarOffsetRead() && point.operation->memory.bits == 64)
         plan[site].loaded_address = true;
     }
@@ -5800,7 +5803,12 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     if (binding.accumulator) binding.accumulator = resolve(binding.accumulator);
     const auto& destination = web(binding.destination);
     // A mutable join cannot borrow one writer's stack origin.
-    if (destination.multiple_definitions) binding.loaded_address = false;
+    if (destination.multiple_definitions) {
+      binding.loaded_address = false;
+      // Paired results have no scalar destination. Their independent
+      // reaching reads never belong to this mutable storage group.
+      if (binding.destination) binding.first_address = false;
+    }
     binding.destination = destination.storage == Storage::kState ? 0 : destination.name;
     binding.single_writer = binding.destination && !destination.multiple_definitions &&
                             !destination.response_seen && !binding.entry_value;
@@ -5821,7 +5829,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       const auto& op = *flow_.graph[site].operation;
       auto member = detail::ReadingMember(op);
       member.displacement = op.AccessDisplacement(origins->EntryDelta(site));
-      member.uses.address = plan[site].loaded_address;
+      member.uses.address = plan[site].FieldAddresses(false)[0];
       changed |= member.uses.address;
       origins->fixed_accesses.push_back({reg, member});
     }
