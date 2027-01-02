@@ -1085,6 +1085,10 @@ void LocalText(const Tools& tools, bool big) {
       Function("unaligned", "adr x2,.Lservice+1\nbl observer\nret") +
       Function("replaced", "adr x2,.Lservice\nmov w2,w1\nbl observer\nret") +
       Function("product_input", "madd x2,x8,x9,x10\nmov x10,x11\nbl number\nret") +
+      Function("select_site", "cbz x6,2f\n1: add x7,x7,#1\n2: cbnz x7,1b\n"
+               "cmp x8,#0\ncsel x2,x9,x10,eq\ncmp x11,#1\nbl number\nret") +
+      Function("carry_site", "cbz x6,2f\n1: add x7,x7,#1\n2: cbnz x7,1b\n"
+               "cmp x8,#0\nadc w2,w9,w10\ncmp x11,#1\nbl number\nret") +
       ".hidden reader,number\n" +
       Function("reader", "ldr w8,[x2]\nldr w9,[x2,#4]\nadd w0,w8,w9\nret") +
       Function("number", "eor x0,x2,#3\nret") +
@@ -1094,6 +1098,16 @@ void LocalText(const Tools& tools, bool big) {
               "-o", name, name + ".o"});
   const auto rows = Entries(tools, name, output);
   const auto& product = rows.at("product_input").at("reading").at("calls").back();
+  for (const auto* symbol : {"select_site", "carry_site"}) {
+    const auto& view = rows.at(symbol).at("reading");
+    const auto& slot = view.at("calls").back().at("input_origins").front();
+    const auto text = cli_fixture::Read(std::filesystem::path(output) / view.at("path").get<string>());
+    const string expression = string(symbol) == "select_site" ? "(s.z) ? s.x9 : s.x10"
+                                                             : "u32(u32(s.x9) + u32(s.x10) + s.c)";
+    Require(slot.at("register") == 2 && slot.at("definition_offset") == 16 &&
+            slot.at("evaluation") == "definition" && slot.value("expression", "") == expression &&
+            text.find("at(+16, " + expression + ")") != string::npos, slot.dump() + text);
+  }
   const auto& value = product.at("input_origins").front();
   Require(value.at("register") == 2 && value.at("definition_offset") == 0 &&
           value.at("evaluation") == "definition" &&
@@ -1283,6 +1297,10 @@ void ReadingControl(const Tools& tools, bool big) {
                "ldr w8,[sp,#12]\nsubs w8,w8,#1\nmov w9,#2\nudiv w8,w8,w9\nstr w8,[sp,#4]\nret") +
       Function("flags_input", "ldr w8,[x6]\nldr w9,[x7]\nsubs w2,w8,w9\nmov w0,#3\nblr x4\nret") +
       Function("flags_carry", "adcs x1,x8,x9\nmov w0,#3\nblr x4\nret") +
+      Function("flags_at_write", "cbz w6,2f\n1: sub w7,w7,#1\n2: cbnz w7,1b\n"
+               "cmp x8,#5\ncsinv x0,x9,x10,ne\nsbcs x1,x12,x13\ncmp x14,#1\nblr x4\nret") +
+      Function("flags_alternatives", "cbz x6,1f\ncsel x0,x8,x9,eq\nb 2f\n1: adc x0,x10,x11\n"
+               "2: mov w2,#7\nblr x4\nret") +
       Function("flags_mask", "ands w1,w8,w9\nmov w0,#3\nblr x4\nret") +
       Function("flags_replace", "adds w1,w8,w9\nmov w1,#4\ncmp w8,w9\nmov w0,#3\nblr x4\nret") +
       Function("selected_input", "cmp w8,#0\ncsel w0,w9,w10,eq\ncmp w11,#1\nmov w1,#12\nblr x4\nret") +
@@ -1921,6 +1939,15 @@ void ReadingControl(const Tools& tools, bool big) {
     Require(at < text.find("normal_return_of(") && text.find(helper, at + 1) == string::npos &&
             text.find("=value1", text.find("pre-transfer state only")) != string::npos, text);
   }
+  const auto history = body("flags_at_write");
+  const auto helper = history.find("add_carry_flags(");
+  const auto& historical_call = rows.at("flags_at_write").at("reading").at("calls").front();
+  Require(helper != string::npos && history.find("add_carry_flags(", helper + 1) == string::npos &&
+          !historical_call.contains("entry_interface") && !historical_call.contains("input_origins") &&
+          history.find("reg[0]:64=at(+16, (!s.z) ? s.x9 : ~s.x10)") != string::npos &&
+          history.find("reg[1]:64=at(+20, s.x12 + ~s.x13 + s.c)") != string::npos, history);
+  const auto alternatives = body("flags_alternatives");
+  Require(alternatives.find("reg[0]:64=at(") == string::npos, alternatives);
   const auto replaced_flags = body("flags_replace");
   Require(replaced_flags.find("reg[0]:32=3u, reg[1]:32=4u") != string::npos &&
           replaced_flags.find("add_flags(") < replaced_flags.find("sub_flags(") &&

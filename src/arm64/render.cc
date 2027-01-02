@@ -1443,9 +1443,11 @@ string FieldExpression(const Operation& op, const string& input,
   return field;
 }
 
+enum class AssignmentForm { kStatement, kExpression, kAtDefinition };
+
 string Expression(const Operation& o, string left, const string& right,
                   const string& accumulator, native::PredicateCursor& predicates,
-                  std::size_t site) {
+                  std::size_t site, AssignmentForm form) {
   auto binary = [&](const string& fn) {
     return fn + "(" + left + ", " + right + ")";
   };
@@ -1461,7 +1463,8 @@ string Expression(const Operation& o, string left, const string& right,
     case Op::kAddCarry:
     case Op::kSubCarry: {
       const bool subtract = o.op == Op::kSubCarry;
-      const auto condition = CarryPredicate(predicates, site, subtract);
+      const auto condition = form == AssignmentForm::kAtDefinition
+                                 ? string{} : CarryPredicate(predicates, site, subtract);
       if (condition.empty()) return left + (subtract ? " + ~" : " + ") + right + " + s.c";
       const auto sign = subtract ? " - " : " + ";
       return std::move(left) + sign + right + sign + condition;
@@ -1531,7 +1534,9 @@ string Expression(const Operation& o, string left, const string& right,
       if (o.op == Op::kSelectInvert) alternative = "~" + right;
       if (o.op == Op::kSelectNegate)
         alternative = Constant(0, o.bits) + " - " + right;
-      return "(" + BranchPredicate(predicates, site) + ") ? " + left + " : " + alternative;
+      const auto test = form == AssignmentForm::kAtDefinition ? Predicate(o)
+                                                              : BranchPredicate(predicates, site);
+      return "(" + test + ") ? " + left + " : " + alternative;
     }
     case Op::kCtz:
       return "ctz(" + left + ")";
@@ -2982,7 +2987,7 @@ struct ArgumentArrays {
 
 string Assignment(const Operation& o, native::PredicateCursor& predicates,
                   std::size_t index, std::uint32_t pending = 0, FoldedExpression* folded = nullptr,
-                  bool expression_only = false, ArgumentArrays* argument_arrays = nullptr,
+                  AssignmentForm form = AssignmentForm::kStatement, ArgumentArrays* argument_arrays = nullptr,
                   StatementBuffer* buffer = nullptr, bool* direct_stack = nullptr) {
   const auto& function = predicates.function;
   const auto& bindings = function.layout.scalars.bindings;
@@ -3197,7 +3202,8 @@ string Assignment(const Operation& o, native::PredicateCursor& predicates,
   }
   // The carry helper consumes old C and produces NZCV and Rd together.
   // A historical expression reads old C without repeating the flag write.
-  const bool carry = !expression_only && o.flags && (o.op == Op::kAddCarry || o.op == Op::kSubCarry);
+  const bool carry = form == AssignmentForm::kStatement && o.flags &&
+                     (o.op == Op::kAddCarry || o.op == Op::kSubCarry);
   auto carry_value = [&] {
     auto condition = CarryPredicate(predicates, index);
     if (condition.empty()) condition = "s.c";
@@ -3234,7 +3240,7 @@ string Assignment(const Operation& o, native::PredicateCursor& predicates,
       return std::move(right);
     }
     return Expression(o, o.flags ? string(left) : std::move(left), right, accumulator,
-                      predicates, index);
+                      predicates, index, form);
   };
   bool frame_expression = false;
   auto frame_address = [&] {
@@ -3259,7 +3265,7 @@ string Assignment(const Operation& o, native::PredicateCursor& predicates,
                    ? frame_address()
                : expression();
   if (value.empty()) return {};
-  if (binding.inline_next || expression_only) return value;
+  if (binding.inline_next || form != AssignmentForm::kStatement) return value;
   if (o.LogicalStackWrite())
     return "s.sp = " + (o.bits == 32 ? "u32(" + value + ")" : value) + ";";
   if ((o.dst == kRegisters.zero || binding.discard_result) && carry)
@@ -3465,9 +3471,6 @@ void DescribeReadingInputs(const native::StructuredFunction& function, std::size
         }
       }
     }
-    // Jump regions have no ordinary-entry predicate bindings. Sample
-    // flags and both operands together at the original writer.
-    const bool reads_flags = function.jump_operands && native::FlagDependentScalarWriter(op, kRegisters);
     // A declaration or a folded predecessor cannot stand alone at this site.
     const bool standalone = !binding || ((!index || !bindings[index - 1].inline_next) &&
                                         !binding->member_address && !binding->element_field_bits);
@@ -3512,9 +3515,10 @@ void DescribeReadingInputs(const native::StructuredFunction& function, std::size
       // proven subscript. Never substitute the updated address.
       evaluation = Evaluation::kMemoryRead;
       expression = ReadingLoad(function, index, nullptr, op, it->reg);
-    } else if (standalone && (reads_flags || native::ScalarIntegerResult(op, kRegisters))) {
-      // Reuse the scalar renderer without disturbing the main traversal's
-      // flag cursor. Only the physical snapshots above read flags.
+    } else if (standalone && (native::FlagDependentScalarWriter(op, kRegisters) ||
+                              native::ScalarIntegerResult(op, kRegisters))) {
+      // Observe flags and operands together before the write. Replaying
+      // predicate discovery here could rescan an entire block per input.
       // A pure operation on captured values can describe a prepared
       // slot even if the physical registers have since changed. Keep
       // the original producer offset and the actual machine write.
@@ -3532,7 +3536,7 @@ void DescribeReadingInputs(const native::StructuredFunction& function, std::size
                               native::ScalarBinding::PlainBinary(op, kRegisters)))
         evaluation = Evaluation::kRegisterRead;
       native::PredicateCursor local(function, kRegisters);
-      expression = Assignment(op, local, index, 0, nullptr, true);
+      expression = Assignment(op, local, index, 0, nullptr, AssignmentForm::kAtDefinition);
       if (expression.empty()) evaluation = Evaluation::kAtDefinition;
       if (!expression.empty() && bits == 32) expression = "u32(" + expression + ")";
     }
@@ -4101,7 +4105,8 @@ native::Result Render(const native::StructuredFunction& function) {
     FoldedExpression prefix;
     for (auto i = first; i < end; ++i) {
       if (plan.scalars.Elided(i, *graph[i].operation)) continue;
-      auto value = Assignment(*graph[i].operation, predicate_cursor, i, inputs, &prefix, true);
+      auto value = Assignment(*graph[i].operation, predicate_cursor, i, inputs, &prefix,
+                              AssignmentForm::kExpression);
       if (value.empty() || !prefix.text.empty()) return string{};
       const auto* binding = plan.scalars.bindings.empty() ? nullptr : &plan.scalars.bindings[i];
       const bool mirror = linear_read && binding && binding->write_state &&
@@ -6086,7 +6091,8 @@ native::Result Render(const native::StructuredFunction& function) {
         (plan.stateful.direct_return && plan.stateful.named_result == i) ||
         (!plan.scalars.bindings.empty() && plan.scalars.bindings[i].direct_return);
     bool direct_stack = false;
-    auto statement = Assignment(o, predicate_cursor, i, pending, &folded, direct_return,
+    auto statement = Assignment(o, predicate_cursor, i, pending, &folded,
+                                direct_return ? AssignmentForm::kExpression : AssignmentForm::kStatement,
                                 &argument_arrays, &buffer, plan.reading_origins ? &direct_stack : nullptr);
     if (!folded.text.empty())
       return Failure{point.Word(i) * 4, "unconsumed_scalar", artifact::Stage::kRender};
