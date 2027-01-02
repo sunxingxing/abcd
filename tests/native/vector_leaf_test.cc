@@ -11,6 +11,14 @@ void Check(const Tools& tools, bool big) {
   const auto dir = "leaf_" + order;
   const auto code =
       Function("forward", "ldr d8,[x2],#8\nstr d8,[x4],#8\nret") +
+      Function("sum", "add v8.4s,v8.4s,v31.4s\nstr q8,[x4]\nret") +
+      Function("broadcast", "dup v8.2d,x2\nstr d8,[x4]\nret") +
+      Function("replace", "ldr d8,[x2]\nfmov d8,x3\nstr d8,[x4]\nret") +
+      Function("fp", "fadd s8,s1,s2\nstr s8,[x4]\nret") +
+      Function("too_wide", "fadd s8,s1,s2\nstr d8,[x4]\nret") +
+      Function("merge", "cbz x1,1f\nmovi v8.16b,#1\nb 2f\n1: ldr q8,[x2]\n2: str q8,[x4]\nret") +
+      Function("bypass_sum", "cbz x1,1f\nadd v8.4s,v8.4s,v31.4s\n1: str q8,[x4]\nret") +
+      Function("half", "ins v8.d[0],x2\nstr q8,[x4]\nret") +
       Function("reverse", "ldp q8,q31,[x2]\nstp q31,q8,[x4]\nret") +
       Function("extract", "ldp q8,q31,[x2]\nstp d31,d8,[x4]\nret") +
       Function("dual", "ldr q8,[x2]\nstr q8,[x4]\nstr d8,[x3]\nret") +
@@ -26,7 +34,7 @@ void Check(const Tools& tools, bool big) {
   Assemble(dir, code, big);
   RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", dir + ".o", "-o", dir + ".so"});
   const auto rows = Export(tools, dir + ".so", dir, 3);
-  Require(rows.size() == 13, dir);
+  Require(rows.size() == 21, dir);
   std::map<string, string> bodies;
   for (const auto& row : rows) {
     const auto symbol = row.at("symbol").get<string>();
@@ -37,6 +45,18 @@ void Check(const Tools& tools, bool big) {
     bodies.emplace(symbol, std::move(text));
   }
   const auto& forward = bodies.at("forward");
+  const auto& sum = bodies.at("sum");
+  Require(sum.find("whole_v8 = s.vectors[8];") < sum.find(", whole_v8,") &&
+          sum.find(", whole_v8,") != string::npos, sum);
+  for (const auto* name : {"broadcast", "replace", "fp"}) {
+    const auto& text = bodies.at(name);
+    const auto capture = text.find("packed_v8 = s.vectors[8][0];");
+    Require(capture != string::npos && text.find("packed_v8", capture + 9) != string::npos, text);
+  }
+  const auto& merged = bodies.at("merge");
+  Require(merged.find("whole_v8 = s.vectors[8];") != string::npos &&
+          merged.find("whole_v8 = s.load_") != string::npos &&
+          merged.find(", whole_v8,") != string::npos, merged);
   Require(forward.find("packed_v8 = s.load_") != string::npos &&
           forward.find(", packed_v8,") != string::npos, forward);
   const auto& reverse = bodies.at("reverse");
@@ -54,7 +74,7 @@ void Check(const Tools& tools, bool big) {
   const auto& loop = bodies.at("lane_loop");
   Require(loop.find("u32(packed_v8) & 255u") != string::npos &&
           loop.find("u32(s.vectors[8][0]) & 65535u") != string::npos, loop);
-  for (const auto* name : {"skip", "narrow", "withdraw", "blocked"}) {
+  for (const auto* name : {"skip", "narrow", "withdraw", "blocked", "too_wide", "bypass_sum", "half"}) {
     const auto& text = bodies.at(name);
     Require(text.find("packed_v8") == string::npos && text.find("whole_v8") == string::npos &&
             text.find("s.vectors[8]") != string::npos, text);
@@ -65,13 +85,20 @@ void Check(const Tools& tools, bool big) {
 #include <array>
 #include <type_traits>
 #include "abcd/native/guest_field.h"
+#include "abcd/native/vector.h"
 using u64 = unsigned long long;
+using u32 = unsigned;
 using Vector = std::array<u64,2>;
 unsigned step, fault;
 void tick() { if (step == fault) throw 1; ++step; }
 struct State {
   u64 x2=32, x4=80, x30=9;
   Vector vectors[32]{};
+  template<unsigned bits> void store_)cpp" + order + R"cpp((u64 addr,Vector value,bool stack,bool tag) {
+    if (step || bits!=128 || addr!=80 || stack || !tag ||
+        value!=Vector{0x600000000ull,8} || vectors[8]!=value) throw 8;
+    tick();
+  }
   template<unsigned bits> u64 load_)cpp" + order + R"cpp((u64 addr,bool stack,bool tag) {
     if (step || bits!=64 || addr!=32 || stack || !tag) throw 2;
     tick(); return 73;
@@ -97,14 +124,26 @@ struct State {
   }
 };
 void return_to(u64 target,State s) {
+  if (step==1 && target==9 && s.vectors[8]==Vector{0x600000000ull,8}) { ++step; return; }
   if (target!=9 || (step==2 ? s.x2!=40 || s.x4!=88 : step!=4 || s.x2!=32 || s.x4!=80)) throw 6;
   ++step;
+}
+void sum(State& s) {
+)cpp" + sum + R"cpp(
 }
 void forward(State& s) {
 )cpp" + forward + "\n}\nvoid reverse(State& s) {\n" + reverse +
       "\n}\nvoid extract(State& s) {\n" + extract + R"cpp(
 }
 int main() {
+  for (fault=0; fault<2; ++fault) {
+    State s;
+    s.vectors[8]={0x2ffffffffull,0xfffffffe00000003ull};
+    s.vectors[31]={0x400000001ull,0x200000005ull};
+    step=0;
+    try { sum(s); if (!fault || step!=2) return 4; }
+    catch (int e) { if (e!=1 || fault || step || s.vectors[8]!=Vector{0x600000000ull,8}) return 5; }
+  }
   for (auto run : {forward,reverse,extract}) {
     const unsigned count = run==forward ? 1 : 2;
     for (fault=0; fault<=2*count; ++fault) {

@@ -6795,7 +6795,7 @@ static bool ValidCallShape(const ScalarCall& call, const RegisterRoles& roles,
          (roles.size == 32 || !(outputs >> roles.size));
 }
 
-// A named store needs a reaching load on every path. Calls refresh the
+// A named store needs a reaching definition on every path. Calls refresh the
 // observation from the actual normal response, never from ABI assumptions.
 // Meet all candidates together using the sealed block graph.
 static std::uint32_t ReadingVectorWords(const Flow& flow, const ControlLayout& layout,
@@ -6827,7 +6827,7 @@ static std::uint32_t ReadingVectorWords(const Flow& flow, const ControlLayout& l
   };
   auto visit = [&](std::size_t site, const Operation& op, State& state) -> std::string_view {
     if (op.op == Op::kCall) {
-      // A call before the first load cannot supply that observation.
+      // A call before the first definition cannot supply that observation.
       // A store still requires a definition on every incoming path.
       const auto offset = flow.graph[site].Word(site) * 4;
       const auto it = std::ranges::lower_bound(calls, offset, {}, &artifact::ReadingCall::offset);
@@ -6847,7 +6847,7 @@ static std::uint32_t ReadingVectorWords(const Flow& flow, const ControlLayout& l
         // supply at most the low 64 bits, independent of byte order.
         const std::size_t width_index = view == RegisterView::kVectorFull
                                             ? 0 : std::countr_zero(std::min<unsigned>(op.bits, 64) / 8);
-        if (op.op == Op::kLoad) {
+        if (op.op != Op::kStore) {
           for (std::size_t i = 0; i < state.available.size(); ++i) {
             if (i <= width_index) state.available[i] |= word;
             else state.available[i] &= ~word;
@@ -6927,7 +6927,7 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
   std::uint32_t copied_registers = 0;
   std::uint32_t full_copies = 0, argument_sources = 0;
   struct VectorCandidates {
-    std::uint32_t loads = 0, stores = 0;
+    std::uint32_t definitions = 0, stores = 0;
   } low_words, full_vectors;
   std::uint32_t word_operands = 0, wide_operands = 0, stored_scalars = 0, scalar_seeds = 0;
   std::uint32_t compared = 0, scaled_offsets = 0;
@@ -7069,7 +7069,7 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
         if (!op.GeneralData()) {
           auto collect = [&](RegisterView view, VectorCandidates& values) {
             const auto word = ReadingOrigins::VectorWords(op, view);
-            if (op.op == Op::kLoad) values.loads |= word;
+            if (op.op != Op::kStore) values.definitions |= word;
             else values.stores |= word;
           };
           collect(RegisterView::kVectorLow, low_words);
@@ -7252,12 +7252,12 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
   repeated |= loaded & written;
   written |= loaded & consumed;
   std::uint32_t observations = 0, loop_seeds = 0;
-  // Vector definitions come from the loads. A normal response can
+  // Loads and calculations define vector values. A normal response can
   // refresh one, but neither a call nor a scalar result register is
   // required to prove that a definition reaches a store.
   if (state_reading && !layout->open_call_base && tails.empty() && state_calls.empty()) {
     auto observe = [&](RegisterView view, VectorCandidates input, ReadingOrigins::VectorObservations& output) {
-      if (const auto candidates = input.loads & input.stores)
+      if (const auto candidates = input.definitions & input.stores)
         output.registers = ReadingVectorWords(flow, *layout, view, output, candidates, scratch);
     };
     observe(RegisterView::kVectorLow, low_words, layout->reading_origins->low_words);

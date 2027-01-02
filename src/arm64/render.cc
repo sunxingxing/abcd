@@ -5880,12 +5880,26 @@ native::Result Render(const native::StructuredFunction& function) {
            "\n");
       continue;
     }
+    auto emit_vector_result = [&](const string& expression) {
+      emit("  " + expression + "\n");
+      if (!plan.reading_origins) return;
+      // Observe the committed state once the operation has succeeded.
+      // Re-evaluating the expression could repeat a floating-point effect
+      // or read a destination aliased with one of its inputs.
+      const auto& origins = *plan.reading_origins;
+      auto capture = [&](native::RegisterView view, unsigned bits, std::uint32_t registers) {
+        if (registers && (registers & native::ReadingOrigins::VectorWords(o, view)))
+          emit_copy(VectorWordName(view, o.dst), ReadBits(view, o.dst, bits));
+      };
+      capture(native::RegisterView::kVectorLow, 64, origins.low_words.registers);
+      capture(native::RegisterView::kVectorFull, 128, origins.full_vectors.registers);
+    };
     if (o.element_bits) {
       const auto expression = packed ? PackedWordExpression(function, *packed) : PackedExpression(o);
       if (expression.empty())
         return Failure{point.Word(i) * 4, "unsupported_vector_operation",
                        artifact::Stage::kRender};
-      emit("  " + expression + "\n");
+      emit_vector_result(expression);
       if (vector_check) state_checks.Record(i, nullptr, vector_check);
       continue;
     }
@@ -5903,12 +5917,12 @@ native::Result Render(const native::StructuredFunction& function) {
                          ReadBits(o.left_view, o.left, o.bits) + ", " +
                          ReadBits(o.left_view, o.right, o.bits) + ", " +
                          ReadBits(o.left_view, o.extra, o.bits) + ")";
-      emit("  " + WriteVector(o.data_view, o.dst, value) + "\n");
+      emit_vector_result(WriteVector(o.data_view, o.dst, value));
       continue;
     }
     if (o.op == Op::kBFloatConvert) {
-      emit("  abcd::arm64::WriteBFloat(s, " + to_string(o.dst) + ", " +
-           ReadBits(o.left_view, o.left, o.source_bits) + ");\n");
+      emit_vector_result("abcd::arm64::WriteBFloat(s, " + to_string(o.dst) + ", " +
+                         ReadBits(o.left_view, o.left, o.source_bits) + ");");
       continue;
     }
     if (o.op == Op::kFloatConvert) {
@@ -5917,14 +5931,14 @@ native::Result Render(const native::StructuredFunction& function) {
           to_string(o.source_bits) +
           (o.rounding == native::Rounding::kOdd ? ", true" : "") + ">(s, " +
           ReadBits(o.left_view, o.left, o.source_bits) + ")";
-      emit("  " + WriteVector(o.data_view, o.dst, value) + "\n");
+      emit_vector_result(WriteVector(o.data_view, o.dst, value));
       continue;
     }
     if (o.op == Op::kFloatRound || o.op == Op::kFloatSquareRoot ||
         o.op == Op::kFloatAbs || o.op == Op::kFloatNegate) {
       const auto value =
           FloatingUnary(o, o.bits, ReadBits(o.left_view, o.left, o.bits));
-      emit("  " + WriteVector(o.data_view, o.dst, value) + "\n");
+      emit_vector_result(WriteVector(o.data_view, o.dst, value));
       continue;
     }
     if (const auto* name = FloatingBinaryName(o.op)) {
@@ -5932,14 +5946,14 @@ native::Result Render(const native::StructuredFunction& function) {
                          to_string(o.bits) + ">(s, " +
                          ReadBits(o.left_view, o.left, o.bits) + ", " +
                          ReadBits(o.left_view, o.right, o.bits) + ")";
-      emit("  " + WriteVector(o.data_view, o.dst, value) + "\n");
+      emit_vector_result(WriteVector(o.data_view, o.dst, value));
       continue;
     }
     if (o.op == Op::kFloatSelect) {
       const auto value = "(" + Predicate(o, &function, i) + ") ? " +
                          ReadBits(o.left_view, o.left, o.bits) + " : " +
                          ReadBits(o.left_view, o.right, o.bits);
-      emit("  " + WriteVector(o.data_view, o.dst, value) + "\n");
+      emit_vector_result(WriteVector(o.data_view, o.dst, value));
       continue;
     }
     if (o.op == Op::kFloatToInt32Modulo) {
@@ -5955,10 +5969,10 @@ native::Result Render(const native::StructuredFunction& function) {
       // A zero-register destination discards only the result, not FP
       // exceptions.
       if (!o.GeneralData() && o.left_view == native::RegisterView::kVectorLow)
-        emit("  abcd::arm64::CommitScalarConversion<" + to_string(o.bits) +
-             ">(s, " + to_string(o.dst) + ", " + value + ");\n");
+        emit_vector_result("abcd::arm64::CommitScalarConversion<" + to_string(o.bits) +
+                           ">(s, " + to_string(o.dst) + ", " + value + ");");
       else if (!o.GeneralData())
-        emit("  " + WriteVector(o.data_view, o.dst, value) + "\n");
+        emit_vector_result(WriteVector(o.data_view, o.dst, value));
       else
         emit("  " +
              (o.dst == kRegisters.zero ? string{} : Reg(o.dst, 64) + " = ") +
@@ -5970,7 +5984,7 @@ native::Result Render(const native::StructuredFunction& function) {
       const auto value = o.immediate ? Constant(o.value, o.bits)
                                      : ReadBits(o.left_view, o.left, o.bits);
       if (!o.GeneralData())
-        emit("  " + WriteVector(o.data_view, o.dst, value) + "\n");
+        emit_vector_result(WriteVector(o.data_view, o.dst, value));
       else if (o.dst != kRegisters.zero)
         emit("  " + Reg(o.dst, 64) + " = " + value + ";\n");
       continue;

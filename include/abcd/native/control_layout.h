@@ -710,6 +710,21 @@ struct ReadingOrigins {
   // Low words and full vectors have distinct types and clobber rules.
   // Keep their proofs separate even when a register changes view.
   static std::uint32_t VectorWords(const Operation& op, RegisterView view) {
+    if (op.dst >= 32) return 0;
+    const auto first = 1u << op.dst;
+    if (!op.AccessesMemory()) {
+      // A fixed calculation supplies its result only after completion.
+      // Lane inserts and high-half writes instead preserve part of the
+      // old register and use the byte-range invalidation path.
+      if ((op.data_view != RegisterView::kVectorLow && op.data_view != RegisterView::kVectorFull) ||
+          !op.HasFixedDataResult() || op.op == Op::kInsertLane || op.ReadsScalableLength() ||
+          op.SystemAccess() || op.EnvironmentTransfer()) return 0;
+      if (view == RegisterView::kVectorFull)
+        return op.data_view == view && op.bits == 128 ? first : 0;
+      if (view != RegisterView::kVectorLow) return 0;
+      return op.bits == 8 || op.bits == 16 || op.bits == 32 || op.bits == 64 || op.bits == 128
+                 ? first : 0;
+    }
     // Name only the vector data. Address evaluation and base writeback
     // stay on the original memory operation, including its fault boundary.
     const auto& access = op.memory;
@@ -720,10 +735,9 @@ struct ReadingOrigins {
     // proof of a full-width source, and stores consume their own view.
     if (op.data_view != view && !(full && op.op == Op::kLoad && view == RegisterView::kVectorLow))
       return 0;
-    if ((!low && !full) || op.dst >= 32 ||
+    if ((!low && !full) ||
         access.bits != op.bits || access.discard_result ||
         (!op.PlainVectorDataTransfer() && !op.PlainLiteralLoad())) return 0;
-    const auto first = 1u << op.dst;
     if (!access.pair) return first;
     if (op.bits < 32 || access.Indexed() || access.second >= 32 ||
         (op.op == Op::kLoad && op.dst == access.second)) return 0;
