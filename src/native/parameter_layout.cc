@@ -1231,13 +1231,23 @@ std::optional<AddressIndex> PhysicalIndex(const Operation& op, const RegisterRol
                       op.right_extension.sign, op.subtract_offset ? 0 - step : step};
 }
 
-// A natural physical stride justifies one subscript at the use site.
-// It says nothing about the lifetime or element type of other accesses.
-static unsigned NaturalElementBytes(const Operation& op, const AddressIndex& index) {
+// A byte offset can select overlapping fields. Only a natural stride
+// justifies an element view for a local or a loaded pointer.
+static unsigned IndexedFieldStride(const Operation& op, const AddressIndex& index) {
   if (op.memory.mode != AddressMode::kRegisterOffset || !op.ReadingFieldAccess() ||
       op.displacement || op.subtract_offset || !index.width) return 0;
-  const auto bytes = op.memory.bits / 8;
-  return index.Stride() == bytes ? bytes : 0;
+  const auto stride = index.Stride();
+  return stride == 1 || stride == op.memory.bits / 8u ? static_cast<unsigned>(stride) : 0;
+}
+
+static unsigned NaturalElementBytes(const Operation& op, const AddressIndex& index) {
+  const auto stride = IndexedFieldStride(op, index);
+  return stride == op.memory.bits / 8u ? stride : 0;
+}
+
+unsigned ReadingIndexStride(const Operation& op, const RegisterRoles& roles) {
+  const auto index = PhysicalIndex(op, roles);
+  return index ? IndexedFieldStride(op, *index) : 0;
 }
 
 unsigned ReadingElementBytes(const Operation& op, const RegisterRoles& roles) {
@@ -1410,8 +1420,9 @@ void PlanReadingElements(const Flow& flow, const RegisterRoles& roles, ControlLa
       const auto& op = *flow.graph[site].operation;
       const auto bit = std::uint32_t{1} << (access.entry_object - 1);
       if (op.memory.mode == AddressMode::kRegisterOffset) {
-        if (const auto bytes = element_bytes(op)) {
-          reading.entry_arrays.insert({bytes, access.entry_object - 1u, reading.EntryDelta(site)});
+        if (const auto stride = ReadingIndexStride(op, roles)) {
+          reading.entry_arrays.insert({op.memory.bits / 8u, access.entry_object - 1u,
+                                       reading.EntryDelta(site), stride});
           subscript(access, op);
         } else {
           access.entry_object = 0;

@@ -757,6 +757,8 @@ void ShiftedArrays(const Tools& tools, bool big) {
       Function("expired", "sub x9,x4,#16\nblr x3\nldr w0,[x9,w1,uxtw #2]\nret") +
       Function("narrow", "add w9,w4,#16\nldr w0,[x9,w1,uxtw #2]\nblr x3\nret") +
       Function("unnatural", "add x9,x4,#16\nldr w0,[x9,x1]\nblr x3\nret") +
+      Function("mixed_steps", "ldr w0,[x4,x1]\nldr w2,[x4,x1,lsl #2]\n"
+               "str w0,[x4,x2]\nblr x3\nret") +
       Function("byte_offsets", "sub x9,x4,#8\nmov x10,x9\nmov x4,x5\n"
                "str x0,[x10,w1,sxtw]\nldr w2,[x9,w3,uxtw]\nblr x6\nret") +
       Function("byte_conflict", "cbz x2,1f\nadd x9,x4,#8\nb 2f\n1: add x9,x5,#8\n"
@@ -794,6 +796,17 @@ void ShiftedArrays(const Tools& tools, bool big) {
   }
   for (auto symbol : {"variable", "expired", "narrow", "byte_conflict"})
     Require(!rows.at(symbol).at("reading").contains("entry_bases"), rows.at(symbol).dump());
+  const auto mixed = body("mixed_steps");
+  const string byte_view = "AddressArray<1, abcd::native::GuestField<32>> entry4_byte_offsets32{s.x4}";
+  Require(mixed.find(byte_view) != string::npos && mixed.find(byte_view) == mixed.rfind(byte_view) &&
+          mixed.find("GuestArray<32> entry4_elements32{s.x4}") != string::npos &&
+          rows.at("mixed_steps").at("reading").at("entry_bases").front().at("strides_bytes") ==
+              Json::array({4}), mixed);
+  const auto bytes = body("byte_offsets");
+  Require(bytes.find("entry4_minus_8_byte_offsets64{s.x4 - 8ull}") != string::npos &&
+          bytes.find("entry4_minus_8_byte_offsets32[u32(s.x3)].load_") != string::npos, bytes);
+  const auto shifted = body("unnatural");
+  Require(shifted.find("at(+4, read_u32(entry4_plus_16_byte_offsets32[") != string::npos, shifted);
   floating_guest::Write("arrays.cc", "#define ABCD_TEST_ACCESS_TRACE\n" + cli_fixture::Read(tools.include) + R"(
 #include "abcd/native/guest_field.h"
 struct Trace : RegisterState::AccessObserver {
@@ -806,6 +819,10 @@ struct Trace : RegisterState::AccessObserver {
   }
 };
 RegisterState normal_return_of(u64 target, RegisterState s, unsigned at) {
+  if (at == 20 && target == 16 && s.accesses == 2) {
+    s.x6 = 99;
+    return s;
+  }
   if (target != 16 || at != 28 || s.accesses != 4) throw 3;
   s.x3 = 99;
   return s;
@@ -815,7 +832,36 @@ void run(RegisterState& s) {
   unsigned site;
 )" + text + R"(
 }
+void byte_access(RegisterState& s) {
+  unsigned site;
+)" + bytes + R"(
+}
+struct ByteTrace : RegisterState::AccessObserver {
+  unsigned events = 0;
+  void Before(const RegisterState& s, u64 address, unsigned width, bool write, std::array<u64, 2>) override {
+    if (s.x4 != s.x5 || events >= 2 || write != (events == 0) ||
+        address != (write ? 40 : 42) || width != (write ? 8 : 4)) throw 4;
+    ++events;
+  }
+};
 int main() {
+  for (bool wrap : {false, true}) for (int fault : {-1, 0, 1}) {
+    RegisterState s;
+    ByteTrace trace;
+    s.observer = &trace;
+    s.x4 = wrap ? 4 : 49;
+    s.x1 = wrap ? 44 : 0xffffffffull;
+    s.x3 = (1ull << 32) + (wrap ? 46 : 1);
+    s.x6 = 16;
+    s.x0 = 0x1122334455667788ull;
+    s.x2 = 93;
+    s.fault = fault;
+    try { byte_access(s); if (fault >= 0) return 6; }
+    catch (int error) { if (error != 1 || fault < 0) return 7; }
+    if (s.accesses != trace.events || trace.events != (fault == 0 ? 1u : 2u) ||
+        s.x2 != (fault < 0 ? 0x33445566ull : 93) || s.x6 != (fault < 0 ? 99 : 16) ||
+        (s.memory[40] == 0) != (fault == 0)) return 8;
+  }
   for (int fault = -1; fault < 4; ++fault) {
     RegisterState s;
     Trace trace;

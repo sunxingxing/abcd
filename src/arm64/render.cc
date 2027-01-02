@@ -2317,11 +2317,11 @@ string ReadingField(const native::StructuredFunction& function, const native::Sc
   return {};
 }
 
-string EntryArrayName(unsigned reg, unsigned bits, std::int64_t delta) {
+string EntryArrayName(unsigned reg, unsigned bits, std::int64_t delta, unsigned stride) {
   auto name = "entry" + to_string(reg);
   if (delta < 0) name += "_minus_" + to_string(0 - static_cast<std::uint64_t>(delta));
   if (delta > 0) name += "_plus_" + to_string(delta);
-  return name + "_elements" + to_string(bits);
+  return name + (stride == bits / 8 ? "_elements" : "_byte_offsets") + to_string(bits);
 }
 
 string ReadingArrayName(const native::StructuredFunction& function, std::size_t source) {
@@ -2355,7 +2355,8 @@ string ReadingElement(const native::StructuredFunction& function, std::size_t si
     index = Reg(op.right, bits);
   if (!narrow) index = MemoryIndex(op, std::move(index));
   if (binding.entry_object)
-    return EntryArrayName(binding.entry_object - 1, op.memory.bits, plan.reading_origins->EntryDelta(site)) +
+    return EntryArrayName(binding.entry_object - 1, op.memory.bits,
+                          plan.reading_origins->EntryDelta(site), 1u << op.distance) +
            "[" + index + "]";
   if (binding.dynamic_reading_base) {
     const auto* pair = binding.right ? nullptr : plan.scalars.PairOperand(site, op.left);
@@ -4475,10 +4476,10 @@ native::Result Render(const native::StructuredFunction& function) {
       emit("  const " + type + " object" + id +
            "{" + Reg(record.reg, 64) + "};\n");
     }
-    for (const auto& [bytes, reg, delta] : plan.reading_origins->entry_arrays) {
+    for (const auto& [bytes, reg, delta, stride] : plan.reading_origins->entry_arrays) {
       auto base = plan.reading_origins->record_bases & (1u << reg)
                       ? "object" + to_string(reg) + ".address" : Reg(reg, 64);
-      emit(DeclareFieldArray(bytes, bytes * 8, EntryArrayName(reg, bytes * 8, delta),
+      emit(DeclareFieldArray(stride, bytes * 8, EntryArrayName(reg, bytes * 8, delta, stride),
                              Adjusted(std::move(base), delta)));
     }
     for (auto mask = plan.reading_origins->vector_words; mask; mask &= mask - 1)

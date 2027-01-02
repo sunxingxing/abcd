@@ -5119,7 +5119,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
               origin = entry[base->reg];
               // A byte index still consumes the entry address. Only a
               // representable field or array needs a layout displacement.
-              if (delta && (!indexed || detail::ReadingElementBytes(access, roles_)))
+              if (delta && (!indexed || detail::ReadingIndexStride(access, roles_)))
                 origins->entry_deltas.emplace(site, delta);
             }
           }
