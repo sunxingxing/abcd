@@ -109,6 +109,14 @@ struct Fact {
     return kind == Kind::kRelative || kind == Kind::kAnchored ||
            kind == Kind::kFrame || InputExpression();
   }
+  // One unknown additive base per image, entry stack or aligned PC.
+  // Input expressions have a separate, possibly scaled index.
+  bool TranslationBase() const {
+    return kind == Kind::kRelative || kind == Kind::kFrame || kind == Kind::kAnchored;
+  }
+  bool SameTranslation(const Fact& other) const {
+    return kind == other.kind && (kind != Kind::kAnchored || index == other.index);
+  }
   bool SamePayload(const Fact& other, std::span<const artifact::AddressIndex> terms) const {
     return kind == other.kind && bits == other.bits &&
            (kind != Kind::kAnchored || index == other.index) &&
@@ -3290,16 +3298,21 @@ class RegisterValues {
       const auto& b = values_[uses_[node.first_use + 1].definition].fact;
       const Fact zero{0, Kind::kExact};
       const auto& c = node.input_count == 3 ? values_[uses_[node.first_use + 2].definition].fact : zero;
-      const unsigned bases = (a.kind == Kind::kRelative) | ((b.kind == Kind::kRelative) << 1) |
-                             ((c.kind == Kind::kRelative) << 2);
-      if (bases) {
+      const Fact& base = a.TranslationBase() ? a : b.TranslationBase() ? b : c;
+      if (base.TranslationBase()) {
         if (a.kind == Kind::kPending || b.kind == Kind::kPending || c.kind == Kind::kPending) return {};
+        // A distinct anchor is unavailable, even when its displacement
+        // matches. Keep the original uses so a join can revoke the proof.
+        const unsigned bases = base.SameTranslation(a) | (base.SameTranslation(b) << 1) |
+                               (base.SameTranslation(c) << 2);
         const unsigned missing = ~bases & ((a.Bytes() != 0xff) | ((b.Bytes() != 0xff) << 1) |
                                            ((c.Bytes() != 0xff) << 2));
         const auto result = ScalarTransfer::RegisterArithmetic(op, bases, missing, {a.bits, b.bits, c.bits});
-        if (result != ScalarTransfer::Translation::kUnknown)
-          return {ScalarTransfer::Evaluate(op, a.bits, b.bits, c.bits),
-                  result == ScalarTransfer::Translation::kRelative ? Kind::kRelative : Kind::kExact};
+        if (result != ScalarTransfer::Translation::kUnknown) {
+          auto value = result == ScalarTransfer::Translation::kRelative ? base : zero;
+          value.bits = ScalarTransfer::Evaluate(op, a.bits, b.bits, c.bits);
+          return value;
+        }
         // Keep ordinary dead-operand reasoning for narrow products.
         if (op.op == Op::kAdd || op.op == Op::kSub) return {0, Kind::kUnknown};
       }

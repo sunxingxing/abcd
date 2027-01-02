@@ -42,6 +42,10 @@ struct FrameCase {
 };
 
 constexpr FrameCase accepted[]{
+    {"frame_delta", "mov x6,sp\nmov x8,#2\nadd x6,x6,x8,lsl #3\nstr x19,[x6]\n"
+                    "mov x19,x0\nldr x19,[sp,#16]"},
+    {"frame_product", "mov x6,sp\nmov x8,#-4\nmov x9,#4\nsmsubl x6,w8,w9,x6\n"
+                      "str x19,[x6]\nmov x19,x0\nldr x19,[sp,#16]"},
     {"insert_byte", "dup v0.2d,x19\nins v0.b[7],v0.b[15]\nmov x19,x0\nfmov x19,d0"},
     {"insert_half", "fmov d1,x20\nins v2.d[1],x20\nins v2.h[6],v1.h[2]\nmov x20,x0\numov x20,v2.d[1]"},
     {"insert_word", "fmov d1,x21\nins v1.s[0],w21\nmov x21,x1\nfmov x21,d1"},
@@ -126,6 +130,12 @@ constexpr FrameCase accepted[]{
 
 constexpr auto modified = "preserved_register_modified";
 constexpr FrameCase unsafe_saves[]{
+    {"frame_delta_revoked", "mov x8,#2\n1: mov x6,sp\nadd x6,x6,x8,lsl #3\nmov x8,#1\ncbnz x0,1b\n"
+                            "str x19,[x6]\nmov x19,x0\nldr x19,[sp,#16]", modified},
+    {"frame_product_overlap", "mov x6,sp\nmov x8,#3\nmov x9,#4\numaddl x6,w8,w9,x6\n"
+                              "str x19,[x6]\nmov x19,x0\nldr x19,[sp,#16]", "link_register_modified"},
+    {"frame_product_wrong", "mov x6,sp\nmov x8,#3\nmov x9,#8\numaddl x6,w8,w9,x6\n"
+                            "str x19,[x6]\nmov x19,x0\nldr x19,[sp,#16]", "unrestored_register"},
     {"product_nonzero", "add x6,sp,#16\nmov x8,#1\nmadd x6,x8,x1,x6\nstr x19,[x6]\n"
                         "mov x19,x0\nldr x19,[sp,#16]", modified},
     {"product_revoked", "mov x8,#0\n1: add x6,sp,#16\nmsub x6,x1,x8,x6\nmov x8,#1\ncbnz x0,1b\n"
@@ -574,6 +584,15 @@ int main() {
   Require(products.size() == 1 && products.front().contains("source"), products.dump());
   const auto restored = compare_save(product, products.front());
   Require(restored == Snapshot{17, 1ll << 32, 1ll << 48, 1ll << 48}, product + Json(restored).dump());
+  const auto delta = name + "-delta";
+  Link(delta, start + Function("probe",
+      "sub sp,sp,#32\nmov x6,sp\nmov x8,#2\nadd x7,x6,x8,lsl #3\nstr x19,[x7]\n"
+      "mov x19,#23\nmov x0,x19\nmov x9,#-8\nsmsubl x6,w8,w9,x6\nldr x19,[x6]\n"
+      "sub x1,x6,x7\nmov x2,x19\nldr x3,[sp,#16]\nadd sp,sp,#32\nret"), big);
+  const auto deltas = floating_guest::Export(tools, delta, delta + "-out", 0);
+  Require(deltas.size() == 1 && deltas.front().contains("source"), deltas.dump());
+  const auto saved = compare_save(delta, deltas.front());
+  Require(saved == Snapshot{23, 0, 1ll << 48, 1ll << 48}, delta + Json(saved).dump());
   const auto links = name + "-links";
   Link(links, Function("stale", "mov x8,x30\npaciasp\nmov x30,x8\nret") +
               Function("signed_copy", "paciasp\nmov x8,x30\nmov x30,x0\nmov x30,x8\nret") +
