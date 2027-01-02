@@ -3407,11 +3407,14 @@ void DescribeReadingInputs(const native::StructuredFunction& function, std::size
           if (*value.anchor_site != index) input.stack_pointer_offset = *value.anchor_site * 4;
           continue;
         }
-        if (state_only) {
-          expression = PreparedExpression(function, value, bits);
+        const bool relative = value.anchor_site && bits == 64 && function.layout.reading_origins->image_relative;
+        if (state_only || relative) {
+          expression = !state_only && binding && binding->initialize && binding->destination == it->definition
+                           ? LocalRead(function, it->definition, bits)
+                           : PreparedExpression(function, value, bits);
           origins.output.push_back({offset, point.Word(index) * 4, it->reg, bits,
                                     std::move(expression), Evaluation::kImmutable});
-          if (value.anchor_site && bits == 64 && function.layout.reading_origins->image_relative) {
+          if (relative) {
             const auto& anchor = function.graph[*value.anchor_site];
             origins.output.back().pc_address = artifact::TargetLoad::TableBase{
                 value.value, anchor.Word(*value.anchor_site) * 4, anchor.operation->distance};
@@ -3494,7 +3497,7 @@ void DescribeReadingInputs(const native::StructuredFunction& function, std::size
     if (bits == 64 && op.RegisterMove(kRegisters.zero))
       origins.output.back().caller_base = it->caller_base;
     auto& input = origins.output.back();
-    if (state_only && function.layout.reading_origins && function.layout.reading_origins->image_relative &&
+    if (function.layout.reading_origins && function.layout.reading_origins->image_relative &&
         bits == 64 && op.op == Op::kRelativeAddress &&
         op.symbolic_pc && evaluation == Evaluation::kImmutable)
       input.pc_address = artifact::TargetLoad::TableBase{

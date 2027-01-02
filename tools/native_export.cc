@@ -1419,9 +1419,30 @@ const char* ReadingInterface(const Json& callee) {
          callee.contains("register_projection") ? "register_projection" : "scalar_projection";
 }
 
-std::string ReadingArguments(const Json& edge, Json& notes, const Json& callee,
+struct ReadingImage {
+  artifact::InitialTextIndex& texts;
+  const artifact::Address& start;
+
+  // Keep the file observation outside the operand expression. It makes
+  // no claim about runtime bytes or how the callee interprets them.
+  void AppendText(Json& value, const artifact::ReadingInput& input, std::string& text,
+                  bool identify_slot) const {
+    const auto initial = texts.Observe(start, input);
+    if (!initial) return;
+    const auto alignment = initial->coordinate.bias_alignment;
+    const Json literal = std::string(initial->text);
+    value[initial->ascii ? "initial_ascii" : "initial_utf8"] = {
+        {"linked_va", initial->coordinate.address}, {"requires_bias_multiple_of", alignment}, {"text", literal}};
+    if (identify_slot) text += "; reg[" + std::to_string(input.reg) + "]";
+    text += (initial->ascii ? " [initial ASCII " : " [initial UTF-8 ") + literal.dump();
+    if (alignment > 1) text += " if load bias is a multiple of " + std::to_string(alignment);
+    text += "]";
+  }
+};
+
+std::string ReadingArguments(ReadingImage image, const Json& edge, Json& notes, const Json& callee,
                              const EntryAddressUses& uses,
-                             std::span<const artifact::ReadingInput> origins) {
+                             std::span<const artifact::ReadingInput> origins, std::string& initial_text) {
   const auto key = ReadingInterface(callee);
   if (!callee.contains(key)) return {};
   notes["entry_interface"] = key;
@@ -1500,6 +1521,8 @@ std::string ReadingArguments(const Json& edge, Json& notes, const Json& callee,
     if (width != origin->bits) args += ')';
     if (bits) args += ')';
     DescribeReplyCopy(source, *origin);
+    if (!bits && reg < 32 && (address_slots & (1u << reg)))
+      image.AppendText(source, *origin, initial_text, true);
     notes["input_origins"].push_back(std::move(source));
   }
   // Both physical interfaces emit one operand per slot in register order.
@@ -1662,11 +1685,6 @@ class StackViews {
 // A caller can establish a group of slot values without a callable
 // interface. A load denotes the observed result at its original site.
 // Never attribute a read, return type or preservation guarantee to the target.
-struct ReadingImage {
-  artifact::InitialTextIndex& texts;
-  const artifact::Address& start;
-};
-
 std::string ReadingState(ReadingImage image, const Json& edge, Json& notes, std::span<const artifact::ReadingInput> inputs,
                          std::uint32_t base_mask, bool declared, StackViews& views, std::size_t indentation,
                          std::string& declarations) {
@@ -1752,15 +1770,7 @@ std::string ReadingState(ReadingImage image, const Json& edge, Json& notes, std:
     else value["definition_offset"] = input.definition_offset;
     if (input.stack_pointer_offset) value["stack_pointer_offset"] = *input.stack_pointer_offset;
     if (at_definition) value["evaluation"] = input.stack_pointer_offset ? "stack_pointer" : "definition";
-    if (const auto initial = image.texts.Observe(image.start, input)) {
-      const auto alignment = initial->coordinate.bias_alignment;
-      const Json literal = std::string(initial->text);
-      value[initial->ascii ? "initial_ascii" : "initial_utf8"] = {
-          {"linked_va", initial->coordinate.address}, {"requires_bias_multiple_of", alignment}, {"text", literal}};
-      text += (initial->ascii ? " [initial ASCII " : " [initial UTF-8 ") + literal.dump();
-      if (alignment > 1) text += " if load bias is a multiple of " + std::to_string(alignment);
-      text += "]";
-    }
+    image.AppendText(value, input, text, false);
   }
   return text;
 }
@@ -2040,7 +2050,9 @@ bool WriteProjection(ReadingImage image, std::ostream& out, const Json& entries,
     writes = writes.subspan(count);
     first_input = site.inputs_end;
     const EntryAddressUses uses(target);
-    const auto arguments = target ? ReadingArguments(edge, notes, *target, uses, inputs) : std::string{};
+    std::string initial_text;
+    const auto arguments = target ? ReadingArguments(image, edge, notes, *target, uses, inputs, initial_text)
+                                  : std::string{};
     if (arguments.empty()) {
       const TransferOrigins producers{inputs, site.call_offset};
       if (!local && !inputs.empty() && edge.contains("target_register") &&
@@ -2168,6 +2180,7 @@ bool WriteProjection(ReadingImage image, std::ostream& out, const Json& entries,
         << text.substr(site.position, site.end - site.position)
         << " // on normal return -> ";
     WriteRegisterResult(out, shape);
+    out << initial_text;
     cursor = site.end;
   }
   if (first_input != origins.size() || !writes.empty()) return false;
@@ -6445,11 +6458,14 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                   // Only the destination owns this interface. The region
                   // proves its own writers independently of the ordinary entry.
                   Json projection;
-                  const auto arguments = ReadingArguments(request, projection, *target, uses, inputs);
+                  std::string initial_text;
+                  const auto arguments = ReadingArguments({texts, functions[function].start}, request, projection,
+                                                          *target, uses, inputs, initial_text);
                   if (!arguments.empty()) {
                     notes << arguments << " on normal return -> ";
                     const auto& key = projection.at("entry_interface").get_ref<const std::string&>();
                     WriteRegisterResult(notes, target->at(key));
+                    notes << initial_text;
                     request["projection"] = std::move(projection);
                   }
                 } else if (declaration == DeclarationKind::kUnnamedImport) {

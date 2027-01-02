@@ -309,6 +309,48 @@ int main() {
   cli_fixture::RunChecked({"./wide"});
 }
 
+void LocalText(const Tools& tools, bool big) {
+  const string name = big ? "local-text-be" : "local-text-le";
+  const string output = name + "-out";
+  const auto caller = [](const string& symbol, const string& prepare, const string& target) {
+    return Function(symbol, "blr x6\n" + prepare + "\nbl " + target + "\nret");
+  };
+  floating_guest::Assemble(name,
+      caller("direct", "adr x2,.Ltext", "reader") +
+      caller("page", "adrp x8,.Ltext\nadd x2,x8,:lo12:.Ltext", "reader") +
+      caller("copied", "adr x9,.Ltext+3\nmov x2,x9\nmov x9,x1", "reader") +
+      caller("mutable_data", "adr x2,.Lmutable", "reader") +
+      caller("integer", "adr x2,.Ltext", "number") +
+      caller("dynamic", "adr x9,.Ltext\nadd x2,x9,x1", "reader") +
+      ".hidden reader,number\n" +
+      Function("reader", "ldr w8,[x2]\nldr w9,[x2,#4]\nadd w0,w8,w9\nret") +
+      Function("number", "eor x0,x2,#3\nret") +
+      ".section .rodata\n.Ltext: .byte 228,184,173,97,98,99,100,101,102,10,0\n"
+      ".data\n.Lmutable: .asciz \"mutable\"\n", big);
+  cli_fixture::RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", "--no-relax",
+              "-o", name, name + ".o"});
+  const auto rows = Entries(tools, name, output);
+  for (const string symbol : {"direct", "page", "copied", "mutable_data", "integer", "dynamic"}) {
+    const auto& row = rows.at(symbol);
+    const auto& view = row.at("reading");
+    const auto& call = view.at("calls").back();
+    const auto text = cli_fixture::Read(std::filesystem::path(output) / view.at("path").get<string>());
+    Require(call.contains("input_origins") && call.at("input_origins").size() == 1 &&
+            !row.at("call_summary").at("calls").back().contains("input_origins"), call.dump() + text);
+    const auto& origin = call.at("input_origins").front();
+    const bool ascii = symbol == "copied", utf8 = symbol == "direct" || symbol == "page";
+    Require(origin.at("register") == 2 && origin.contains("initial_ascii") == ascii &&
+            origin.contains("initial_utf8") == utf8 &&
+            (text.find("reg[2] [initial ") != string::npos) == (ascii || utf8), call.dump() + text);
+    if (!ascii && !utf8) continue;
+    const auto& note = origin.at(ascii ? "initial_ascii" : "initial_utf8");
+    Require(note.at("text") == (ascii ? "abcdef\n" : "中abcdef\n") &&
+            note.at("requires_bias_multiple_of") == (symbol == "page" ? 4096 : 1) &&
+            origin.at("definition_offset") == (symbol == "direct" ? 4 : 8) &&
+            text.find(note.at("text").dump()) != string::npos, text);
+  }
+}
+
 void ReadingControl(const Tools& tools, bool big) {
   const auto program =
       Function("register_local", "adr x9,open_base\nadd x0,sp,#16\nblr x9\nret") +
@@ -2071,6 +2113,7 @@ int main(int argc, char** argv) try {
   for (bool big : {false, true}) {
     SealedReads(tools, big);
     VectorBases(tools, big);
+    LocalText(tools, big);
     ReadingControl(tools, big);
     CallbackArguments(tools, big);
     RegisterJumps(tools, big);
