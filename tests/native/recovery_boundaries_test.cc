@@ -1307,6 +1307,23 @@ void DirectCalls() {
   // An unresolved jump ends the prefix. Its source register is not a
   // call, but ordinary memory reads can still have proven entry bases.
   constexpr unsigned load_pointer = 0xf9400447;  // LDR X7,[X2,#8]
+  constexpr unsigned pair_load = 0xa9402047;  // LDP X7,X8,[X2]
+  const auto check_pair = [&](const RecoveryEvidence& evidence, bool first, bool second) {
+    CHECK(evidence.prepared_entry && evidence.summary.calls.empty());
+    CHECK(evidence.reading_addresses.records.size() == 1);
+    const auto& record = evidence.reading_addresses.records.front();
+    CHECK(record.reg == 2 && record.members.size() == 2);
+    CHECK(record.members[0].uses.address == first && record.members[1].uses.address == second);
+    // A single pair operation has two ordered fault positions.
+    const auto access = evidence.reading.find("s.load_pair_le<");
+    CHECK(access != std::string::npos && access == evidence.reading.rfind("s.load_pair_le<"));
+    CHECK(evidence.verification.open_paths.ordered_fault_steps == 2);
+  };
+  check_pair(inspect({pair_load, jump7}), true, false);
+  check_pair(inspect({pair_load, 0xaa0803e7, jump7}), false, true);
+  check_pair(inspect({pair_load, 0xb4000040, jump7, jump8}), true, true);
+  check_pair(inspect({pair_load, 0xaa0103e7, jump7}), false, false);
+  check_pair(inspect({0x29402047, jump8}), false, false);  // LDP W7,W8,[X2]
   for (const auto& target : {inspect({load_pointer, jump7}),
                              inspect({load_pointer, 0xaa0703e8, jump8})}) {
     CHECK(target.prepared_entry && target.summary.calls.empty());

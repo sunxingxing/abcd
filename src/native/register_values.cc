@@ -4711,6 +4711,9 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
         if (!load || load->offset % 4) continue;
         const auto site = load->offset / 4;
         if (site >= plan.size() || flow_.graph[site].Word(site) != site) continue;
+        // A conditional historical load does not prove a target on the
+        // unconstrained normal-return projection.
+        if (layout->reading_calls[i].target_load) plan[site].ObservePairAddress(load->part);
         if (auto source = base_source(site)) origins->target_bases.emplace_back(i, *source);
       }
       // Both queues can grow during either query. A selection operand
@@ -4979,7 +4982,9 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
         auto origin = entries({absent, id});
         if (origin == absent && (!indexed || detail::ReadingElementBytes(access, roles_))) {
           if (!search) search.emplace(bases, &memory_);
-          const auto base = adjusted_base((*search)(bases.Origin(id))).source;
+          const auto [base, producer] = adjusted_base((*search)(bases.Origin(id)));
+          if (base && base->kind == Source::Kind::kLoad && producer < plan.size())
+            plan[producer].ObservePairAddress(base->part);
           if (base && base->kind == Source::Kind::kEntry && !base->computed_index) {
             const auto delta = std::bit_cast<std::int64_t>(base->value);
             const auto offset = ir::MemoryRange::Shift(access.AccessDisplacement(), delta);
@@ -5782,8 +5787,10 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       const auto site = target->load->offset / 4;
       if (site >= plan.size() || !plan[site].entry_object) continue;
       const auto& point = flow_.graph[site];
-      if (point.Word(site) == site && point.operation->ScalarOffsetRead() &&
-          point.operation->memory.bits == 64)
+      if (point.Word(site) != site) continue;
+      if (point.operation->memory.pair)
+        plan[site].ObservePairAddress(target->load->part);
+      else if (point.operation->ScalarOffsetRead() && point.operation->memory.bits == 64)
         plan[site].loaded_address = true;
     }
   }

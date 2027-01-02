@@ -148,6 +148,13 @@ struct ScalarBinding {
   // A later scalar operand refers to the immutable result of this pair.
   bool named_pair : 1 = false;
   bool capture_pair : 1 = false;
+  // A pair has two independent SSA results and no scalar destination.
+  bool first_address : 1 = false;
+  bool second_address : 1 = false;
+  void ObservePairAddress(artifact::LoadPart part) {
+    first_address |= part == artifact::LoadPart::kFirst;
+    second_address |= part == artifact::LoadPart::kSecond;
+  }
   bool returned_address : 1 = false;
   // Destination points directly to a defining local, a literal producer
   // or the first copy of a by-value parameter. No intermediate storage.

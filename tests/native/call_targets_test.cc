@@ -371,6 +371,12 @@ void ImageBases(const Tools& tools, bool big) {
       Function("shifted", "add x9,x0,#16\nmov x10,x9\nsub x11,x10,#24\nldr w8,[x11,#4]\n"
                           "stur w8,[x0,#-4]\nblr x3\nret") +
       Function("shifted_pair", "sub x9,x2,#32\nldp w6,w7,[x9,#16]\nblr x3\nret") +
+      Function("pair_call", "ldp x6,x7,[x2,#8]\nblr x7\nret") +
+      Function("pair_data", "ldp x6,x7,[x2,#8]\nldr w9,[x6]\nblr x3\nret") +
+      Function("pair_adjusted", "ldp x6,x7,[x2,#8]\nadd x10,x6,#16\nldr w9,[x10]\nblr x3\nret") +
+      Function("pair_preserved", "ldp x19,x20,[x2,#8]\nblr x3\nblr x19\nret") +
+      Function("pair_both", "ldp x6,x7,[x2,#8]\nldr w9,[x7]\nblr x6\nret") +
+      Function("pair_killed", "ldp x6,x7,[x2,#8]\nmov x6,x1\nblr x6\nret") +
       Function("shifted_single", "add x8,x4,#16\nldr w2,[x8,#8]\nblr x3\nret") +
       Function("shifted_replay", "ldr w8,[x1]\nadd x9,x0,#8\nldursh x6,[x9,#-10]\n"
                                  "ldurh w7,[x0,#-2]\nsturh w8,[x9,#-10]\nblr x3\nret") +
@@ -396,6 +402,21 @@ void ImageBases(const Tools& tools, bool big) {
           shifted.at("repeated_access").at("displacement") == -4 &&
           reading_text("shifted").find("entry0_field_minus_4.store_") != string::npos, shifted.dump());
   const auto& pair = bases_of("shifted_pair").front();
+  for (const string symbol : {"pair_call", "pair_data", "pair_adjusted", "pair_both",
+                              "pair_killed", "pair_preserved"}) {
+    const auto& fields = bases_of(symbol).front().at("members");
+    const auto text = reading_text(symbol);
+    Require(fields.size() == 2, fields.dump());
+    for (unsigned lane = 0; lane < 2; ++lane) {
+      const bool address = symbol == "pair_both" ||
+          (lane ? symbol == "pair_call" : symbol == "pair_data" || symbol == "pair_adjusted");
+      const auto& field = fields.at(lane);
+      Require(field.at("displacement") == 8 + lane * 8 &&
+              (field.contains("uses") && field.at("uses").value("address", false)) == address &&
+              (text.find("GuestAddressField field_" + std::to_string(8 + lane * 8) + "{") != string::npos) ==
+                  address, symbol + fields.dump() + text);
+    }
+  }
   const auto pair_text = reading_text("shifted_pair");
   Require(pair.at("register") == 2 && pair.at("members")[0].at("displacement") == -16 &&
           pair.at("members")[1].at("displacement") == -12 &&
