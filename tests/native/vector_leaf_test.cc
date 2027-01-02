@@ -14,6 +14,11 @@ void Check(const Tools& tools, bool big) {
       Function("sum", "add v8.4s,v8.4s,v31.4s\nstr q8,[x4]\nret") +
       Function("broadcast", "dup v8.2d,x2\nstr d8,[x4]\nret") +
       Function("replace", "ldr d8,[x2]\nfmov d8,x3\nstr d8,[x4]\nret") +
+      Function("both_replace", "ldr d8,[x2]\ncbz x1,1f\nfmov d8,x3\nb 2f\n1: fmov d8,x5\n2: str d8,[x4]\nret") +
+      Function("one_replace", "ldr d8,[x2]\ncbz x1,1f\nfmov d8,x3\n1: str d8,[x4]\nret") +
+      Function("backedge", "ldr d8,[x2]\n1: str d8,[x4]\nfmov d8,x3\ncbnz x1,1b\nret") +
+      Function("pair_replace", "ldp q8,q31,[x2]\nmovi v8.16b,#1\nstp q8,q31,[x4]\nret") +
+      Function("two_views", "ldr q8,[x2]\nstr q8,[x4]\nfmov d8,x3\nstr d8,[x5]\nret") +
       Function("fp", "fadd s8,s1,s2\nstr s8,[x4]\nret") +
       Function("too_wide", "fadd s8,s1,s2\nstr d8,[x4]\nret") +
       Function("merge", "cbz x1,1f\nmovi v8.16b,#1\nb 2f\n1: ldr q8,[x2]\n2: str q8,[x4]\nret") +
@@ -34,7 +39,7 @@ void Check(const Tools& tools, bool big) {
   Assemble(dir, code, big);
   RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", dir + ".o", "-o", dir + ".so"});
   const auto rows = Export(tools, dir + ".so", dir, 3);
-  Require(rows.size() == 21, dir);
+  Require(rows.size() == 26, dir);
   std::map<string, string> bodies;
   for (const auto& row : rows) {
     const auto symbol = row.at("symbol").get<string>();
@@ -45,6 +50,22 @@ void Check(const Tools& tools, bool big) {
     bodies.emplace(symbol, std::move(text));
   }
   const auto& forward = bodies.at("forward");
+  for (const auto* name : {"replace", "both_replace", "one_replace", "backedge"}) {
+    const auto& text = bodies.at(name);
+    const bool live_load = string(name) == "one_replace" || string(name) == "backedge";
+    Require((text.find("packed_v8 = s.load_") != string::npos) == live_load &&
+            text.find("s.load_") != string::npos && text.find(", packed_v8,") != string::npos &&
+            text.find("packed_v8 = s.vectors[8][0];") != string::npos, text);
+    if (!live_load) Require(text.find("s.vectors[8] = {s.load_") != string::npos, text);
+  }
+  const auto& pair = bodies.at("pair_replace");
+  Require(pair.find("s.vectors[8] = pair[0];") != string::npos &&
+          pair.find("whole_v31 = pair[1]") != string::npos &&
+          pair.find("whole_v8 = s.vectors[8];") != string::npos, pair);
+  const auto& views = bodies.at("two_views");
+  Require(views.find("whole_v8 = s.load_") != string::npos &&
+          views.find("packed_v8 = s.vectors[8][0];") > views.find(", whole_v8,") &&
+          views.find("packed_v8 = s.vectors[8][0];") != string::npos, views);
   const auto& sum = bodies.at("sum");
   Require(sum.find("whole_v8 = s.vectors[8];") < sum.find(", whole_v8,") &&
           sum.find(", whole_v8,") != string::npos, sum);

@@ -745,17 +745,19 @@ struct ReadingOrigins {
   }
   struct VectorObservations {
     std::uint32_t registers = 0;
-    // Each physical store may have a different subset of named operands.
-    std::map<std::size_t, std::uint32_t> stores{};
+    // A site either consumes or defines a subset of the named registers.
+    std::map<std::size_t, std::uint32_t> sites{};
+    std::uint32_t At(std::size_t site) const {
+      if (!registers) return 0;
+      const auto found = sites.find(site);
+      return found == sites.end() ? 0 : found->second;
+    }
     std::vector<std::uint32_t> refresh{};  // parallel to reading_calls when needed
   };
   VectorObservations low_words{}, full_vectors{};
   std::uint32_t NamedVectorWords(std::size_t site, const Operation& op) const {
     const auto& values = op.data_view == RegisterView::kVectorFull ? full_vectors : low_words;
-    if (!values.registers || op.GeneralData()) return 0;
-    if (op.op == Op::kLoad) return values.registers & VectorWords(op, op.data_view);
-    const auto found = values.stores.find(site);
-    return found == values.stores.end() ? 0 : found->second;
+    return op.GeneralData() ? 0 : values.At(site);
   }
   std::uint32_t entry_indices = 0;
   // One address view per origin, width and stride. Different views may

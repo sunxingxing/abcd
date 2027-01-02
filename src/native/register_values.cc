@@ -928,6 +928,9 @@ class RegisterValues {
                  std::optional<CallDomain> calls)
       : flow_(flow), roles_(roles), calls_(calls), dependent_stores_(&memory_) {}
 
+  void SelectVectorDefinitions(const ControlLayout& layout, RegisterView view,
+                               ReadingOrigins::VectorObservations& values);
+
   std::vector<ScalarBinding> BindJoins(std::span<const LocalRow> locals, std::uint32_t candidates,
                                        std::span<const ScalarCall> tails,
                                        ScalarConvention convention, ScalarPlan& projection,
@@ -6800,29 +6803,21 @@ static bool ValidCallShape(const ScalarCall& call, const RegisterRoles& roles,
 // Meet all candidates together using the sealed block graph.
 static std::uint32_t ReadingVectorWords(const Flow& flow, const ControlLayout& layout,
                                         RegisterView view, ReadingOrigins::VectorObservations& values,
-                                        std::uint32_t candidates, PhaseArena& scratch) {
+                                        std::uint32_t candidates) {
   struct State {
     // A store may use a narrower part of the observed value. Each mask
     // holds the registers with at least that width on every incoming path.
     std::array<std::uint32_t, 4> available{};  // 8, 16, 32, 64 bits
-    std::uint32_t pending = 0;    // possibly supplied by a normal return
-    std::uint32_t call = absent;  // index in reading_calls, or mixed
     bool operator==(const State&) const = default;
   };
   const auto calls = layout.reading_calls;
-  auto& stores = values.stores;
-  auto& refresh = values.refresh;
+  auto& stores = values.sites;
   stores.clear();
-  refresh.assign(calls.size(), 0);
-  std::pmr::vector<std::uint32_t> call_inputs(calls.size(), candidates, &scratch);
-  std::uint32_t mixed = 0;
+  values.refresh.assign(calls.size(), 0);
   auto join = [](State& prior, State incoming) -> JoinResult {
     const auto old = prior;
     for (std::size_t i = 0; i < prior.available.size(); ++i)
       prior.available[i] &= incoming.available[i];
-    if (!prior.pending) prior.call = incoming.call;
-    else if (incoming.pending && prior.call != incoming.call) prior.call = absent;
-    prior.pending |= incoming.pending;
     return {old != prior};
   };
   auto visit = [&](std::size_t site, const Operation& op, State& state) -> std::string_view {
@@ -6835,10 +6830,6 @@ static std::uint32_t ReadingVectorWords(const Flow& flow, const ControlLayout& l
         candidates = 0;
         return {};
       }
-      const auto index = static_cast<std::uint32_t>(it - calls.begin());
-      call_inputs[index] &= state.available.front();
-      state.pending = state.available.front();
-      state.call = state.pending ? index : absent;
     } else if (op.EnvironmentTransfer() || op.SystemAccess()) {
       state = {};
     } else if (!op.GeneralData()) {
@@ -6852,20 +6843,12 @@ static std::uint32_t ReadingVectorWords(const Flow& flow, const ControlLayout& l
             if (i <= width_index) state.available[i] |= word;
             else state.available[i] &= ~word;
           }
-          state.pending &= ~word;
-          if (!state.pending) state.call = absent;
         } else {
           if (!(candidates & word)) return {};
           // Only remove unsupported operands at this use. Revisiting a
           // join can withdraw either lane independently of the other.
           auto& named = stores.try_emplace(site, candidates & word).first->second;
           named &= state.available[width_index];
-          const auto needed = state.pending & named;
-          if (!needed) return {};
-          // Only a store makes the most recent response observable. A
-          // branch with several reaching calls retains every refresh.
-          if (state.call == absent) mixed |= needed;
-          else refresh[state.call] |= needed;
         }
       } else if (op.ReadsScalableLength()) {
         state = {};
@@ -6879,19 +6862,89 @@ static std::uint32_t ReadingVectorWords(const Flow& flow, const ControlLayout& l
           for (std::size_t i = 0; i < state.available.size(); ++i)
             if (view == RegisterView::kVectorFull || written.first < (1u << i))
               state.available[i] &= ~(1u << reg);
-          if (!(state.available.front() & (1u << reg))) state.pending &= ~(1u << reg);
         });
-        if (!state.pending) state.call = absent;
       }
     }
     return {};
   };
   if (detail::Propagate(flow, State{}, join, visit, artifact::Stage::kControl)) return 0;
-  for (std::size_t i = 0; i < refresh.size(); ++i)
-    refresh[i] = (refresh[i] | mixed) & call_inputs[i];
   std::uint32_t used = 0;
   for (const auto& [site, mask] : stores) used |= mask;
   return candidates & used;
+}
+
+// Forward intersection already proved every named store's width on
+// every path. Walk only that final demand back to its nearest definitions.
+// A partial write cannot overlap a demanded prefix: the forward proof
+// would have rejected that operand. A normal response replaces all names.
+void RegisterValues::SelectVectorDefinitions(const ControlLayout& layout, RegisterView view,
+                                             ReadingOrigins::VectorObservations& values) {
+  if (!values.registers) return;
+  if (first_.empty()) {
+    // No scalar candidates. Use the same edge projection as BindJoins.
+    first_.assign(flow_.leaders, absent);
+    Lift([](Id, std::size_t, const Operation&) {});
+  }
+  struct Block {
+    std::uint32_t before = 0, after = 0, killed = 0;
+    std::size_t end = 0;
+    bool queued = false;
+  };
+  std::pmr::vector<Block> blocks(flow_.leaders, &memory_);
+  const auto points = flow_.graph;
+  Id id = 0;
+  for (std::size_t i = 0; i < points.size(); ++i) {
+    if (!points[i].operation) continue;
+    if (points[i].leader) id = static_cast<Id>(points[i].leader);
+    auto& block = blocks[id];
+    block.end = i + 1;
+    const auto& op = *points[i].operation;
+    if (op.op == Op::kStore) block.before |= values.At(i) & ~block.killed;
+    else if (op.op == Op::kCall) block.killed = UINT32_MAX;
+    else if (!op.GeneralData()) block.killed |= ReadingOrigins::VectorWords(op, view);
+  }
+  std::pmr::vector<Id> pending(&memory_);
+  graph::PropagateValues(pending, [&](Id source, std::uint32_t live) {
+    auto& block = blocks[source];
+    block.after |= live;
+    const auto extra = live & ~block.killed & ~block.before;
+    block.before |= extra;
+    return extra != 0;
+  }, [&](auto schedule, auto) {
+    for (Id block = 0; block < blocks.size(); ++block)
+      if (blocks[block].before) schedule(block);
+  }, [&](Id block, const auto& offer) {
+    for (auto e = first_[block]; e != absent; e = incoming_[e].next)
+      offer(incoming_[e].edge.source.value, blocks[block].before);
+  }, [&](Id block) -> bool& { return blocks[block].queued; });
+
+  const auto calls = layout.reading_calls;
+  for (const auto& block : blocks) {
+    auto live = block.after;
+    for (auto i = block.end; i;) {
+      const auto& point = points[--i];
+      if (!point.operation) continue;
+      const auto& op = *point.operation;
+      if (op.op == Op::kStore) {
+        live |= values.At(i);
+      } else if (live && op.op == Op::kCall) {
+        const auto offset = point.Word(i) * 4;
+        const auto it = std::ranges::lower_bound(calls, offset, {}, &artifact::ReadingCall::offset);
+        if (it == calls.end() || it->offset != offset) {
+          values.registers = 0;
+          return;
+        }
+        values.refresh[it - calls.begin()] |= live;
+        live = 0;
+      } else if (live && !op.GeneralData()) {
+        if (const auto needed = live & ReadingOrigins::VectorWords(op, view)) {
+          values.sites.emplace(i, needed);
+          live &= ~needed;
+        }
+      }
+      if (point.leader) break;
+    }
+  }
 }
 
 ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
@@ -7258,7 +7311,7 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
   if (state_reading && !layout->open_call_base && tails.empty() && state_calls.empty()) {
     auto observe = [&](RegisterView view, VectorCandidates input, ReadingOrigins::VectorObservations& output) {
       if (const auto candidates = input.definitions & input.stores)
-        output.registers = ReadingVectorWords(flow, *layout, view, output, candidates, scratch);
+        output.registers = ReadingVectorWords(flow, *layout, view, output, candidates);
     };
     observe(RegisterView::kVectorLow, low_words, layout->reading_origins->low_words);
     observe(RegisterView::kVectorFull, full_vectors, layout->reading_origins->full_vectors);
@@ -7334,16 +7387,23 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
                                       (std::uint32_t{1} << convention.result)
                                 : trace_tails ? written
                                 : repeated | (written & (replaced | (pure ? 0u : consumed)));
-  if (candidates)
-    plan.bindings = RegisterValues({flow.graph, flow.leaders, 0, {}, false, false},
-                                   roles, std::nullopt)
-                        .BindJoins(locals, candidates, trace_tails || multi ? tails : tails.first(0),
+  auto* origins = state_reading ? layout->reading_origins : nullptr;
+  const bool vector_uses = origins && (origins->low_words.registers || origins->full_vectors.registers);
+  if (candidates || vector_uses) {
+    RegisterValues values({flow.graph, flow.leaders, 0, {}, false, false}, roles, std::nullopt);
+    if (candidates)
+      plan.bindings = values.BindJoins(locals, candidates, trace_tails || multi ? tails : tails.first(0),
                                    convention, plan, mode, replaced ? tails : tails.first(0),
                                    state_calls, layout, transfer, observations,
                                    loop_seeds & observations, scalar_seeds,
                                    observations & (target_registers | seen_bases | repeated_reads | updates),
                                    (observations & (scaled_words | copied_registers) & stored_words) != 0,
                                    flow.calls.empty() && has_backedge && has_guest_memory);
+    if (vector_uses) {
+      values.SelectVectorDefinitions(*layout, RegisterView::kVectorLow, origins->low_words);
+      values.SelectVectorDefinitions(*layout, RegisterView::kVectorFull, origins->full_vectors);
+    }
+  }
   // With only the primary result mutable, untouched outputs on bypass
   // paths must retain every entry bit, independent of callee input width.
   const auto preserved = tail_outputs & ~common_outputs;

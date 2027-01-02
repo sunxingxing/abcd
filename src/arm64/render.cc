@@ -2790,8 +2790,7 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
       auto result = WriteVector(op.data_view, id, value);
       if (plan.reading_origins && op.data_view == native::RegisterView::kVectorFull && id < 32) {
         const auto low = native::RegisterView::kVectorLow;
-        if (plan.reading_origins->low_words.registers &
-            native::ReadingOrigins::VectorWords(op, low) & (1u << id)) {
+        if (plan.reading_origins->low_words.At(site) & (1u << id)) {
           result += site < pairs.jump_end ? "\n    " : "\n  ";
           result += VectorWordName(low, id) + " = " + ReadBits(low, id, 64) + ";";
         }
@@ -5888,11 +5887,11 @@ native::Result Render(const native::StructuredFunction& function) {
       // or read a destination aliased with one of its inputs.
       const auto& origins = *plan.reading_origins;
       auto capture = [&](native::RegisterView view, unsigned bits, std::uint32_t registers) {
-        if (registers && (registers & native::ReadingOrigins::VectorWords(o, view)))
+        if (registers)
           emit_copy(VectorWordName(view, o.dst), ReadBits(view, o.dst, bits));
       };
-      capture(native::RegisterView::kVectorLow, 64, origins.low_words.registers);
-      capture(native::RegisterView::kVectorFull, 128, origins.full_vectors.registers);
+      capture(native::RegisterView::kVectorLow, 64, origins.low_words.At(i));
+      capture(native::RegisterView::kVectorFull, 128, origins.full_vectors.At(i));
     };
     if (o.element_bits) {
       const auto expression = packed ? PackedWordExpression(function, *packed) : PackedExpression(o);

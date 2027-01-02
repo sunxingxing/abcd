@@ -4500,8 +4500,11 @@ void VectorWords(const string& cli, const string& compiler, const string& includ
     }
     if (symbol == "reverse" || symbol == "duplicate") {
       const bool reverse = symbol == "reverse";
-      Require(text.find("packed_v8 = pair[" + string(reverse ? "0" : "1") + "]") != string::npos &&
-              refresh != string::npos, text);
+      const auto load = text.find(reverse ? "s.vectors[8] = {pair[0], 0ull};" :
+                                           "s.vectors[8] = {u32(pair[1] /* field_4 */), 0ull};");
+      const auto call = text.find("normal_return_of(");
+      Require(load < call && call < refresh && refresh != string::npos &&
+              text.find("packed_v8 = pair[") == string::npos, text);
       Require(text.find(reverse ? ", packed_v31, packed_v8, false, true)" :
                                   ", u32(packed_v8), u32(packed_v8), false, true)") != string::npos, text);
       Require((text.find("packed_v31") != string::npos) == reverse, text);
