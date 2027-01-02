@@ -2114,6 +2114,20 @@ void SealedReads(const Tools& tools, bool big) {
                               "mov x8,#0\nstr x8,[sp,#8]\n1: ldr x8,[sp,#8]\nblr x8", unknown_target},
       {"merged", "cbz x0,1f\nadr x8,.Lleaf+4\nsub x8,x8,#4\nb 2f\n1: adr x8,.Lleaf\n2: mov x30,x8\nblr x30"},
       {"mixed_base", "cbz x0,1f\nadr x8,.Lleaf\nb 2f\n1: mov x8,#0\n2: blr x8", unknown_target},
+      {"neutral_left", "adr x8,.Lleaf\nmov x10,#1\nbic x9,x8,x10,lsr #1\nblr x9"},
+      {"neutral_right", "adr x8,.Lleaf\nmov x10,#0\neor x9,x10,x8\nblr x9"},
+      {"neutral_complement", "adr x8,.Lleaf\nmov x10,#-1\neon x9,x8,x10\nblr x9"},
+      {"neutral_extract", "adr x8,.Lleaf\nextr x9,x0,x8,#0\nblr x9"},
+      {"neutral_shift", "adr x8,.Lleaf\nmov x10,#128\nlsr x9,x8,x10\nblr x9"},
+      {"neutral_divide", "adr x8,.Lleaf\nmov x10,#1\nudiv x9,x8,x10\nblr x9"},
+      {"neutral_join", "mov x10,#0\ncbz x0,1f\nsub x10,x0,x0\n"
+                       "1: adr x8,.Lleaf\norr x9,x8,x10\nblr x9"},
+      {"neutral_loop", "mov x10,#0\n1: adr x8,.Lleaf\neor x9,x8,x10\n"
+                       "mov x10,#4\ncbnz x0,1b\nblr x9", unknown_target},
+      // Two translated operands cancel to integer zero. Only a fixed
+      // image can attempt the unresolved absolute call to address zero.
+      {"neutral_bias", "adr x8,.Lleaf\nadr x10,.Lleaf\neor x9,x8,x10\nblr x9",
+                       "unresolved_call_target", unknown_target},
       {"as_index", "adr x8,.Lleaf\nldr x7,[sp,x8]\nblr x8", nullptr, "unproven_stack_index"},
       {"lost_base", "adr x8,.Lleaf\nmov w8,w8\nblr x8", nullptr, unknown_target},
       {"selected", "adr x8,.Lleaf\ncmp xzr,xzr\ncsel x8,x8,x0,eq\nblr x8"},
@@ -2196,7 +2210,7 @@ void SealedReads(const Tools& tools, bool big) {
   definitions << cli_fixture::Read(tools.include) << "\n#include \"abcd/native/vector.h\"\n"
               << Source(shared, linked.at("leaf"));
   for (const auto& test : cases) {
-    if (!test.name.starts_with("vector")) continue;
+    if (!test.name.starts_with("vector") && !test.name.starts_with("neutral")) continue;
     const auto& row = linked.at(test.name);
     Check(row, test.movable, shared);
     if (test.movable) continue;

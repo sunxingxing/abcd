@@ -3199,6 +3199,16 @@ class RegisterValues {
       source.bits += static_cast<std::uint64_t>(delta);
       return source;
     }
+    // Use the original facts before reducing symbolic addresses to
+    // unknown integer bits. Both operands stay live for loop revocation.
+    if (!node.vector && !node.flag_set && node.input_count == 2 && op.bits == 64) {
+      const auto& a = values_[uses_[node.first_use].definition].fact;
+      const auto& b = values_[uses_[node.first_use + 1].definition].fact;
+      if (a.SymbolicAddress() && b.Bytes() == 0xff && ScalarTransfer::PreservesOperand(op, 0, b.bits))
+        return a;
+      if (b.SymbolicAddress() && a.Bytes() == 0xff && ScalarTransfer::PreservesOperand(op, 1, a.bits))
+        return b;
+    }
     if (flow_.TrackExpressions() && op.bits == 64 && !node.flag_set &&
         node.input_count >= 2 &&
         (op.op == Op::kMultiplyAdd || op.op == Op::kMultiplySub ||

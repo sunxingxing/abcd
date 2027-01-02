@@ -418,6 +418,41 @@ void CheckArithmetic() {
   }
 }
 
+void CheckNeutralOperands() {
+  using enum ScalarTransfer::Translation;
+  using Word = std::uint64_t;
+  constexpr Word high = Word{1} << 63;
+  struct Identity {
+    Op kind;
+    Word constant;
+    bool symmetric;
+  };
+  constexpr Identity cases[]{
+      {Op::kAnd, UINT64_MAX, true}, {Op::kOr, 0, true}, {Op::kXor, 0, true},
+      {Op::kAndNot, 0, false}, {Op::kOrNot, UINT64_MAX, false}, {Op::kXorNot, UINT64_MAX, false},
+      {Op::kMaxSigned, high, true}, {Op::kMinSigned, high - 1, true},
+      {Op::kMaxUnsigned, 0, true}, {Op::kMinUnsigned, UINT64_MAX, true},
+      {Op::kUDiv, 1, false}, {Op::kSDiv, 1, false}, {Op::kLsl, 64, false},
+      {Op::kLsr, 128, false}, {Op::kAsr, high, false}, {Op::kRor, UINT64_MAX - 63, false}};
+  for (auto [kind, constant, symmetric] : cases) {
+    Operation op{kind, 64};
+    for (unsigned index : {0u, 1u}) {
+      const bool preserved = !index || symmetric;
+      Check(ScalarTransfer::PreservesOperand(op, index, constant) == preserved);
+      Check(!ScalarTransfer::PreservesOperand(op, index, constant ^ 1));
+      for (Word value : std::array<Word, 6>{0, 1, high - 1, high, high + 1, UINT64_MAX}) {
+        const std::array<Word, 3> inputs{index ? constant : value, index ? value : constant, 0};
+        Check(ScalarTransfer::RegisterArithmetic(op, 1u << index, 0, inputs) ==
+              (preserved ? kRelative : kUnknown));
+        Check(ScalarTransfer::RegisterArithmetic(op, 1u << index, 2u >> index, inputs) == kUnknown);
+        if (preserved) Check(ScalarTransfer::Evaluate(op, inputs[0], inputs[1]) == value);
+      }
+    }
+    op.bits = 32;
+    Check(!ScalarTransfer::PreservesOperand(op, 0, constant));
+  }
+}
+
 void CheckProductTranslation() {
   using enum ScalarTransfer::Translation;
   using Word = std::uint64_t;
@@ -565,6 +600,7 @@ int main() {
   CheckRotateDemand();
   CheckShiftedPrefixes();
   CheckArithmetic();
+  CheckNeutralOperands();
   CheckProductTranslation();
   CheckTranslatedFlags();
   CheckPredicates();

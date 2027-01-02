@@ -2510,6 +2510,19 @@ int main(){
     }
   };
   computed("scaled", "adr x9,.Ltarget-8\nmov x10,#2\nadd x9,x9,x10,lsl #2", true);
+  computed("neutral-xor", "adr x9,.Ltarget\nmov x10,#1\neor x9,x9,x10,lsr #1", true);
+  computed("neutral-right", "adr x10,.Ltarget\nmov x9,#-1\nand x9,x9,x10", true);
+  computed("neutral-invert", "adr x9,.Ltarget\nmov x10,#-2\norn x9,x9,x10,asr #1", true);
+  computed("neutral-shift", "adr x9,.Ltarget\nmov x10,#64\nror x9,x9,x10", true);
+  computed("neutral-divide", "adr x9,.Ltarget\nmov x10,#1\nsdiv x9,x9,x10", true);
+  computed("neutral-extract", "adr x9,.Ltarget\nextr x9,x1,x9,#0", true);
+  computed("neutral-local", "adr x10,1f\nmov x9,#0\neor x9,x9,x10\nbr x9\n1: adr x9,.Ltarget", true);
+  computed("altered-mask", "adr x9,.Ltarget\nmov x10,#-1\nand x9,x9,x10,lsr #1", false);
+  computed("shifted-address", "adr x10,.Ltarget\nmov x9,#0\norr x9,x9,x10,lsl #1", false);
+  computed("truncated-address", "adr x9,.Ltarget\nmov w10,#1\nudiv w9,w9,w10", false);
+  computed("unknown-divisor", "adr x9,.Ltarget\nudiv x9,x9,x0", false);
+  computed("revoked-neutral", "mov x10,#0\n1: adr x9,.Ltarget\neor x9,x9,x10\n"
+                              "mov x10,#4\ncbnz x0,1b", false);
   computed("select-increment", "cmp x0,#1\nmov x10,#1\ncsinc x10,x10,xzr,eq\n"
                                "adr x9,.Ltarget-4\nadd x9,x9,x10,lsl #2", true);
   computed("select-invert", "cmp x0,#1\nmov x10,#-1\ncsinv w10,w10,wzr,ne\n"

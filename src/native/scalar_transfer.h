@@ -561,6 +561,34 @@ struct ScalarTransfer {
     return op.bits == 64 && op.RegisterMove(roles.zero);
   }
 
+  // For a validated binary transfer, prove f(x, c) == x or f(c, x) == x
+  // for every word x. Only the constant may be shifted or extended.
+  static bool PreservesOperand(const Operation& op, unsigned index, std::uint64_t constant) {
+    if (op.bits != 64 || op.immediate || op.left_extension.width || op.distance >= 64 ||
+        op.right_extension.width > 64 ||
+        (index && (op.distance || op.right_extension.width))) return false;
+    const auto other = index ? constant : RightOperand(op, constant);
+    switch (op.op) {
+      case Op::kOr:
+      case Op::kXor:
+      case Op::kMaxUnsigned: return !other;
+      case Op::kAnd:
+      case Op::kMinUnsigned: return other == UINT64_MAX;
+      case Op::kMaxSigned: return other == (std::uint64_t{1} << 63);
+      case Op::kMinSigned: return other == (UINT64_MAX >> 1);
+      case Op::kAndNot: return !index && !other;
+      case Op::kOrNot:
+      case Op::kXorNot: return !index && other == UINT64_MAX;
+      case Op::kUDiv:
+      case Op::kSDiv: return !index && other == 1;
+      case Op::kLsl:
+      case Op::kLsr:
+      case Op::kAsr:
+      case Op::kRor: return !index && !(other & 63);
+      default: return false;
+    }
+  }
+
   // All relative operands have the same unknown translation B. Only
   // coefficients 0 and 1 are representable after modular word arithmetic.
   // Extension and scaling may transform the integer, never the base.
@@ -569,6 +597,9 @@ struct ScalarTransfer {
                                         const std::array<std::uint64_t, max_inputs>& operands) {
     if (op.bits != 64 || op.immediate) return Translation::kUnknown;
     const bool left_base = bases & 1u, right_base = bases & 2u;
+    if (!missing && ((bases == 1 && PreservesOperand(op, 0, operands[1])) ||
+                     (bases == 2 && PreservesOperand(op, 1, operands[0]))))
+      return Translation::kRelative;
     // Identical offsets denote the same word at every load bias, even
     // when signed order would change after relocation.
     if (!missing && left_base && right_base && operands[0] == operands[1] &&
@@ -605,6 +636,7 @@ struct ScalarTransfer {
   // Single-source forms that preserve a relative address.
   static bool PreservesBase(const Operation& op, const RegisterRoles& roles) {
     return (Copy(op, roles) && op.right != roles.zero) ||
+           (op.op == Op::kExtractPair && op.bits == 64 && !op.value && op.right != roles.zero) ||
            (op.bits == 64 && op.immediate &&
             (op.op == Op::kAdd || op.op == Op::kSub) && op.left != roles.zero);
   }
