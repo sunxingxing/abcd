@@ -1320,6 +1320,18 @@ void DirectCalls() {
   CHECK(fields.reading_addresses.records.size() == 1 && fields.reading_addresses.records[0].reg == 2);
   CHECK(fields.reading_addresses.records[0].members.size() == 2);
   CHECK(fields.reading.find("EntryRecord2") != std::string::npos);
+  // A shifted halfword overlaps the first word. Withdraw the layout,
+  // keeping the entry provenance and all three memory events.
+  const auto overlap = inspect({0xf9400043, 0xf9400447, 0x91000849, 0x79000123, jump7});
+  CHECK(overlap.prepared_entry && !overlap.reading.empty());
+  CHECK(overlap.reading_addresses.records.empty() && overlap.reading_addresses.accesses.empty());
+  CHECK(overlap.reading_addresses.bases.reads == 4 && overlap.reading_addresses.bases.writes == 4);
+  CHECK(overlap.reading.find("EntryRecord2") == std::string::npos);
+  CHECK(overlap.verification.open_paths.ordered_fault_steps == 3);
+  const auto repeated_field = inspect({0xf9400043, 0xf9400047, jump7});
+  CHECK(repeated_field.prepared_entry && repeated_field.reading_addresses.accesses.size() == 1);
+  CHECK(repeated_field.reading_addresses.accesses.front().sites == 2);
+  CHECK(repeated_field.reading.find("entry2_field_0.load_le(s)") != std::string::npos);
   // Only one path replaces the base before the indexed load.
   const auto joined = inspect({0xb4000043, 0xaa0203e0, indexed, jump7});
   CHECK(!joined.reading_addresses.bases.Registers() && !joined.reading_addresses.strides[3]);

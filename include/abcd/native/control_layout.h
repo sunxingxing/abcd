@@ -688,6 +688,13 @@ struct ReadingOrigins {
   artifact::ReadingStrides entry_arrays{};
   std::vector<artifact::ReadingRecord> records{};
   std::vector<artifact::ReadingAccess> fixed_accesses{};
+  // Only adjusted entry-relative operands, keyed by projection site.
+  // Never change the machine operand or a different projection's offset.
+  std::map<std::size_t, std::int64_t> entry_deltas{};
+  std::int64_t EntryDelta(std::size_t site) const {
+    const auto it = entry_deltas.find(site);
+    return it == entry_deltas.end() ? 0 : it->second;
+  }
   std::uint32_t record_bases = 0;
   // Entry-relative memory uses survive layout conflicts. These describe
   // observed operands only, never a complete set of function parameters.

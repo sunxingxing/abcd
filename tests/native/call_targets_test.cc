@@ -368,6 +368,16 @@ void ImageBases(const Tools& tools, bool big) {
       Function("conflict", "ldr w8,[x0]\nstr w8,[x0]\nstrh w7,[x0]\nblr x3\nret") +
       Function("choice", "cbz x2,1f\nldr w8,[x0]\nb 2f\n1: str w7,[x0]\n2: blr x3\nret") +
       Function("expired", "ldr w8,[x0]\nblr x3\nstr w7,[x0]\nret") +
+      Function("shifted", "add x9,x0,#16\nmov x10,x9\nsub x11,x10,#24\nldr w8,[x11,#4]\n"
+                          "stur w8,[x0,#-4]\nblr x3\nret") +
+      Function("shifted_pair", "sub x9,x2,#32\nldp w6,w7,[x9,#16]\nblr x3\nret") +
+      Function("shifted_single", "add x8,x4,#16\nldr w2,[x8,#8]\nblr x3\nret") +
+      Function("shifted_replay", "ldr w8,[x1]\nadd x9,x0,#8\nldursh x6,[x9,#-10]\n"
+                                 "ldurh w7,[x0,#-2]\nsturh w8,[x9,#-10]\nblr x3\nret") +
+      Function("shifted_conflict", "ldr w8,[x0]\nadd x9,x0,#2\nstrh w8,[x9]\nblr x3\nret") +
+      Function("shifted_join", "add x9,x0,#16\ncbz x2,1f\nadd x9,x1,#16\n1: ldr w8,[x9]\nblr x3\nret") +
+      Function("shifted_narrow", "add w9,w2,#16\nldr w8,[x9]\nblr x3\nret") +
+      Function("shifted_expired", "add x9,x2,#16\nblr x3\nldr w8,[x9]\nret") +
       ".data\n.balign 8\n.Lslots: .quad .Lopen,.Lopen+4\n", big);
   cli_fixture::RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", "--no-relax",
                            "-o", name, name + ".o"});
@@ -381,7 +391,28 @@ void ImageBases(const Tools& tools, bool big) {
     return cli_fixture::Read(fs::path(output) / rows.at(symbol).at("reading").at("path").get<string>());
   };
   const auto repeat_text = reading_text("repeat");
+  const auto& shifted = bases_of("shifted").front();
+  Require(shifted.at("register") == 0 && shifted.contains("repeated_access") &&
+          shifted.at("repeated_access").at("displacement") == -4 &&
+          reading_text("shifted").find("entry0_field_minus_4.store_") != string::npos, shifted.dump());
+  const auto& pair = bases_of("shifted_pair").front();
+  const auto pair_text = reading_text("shifted_pair");
+  Require(pair.at("register") == 2 && pair.at("members")[0].at("displacement") == -16 &&
+          pair.at("members")[1].at("displacement") == -12 &&
+          pair_text.find("object2.field_minus_16.address") != string::npos &&
+          pair_text.find("/* field_minus_12 */") != string::npos, pair_text);
+  const auto& single = bases_of("shifted_single").front();
+  Require(single.at("register") == 4 && single.at("fixed_access").at("displacement") == 24, single.dump());
+  const auto& overlap = bases_of("shifted_conflict").front();
+  Require(overlap.at("read") && overlap.at("write") && !overlap.contains("fixed_access") &&
+          !overlap.contains("repeated_access") && !overlap.contains("members"), overlap.dump());
+  for (auto symbol : {"shifted_join", "shifted_narrow", "shifted_expired"})
+    Require(!rows.at(symbol).at("reading").contains("entry_bases"), reading_text(symbol));
   ReplayEntryField(tools, repeat_text);
+  const auto adjusted = reading_text("shifted_replay");
+  Require(adjusted.find("entry0_field_minus_2.load_signed_") != string::npos &&
+          adjusted.find("entry0_field_minus_2.store_") != string::npos, adjusted);
+  ReplayEntryField(tools, adjusted);
   const string order = big ? "be" : "le";
   const string field = "entry0_field_minus_2";
   const auto declaration = repeat_text.find("const abcd::native::GuestField<16> " + field + "{s.x0 - 2ull};");
@@ -456,6 +487,8 @@ void RepeatedFieldScale(const Tools& tools, bool big) {
     const auto id = std::to_string(count);
     const string reads = ".rept " + id + "\nldr w8,[x2,#12]\n.endr\n";
     program += ".hidden reads" + id + "\n" +
+               Function("steps" + id, "mov x9,x2\n.rept " + id +
+                        "\nadd x9,x9,#8\n.endr\nldr x8,[x9,#8]\nblr x3\nret") +
                Function("reads" + id, reads + "blr x3\nret") +
                Function("caller" + id, "add x2,sp,#16\nbl reads" + id + "\nret") +
                Function("overlap" + id, reads + "strh w8,[x2,#14]\nblr x3\nret");
@@ -467,6 +500,9 @@ void RepeatedFieldScale(const Tools& tools, bool big) {
   for (auto count : counts) {
     const auto id = std::to_string(count);
     const auto& base = rows.at("reads" + id).at("reading").at("entry_bases").front();
+    const auto& steps = rows.at("steps" + id).at("reading").at("entry_bases").front();
+    Require(steps.at("register") == 2 && steps.at("fixed_access").at("displacement") == (count + 1) * 8,
+            steps.dump());
     const auto loads = cli_fixture::Read(fs::path(output) /
         rows.at("reads" + id).at("reading").at("path").get<string>());
     const string load = big ? "entry2_field_12.load_be(s)" : "entry2_field_12.load_le(s)";

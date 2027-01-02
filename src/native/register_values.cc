@@ -4542,13 +4542,104 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       const auto id = entry[std::countr_zero(mask)];
       if (id) info[id].entry_phi = true;
     }
+    // Address producers and auxiliary observations are terminals only
+    // for this query. Keep their SCC results separate from call snapshots.
+    auto bases = sealed;
+    bases.base_query = true;
+    std::optional<graph::PhiOriginSearch<EntryOrigins>> search;
+    using Source = artifact::ReadingCall::BaseSource;
+    // Phi/copy search stops at each adjustment. Follow only a unique
+    // input definition and retain the original PC and alignment. A
+    // pending entry is also a negative result on a loop backedge.
+    // Keep the projection site separate from the exported byte offset.
+    // Resolving a field use must not enqueue a new historical load.
+    struct Adjustment {
+      std::optional<Source> source;
+      Id producer = absent;  // load, selection, PC or SP anchor in this projection
+    };
+    std::pmr::map<Id, Adjustment> adjusted(&memory_);
+    std::pmr::vector<decltype(adjusted)::iterator> steps(&memory_);
+    const auto adjusted_base = [&](Id id) {
+      steps.clear();
+      Adjustment result;
+      auto& base = result.source;
+      while (id != absent) {
+        const auto& value = info[id];
+        if (value.count) {
+          for (auto mask = candidates & convention.inputs; mask; mask &= mask - 1) {
+            const auto reg = std::countr_zero(mask);
+            if (entry[reg] == id) {
+              base = Source{0, Source::Kind::kEntry, static_cast<std::uint8_t>(reg)};
+              break;
+            }
+          }
+          break;
+        }
+        if (value.first >= plan.size()) break;
+        const auto& point = flow_.graph[value.first];
+        const auto& op = *point.operation;
+        if (auto part = value.pointer_result) {
+          result.producer = value.first;
+          base = Source{point.Word(value.first) * 4, Source::Kind::kLoad, 0, 0, 0, *part};
+          break;
+        }
+        if (op.op == Op::kCall) {
+          base = Source{point.Word(value.first) * 4, Source::Kind::kNormalResponse,
+                        value.auxiliary_response.value_or(layout->reading_register)};
+          break;
+        }
+        if (plan[value.first].destination != id) break;
+        if (auto selection = AddressSelection(op, roles_)) {
+          result.producer = value.first;
+          base = Source{point.Word(value.first) * 4, Source::Kind::kSelection};
+          base->selection = *selection;
+          break;
+        }
+        if (!bases.UnaryStep(value.first) && !detail::LocalIndex(op, roles_)) {
+          base = detail::DirectBaseSource(op, point.Word(value.first) * 4);
+          if (base && (base->kind == Source::Kind::kPcRelative ||
+                       base->kind == Source::Kind::kStackPointer)) result.producer = value.first;
+          break;
+        }
+        auto [it, inserted] = adjusted.try_emplace(id);
+        if (!inserted) {
+          result = it->second;
+          break;
+        }
+        steps.push_back(it);
+        id = (*search)(bases.Origin(plan[value.first].left));
+      }
+      if (base) {
+        for (auto it = steps.rbegin(); it != steps.rend(); ++it) {
+          const auto site = info[(*it)->first].first;
+          const auto& point = flow_.graph[site];
+          if (auto index = detail::LocalIndex(*point.operation, roles_)) {
+            // One evaluation site per term. Never combine two register
+            // observations, even if the physical register is the same.
+            if (base->computed_index) {
+              result = {};
+              break;
+            }
+            base->computed_index = artifact::EvaluatedIndex{*index, point.Word(site) * 4};
+          } else {
+            // Only full-width addition and subtraction commute with an
+            // unknown base or index. Other unary transforms require an
+            // exact word, including all bits retained by an insertion.
+            if (!ImmediateAddressStep(*point.operation) &&
+                (base->kind != Source::Kind::kConstant || base->computed_index)) {
+              result = {};
+              break;
+            }
+            base->value = ScalarTransfer::Evaluate(*point.operation, base->value, 0);
+            if (base->kind == Source::Kind::kConstant)
+              base->offset = point.Word(site) * 4;
+          }
+          (*it)->second = result;
+        }
+      }
+      return result;
+    };
     if (origins && layout && !layout->reading_calls.empty()) {
-      // Address producers and auxiliary observations are terminals only
-      // for this query. Keep their SCC results separate from call snapshots.
-      auto bases = sealed;
-      bases.base_query = true;
-      std::optional<graph::PhiOriginSearch<EntryOrigins>> search;
-      using Source = artifact::ReadingCall::BaseSource;
       // A single load and the first lane are mutually exclusive at a site.
       // Both lanes can be demanded independently, in either order.
       using Part = artifact::LoadPart;
@@ -4557,97 +4648,6 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
         return load_index[site][part == Part::kSecond];
       };
       auto& loads = origins->base_load_sites;
-      // Phi/copy search stops at each adjustment. Follow only a unique
-      // input definition and retain the original PC and alignment. A
-      // pending entry is also a negative result on a loop backedge.
-      // Keep the projection site separate from the exported byte offset.
-      // Resolving a field use must not enqueue a new historical load.
-      struct Adjustment {
-        std::optional<Source> source;
-        Id producer = absent;  // load, selection, PC or SP anchor in this projection
-      };
-      std::pmr::map<Id, Adjustment> adjusted(&memory_);
-      std::pmr::vector<decltype(adjusted)::iterator> steps(&memory_);
-      const auto adjusted_base = [&](Id id) {
-        steps.clear();
-        Adjustment result;
-        auto& base = result.source;
-        while (id != absent) {
-          const auto& value = info[id];
-          if (value.count) {
-            for (auto mask = candidates & convention.inputs; mask; mask &= mask - 1) {
-              const auto reg = std::countr_zero(mask);
-              if (entry[reg] == id) {
-                base = Source{0, Source::Kind::kEntry, static_cast<std::uint8_t>(reg)};
-                break;
-              }
-            }
-            break;
-          }
-          if (value.first >= plan.size()) break;
-          const auto& point = flow_.graph[value.first];
-          const auto& op = *point.operation;
-          if (auto part = value.pointer_result) {
-            result.producer = value.first;
-            base = Source{point.Word(value.first) * 4, Source::Kind::kLoad, 0, 0, 0, *part};
-            break;
-          }
-          if (op.op == Op::kCall) {
-            base = Source{point.Word(value.first) * 4, Source::Kind::kNormalResponse,
-                          value.auxiliary_response.value_or(layout->reading_register)};
-            break;
-          }
-          if (plan[value.first].destination != id) break;
-          if (auto selection = AddressSelection(op, roles_)) {
-            result.producer = value.first;
-            base = Source{point.Word(value.first) * 4, Source::Kind::kSelection};
-            base->selection = *selection;
-            break;
-          }
-          if (!bases.UnaryStep(value.first) && !detail::LocalIndex(op, roles_)) {
-            base = detail::DirectBaseSource(op, point.Word(value.first) * 4);
-            if (base && (base->kind == Source::Kind::kPcRelative ||
-                         base->kind == Source::Kind::kStackPointer)) result.producer = value.first;
-            break;
-          }
-          auto [it, inserted] = adjusted.try_emplace(id);
-          if (!inserted) {
-            result = it->second;
-            break;
-          }
-          steps.push_back(it);
-          id = (*search)(bases.Origin(plan[value.first].left));
-        }
-        if (base) {
-          for (auto it = steps.rbegin(); it != steps.rend(); ++it) {
-            const auto site = info[(*it)->first].first;
-            const auto& point = flow_.graph[site];
-            if (auto index = detail::LocalIndex(*point.operation, roles_)) {
-              // One evaluation site per term. Never combine two register
-              // observations, even if the physical register is the same.
-              if (base->computed_index) {
-                result = {};
-                break;
-              }
-              base->computed_index = artifact::EvaluatedIndex{*index, point.Word(site) * 4};
-            } else {
-              // Only full-width addition and subtraction commute with an
-              // unknown base or index. Other unary transforms require an
-              // exact word, including all bits retained by an insertion.
-              if (!ImmediateAddressStep(*point.operation) &&
-                  (base->kind != Source::Kind::kConstant || base->computed_index)) {
-                result = {};
-                break;
-              }
-              base->value = ScalarTransfer::Evaluate(*point.operation, base->value, 0);
-              if (base->kind == Source::Kind::kConstant)
-                base->offset = point.Word(site) * 4;
-            }
-            (*it)->second = result;
-          }
-        }
-        return result;
-      };
       std::pmr::vector<Id> selections(&memory_);
       std::pmr::vector<bool> queued(&memory_);
       const auto input_source = [&](std::size_t site, Id input, bool address) -> std::optional<Source> {
@@ -4976,7 +4976,19 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       const auto id = plan[site].right;
       const bool indexed = access.memory.mode == AddressMode::kRegisterOffset;
       if (origins && access.ReadingFieldAccess() && id > zero) {
-        const auto origin = entries({absent, id});
+        auto origin = entries({absent, id});
+        if (origin == absent && !indexed) {
+          if (!search) search.emplace(bases, &memory_);
+          const auto base = adjusted_base((*search)(bases.Origin(id))).source;
+          if (base && base->kind == Source::Kind::kEntry && !base->computed_index) {
+            const auto delta = std::bit_cast<std::int64_t>(base->value);
+            const auto offset = ir::MemoryRange::Shift(access.AccessDisplacement(), delta);
+            if (offset && ir::MemoryRange::Project(*offset, access.TransferSequence())) {
+              origin = entry[base->reg];
+              if (delta) origins->entry_deltas.emplace(site, delta);
+            }
+          }
+        }
         if (origin != absent) {
           for (auto mask = candidates & convention.inputs; mask; mask &= mask - 1) {
             const auto reg = std::countr_zero(mask);
@@ -5785,6 +5797,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       const auto site = fixed_sites[reg];
       const auto& op = *flow_.graph[site].operation;
       auto member = detail::ReadingMember(op);
+      member.displacement = op.AccessDisplacement(origins->EntryDelta(site));
       member.uses.address = plan[site].loaded_address;
       origins->fixed_accesses.push_back({reg, member});
     }
@@ -7015,7 +7028,7 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
       written |= address_bases & convention.inputs;
       // The only read of an entry register may be the first adjustment
       // or a copy feeding it. Nomination never implies preservation.
-      if (target_bases && adjustment_inputs)
+      if ((target_bases || (fixed_bases & (offset_bases | updates | full_copies))) && adjustment_inputs)
         written |= (adjustment_inputs | copied_inputs) & convention.inputs;
       if (observed_bases || std::popcount(seen_bases) > 1 || (full_copies & address_bases))
         written |= copied_inputs & convention.inputs;
@@ -7026,6 +7039,8 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
   // them independently of any mutable storage or preserved call state.
   if (state_reading && flow.calls.empty() && seen_bases) {
     written |= (fixed_bases | indexed_bases | observed_bases | copied_inputs) & convention.inputs;
+    if (fixed_bases & (offset_bases | updates | full_copies))
+      written |= adjustment_inputs & convention.inputs;
   }
   // Without a result definition, only read-after-write candidates and
   // potentially dead repeated definitions need SSA. Calls keep their barriers.

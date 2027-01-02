@@ -1411,7 +1411,7 @@ void PlanReadingElements(const Flow& flow, const RegisterRoles& roles, ControlLa
       }
       if (!(bases & bit)) continue;
       auto& members = reading.records[std::popcount(bases & (bit - 1))].members;
-      if (!AppendReadingMembers(members, op, access.loaded_address)) {
+      if (!AppendReadingMembers(members, op, access.loaded_address, reading.EntryDelta(site))) {
         invalid_bases |= bit;
         access.entry_object = 0;
       }

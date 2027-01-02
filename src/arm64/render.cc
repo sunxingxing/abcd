@@ -2277,7 +2277,7 @@ string EntryFieldName(const artifact::ReadingAccess& access) {
 // Use the same proven address at the transfer and in a historical call
 // observation. A proposed record can still have failed overlap validation.
 string ReadingField(const native::StructuredFunction& function, const native::ScalarBinding& binding,
-                    const Operation& op) {
+                    const Operation& op, std::size_t site) {
   const auto& plan = function.layout;
   if (binding.reloaded_field) {
     const auto load = binding.right - 1;
@@ -2304,13 +2304,14 @@ string ReadingField(const native::StructuredFunction& function, const native::Sc
   }
   if (binding.entry_object && op.memory.mode == native::AddressMode::kOffset) {
     const unsigned reg = binding.entry_object - 1;
+    const auto offset = op.AccessDisplacement(plan.reading_origins->EntryDelta(site));
     if (plan.reading_origins->record_bases & (1u << reg))
-      return "object" + to_string(reg) + "." + FieldIdentifier(op.AccessDisplacement());
+      return "object" + to_string(reg) + "." + FieldIdentifier(offset);
     const auto& fields = plan.reading_origins->fixed_accesses;
     const auto field = std::ranges::lower_bound(fields, reg, {}, &artifact::ReadingAccess::reg);
     if (field != fields.end() && field->reg == reg && field->sites > 1 &&
         !op.memory.pair && field->member.bits == op.memory.bits &&
-        field->member.displacement == op.AccessDisplacement())
+        field->member.displacement == offset)
       return EntryFieldName(*field);
   }
   return {};
@@ -2417,8 +2418,12 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
                               ? plan.scalars.PairOperand(site, op.left) : nullptr;
   // Pairs borrow the first member's address but retain the original
   // request, including its lane order, fault and publication semantics.
-  auto field_name = binding && plan.reading_origins ? ReadingField(function, *binding, op) : string{};
+  auto field_name = binding && plan.reading_origins ? ReadingField(function, *binding, op, site) : string{};
   const bool reading_pair = access.pair && !field_name.empty();
+  const auto second_field = [&] {
+    const auto delta = binding->entry_object ? plan.reading_origins->EntryDelta(site) : 0;
+    return "/* " + FieldIdentifier(op.AccessDisplacement(std::uint64_t(delta) + access.bits / 8)) + " */";
+  };
   const bool reading_field = !access.pair && !field_name.empty();
   auto origin = !field_name.empty() ? string{}
                 : array && (selection || (plan.shared_elements & (1u << input))) ? EntryElement(input, selection)
@@ -2708,7 +2713,7 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
       call += "input" + to_string(op.dst);
     if (access.pair) {
       call += ", ";
-      if (reading_pair) call += "/* " + FieldIdentifier(op.AccessDisplacement(access.bits / 8)) + " */ ";
+      if (reading_pair) call += second_field() + " ";
       if (binding && binding->accumulator)
         call += LocalRead(function, binding->accumulator, op.bits);
       else if (plan.stateful.Reads(site, access.second))
@@ -2790,7 +2795,7 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
                            [&](unsigned half, string value) {
                              const auto reg = half ? access.second : op.dst;
                              if (reading_pair && half)
-                               value += " /* " + FieldIdentifier(op.AccessDisplacement(access.bits / 8)) + " */";
+                               value += " " + second_field();
                              if (!capture) return assign(reg, std::move(value), half);
                              const auto lane = PairName(site) + "[" + to_string(half) + "]";
                              const auto line = site < pairs.jump_end ? ";\n    " : ";\n  ";
@@ -3335,7 +3340,7 @@ string ReadingLoad(const native::StructuredFunction& function, std::size_t index
   const auto location = [&] {
     if (binding) {
       if (binding->reading_subscript) return ReadingElement(function, index, *binding, op);
-      auto field = ReadingField(function, *binding, op);
+      auto field = ReadingField(function, *binding, op, index);
       if (!field.empty()) return field;
     }
     auto base = op.memory.stack ? string("s.sp")
