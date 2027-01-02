@@ -43,6 +43,15 @@ constexpr Id absent = ir::UseChains::end;
 constexpr Id unknown = 0;
 constexpr Id zero = 1;
 
+// Ordinary pairs name the second register explicitly. Structure transfers
+// instead enumerate consecutive registers with architectural wraparound.
+void VisitVectorDestinations(const Operation& op, auto visit) {
+  const unsigned count = op.memory.pair ? 2 :
+      op.memory.layout != StructureLayout::kNone ? op.register_count : 1;
+  for (unsigned i = 0; i < count; ++i)
+    visit(i && op.memory.pair ? op.memory.second : (op.dst + i) % 32);
+}
+
 using detail::flags;
 using detail::RegisterSet;
 using detail::stack_pointer;
@@ -2987,13 +2996,7 @@ class RegisterValues {
       return;
     }
     const auto access = VectorDataAccess(op);
-    const unsigned count = op.memory.pair ? 2
-                           : op.memory.layout != StructureLayout::kNone
-                               ? op.register_count
-                               : 1;
-    for (unsigned i = 0; i < count; ++i) {
-      const auto reg =
-          i && op.memory.pair ? op.memory.second : (op.dst + i) % 32;
+    VisitVectorDestinations(op, [&](unsigned reg) {
       Id broadcast = absent;
       for (unsigned half = 0; half < 2; ++half) {
         const auto dest = detail::Half(reg, half);
@@ -3009,7 +3012,7 @@ class RegisterValues {
         else
           slot = broadcast = project(dest);
       }
-    }
+    });
   }
 
   Id AddressValue(std::size_t site, Id source, Id block) {
@@ -6796,61 +6799,78 @@ static bool ValidCallShape(const ScalarCall& call, const RegisterRoles& roles,
 // observation from the actual normal response, never from ABI assumptions.
 // Meet all candidates together using the sealed block graph.
 static std::uint32_t ReadingVectorWords(const Flow& flow, const ControlLayout& layout,
-                                        std::uint32_t candidates) {
+                                        std::uint32_t candidates, PhaseArena& scratch) {
   struct State {
-    std::uint32_t available = 0;  // defined on every incoming path
+    // A store may use a narrower part of the observed value. Each mask
+    // holds the registers with at least that width on every incoming path.
+    std::array<std::uint32_t, 4> available{};  // 8, 16, 32, 64 bits
     std::uint32_t pending = 0;    // possibly supplied by a normal return
-    std::uint32_t site = absent;  // unique pending call, or mixed
+    std::uint32_t call = absent;  // index in reading_calls, or mixed
     bool operator==(const State&) const = default;
   };
   const auto calls = layout.reading_calls;
   auto& refresh = layout.reading_origins->vector_refresh;
   refresh.assign(calls.size(), 0);
+  std::pmr::vector<std::uint32_t> call_inputs(calls.size(), candidates, &scratch);
   std::uint32_t mixed = 0;
   auto join = [](State& prior, State incoming) -> JoinResult {
     const auto old = prior;
-    prior.available &= incoming.available;
-    if (!prior.pending) prior.site = incoming.site;
-    else if (incoming.pending && prior.site != incoming.site) prior.site = absent;
+    for (std::size_t i = 0; i < prior.available.size(); ++i)
+      prior.available[i] &= incoming.available[i];
+    if (!prior.pending) prior.call = incoming.call;
+    else if (incoming.pending && prior.call != incoming.call) prior.call = absent;
     prior.pending |= incoming.pending;
     return {old != prior};
   };
   auto visit = [&](std::size_t site, const Operation& op, State& state) -> std::string_view {
     if (op.op == Op::kCall) {
-      candidates &= state.available;
-      state.pending = state.available;
-      state.site = state.pending ? static_cast<std::uint32_t>(site) : absent;
+      // A call before the first load cannot supply that observation.
+      // A store still requires a definition on every incoming path.
+      const auto offset = flow.graph[site].Word(site) * 4;
+      const auto it = std::ranges::lower_bound(calls, offset, {}, &artifact::ReadingCall::offset);
+      if (it == calls.end() || it->offset != offset) {
+        candidates = 0;
+        return {};
+      }
+      const auto index = static_cast<std::uint32_t>(it - calls.begin());
+      call_inputs[index] &= state.available.front();
+      state.pending = state.available.front();
+      state.call = state.pending ? index : absent;
     } else if (op.EnvironmentTransfer() || op.SystemAccess()) {
       state = {};
     } else if (!op.GeneralData()) {
       if (const auto word = ReadingOrigins::VectorWord(op)) {
+        const std::size_t width_index = std::countr_zero(unsigned(op.bits) / 8);
         if (op.op == Op::kLoad) {
-          state.available |= word;
+          for (std::size_t i = 0; i < state.available.size(); ++i) {
+            if (i <= width_index) state.available[i] |= word;
+            else state.available[i] &= ~word;
+          }
           state.pending &= ~word;
-          if (!state.pending) state.site = absent;
+          if (!state.pending) state.call = absent;
         } else {
-          candidates &= state.available | ~word;
+          candidates &= state.available[width_index] | ~word;
           if (!(state.pending & candidates & word)) return {};
           // Only a store makes the most recent response observable. A
           // branch with several reaching calls retains every refresh.
-          if (state.site == absent) mixed |= word;
-          else {
-            const auto offset = flow.graph[state.site].Word(state.site) * 4;
-            const auto it = std::ranges::lower_bound(calls, offset, {}, &artifact::ReadingCall::offset);
-            if (it == calls.end() || it->offset != offset) candidates &= ~word;
-            else refresh[it - calls.begin()] |= word;
-          }
+          if (state.call == absent) mixed |= word;
+          else refresh[state.call] |= word;
         }
-      } else if (op.op != Op::kStore) {
-        // Partial writes, pair loads and other bank operations may
-        // invalidate earlier values. Do not infer disjointness here.
+      } else if (op.ReadsScalableLength()) {
         state = {};
+      } else if (op.HasFixedDataResult() && VectorDataAccess(op).Touches(0)) {
+        VisitVectorDestinations(op, [&](unsigned reg) {
+          for (auto& mask : state.available) mask &= ~(1u << reg);
+          state.pending &= ~(1u << reg);
+        });
+        if (!state.pending) state.call = absent;
       }
     }
     return {};
   };
   if (detail::Propagate(flow, State{}, join, visit, artifact::Stage::kControl)) return 0;
-  if (mixed) for (auto& mask : refresh) mask |= mixed;
+  for (std::size_t i = 0; i < refresh.size(); ++i)
+    refresh[i] = (refresh[i] | mixed) & call_inputs[i];
   return candidates;
 }
 
@@ -7209,7 +7229,8 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
   if (layout && !layout->reading_calls.empty() && layout->reading_register < roles.size &&
       layout->reading_register != roles.zero && tails.empty() && state_calls.empty()) {
     if (layout->reading_origins && !layout->open_call_base && (vector_loads & vector_stores))
-      layout->reading_origins->vector_words = ReadingVectorWords(flow, *layout, vector_loads & vector_stores);
+      layout->reading_origins->vector_words =
+          ReadingVectorWords(flow, *layout, vector_loads & vector_stores, scratch);
     const auto primary = std::uint32_t{1} << layout->reading_register;
     const auto boundary = (copied_registers & (seen_bases | stored_words)) | indirect_targets;
     // An unrelated loop after the last call cannot carry a response.

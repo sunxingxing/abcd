@@ -4302,6 +4302,92 @@ int main(int argc, char**) {
           "callback fault changed visible memory, registers or resume address");
 }
 
+void VectorWords(const string& cli, const string& compiler, bool big) {
+  const string name = big ? "vector_words_be" : "vector_words_le";
+  const auto dir = name + "-out";
+  string code;
+  for (string reg : {"b8", "h8", "s8", "d8"})
+    code += Function(reg, "ldr " + reg + ",[x2]\nblr x5\nstr " + reg + ",[x4]\nret");
+  auto add = [&](string symbol, string middle) {
+    code += Function(symbol, "ldr d8,[x2]\nblr x5\n" + middle + "\nstr d8,[x4]\nret");
+  };
+  add("independent", "ldp q7,q9,[x3]");
+  add("second", "ldp q7,q8,[x3]");
+  add("upper", "ins v8.d[1],x7");
+  add("lower", "ins v8.b[7],w7");
+  add("joined", "cbz x1,1f\nldr s8,[x3]\n1:");
+  add("narrow", "str h8,[x3]");
+  code += Function("mixed", "cbz x1,1f\nldr d8,[x2]\nblr x5\nstr d8,[x4]\nret\n"
+                            "1: ldr s8,[x3]\nblr x6\nstr s8,[x7]\nret");
+  code += Function("prior", "blr x6\nldr d8,[x2]\nblr x5\nstr d8,[x4]\nret");
+  Assemble(name, code, big);
+  RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", name + ".o", "-o", name + ".so"});
+  const auto rows = Export(cli, name + ".so", dir, 3);
+  Require(rows.size() == 12, name);
+  string bodies, runs;
+  for (const auto& row : rows) {
+    const auto symbol = row.at("symbol").get<string>();
+    const auto text = Read(fs::path(dir) / row.at("reading").at("path").get<string>());
+    const auto refresh = text.find("packed_v8 = s.vectors[8][0];");
+    if (symbol == "second" || symbol == "lower" || symbol == "joined") {
+      Require(text.find("packed_v8") == string::npos, text);
+      continue;
+    }
+    if (symbol == "mixed") {
+      Require(refresh != string::npos && refresh < text.rfind("packed_v8 = s.vectors[8][0];") &&
+              text.find("u32(packed_v8), false, true)") != string::npos &&
+              text.find(", packed_v8, false, true)") != string::npos, text);
+      continue;
+    }
+    if (symbol == "narrow") Require(text.find("(u32(packed_v8) & 65535u)") != string::npos, text);
+    Require(refresh != string::npos && refresh > text.rfind("normal_return_of(") &&
+            text.find("packed_v8", refresh + 9) != string::npos, text);
+    if (symbol.size() != 2) continue;
+    const auto width = symbol == "b8" ? 8 : symbol == "h8" ? 16 : symbol == "s8" ? 32 : 64;
+    bodies += "void run_" + symbol + "(State s){unsigned site;\n" + text + "\n}\n";
+    runs += "check(run_" + symbol + "," + std::to_string(width) + ");\n";
+  }
+  const string order = big ? "be" : "le";
+  Write(name + ".cc", R"cpp(
+#include <array>
+using u64=unsigned long long;
+using u32=unsigned;
+unsigned width,step,stop;
+void tick(){if(step==stop)throw 1; ++step;}
+struct State {
+  u64 x2=2,x4=4,x5=5,x30=30;
+  std::array<u64,2> vectors[32]{};
+  template<unsigned bits> u64 load_)cpp" + order + R"cpp((u64 address,bool stack,bool tag){
+    if(step||address!=2||width!=bits||stack||!tag)throw 2;
+    tick();return 73;
+  }
+  template<unsigned bits> void store_)cpp" + order + R"cpp((u64 address,u64 data,bool stack,bool tag){
+    if(step!=2||address!=41||width!=bits||stack||!tag||data!=(~0ull>>(64-bits)))throw 3;
+    tick();
+  }
+};
+State normal_return_of(u64 target,State s,unsigned at){
+  if(step!=1||target!=5||at!=4||s.vectors[8][0]!=73||s.vectors[8][1])throw 4;
+  tick();s.vectors[8]={~0ull,77};s.x4=41;return s;
+}
+void return_to(u64 target,State s){
+  if(step!=3||target!=30||s.vectors[8][0]!=~0ull||s.vectors[8][1]!=77)throw 5;
+  ++step;
+}
+void check(void (*run)(State),unsigned bits){
+  width=bits;
+  for(stop=0;stop<=3;++stop){
+    step=0;State s;s.vectors[8][1]=55;
+    try{run(s);if(stop!=3||step!=4)throw 6;}
+    catch(int e){if(e!=1||stop==3||step!=stop)throw;}
+  }
+}
+)cpp" + bodies + "\nint main(){\n" + runs + "}\n");
+  RunChecked({"ccache", compiler, "-std=c++20", "-c", name + ".cc", "-o", name + ".o"});
+  RunChecked({compiler, name + ".o", "-o", name + "-host"});
+  RunChecked({"./" + name + "-host"});
+}
+
 void RepeatedStores(const string& cli, const string& compiler, bool big) {
   const string name = big ? "stores_be" : "stores_le";
   const auto dir = name + "-out";
@@ -9231,6 +9317,7 @@ int main(int argc, char** argv) try {
   TruncatedFormat(cli);
   IndirectCalls(cli);
   for (bool big : {false, true}) RepeatedStores(cli, argv[2], big);
+  for (bool big : {false, true}) VectorWords(cli, argv[2], big);
   ReadingLocals(cli, argv[2], argv[3]);
   OpenCalls(cli, argv[2]);
   RedirectedCalls(cli, argv[2]);

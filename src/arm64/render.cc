@@ -183,18 +183,25 @@ string ScalarRead(const native::ScalarPlan& plan, unsigned id, unsigned bits,
 
 string VectorWordName(unsigned reg) { return "packed_v" + to_string(reg); }
 
+string VectorLowBits(string value, unsigned bits) {
+  if (bits > 32) return value;
+  value = "u32(" + value + ")";
+  if (bits == 32) return value;
+  return "(" + value + " & " + to_string((1u << bits) - 1) + "u)";
+}
+
 string ReadBits(native::RegisterView view, unsigned reg, unsigned bits,
                 const native::ScalarPlan* plan = nullptr, std::uint32_t pending = 0) {
   if (view == native::RegisterView::kVectorFull)
     return "s.vectors[" + to_string(reg) + "]";
-  if (bits < 32)
+  if (view == native::RegisterView::kGeneral && bits < 32)
     return "(" + ReadBits(view, reg, 32, plan, pending) + " & " + to_string((1u << bits) - 1) +
            "u)";
   if (view == native::RegisterView::kGeneral)
     return plan ? ScalarRead(*plan, reg, bits, pending) : Reg(reg, bits);
   auto lane = "s.vectors[" + to_string(reg) + "]" +
               (view == native::RegisterView::kVectorHigh ? "[1]" : "[0]");
-  return bits == 32 ? "u32(" + lane + ")" : lane;
+  return VectorLowBits(std::move(lane), bits);
 }
 string WriteVector(native::RegisterView view, unsigned reg,
                    const string& value) {
@@ -2707,7 +2714,7 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
     if (packed)
       call += PackedName(packed->left);
     else if (vector_word)
-      call += VectorWordName(op.dst);
+      call += VectorLowBits(VectorWordName(op.dst), op.bits);
     else if (!parameter && saved && *saved < 32 &&
         ((plan.addresses.Registers() | plan.index_inputs) & (1u << *saved))) {
       auto value = (plan.addresses.Registers() & (1u << *saved)) ? InputAddress(*saved) : InputIndex(*saved);
