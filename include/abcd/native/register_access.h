@@ -20,6 +20,32 @@ std::optional<ScalarReads> DescribeScalarReads(const Operation& op,
 // This classifies a writer, not the lifetime of any of its inputs.
 bool PureScalarWriter(const Operation& op, const RegisterRoles& roles);
 
+// A known low word suffices only when corresponding lanes stay together.
+// For equal integer lanes x, both floor((2*x)/2) and floor((2*x+1)/2)
+// give x, including negative signed inputs. Halving uses a widened sum.
+inline bool PreservesEqualLanes(const Operation& op) {
+  if (op.data_view != RegisterView::kVectorFull || op.left_view != RegisterView::kVectorFull ||
+      (op.bits != 64 && op.bits != 128) || op.left >= 32 || op.right >= 32 ||
+      op.lane_pattern != LanePattern::kIndependent || op.input_element_bits ||
+      op.upper_half || op.indexed_right || op.immediate)
+    return false;
+  switch (op.op) {
+    case Op::kAnd:
+    case Op::kOr:
+    case Op::kBitSelect:
+      return op.element_bits == 8;
+    case Op::kMinSigned:
+    case Op::kMaxSigned:
+    case Op::kMinUnsigned:
+    case Op::kMaxUnsigned:
+    case Op::kHalvingAdd:
+    case Op::kRoundedHalvingAdd:
+      return op.element_bits == 8 || op.element_bits == 16 || op.element_bits == 32;
+    default:
+      return false;
+  }
+}
+
 // The result retains every bit when both unmodified input words are
 // equal. The caller proves equality and handles any flag write separately.
 inline bool PreservesEqualWords(const Operation& op) {

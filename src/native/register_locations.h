@@ -44,10 +44,10 @@ struct RegisterSet {
   }
 };
 
-// Lane-wise logic never mixes the two 64-bit halves. Operand order
+// These operations never mix the two 64-bit halves. Operand order
 // matters even when physical registers alias. Immediate masks have a
 // different expansion and do not read a second register.
-inline unsigned LogicArity(const Operation& op) {
+inline unsigned VectorWordArity(const Operation& op) {
   if (op.GeneralData()) return 0;
   if (op.immediate)
     return op.op == Op::kOr || op.op == Op::kAndNot ? 1 : 0;
@@ -65,11 +65,11 @@ inline unsigned LogicArity(const Operation& op) {
     case Op::kXorAndNot:
       return 3;
     default:
-      return 0;
+      return PreservesEqualLanes(op) ? 2 : 0;
   }
 }
 
-inline std::array<unsigned, 3> LogicSources(const Operation& op, unsigned half) {
+inline std::array<unsigned, 3> VectorWordSources(const Operation& op, unsigned half) {
   return {Half(op.left, half), Half(op.right, half), Half(op.extra, half)};
 }
 

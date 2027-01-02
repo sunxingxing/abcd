@@ -1797,7 +1797,7 @@ class RegisterValues {
             tracked_.Add(op.right);
         }
       }
-      if (const auto count = detail::LogicArity(op)) {
+      if (const auto count = detail::VectorWordArity(op)) {
         if (op.dst >= 32 || op.left >= 32 || (count >= 2 && op.right >= 32) ||
             (count == 3 && op.extra >= 32) ||
             (op.immediate && ((op.element_bits != 16 && op.element_bits != 32) ||
@@ -1808,7 +1808,7 @@ class RegisterValues {
             op.indexed_right || op.lane_pattern != LanePattern::kIndependent)
           return false;
         for (unsigned half = 0; half < op.bits / 64; ++half) {
-          const auto inputs = detail::LogicSources(op, half);
+          const auto inputs = detail::VectorWordSources(op, half);
           for (unsigned i = 0; i < count; ++i)
             dependencies[detail::Half(op.dst, half)].Add(inputs[i]);
         }
@@ -2929,7 +2929,7 @@ class RegisterValues {
     const auto& op = *flow_.graph[site].operation;
     if (const auto permutation = op.Permutation())
       return WritePermutation(block, site, permutation);
-    if (const auto count = detail::LogicArity(op)) {
+    if (const auto count = detail::VectorWordArity(op)) {
       for (unsigned half = 0; half < 2; ++half) {
         const auto dest = detail::Half(op.dst, half);
         if (!tracked_.Has(dest)) continue;
@@ -2937,7 +2937,7 @@ class RegisterValues {
           Slot(block, dest) = zero;
           continue;
         }
-        auto inputs = detail::LogicSources(op, half);
+        auto inputs = detail::VectorWordSources(op, half);
         for (unsigned i = 0; i < count; ++i)
           inputs[i] = ReadValue(block, inputs[i]);
         if (uses_.size() > absent - count)
@@ -3332,18 +3332,17 @@ class RegisterValues {
         return Fact{0, Kind::kUnknown};
       return value;
     };
-    if (node.vector && detail::LogicArity(op)) {
-      // An empty immediate mask leaves every lane unchanged. AND, OR
-      // and bit selection also preserve identical input words, even
-      // when the selector itself has no known bytes.
+    if (node.vector && detail::VectorWordArity(op)) {
       const auto& left = raw_input(0);
-      if (address_word(left)) {
-        if (op.immediate && !op.value) return left;
-        if (!op.immediate && (op.op == Op::kAnd || op.op == Op::kOr || op.op == Op::kBitSelect)) {
-          const auto& right = raw_input(1);
-          if (right.kind == Kind::kPending) return {};
-          if (left.SamePayload(right, terms_)) return left;
-        }
+      if (op.immediate && !op.value && address_word(left)) return left;
+      // Compare complete words before reducing symbolic values to bytes.
+      // Unknown bits in a lane can affect even its known bytes via carries.
+      if (PreservesEqualLanes(op)) {
+        const auto& right = raw_input(1);
+        if (left.kind == Kind::kPending || right.kind == Kind::kPending) return {};
+        if ((address_word(left) || (left.Bytes() == 0xff && right.Bytes() == 0xff)) &&
+            left.SamePayload(right, terms_))
+          return left;
       }
       // The decoder already shifted the immediate within one lane.
       // Repeat that lane within each independently tracked half.

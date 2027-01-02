@@ -1994,6 +1994,17 @@ void SealedReads(const Tools& tools, bool big) {
       {"vector_select", "adr x8,.Lleaf\ndup v0.2d,x8\nadr x9,.Lleaf\nins v1.d[1],x9\n"
                         "bsl v2.16b,v0.16b,v1.16b\numov x9,v2.d[1]\nblr x9"},
       {"vector_mask", "adr x8,.Lleaf\nfmov d0,x8\norr v0.2s,#0\nmov v1.8b,v0.8b\nfmov x9,d1\nblr x9"},
+      {"vector_min", "adr x8,.Lleaf\ndup v0.2d,x8\nadr x9,.Lleaf\nins v31.d[1],x9\n"
+                     "smin v31.16b,v0.16b,v31.16b\numov x9,v31.d[1]\nblr x9"},
+      {"vector_max", "adr x8,.Lleaf\nfmov d1,x8\numax v1.4h,v1.4h,v1.4h\nfmov x9,d1\nblr x9"},
+      {"vector_halving", "adr x8,.Lleaf\nfmov d0,x8\nfmov d1,x8\nshadd v0.2s,v0.2s,v1.2s\n"
+                         "urhadd v2.8b,v1.8b,v0.8b\nfmov x9,d2\nblr x9"},
+      {"vector_min_conflict", "adr x8,.Lleaf\ndup v0.2d,x8\nadr x9,.Lother\nins v0.d[1],x9\n"
+                             "dup v1.2d,x8\numin v2.4s,v0.4s,v1.4s\numov x9,v2.d[1]\nblr x9", unknown_target},
+      {"vector_pairwise", "adr x8,.Lleaf\nfmov d0,x8\nsmaxp v1.8b,v0.8b,v0.8b\nfmov x9,d1\nblr x9",
+                          unknown_target},
+      {"vector_halving_loop", "adr x8,.Lleaf\nfmov d0,x8\nfmov d1,x8\n1: srhadd v2.4h,v0.4h,v1.4h\n"
+                              "fmov d1,x1\ncbnz x0,1b\nfmov x9,d2\nblr x9", unknown_target},
       {"vector_partial_equal", "adr x8,.Lleaf\ndup v0.2d,x8\nins v0.h[2],v0.h[6]\nfmov x9,d0\nblr x9"},
       {"vector_join", "cbz x0,1f\nadr x8,.Lleaf\nfmov d0,x8\nb 2f\n"
                       "1: adr x9,.Lleaf\ndup v0.2d,x9\n2: fmov x9,d0\nblr x9"},
