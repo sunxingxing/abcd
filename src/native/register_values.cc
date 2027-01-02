@@ -4006,7 +4006,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       if (plan[i].right) {
         if (effect.plain_memory || ((origins || observations) && op.PlainFieldPair())) {
           projection.local_base_sites.push_back(static_cast<Id>(i));
-        } else if (origins && !layout->reading_calls.empty() && WritebackField(op)) {
+        } else if (origins && WritebackField(op)) {
           // Bind read the operand before the successful-edge kill below.
           projection.local_base_sites.push_back(static_cast<Id>(i));
           extra_writebacks = true;
@@ -4927,13 +4927,6 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
           if (!load.valid || !detail::CoalesceDirect(load.pointee, detail::MemberAnchor::kInterior))
             load.pointee.clear();
       }
-      // Only the historical query consumes the extra sites. Restore the
-      // original sparse list for local naming and entry/response layouts.
-      if (extra_writebacks)
-        std::erase_if(projection.local_base_sites, [&](Id site) {
-          const auto& op = *flow_.graph[site].operation;
-          return op.memory.Writeback() && !op.PlainFieldPair();
-        });
     }
     // Different writers can still compute the same entry-relative address.
     // Only this field query may equate them. A historical load or a call
@@ -4985,6 +4978,17 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       }
     };
     std::optional<graph::PhiOriginSearch<EntryAddresses>> address_search;
+    // A physical base is an address even if the cursor advances or the
+    // subscript stride does not justify an array. A computed register
+    // sum, however, does not distinguish its addends' roles.
+    const auto observe_base = [&](Id id) {
+      if (!search) search.emplace(bases, &memory_);
+      const auto [base, producer] = adjusted_base((*search)(bases.Origin(id)));
+      if (base && base->kind == Source::Kind::kLoad && !base->computed_index &&
+          producer < plan.size())
+        plan[producer].ObserveFieldAddress(base->part);
+      return base;
+    };
     auto from_entry = [&](Id id, unsigned reg) {
       return reg < entry.size() && entry[reg] && info[entry[reg]].entry_phi &&
              id > zero && entries({absent, id}) == entry[reg];
@@ -5028,13 +5032,17 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       }
       const auto id = plan[site].right;
       const bool indexed = access.memory.mode == AddressMode::kRegisterOffset;
+      if (origins && access.memory.Writeback()) {
+        if (id > zero && WritebackField(access)) observe_base(id);
+        // Only pairs already participated in the storage observations.
+        if (!access.PlainFieldPair()) continue;
+      }
       if (origins && access.ReadingFieldAccess() && id > zero) {
         auto origin = entries({absent, id});
-        if (origin == absent && (!indexed || detail::ReadingElementBytes(access, roles_))) {
-          if (!search) search.emplace(bases, &memory_);
-          const auto input = bases.Origin(id);
-          auto [base, producer] = adjusted_base((*search)(input));
-          if (!base) {
+        if (origin == absent) {
+          auto base = observe_base(id);
+          const bool project = !indexed || detail::ReadingElementBytes(access, roles_);
+          if (!base && project) {
             if (!address_search)
               address_search.emplace(EntryAddresses{sealed, representatives, addresses}, &memory_);
             const auto address = (*address_search)({absent, id});
@@ -5044,12 +5052,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
               if (base) base->value = delta;
             }
           }
-          // A register sum establishes an address for the result only.
-          // Either addend could be the offset, even for two lanes of one load.
-          if (base && base->kind == Source::Kind::kLoad && !base->computed_index &&
-              producer < plan.size())
-            plan[producer].ObserveFieldAddress(base->part);
-          if (base && base->kind == Source::Kind::kEntry && !base->computed_index) {
+          if (project && base && base->kind == Source::Kind::kEntry && !base->computed_index) {
             const auto delta = std::bit_cast<std::int64_t>(base->value);
             const auto offset = ir::MemoryRange::Shift(access.AccessDisplacement(), delta);
             // Indexed accesses retain their live subscript. Only the
@@ -5124,6 +5127,13 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       plan[source].repeated_address |= plan[source].loaded_address;
       plan[source].loaded_address = true;
     }
+    // Extra cursor reads are witnesses only. They cannot contribute to
+    // local naming or to the entry and response layouts.
+    if (extra_writebacks)
+      std::erase_if(projection.local_base_sites, [&](Id site) {
+        const auto& op = *flow_.graph[site].operation;
+        return op.memory.Writeback() && !op.PlainFieldPair();
+      });
   }
   if (mirror_leaf || mode == JoinMode::kStateRegions) {
     // A single consumer can reuse an existing local through a copy, or a

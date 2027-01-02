@@ -374,6 +374,8 @@ void ImageBases(const Tools& tools, bool big) {
       Function("pair_call", "ldp x6,x7,[x2,#8]\nblr x7\nret") +
       Function("pair_data", "ldp x6,x7,[x2,#8]\nldr w9,[x6]\nblr x3\nret") +
       Function("pair_adjusted", "ldp x6,x7,[x2,#8]\nadd x10,x6,#16\nldr w9,[x10]\nblr x3\nret") +
+      Function("pair_cursor", "ldp x6,x7,[x2,#8]\nsub x10,x7,#4\nldr w9,[x10],#8\nblr x3\nret") +
+      Function("pair_unscaled", "ldp x6,x7,[x2,#8]\nldr w9,[x6,x7]\nblr x3\nret") +
       Function("pair_sum", "ldp x6,x7,[x2,#8]\nadd x10,x6,x7\nldr w9,[x10]\nblr x3\nret") +
       Function("pair_reverse_sum", "ldp x6,x7,[x2,#8]\nadd x10,x7,x6\nldr w9,[x10]\nblr x3\nret") +
       Function("pair_preserved", "ldp x19,x20,[x2,#8]\nblr x3\nblr x19\nret") +
@@ -420,13 +422,15 @@ void ImageBases(const Tools& tools, bool big) {
           reading_text("shifted").find("entry0_field_minus_4.store_") != string::npos, shifted.dump());
   const auto& pair = bases_of("shifted_pair").front();
   for (const string symbol : {"pair_call", "pair_data", "pair_adjusted", "pair_both",
-                              "pair_killed", "pair_preserved", "pair_sum", "pair_reverse_sum"}) {
+                              "pair_killed", "pair_preserved", "pair_sum", "pair_reverse_sum",
+                              "pair_cursor", "pair_unscaled"}) {
     const auto& fields = bases_of(symbol).front().at("members");
     const auto text = reading_text(symbol);
     Require(fields.size() == 2, fields.dump());
     for (unsigned lane = 0; lane < 2; ++lane) {
       const bool address = symbol == "pair_both" ||
-          (lane ? symbol == "pair_call" : symbol == "pair_data" || symbol == "pair_adjusted");
+          (lane ? symbol == "pair_call" || symbol == "pair_cursor"
+                : symbol == "pair_data" || symbol == "pair_adjusted" || symbol == "pair_unscaled");
       const auto& field = fields.at(lane);
       Require(field.at("displacement") == 8 + lane * 8 &&
               (field.contains("uses") && field.at("uses").value("address", false)) == address &&
@@ -515,7 +519,33 @@ void run(RegisterState& s) {
   unsigned site;
 )" + rebased + R"(
 }
+struct Cursor {
+static RegisterState normal_return_of(u64 target, RegisterState s, unsigned offset) {
+  if (target != 16 || offset != 12 || s.accesses != 3 || s.x10 != 76) throw 2;
+  s.x0 = 99;
+  return s;
+}
+static void run(RegisterState& s) {
+  unsigned site;
+)" + reading_text("pair_cursor") + R"(
+}
+};
 int main() {
+  for (int fault : {-1, 0, 1, 2}) {
+    RegisterState s;
+    s.x0 = 0; s.x2 = 16; s.fault = fault;
+    constexpr unsigned low = )" + std::to_string(big ? 7 : 0) + R"(;
+    s.memory[24 + low] = 44;
+    s.memory[32 + low] = 72;
+    s.memory[68 + low / 2] = 57;
+    try { Cursor::run(s); if (fault >= 0) return 6; }
+    catch (int error) { if (error != 1 || fault < 0) return 7; }
+    const bool pair_done = fault < 0 || fault == 2;
+    if (s.accesses != unsigned(fault < 0 ? 3 : fault + 1) ||
+        s.x6 != (pair_done ? 44 : 0) || s.x7 != (pair_done ? 72 : 0) ||
+        s.x9 != (fault < 0 ? 57 : 0) || s.x10 != (fault < 0 ? 76 : pair_done ? 68 : 0) ||
+        s.x0 != (fault < 0 ? 99 : 0)) return 8;
+  }
   for (int fault : {-1, 0, 1}) {
     RegisterState s;
     s.x0 = 34; s.x1 = 64; s.x2 = 92; s.fault = fault;
@@ -891,6 +921,15 @@ void ReadingControl(const Tools& tools, bool big) {
       Function("loaded_saved_base", "mov x19,x0\nmov x0,x2\nldr x9,[x19,#8]\nmov x10,x9\nblr x10\nret") +
       Function("loaded_lost_base", "mov x19,x0\nblr x3\nldr x9,[x19,#8]\nmov x10,x9\nblr x10\nret") +
       Function("loaded_offset", "ldr x9,[x0,#8]\nsub x10,x9,#24\nldr w8,[x10,#4]\nblr x3\nret") +
+      Function("loaded_post", "ldr x9,[x0,#8]\nldr w8,[x9],#4\nblr x3\nret") +
+      Function("loaded_post_jump", "ldr x9,[x0,#8]\nldr w8,[x9],#4\nbr x3") +
+      Function("loaded_pre", "ldr x9,[x0,#8]\nmov x10,x9\nstrh w8,[x10,#-2]!\nblr x3\nret") +
+      Function("loaded_vector", "ldr x9,[x0,#8]\nldr q9,[x9],#16\nblr x3\nret") +
+      Function("loaded_pair", "ldr x9,[x0,#8]\nldp x6,x7,[x9,#16]!\nblr x3\nret") +
+      Function("loaded_unscaled", "ldr x9,[x0,#8]\nmov x10,x9\nldr w8,[x10,x1]\nblr x3\nret") +
+      Function("loaded_index", "ldr x9,[x0,#8]\nldr w8,[x1,x9]\nblr x3\nret") +
+      Function("loaded_post_sum", "ldr x9,[x0,#8]\nadd x10,x9,x1\nldr w8,[x10],#4\nblr x3\nret") +
+      Function("loaded_post_kill", "ldr x9,[x0,#8]\nmov x9,x1\nldr w8,[x9],#4\nblr x3\nret") +
       Function("loaded_sum", "ldr x9,[x0,#8]\nadd x10,x9,x1\nldr w8,[x10]\nblr x3\nret") +
       Function("loaded_narrow", "ldr x9,[x0,#8]\nadd w10,w9,#8\nldr w8,[x10]\nblr x3\nret") +
       Function("loaded_changed", "ldr x9,[x0,#8]\ncbz x1,1f\nmov x9,x2\n1: ldr w8,[x9]\nblr x3\nret") +
@@ -1198,12 +1237,27 @@ void ReadingControl(const Tools& tools, bool big) {
     Require(body(name).find("EntryRecord") == string::npos, body(name));
   Require(!rows.at("loaded_lost_base").at("reading").contains("entry_bases") &&
           body("loaded_lost_base").find("entry0_field_8") == string::npos, body("loaded_lost_base"));
+  const auto& cursor_jump = rows.at("loaded_post_jump");
+  const auto& cursor_view = cursor_jump.at("reading");
+  const auto cursor_text = cli_fixture::Read(fs::path(output) / cursor_view.at("path").get<string>());
+  const auto& cursor_field = cursor_view.at("entry_bases").front().at("fixed_access");
+  Require(cursor_jump.at("recovery_level") == "partial" && !cursor_jump.contains("source") &&
+          cursor_jump.at("refused") == "unproven_register_target" &&
+          cursor_view.at("continuation") == "bounded_paths" && !cursor_view.at("executable").get<bool>() &&
+          cursor_field.at("uses").at("address") && cursor_field.at("displacement") == 8 &&
+          cursor_field.at("bits") == 64 && cursor_field.at("read") && !cursor_field.at("write") &&
+          cursor_text.find("GuestAddressField entry0_field_8{s.x0 + 8ull}") != string::npos &&
+          cursor_text.find("entry0_field_8.load_") != string::npos, cursor_jump.dump() + cursor_text);
   for (auto name : {"loaded_target", "loaded_data", "loaded_replaced", "loaded_copy", "loaded_offset",
-                    "loaded_saved_base",
+                    "loaded_saved_base", "loaded_post", "loaded_pre", "loaded_vector", "loaded_pair",
+                    "loaded_unscaled", "loaded_index", "loaded_post_sum", "loaded_post_kill",
                     "loaded_sum", "loaded_narrow", "loaded_changed"}) {
     const auto code = body(name);
     const bool address = string(name) == "loaded_target" || string(name) == "loaded_copy" ||
-                         string(name) == "loaded_offset" || string(name) == "loaded_saved_base";
+                         string(name) == "loaded_offset" || string(name) == "loaded_saved_base" ||
+                         string(name) == "loaded_post" || string(name) == "loaded_pre" ||
+                         string(name) == "loaded_vector" || string(name) == "loaded_pair" ||
+                         string(name) == "loaded_unscaled";
     Require((code.find("GuestAddressField entry0_field_8{s.x0 + 8ull}") != string::npos) == address &&
             (code.find("entry0_field_8.load_") != string::npos) == address, code);
     const auto& access = rows.at(name).at("reading").at("entry_bases").front().at("fixed_access");
