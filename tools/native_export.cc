@@ -2799,6 +2799,68 @@ Json DescribeSymbol(const artifact::VersionedSymbol& symbol) {
   return entry;
 }
 
+void DescribeRequiredSymbol(Json& site, const RequiredChain::Symbol& declaration, std::string_view soname) {
+  if (const auto* imported = std::get_if<std::reference_wrapper<const artifact::UndefinedSymbol>>(&declaration)) {
+    const auto& symbol = imported->get();
+    auto& entry = site["import"];
+    entry = {{"index", symbol.index}, {"name", symbol.name}, {"weak", symbol.weak}};
+    DescribeVersion(entry, symbol);
+  } else {
+    site["definition"] = DescribeSymbol(
+        std::get<std::reference_wrapper<const artifact::VersionedSymbol>>(declaration));
+    site["soname"] = soname;
+  }
+}
+
+// Publish each settled implementation once, even with nested fan-out.
+// A path ends at a declaration or continues to another physical body.
+void DescribeRequiredBranches(Json& nodes, Json& endpoint, const RequiredChain& root, std::string_view soname) {
+  const auto name = [](const RequiredChain& chain) { return "function_" + std::to_string(chain.EntryFunction()); };
+  endpoint = {{"branch_root", name(root)}, {"entry_binding", RequiredBinding(root.entry_binding)},
+              {"normal_paths_only", true}, {"maximum_hops", root.hops},
+              {"maximum_assumed_local_bindings", root.assumed_local_bindings},
+              {"maximum_local_tail_hops", root.local_tail_hops},
+              {"maximum_exception_boundaries", root.exception_boundaries}};
+  std::vector<const RequiredChain*> work{&root};
+  while (!work.empty()) {
+    const auto& chain = *work.back();
+    work.pop_back();
+    const auto id = name(chain);
+    if (nodes.contains(id)) continue;
+    auto& node = nodes[id];
+    auto& sites = node["calls"] = Json::array();
+    const auto append = [&](std::size_t offset, bool tail) -> Json& {
+      sites.push_back({{"byte_offset", offset}, {"tail", tail}});
+      return sites.back();
+    };
+    const auto follow = [&](Json& site, RequiredChain::Binding binding, const RequiredChain& suffix) {
+      site["target_function"] = name(suffix);
+      site["binding"] = RequiredBinding(binding);
+      work.push_back(&suffix);
+    };
+    if (const auto& step = chain.step) {
+      const auto& next = step->suffix.get();
+      if (chain.exception_boundaries > next.exception_boundaries) node["exception_boundary"] = ExceptionBoundary();
+      follow(append(step->offset, step->tail), step->binding, next);
+      continue;
+    }
+    if (chain.endpoint_omits_handlers) node["exception_boundary"] = ExceptionBoundary();
+    if (const auto* branches = std::get_if<RequiredChain::Branches>(&chain.declaration)) {
+      for (const auto& branch : *branches) {
+        auto& site = append(branch.offset, branch.tail);
+        if (const auto* target = std::get_if<RequiredChain::Branch::Target>(&branch.destination))
+          follow(site, target->binding, target->suffix.get());
+        else DescribeRequiredSymbol(site, std::get<RequiredChain::Symbol>(branch.destination), soname);
+      }
+    } else {
+      DescribeRequiredSymbol(append(chain.endpoint_offset, chain.endpoint_tail),
+                             std::get<RequiredChain::Symbol>(chain.declaration), soname);
+      for (const auto& other : chain.alternatives)
+        DescribeRequiredSymbol(append(other.offset, other.tail), other.symbol, soname);
+    }
+  }
+}
+
 void DescribeLoaderReferences(Json& row, const artifact::ModuleInfo& module, artifact::VirtualAddress entry) {
   const auto refs = std::ranges::equal_range(module.resolvers, entry.value, {},
       [](const artifact::ResolverReference& ref) { return ref.entry.value; });
@@ -5814,6 +5876,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
         std::size_t emitted = 0, regions = 0, checked_returns = 0, conditional = 0;
         Json entries = Json::array();
         Json required_steps = Json::object();
+        Json required_branches = Json::object();
         Json required_sets = Json::object();
         std::vector<CallBlocker> blockers(functions.size());
         entries.get_ref<Json::array_t&>().reserve(functions.size());
@@ -6240,7 +6303,16 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
               if (const auto& terminal = body->nonreturning_call) {
                 auto& condition = view["requires_no_normal_return"];
                 condition = {{"byte_offset", terminal->offset}, {"binding_verified", false}};
-                if (const auto& chain = terminal->local_chain) {
+                const auto& chain = terminal->local_chain;
+                if (chain && std::holds_alternative<RequiredChain::Branches>(chain->declaration)) {
+                  DescribeRequiredBranches(required_branches, condition["local_chain"], *chain,
+                                           description.module->name);
+                  header += "// Normal paths only. Assumes no normal reply at every declaration in the branches of function_" +
+                            std::to_string(chain->EntryFunction()) + ".\n";
+                  if (chain->exception_boundaries)
+                    header += "// Stop on throw or fault in the local chain. Handler continuations are unknown.\n";
+                  header += "// Assumes the local call at +";
+                } else if (chain) {
                   auto& endpoint = condition["local_chain"];
                   const auto function = "function_" + std::to_string(chain->endpoint_function);
                   endpoint = {{"hops", chain->hops}, {"endpoint_function", function},
@@ -6251,24 +6323,12 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                   if (chain->local_tail_hops) endpoint["local_tail_hops"] = chain->local_tail_hops;
                   if (chain->assumed_local_bindings)
                     endpoint["assumed_local_bindings"] = chain->assumed_local_bindings;
-                  const auto describe = [&](Json& site, const auto& declaration) {
-                    if (auto* imported = std::get_if<std::reference_wrapper<const artifact::UndefinedSymbol>>(
-                            &declaration)) {
-                      const auto& symbol = imported->get();
-                      auto& entry = site["import"];
-                      entry = {{"index", symbol.index}, {"name", symbol.name}, {"weak", symbol.weak}};
-                      DescribeVersion(entry, symbol);
-                    } else {
-                      site["definition"] = DescribeSymbol(
-                          std::get<std::reference_wrapper<const artifact::VersionedSymbol>>(declaration));
-                      site["soname"] = description.module->name;
-                    }
-                  };
+                  const auto& symbol = std::get<RequiredChain::Symbol>(chain->declaration);
                   header += "// Normal paths only. Assumes no normal reply at ";
                   if (chain->alternatives.empty()) {
                     endpoint["endpoint_offset"] = chain->endpoint_offset;
                     if (chain->endpoint_tail) endpoint["endpoint_tail"] = true;
-                    describe(endpoint, chain->declaration);
+                    DescribeRequiredSymbol(endpoint, symbol, description.module->name);
                     header += function + " +" + std::to_string(chain->endpoint_offset);
                   } else {
                     endpoint["endpoint_set"] = function;
@@ -6276,10 +6336,10 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                       auto& sites = required_sets[function] = Json::array();
                       const auto append = [&](std::size_t offset, bool tail, const auto& declaration) {
                         Json site{{"byte_offset", offset}, {"tail", tail}};
-                        describe(site, declaration);
+                        DescribeRequiredSymbol(site, declaration, description.module->name);
                         sites.push_back(std::move(site));
                       };
-                      append(chain->endpoint_offset, chain->endpoint_tail, chain->declaration);
+                      append(chain->endpoint_offset, chain->endpoint_tail, symbol);
                       for (const auto& other : chain->alternatives)
                         append(other.offset, other.tail, other.symbol);
                     }
@@ -7293,6 +7353,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
         if (!relative_groups.empty()) manifest["relative_jump_tables"] = std::move(relative_groups);
         if (!callback_tables.empty()) manifest["callback_tables"] = std::move(callback_tables);
         if (!required_steps.empty()) manifest["required_call_steps"] = std::move(required_steps);
+        if (!required_branches.empty()) manifest["required_call_branches"] = std::move(required_branches);
         if (!required_sets.empty()) manifest["required_call_sets"] = std::move(required_sets);
         manifest["entries"] = std::move(entries);
         ResolveBlockers(blockers);

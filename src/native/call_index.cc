@@ -3402,7 +3402,8 @@ static std::optional<std::size_t> InstallReadingExits(
 }
 
 CallIndex::ResumeRequirements CallIndex::RequiredResumeCalls(std::size_t index,
-    const std::function<bool(const artifact::ReadingCall&)>& terminal) const {
+    const std::function<bool(const artifact::ReadingCall&)>& terminal,
+    const std::function<bool(const artifact::ReadingCall&)>& local) const {
   if (index >= functions_.size() || model_ == AddressModel::kSections) return {};
   const auto& fn = functions_[index];
   const auto* start = std::get_if<artifact::VirtualAddress>(&fn.start);
@@ -3486,7 +3487,8 @@ CallIndex::ResumeRequirements CallIndex::RequiredResumeCalls(std::size_t index,
     }
     // Test the whole set once. Suppress continuations, including a tail's
     // synthetic exit edge, without modifying the physical graph.
-    if (result.alternatives.size() >= 2) {
+    const auto covers = [&] {
+      if (result.alternatives.size() < 2) return false;
       std::vector<std::uint8_t> cut(flow.graph.size());
       for (const auto& call : result.alternatives) cut[call.offset / 4] = 1;
       const auto remaining = graph::BuildDominanceIndex(NormalReplies{flow.graph, cut},
@@ -3495,10 +3497,23 @@ CallIndex::ResumeRequirements CallIndex::RequiredResumeCalls(std::size_t index,
         std::erase_if(result.alternatives, [&](const auto& call) {
           return !remaining.forward.nodes[call.offset / 4].begin;
         });
-        return result;
+        return true;
       }
+      return false;
+    };
+    if (!covers()) {
+      // A second cut may depend on local suffixes. Keep the first
+      // reachable sites in physical order, never a site after the cut.
+      const auto direct = result.alternatives.size();
+      result.alternatives.clear();
+      for (const auto& call : summary.calls) {
+        const ir::BlockId site{static_cast<std::uint32_t>(call.offset / 4)};
+        if (!call.target_register && dominance.forward.nodes[site.value].begin &&
+            !dominance.forward.Dominates(site, exit) && (terminal(call) || local(call)))
+          result.alternatives.push_back(call);
+      }
+      if (result.alternatives.size() == direct || !covers()) result.alternatives.clear();
     }
-    result.alternatives.clear();
     return result;
   } catch (graph::DominatorError) {
     return {};

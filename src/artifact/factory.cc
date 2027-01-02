@@ -168,7 +168,7 @@ const VersionedSymbol* TerminalDefinition(const Backend& backend, const ReadingC
 }
 
 using Terminal = RecoveryEvidence::ConditionalBody::NonreturningCall;
-using Declaration = decltype(Terminal::LocalChain::declaration);
+using Declaration = Terminal::LocalChain::Symbol;
 
 std::optional<Declaration> TerminalDeclaration(const Backend& backend, const ModuleInfo& module,
                                                const ReadingCall& call) {
@@ -227,7 +227,19 @@ class TerminalChains {
                                              std::size_t index) {
     if (auto it = suffixes_.find(index); it != suffixes_.end()) return it->second;
     using Chain = Terminal::LocalChain;
-    struct Caller { std::size_t function, offset; bool tail; Binding binding; bool omits_handlers; };
+    using Branch = Chain::Branch;
+    struct Group {
+      std::vector<std::optional<Branch>> sites;
+      std::size_t remaining;
+    };
+    std::map<std::size_t, Group> groups;
+    struct Caller {
+      std::size_t function, offset;
+      bool tail;
+      Binding binding;
+      bool omits_handlers;
+      std::optional<std::size_t> branch{};
+    };
     struct Witness {
       std::size_t function;
       Chain chain;
@@ -243,6 +255,32 @@ class TerminalChains {
     std::vector<std::size_t> work{index};
     callers.try_emplace(index);
     const auto propagate = [&](Caller caller, const Chain& suffix) {
+      if (caller.branch) {
+        auto& group = groups.at(caller.function);
+        group.sites[*caller.branch] = Branch{caller.offset, caller.tail,
+                                             Branch::Target{caller.binding, std::cref(suffix)}};
+        if (--group.remaining) return;
+        // Every path has a settled witness. Counts bound any single
+        // path, not the sum of mutually exclusive suffixes.
+        auto& sites = branches_[caller.function];
+        sites.reserve(group.sites.size());
+        for (auto& site : group.sites) sites.push_back(std::move(*site));
+        Chain chain{1, caller.function, sites.front().offset, Chain::Branches{sites}};
+        chain.endpoint_omits_handlers = caller.omits_handlers;
+        for (const auto& site : sites) {
+          const auto* target = std::get_if<Branch::Target>(&site.destination);
+          if (!target) continue;
+          const auto& next = target->suffix.get();
+          chain.hops = std::max(chain.hops, 1 + next.hops);
+          chain.local_tail_hops = std::max(chain.local_tail_hops, site.tail + next.local_tail_hops);
+          chain.exception_boundaries = std::max(chain.exception_boundaries, next.exception_boundaries);
+          chain.assumed_local_bindings = std::max(chain.assumed_local_bindings,
+              next.assumed_local_bindings + (target->binding != Binding::kLocalEntry));
+        }
+        chain.exception_boundaries += caller.omits_handlers;
+        ready.push({caller.function, chain});
+        return;
+      }
       auto chain = suffix;
       chain.step = Chain::Step{caller.function, caller.offset, caller.tail, caller.binding, std::cref(suffix)};
       ++chain.hops;
@@ -261,6 +299,8 @@ class TerminalChains {
       };
       const auto required = calls.RequiredResumeCalls(owner, [&](const ReadingCall& call) {
         return declaration(call).has_value();
+      }, [&](const ReadingCall& call) {
+        return Target(entries, call).has_value();
       });
       const auto endpoint = [&](const ReadingCall& call, Declaration symbol) {
         Chain chain{1, owner, call.offset, symbol, 0, call.tail};
@@ -268,7 +308,8 @@ class TerminalChains {
         chain.exception_boundaries = required.omits_handlers;
         return chain;
       };
-      if (!required.alternatives.empty()) {
+      if (!required.alternatives.empty() && std::ranges::all_of(required.alternatives,
+              [&](const auto& call) { return declaration(call).has_value(); })) {
         const auto& first = required.alternatives.front();
         auto chain = endpoint(first, *declaration(first));
         auto& others = alternatives_[owner];
@@ -287,17 +328,32 @@ class TerminalChains {
         }
       }
       if (direct) continue;
-      for (const auto& call : required.mandatory) {
+      const auto subscribe = [&](const ReadingCall& call, std::optional<std::size_t> branch) {
         const auto child = Target(entries, call);
-        if (!child) continue;
-        const Caller caller{owner, call.offset, call.tail, BindingOf(call), required.omits_handlers};
+        if (!child) return;
+        const Caller caller{owner, call.offset, call.tail, BindingOf(call), required.omits_handlers, branch};
         if (auto it = suffixes_.find(*child); it != suffixes_.end()) {
           if (it->second) propagate(caller, *it->second);
-          continue;
+          return;
         }
         auto [target, fresh] = callers.try_emplace(*child);
         if (fresh) work.push_back(*child);
         target->second.push_back(caller);
+      };
+      for (const auto& call : required.mandatory) subscribe(call, {});
+      if (!required.alternatives.empty()) {
+        auto& group = groups[owner];
+        group.remaining = required.alternatives.size();
+        group.sites.resize(group.remaining);
+        for (std::size_t n = 0; n < required.alternatives.size(); ++n) {
+          const auto& call = required.alternatives[n];
+          if (auto symbol = declaration(call)) {
+            group.sites[n] = Branch{call.offset, call.tail, *symbol};
+            --group.remaining;
+          }
+        }
+        for (std::size_t n = 0; n < required.alternatives.size(); ++n)
+          if (!group.sites[n]) subscribe(required.alternatives[n], n);
       }
     }
     // Each edge strictly increases (exception boundaries, assumed bindings,
@@ -318,6 +374,7 @@ class TerminalChains {
   std::mutex mutex_;
   std::map<std::size_t, std::optional<Terminal::LocalChain>> suffixes_;
   std::map<std::size_t, std::vector<Terminal::LocalChain::Alternative>> alternatives_;
+  std::map<std::size_t, std::vector<Terminal::LocalChain::Branch>> branches_;
 };
 
 // Keep the ABI assumption out of the solver and its transitive contracts.

@@ -1286,13 +1286,26 @@ struct RecoveryEvidence {
       // The endpoint symbol belongs to this module. No runtime binding.
       struct LocalChain {
         std::size_t hops, endpoint_function, endpoint_offset;
-        std::variant<std::reference_wrapper<const UndefinedSymbol>,
-                     std::reference_wrapper<const VersionedSymbol>> declaration;
+        using Symbol = std::variant<std::reference_wrapper<const UndefinedSymbol>,
+                                    std::reference_wrapper<const VersionedSymbol>>;
+        // A branch group must cover every normal exit. Its local edges
+        // refer only to previously settled, immutable suffixes.
+        enum class Binding { kLocalEntry, kPreemptible, kProcedureDefinition };
+        struct Branch {
+          struct Target {
+            Binding binding;
+            std::reference_wrapper<const LocalChain> suffix;
+          };
+          std::size_t offset;
+          bool tail;
+          std::variant<Symbol, Target> destination;
+        };
+        using Branches = std::span<const Branch>;
+        std::variant<Symbol, Branches> declaration;
         std::size_t local_tail_hops = 0;
         bool endpoint_tail = false;
         // Includes the edge into the first local body, never the declaration.
         std::size_t assumed_local_bindings = 0;
-        enum class Binding { kLocalEntry, kPreemptible, kProcedureDefinition };
         Binding entry_binding = Binding::kLocalEntry;
         // Only settled suffixes, borrowed from this backend during Visit.
         // A declaration ends the chain without another local transfer.
@@ -1308,7 +1321,7 @@ struct RecoveryEvidence {
         struct Alternative {
           std::size_t offset;
           bool tail;
-          decltype(declaration) symbol;
+          Symbol symbol;
         };
         std::span<const Alternative> alternatives{};
         // Count physical bodies where the witness stops on throw or fault.

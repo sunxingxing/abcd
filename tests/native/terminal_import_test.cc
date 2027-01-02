@@ -384,6 +384,15 @@ void CheckChains(const string& cli, const string& clang, const string& linker, b
   emit("split", "cbz x2,1f\nbl abort\nbl exit\nret\n1: b exit");
   emit("split_bypass", "cbz x3,2f\ncbz x2,1f\nbl abort\nret\n1: b exit\n2: ret");
   emit("via_split_bypass", "bl split_bypass");
+  emit("nested_split", "cbz x2,1f\nbl separate\nret\n1: b two_tails");
+  emit("branch_root", "bl nested_split");
+  emit("branch_again", "bl nested_split");
+  emit("branch_cycle", "cbz x0,1f\nb joined\n1: bl branch_cycle\nret");
+  emit("via_branch_cycle", "bl branch_cycle");
+  emit("branch_return", "cbz x0,1f\nb joined\n1: b ordinary");
+  emit("via_branch_return", "bl branch_return");
+  emit("branch_guard", "cbz x0,1f\nb landing_end\n1: b exposed");
+  emit("branch_guard_root", "bl branch_guard");
   constexpr unsigned counts[]{200, 201, 400, 800};
   for (unsigned count : counts) {
     const auto target = "fan" + std::to_string(count);
@@ -392,6 +401,12 @@ void CheckChains(const string& cli, const string& clang, const string& linker, b
     for (unsigned i = 1; i < count; ++i)
       body += "cmp x2,#" + std::to_string(i) + "\nb.ne 1f\nb abort\n1: ";
     emit(target, body + "b exit");
+    const auto local = "local_" + target;
+    emit("root_" + local, "bl " + local);
+    body.clear();
+    for (unsigned i = 1; i < count; ++i)
+      body += "cmp x2,#" + std::to_string(i) + "\nb.ne 1f\nb joined\n1: ";
+    emit(local, body + "b separate");
   }
   emit("callback_bypass", "cbz x0,1f\nbl abort\nret\n1: blr x3");
   emit("callback_exit", "bl observer\nblr x2");
@@ -503,7 +518,31 @@ void CheckChains(const string& cli, const string& clang, const string& linker, b
               site.dump());
     }
   }
-  int accepted = 0, rejected = 0, additional = 0, grouped = 0;
+  const auto& branches = manifest.at("required_call_branches");
+  Require(!branches.contains(ids.at("branch_cycle")) && !branches.contains(ids.at("branch_return")),
+          "unproved alternatives");
+  const auto& fork = branches.at(ids.at("nested_split")).at("calls");
+  Require(fork.size() == 2 && fork.at(0).at("byte_offset") == 4 && !fork.at(0).at("tail") &&
+          fork.at(0).at("target_function") == ids.at("separate") &&
+          fork.at(1).at("target_function") == ids.at("two_tails") && fork.at(1).at("tail") &&
+          fork.at(1).at("binding") == "local_entry", fork.dump());
+  const auto& mixed = branches.at(ids.at("two_tails")).at("calls");
+  Require(mixed.size() == 2 && mixed.at(0).at(imported ? "import" : "definition").at("name") == "abort" &&
+          mixed.at(1).at("target_function") == ids.at("step0") &&
+          branches.at(ids.at("step" + std::to_string(depth - 1))).at("calls").size() == 1 &&
+          branches.at(ids.at("separate")).at("calls").size() == 2, mixed.dump());
+  for (unsigned count : counts) {
+    const auto& sites = branches.at(ids.at("local_fan" + std::to_string(count))).at("calls");
+    Require(sites.size() == count, "missing local branch");
+    for (unsigned i = 0; i < count; ++i) {
+      const bool last = i + 1 == count;
+      const auto& site = sites.at(i);
+      Require(site.at("byte_offset") == i * 12 + (last ? 0 : 8) && site.at("tail") &&
+              site.at("target_function") == ids.at(last ? "separate" : "joined") &&
+              site.at("binding") == "local_entry", site.dump());
+    }
+  }
+  int accepted = 0, rejected = 0, additional = 0, grouped = 0, branched = 0;
   for (const auto& row : rows) {
     const auto name = row.at("symbol").get<string>();
     const auto view = row.value("conditional_reading", Json::object());
@@ -604,6 +643,27 @@ void CheckChains(const string& cli, const string& clang, const string& linker, b
       ++grouped;
       continue;
     }
+    if (name == "via_two_tails" || name == "via_tail" || name == "branch_root" ||
+        name == "branch_again" || name == "branch_guard_root") {
+      const auto& evidence = view.at("requires_no_normal_return");
+      const auto& chain = evidence.at("local_chain");
+      const bool guard = name == "branch_guard_root";
+      const bool nested = name == "branch_root" || name == "branch_again";
+      Require(!evidence.at("binding_verified") && !view.at("executable") && !row.contains("source") &&
+              chain.at("branch_root") == ids.at(guard ? "branch_guard" : nested ? "nested_split" :
+                  name == "via_tail" ? "tail" : "two_tails") &&
+              chain.at("maximum_hops") == (guard ? 2 : depth + (nested ? 2 : 1)) &&
+              !chain.contains("endpoint_offset") && !chain.contains("hops"), chain.dump());
+      if (guard)
+        Require(view.at("fragment") && view.at("requires_local_definitions") &&
+                chain.at("maximum_exception_boundaries") == 1 && chain.at("maximum_assumed_local_bindings") == 1 &&
+                branches.at(ids.at("landing_end")).at("exception_boundary") == boundary, view.dump());
+      Require(Read("out/" + view.at("path").get<string>()).find("unexpected_normal_return(0)") != string::npos &&
+              Read("out/" + row.at("reading").at("path").get<string>()).find("incomplete_before(4)") != string::npos,
+              row.dump());
+      ++branched;
+      continue;
+    }
     if (name.starts_with("via_") || name.starts_with("cycle_")) {
       Require(!view.contains("requires_no_normal_return"), row.dump());
       ++rejected;
@@ -630,7 +690,8 @@ void CheckChains(const string& cli, const string& clang, const string& linker, b
     else Require(chain.at("soname") == "libc.so", row.dump());
     ++accepted;
   }
-  Require(accepted == depth + 1 && rejected == 33 && additional == 35 && grouped == 3, "missing chain cases");
+  Require(accepted == depth + 1 && rejected == 33 && additional == 35 && grouped == 3 && branched == 5,
+          "missing chain cases");
 }
 
 void CheckDefinition(const string& cli, const string& clang, const string& linker) {

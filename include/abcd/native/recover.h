@@ -1666,7 +1666,8 @@ class CallIndex {
     bool omits_handlers = false;
   };
   ResumeRequirements RequiredResumeCalls(std::size_t index,
-      const std::function<bool(const artifact::ReadingCall&)>& terminal) const;
+      const std::function<bool(const artifact::ReadingCall&)>& terminal,
+      const std::function<bool(const artifact::ReadingCall&)>& local) const;
   std::vector<std::size_t> InitialFunctionTable(const artifact::DataWindow& object) const;
 
  private:
