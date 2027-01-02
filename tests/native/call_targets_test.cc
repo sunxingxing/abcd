@@ -384,6 +384,15 @@ void ImageBases(const Tools& tools, bool big) {
                                  "ldurh w7,[x0,#-2]\nsturh w8,[x9,#-10]\nblr x3\nret") +
       Function("shifted_conflict", "ldr w8,[x0]\nadd x9,x0,#2\nstrh w8,[x9]\nblr x3\nret") +
       Function("shifted_join", "add x9,x0,#16\ncbz x2,1f\nadd x9,x1,#16\n1: ldr w8,[x9]\nblr x3\nret") +
+      Function("equal_origin", "cbz x2,1f\nadd x9,x0,#16\nb 2f\n1: add x9,x0,#24\nsub x9,x9,#8\n"
+                               "2: mov x0,x1\nldr x6,[x9,#8]\nblr x6\nret") +
+      Function("equal_loop", "add x9,x0,#16\n1: ldr x6,[x9,#8]\nadd x9,x0,#16\ncbnz x2,1b\nblr x6\nret") +
+      Function("equal_array", "add x9,x0,#16\ncbz x2,1f\nadd x9,x0,#16\n"
+                              "1: mov x10,x9\nldr w6,[x10,x1,lsl #2]\nblr x3\nret") +
+      Function("different_delta", "add x9,x0,#16\ncbz x2,1f\nadd x9,x0,#24\n1: ldr x6,[x9,#8]\nblr x6\nret") +
+      Function("different_epoch", "add x9,x0,#16\ncbz x2,1f\nblr x3\nadd x9,x0,#16\n"
+                                  "1: ldr x6,[x9,#8]\nblr x6\nret") +
+      Function("changing_loop", "add x9,x0,#16\n1: ldr x6,[x9,#8]\nadd x9,x9,#8\ncbnz x2,1b\nblr x6\nret") +
       Function("shifted_narrow", "add w9,w2,#16\nldr w8,[x9]\nblr x3\nret") +
       Function("shifted_expired", "add x9,x2,#16\nblr x3\nldr w8,[x9]\nret") +
       ".data\n.balign 8\n.Lslots: .quad .Lopen,.Lopen+4\n", big);
@@ -429,8 +438,54 @@ void ImageBases(const Tools& tools, bool big) {
   const auto& overlap = bases_of("shifted_conflict").front();
   Require(overlap.at("read") && overlap.at("write") && !overlap.contains("fixed_access") &&
           !overlap.contains("repeated_access") && !overlap.contains("members"), overlap.dump());
-  for (auto symbol : {"shifted_join", "shifted_narrow", "shifted_expired"})
+  for (auto symbol : {"shifted_join", "shifted_narrow", "shifted_expired", "different_delta",
+                      "different_epoch", "changing_loop"})
     Require(!rows.at(symbol).at("reading").contains("entry_bases"), reading_text(symbol));
+  const auto joined = reading_text("equal_origin");
+  Require(reading_text("equal_loop").find("entry0_field_24.load_") != string::npos, reading_text("equal_loop"));
+  Require(reading_text("equal_array").find("entry0_plus_16_elements32") != string::npos, reading_text("equal_array"));
+  Require(joined.find("GuestAddressField entry0_field_24{s.x0 + 24ull}") != string::npos &&
+          joined.find("entry0_field_24.load_") != string::npos, joined);
+  const auto& origin = bases_of("equal_origin").front();
+  Require(origin.at("register") == 0 && origin.at("fixed_access").at("displacement") == 24 &&
+          origin.at("fixed_access").at("uses").at("address") == true, origin.dump());
+  floating_guest::Write("joined.cc", "#define ABCD_TEST_ACCESS_TRACE\n" + cli_fixture::Read(tools.include) + R"(
+#include "abcd/native/guest_field.h"
+struct Trace : RegisterState::AccessObserver {
+  unsigned events = 0;
+  void Before(const RegisterState& s, u64 address, unsigned bytes, bool write, std::array<u64, 2>) override {
+    if (events++ || address != 56 || bytes != 8 || write || s.x0 != 88 || s.x9 != 48) throw 2;
+  }
+};
+RegisterState normal_return_of(u64 target, RegisterState s, unsigned offset) {
+  if (target != 72 || offset != 28 || s.x6 != target || s.accesses != 1) throw 3;
+  s.x0 = 99;
+  return s;
+}
+void return_to(u64, const RegisterState&) {}
+void run(RegisterState& s) {
+  unsigned site;
+)" + joined + R"(
+}
+int main() {
+  for (unsigned arm : {0u, 1u}) for (int fault : {-1, 0}) {
+    RegisterState s;
+    Trace trace;
+    s.observer = &trace;
+    s.x0 = 32; s.x1 = 88; s.x2 = arm; s.fault = fault;
+    s.memory[)" + std::to_string(big ? 63 : 56) + R"(] = 72;
+    try { run(s); if (fault >= 0) return 1; }
+    catch (int error) { if (error != 1 || fault < 0) return 2; }
+    if (trace.events != 1 || s.accesses != 1 || s.x9 != 48 ||
+        s.x6 != (fault < 0 ? 72 : 0) || s.x0 != (fault < 0 ? 99 : 88)) return 3;
+  }
+}
+)");
+  const auto include = fs::path(tools.include).parent_path().parent_path().parent_path() / "include";
+  cli_fixture::RunChecked({"ccache", tools.compiler, "-std=c++20", "-I", include.string(),
+                           "-c", "joined.cc", "-o", "joined.o"});
+  cli_fixture::RunChecked({tools.compiler, "joined.o", "-o", "joined"});
+  cli_fixture::RunChecked({"./joined"});
   ReplayEntryField(tools, repeat_text);
   const auto adjusted = reading_text("shifted_replay");
   Require(adjusted.find("entry0_field_minus_2.load_signed_") != string::npos &&
@@ -584,10 +639,13 @@ void RepeatedFieldScale(const Tools& tools, bool big) {
   for (auto count : counts) {
     const auto id = std::to_string(count);
     const string reads = ".rept " + id + "\nldr w8,[x2,#12]\n.endr\n";
+    const string joins = ".rept " + id + "\ncbz x1,1f\nadd x9,x2,#8\n1: ldr w8,[x9,#4]\n.endr\nblr x3\nret";
     string arrays;
     for (unsigned i = 1; i <= count; ++i)
       arrays += "add x9,x4,#" + std::to_string(i) + "\nldr w8,[x9,x1,lsl #2]\nstr w8,[x9,x2,lsl #2]\n";
     program += ".hidden reads" + id + "\n" +
+               Function("joins" + id, "add x9,x2,#8\n" + joins) +
+               Function("diverging" + id, "add x9,x2,#16\n" + joins) +
                Function("arrays" + id, arrays + "blr x3\nret") +
                Function("steps" + id, "mov x9,x2\n.rept " + id +
                         "\nadd x9,x9,#8\n.endr\nldr x8,[x9,#8]\nblr x3\nret") +
@@ -602,6 +660,10 @@ void RepeatedFieldScale(const Tools& tools, bool big) {
   for (auto count : counts) {
     const auto id = std::to_string(count);
     const auto& base = rows.at("reads" + id).at("reading").at("entry_bases").front();
+    const auto& joined = rows.at("joins" + id).at("reading").at("entry_bases").front();
+    Require(joined.at("register") == 2 && joined.at("repeated_access").at("sites") == count &&
+            joined.at("repeated_access").at("displacement") == 12 &&
+            !rows.at("diverging" + id).at("reading").contains("entry_bases"), joined.dump());
     const auto& steps = rows.at("steps" + id).at("reading").at("entry_bases").front();
     const auto& array_view = rows.at("arrays" + id).at("reading");
     const auto array_text = cli_fixture::Read(fs::path(output) / array_view.at("path").get<string>());

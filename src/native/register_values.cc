@@ -4935,6 +4935,27 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
           return op.memory.Writeback() && !op.PlainFieldPair();
         });
     }
+    // Different writers can still compute the same entry-relative address.
+    // Only this field query may equate them. A historical load or a call
+    // argument still needs its own physical definition.
+    std::pmr::map<std::pair<unsigned, std::uint64_t>, Id> representatives(&memory_);
+    const auto entry_address = [&](Id definition) -> Id {
+      const auto base = adjusted_base(definition).source;
+      if (!base || base->kind != Source::Kind::kEntry || base->computed_index) return absent;
+      return representatives.try_emplace(std::pair{base->reg, base->value}, definition).first->second;
+    };
+    struct EntryAddresses {
+      const EntryOrigins& origins;
+      const decltype(entry_address)& canonical;
+      auto size() const { return origins.size(); }
+      auto Row(Id id) const { return origins.Row(id); }
+      ir::PhiOrigin Input(Id ordinal) const {
+        auto input = origins.Input(ordinal);
+        if (input.definition != absent) input.definition = canonical(input.definition);
+        return input;
+      }
+    };
+    std::optional<graph::PhiOriginSearch<EntryAddresses>> address_search;
     auto from_entry = [&](Id id, unsigned reg) {
       return reg < entry.size() && entry[reg] && info[entry[reg]].entry_phi &&
              id > zero && entries({absent, id}) == entry[reg];
@@ -4982,7 +5003,14 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
         auto origin = entries({absent, id});
         if (origin == absent && (!indexed || detail::ReadingElementBytes(access, roles_))) {
           if (!search) search.emplace(bases, &memory_);
-          const auto [base, producer] = adjusted_base((*search)(bases.Origin(id)));
+          const auto input = bases.Origin(id);
+          auto definition = (*search)(input);
+          if (definition == absent && input.join != absent && bases.Row(input.join).count) {
+            if (!address_search)
+              address_search.emplace(EntryAddresses{bases, entry_address}, &memory_);
+            definition = (*address_search)(input);
+          }
+          const auto [base, producer] = adjusted_base(definition);
           // A register sum establishes an address for the result only.
           // Either addend could be the offset, even for two lanes of one load.
           if (base && base->kind == Source::Kind::kLoad && !base->computed_index &&
