@@ -2412,12 +2412,12 @@ void JumpState(const string& cli, const string& clang, const string& linker, boo
   cli_fixture::Workspace workspace;
   std::ofstream("state.s") << R"(
 .section .rodata
-offsets: .byte 0,(cycle-first)/4
+offsets: .byte 0,(cycle-first)/4,(adjust-first)/4
 .text
 .global dispatch
 .type dispatch,%function
 dispatch:
-  cmp w1,#1
+  cmp w1,#2
   b.hi done
   adr x4,offsets
   ldrb w5,[x4,w1,uxtw]
@@ -2467,6 +2467,46 @@ cycle:
   blr x15
   cbnz w1,cycle
   ret
+adjust:
+  sub x4,x19,#32
+  ldr x4,[x4,#8]
+  blr x4
+  add x7,x21,#12
+  ldp x5,x6,[x7]
+  add x3,x6,#24
+  mov x8,x3
+  sub x8,x8,#8
+  ldr x11,[x8,#8]
+  blr x11
+  add x9,x21,#16
+  cbz x0,1f
+  mov x9,x22
+1: add x9,x9,#8
+  ldr x11,[x9]
+  blr x11
+  ldr x6,[x1]
+  add x9,x6,#8
+  blr x9
+  adrp x9,:got:external_slot
+  add x9,x9,#8
+  sub x10,x9,#8
+  ldr x10,[x10,:got_lo12:external_slot]
+  blr x10
+  sub x4,x20,w5,sxtw #3
+  add x4,x4,#24
+  mov w5,w0
+  ldr x11,[x4]
+  blr x11
+  adrp x9,:got:external_slot
+  add x9,x9,x0
+  ldr x10,[x9,:got_lo12:external_slot]
+  blr x10
+  add x9,x20,x1
+  add x9,x9,x1
+  ldr x10,[x9]
+  blr x10
+  ret
+.type external_slot,%function
 .size dispatch,.-dispatch
 )";
   RunChecked({"ccache", clang, big ? "--target=aarch64_be-linux-gnu" : "--target=aarch64-linux-gnu",
@@ -2476,7 +2516,7 @@ cycle:
   const auto rows = Json::parse(Read("out/manifest.json")).at("entries");
   const auto& region = rows.at(0).at("relative_continuation");
   const auto& calls = region.at("calls");
-  Require(calls.size() == 12 && calls[0].at("target_observation") ==
+  Require(calls.size() == 20 && calls[0].at("target_observation") ==
               Json{{"evaluation", "landing"}, {"register", 9}, {"source_register", 20}} &&
           calls[1].at("target_observation") == Json{{"evaluation", "normal_return"}, {"register", 10},
               {"source_register", 21}, {"definition_offset", 40}} &&
@@ -2501,7 +2541,25 @@ cycle:
           calls[5].at("target_load").at("pair_element") == 1 &&
           calls[5].at("target_load").at("displacement") == 8, calls.dump());
   const auto& chain = region.at("target_base_loads");
-  Require(chain.size() == 2, chain.dump());
+  Require(calls[12].at("target_base_source") ==
+              Json{{"kind", "landing"}, {"register", 19}, {"addend", -32}} &&
+          calls[13].at("target_base_source").at("kind") == "load" &&
+          calls[13].at("target_base_source").at("pair_element") == 1 &&
+          calls[13].at("target_base_source").at("addend") == 16 &&
+          !calls[14].contains("target_base_source") &&
+          !calls[15].contains("target_load") && !calls[15].contains("target_observation") &&
+          calls[16].at("target_slot_import").at("name") == "external_slot" &&
+          calls[16].at("target_load").at("value_known") == false, calls.dump());
+  const auto after_slot = calls[16].at("byte_offset").get<unsigned>();
+  Require(calls[17].at("target_base_source") ==
+              Json{{"kind", "normal_response"}, {"register", 20}, {"byte_offset", after_slot},
+                   {"addend", 24}, {"computed_index", ComputedIndex(5, after_slot + 4, 32, true, 8, true)}} &&
+          calls[18].at("target_base_source").at("computed_index") == ComputedIndex(0, after_slot + 28) &&
+          !calls[18].contains("target_slot_import") && !calls[19].contains("target_base_source"), calls.dump());
+  Require(chain.size() == 3 && chain[2].at("byte_offset") == calls[13].at("target_base_source").at("byte_offset") &&
+          chain[2].at("pair_element") == 1 && chain[2].at("base_source") ==
+              Json{{"kind", "normal_response"}, {"register", 21}, {"addend", 12},
+                   {"byte_offset", calls[12].at("byte_offset")}}, chain.dump());
   for (unsigned i = 0; i < 2; ++i) {
     Require(calls[6 + i].at("target_base_source") ==
                 Json{{"kind", "load"}, {"byte_offset", 92}, {"pair_element", i}} &&
@@ -2512,6 +2570,7 @@ cycle:
   }
   const auto text = Read("out/" + region.at("path").get<string>());
   Require(text.find("target from reg20 at latest landing") != string::npos &&
+          text.find("base from landing reg19 -32") != string::npos &&
           text.find("target from reg21 after normal response at +40") != string::npos &&
           text.find("target loaded at +76 from [sp + 40]") != string::npos &&
           text.find("base from load at +92 element 1") != string::npos &&

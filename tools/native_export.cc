@@ -292,9 +292,15 @@ Json DescribeBaseOrigin(const artifact::ReadingCall::BaseSource& base) {
       if (base.value) node["addend"] = std::bit_cast<std::int64_t>(base.value);
       return node;
     }
-    case kLanding: return {{"kind", "landing"}, {"register", base.reg}};
-    case kLatestResponse: return {{"kind", "latest_normal_return"}, {"register", base.reg}};
-    case kLandingOrResponse: return {{"kind", "landing_or_normal_return"}, {"register", base.reg}};
+    case kLanding:
+    case kLatestResponse:
+    case kLandingOrResponse: {
+      const auto* kind = base.kind == kLanding ? "landing" :
+                         base.kind == kLatestResponse ? "latest_normal_return" : "landing_or_normal_return";
+      Json node{{"kind", kind}, {"register", base.reg}};
+      if (base.value) node["addend"] = std::bit_cast<std::int64_t>(base.value);
+      return node;
+    }
     case kSelection: {
       const auto& pick = base.selection.value();
       Json node{{"kind", "selection"}, {"byte_offset", base.offset}, {"nzcv_mask", pick.true_flags}};
@@ -388,12 +394,16 @@ void WriteBaseSource(std::ostream& out, const Json& base, std::string_view role 
     out << ')';
     WriteAddressAddend(out, base);
   }
-  else if (base.at("kind") == "landing") out << "landing reg" << base.at("register");
-  else if (base.at("kind") == "latest_normal_return")
+  else if (base.at("kind") == "landing") {
+    out << "landing reg" << base.at("register");
+    WriteAddressAddend(out, base);
+  } else if (base.at("kind") == "latest_normal_return") {
     out << "reg" << base.at("register") << " after latest normal response";
-  else if (base.at("kind") == "landing_or_normal_return")
+    WriteAddressAddend(out, base);
+  } else if (base.at("kind") == "landing_or_normal_return") {
     out << "reg" << base.at("register") << " at latest landing or normal response";
-  else if (base.at("kind") == "load") {
+    WriteAddressAddend(out, base);
+  } else if (base.at("kind") == "load") {
     out << "load at +" << base.at("byte_offset");
     if (base.contains("pair_element")) out << " element " << base.at("pair_element");
     WriteAddressAddend(out, base);
