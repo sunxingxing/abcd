@@ -37,6 +37,14 @@ void Check(const string& cli, const string& clang, const string& linker, bool bi
   function("computed", "cbz x0,1f; ret; 1: nop; ret x7");
   function("loaded_end", "ldr x8,[x3,#16]; mov x30,x8; blr x30");
   function("loaded_again", "blr x1; ldp x8,x9,[x3]; blr x9");
+  function("single_base", "blr x1; ldr x9,[x19,#16]; blr x9");
+  function("historical_base", "blr x1; ldr x20,[x24,#8]; blr x2; blr x20");
+  function("second_reply", "blr x1; blr x2; ldr x10,[x25]; blr x10; ret");
+  function("split_base", "cbz w0,1f; blr x1; 1: ldr x9,[x19]; blr x9");
+  function("changed_base", "blr x1; mov x19,#64; ldr x9,[x19]; blr x9");
+  function("other_reply", "cbz w0,1f; blr x1; b 2f; 1: blr x2; 2: ldr x9,[x19]; blr x9");
+  function("mixed_reply", "cbz w0,1f; blr x1; b 2f; 1: blr x2; mov x19,x20; 2: ldr x9,[x19]; blr x9");
+  function("loop_reply", "blr x1; 1: ldr x9,[x22]; blr x9; cbnz w0,1b; ret");
   function("changed_end", "ldr x19,[x3]; blr x1; blr x19");
   function("carried_pair", "ldp x9,x20,[x4]; blr x1; mov x8,x20; blr x8; ret");
   function("carried_join", "ldr x20,[x4]; cbz x2,1f; blr x1; 1: blr x20; ret");
@@ -97,6 +105,41 @@ void Check(const string& cli, const string& clang, const string& linker, bool bi
             resume < stop && stop != string::npos, row.dump() + text);
   }
   const auto service = body("service");
+  const auto& historical = rows.at("historical_base");
+  for (const auto* view : {"reading", "call_summary"}) {
+    const auto& call = historical.at(view).at("calls").back();
+    const auto& load = call.at("conditional_target_load");
+    Require(load.at("base_source") == Json{{"kind", "normal_response"}, {"register", 24}, {"byte_offset", 0}} &&
+            load.at("byte_offset") == 4 && !load.at("value_known") && !call.contains("target_base_source") &&
+            !call.contains("target_root") && !call.contains("target_load"), call.dump());
+  }
+  for (const string name : {"single_base", "second_reply", "split_base", "changed_base", "other_reply",
+                            "mixed_reply", "loop_reply"}) {
+    const auto& row = rows.at(name);
+    const bool second = name == "second_reply";
+    const auto text = Read("out/" + row.at("reading").at("path").get<string>());
+    if (name == "single_base" || second)
+      Require(text.find(second ? "base from reg25 after normal response at +4" :
+                                 "base from reg19 after normal response at +0") != string::npos, text);
+    for (const auto* view : {"reading", "call_summary"}) {
+      const auto& call = row.at(view).at("calls").back();
+      Require(!row.contains("source") && !call.contains("target_va") && !call.contains("function") &&
+              !call.at("target_load").at("value_known") && !call.contains("target_slot_import"), row.dump());
+      if (name == "single_base" || second) {
+        Require(call.contains("target_base_source") &&
+                call.at("target_base_source") == Json{{"kind", "normal_response"},
+                    {"register", second ? 25 : 19}, {"byte_offset", second ? 4 : 0}}, call.dump());
+      } else if (name == "other_reply" || name == "loop_reply") {
+        Require(call.at("target_base_source") == Json{{"kind", "latest_normal_return"},
+                    {"register", name == "loop_reply" ? 22 : 19}} && !call.contains("target_root") &&
+                text.find("after latest normal response") != string::npos, call.dump() + text);
+      } else if (name == "changed_base") {
+        Require(call.at("target_base_source").at("kind") == "constant", call.dump());
+      } else {
+        Require(!call.contains("target_base_source"), call.dump());
+      }
+    }
+  }
   for (const string name : {"carried_chain", "carried_response", "carried_ambiguous", "carried_pair",
                             "carried_adjustment"}) {
     const auto& row = rows.at(name);

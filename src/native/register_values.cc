@@ -4896,7 +4896,17 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       };
       const auto base_source = [&](std::size_t site) -> std::optional<Source> {
         if (!flow_.graph[site].operation || flow_.graph[site].operation->memory.stack) return {};
-        return observation(site, plan[site].right, true);
+        const auto input = plan[site].right;
+        if (auto source = observation(site, input, true)) return source;
+        // A physical register Phi has only same-register inputs. This
+        // query stops at copies and arithmetic, so every path must read
+        // this register from its most recent normal response. The calls
+        // need not agree on a site or on the value returned there.
+        if (input != absent && input > zero && info[input].count &&
+            responses(components.Origin(input)) != absent)
+          return Source{0, Source::Kind::kLatestResponse,
+                        static_cast<std::uint8_t>(flow_.graph[site].operation->left)};
+        return {};
       };
       for (std::size_t i = 0; i < layout->reading_calls.size(); ++i) {
         const auto& load = layout->reading_calls[i].HistoricalTargetLoad();
@@ -7345,7 +7355,6 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
                     (flow.calls.size() > 1 && flow.leaders > 1 ? result_copies : literal_writers & result_copies) |
                     boundary | carried | (scaled_words & stored_words) | (values_before_call & consumed)) &
                    roles.PreservedMask() & ~primary;
-    written |= consumed & (primary | observations);
     if (layout->reading_origins) {
       // A single dereference is enough to describe an entry access.
       // Nominate it for SSA origin checks, not post-call preservation.
@@ -7357,6 +7366,10 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
         if (load && !load->stack && load->base < 32)
           target_bases |= std::uint32_t{1} << load->base;
       }
+      // A single base read can feed a transfer. Nominate the same
+      // post-call definitions as for repeated dereferences. Only the
+      // sealed origin query can select a particular normal response.
+      observations |= target_bases & roles.PreservedMask() & ~primary;
       const auto address_bases = observed_bases | fixed_bases | indexed_bases | target_bases;
       written |= address_bases & convention.inputs;
       // The only read of an entry register may be the first adjustment
@@ -7367,6 +7380,7 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
       if (observed_bases || std::popcount(seen_bases) > 1 || (full_copies & address_bases))
         written |= copied_inputs & convention.inputs;
     }
+    written |= consumed & (primary | observations);
   }
   // A reading with no calls still observes memory relative to entry.
   // Only nominate input identities. The sealed origin search must prove
