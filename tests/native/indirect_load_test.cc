@@ -2562,6 +2562,30 @@ adjust:
 8: cbnz w0,8b
   ldr x9,[x6]
   blr x9
+  cbz w1,9f
+  ldp x6,x7,[x2,#16]
+  add x8,x7,w3,sxtw #3
+  mov w3,w0
+  sub x8,x8,#24
+  b 10f
+9: ldr w0,[x8],#12
+10: ldr x9,[x8]
+  blr x9
+  ldr d5,[x5,#-16]!
+  mov x7,x5
+  mov x5,x1
+  ldr x10,[x7,#32]
+  blr x10
+  ldr x9,[x8],#8
+  blr x8
+  cbz w1,11f
+  adr x7,first
+  add x7,x7,#8
+  b 12f
+11: add x7,x20,x2
+  add x7,x7,x3
+12: ldr x10,[x7]
+  blr x10
   ret
 .type external_slot,%function
 .size dispatch,.-dispatch
@@ -2573,7 +2597,7 @@ adjust:
   const auto rows = Json::parse(Read("out/manifest.json")).at("entries");
   const auto& region = rows.at(0).at("relative_continuation");
   const auto& calls = region.at("calls");
-  Require(calls.size() == 28 && calls[0].at("target_observation") ==
+  Require(calls.size() == 32 && calls[0].at("target_observation") ==
               Json{{"evaluation", "landing"}, {"register", 9}, {"source_register", 20}} &&
           calls[1].at("target_observation") == Json{{"evaluation", "normal_return"}, {"register", 10},
               {"source_register", 21}, {"definition_offset", 40}} &&
@@ -2629,12 +2653,27 @@ adjust:
   Require(partial.size() == 2 && partial[0].at("source").at("kind") == "latest_normal_return" &&
           partial[1].at("unknown") == true, joins.dump());
   const auto& back = joins.at(2).at("incoming");
-  const auto& upstream = joins.at(3).at("incoming");
-  Require(joins.size() == 4 && back.size() == 2 && back[0].at("join") == 3 &&
+  const auto& upstream = joins.at(5).at("incoming");
+  Require(joins.size() == 6 && back.size() == 2 && back[0].at("join") == 5 &&
           back[1].at("join") == 2 && back[1].at("edge") == "taken" &&
           upstream[0].at("source").at("register") == 1 && upstream[1].at("source").at("register") == 2,
           joins.dump());
-  for (auto i : {24, 25, 26, 27})
+  const auto& adjusted = joins.at(3).at("incoming");
+  const auto at = calls[27].at("byte_offset").get<unsigned>();
+  Require(adjusted[0].at("load").at("byte_offset") == at + 8 &&
+          adjusted[0].at("load").at("pair_element") == 1 && adjusted[0].at("load").at("displacement") == 24 &&
+          adjusted[0].at("addend") == -24 && adjusted[0].at("computed_index") == ComputedIndex(3, at + 12, 32, true, 8) &&
+          adjusted[1].at("calculation") == Json{{"byte_offset", at + 28}, {"register", 8}, {"addend", 12}},
+          adjusted.dump());
+  Require(calls[29].at("target_base_calculation") ==
+              Json{{"byte_offset", at + 40}, {"register", 5}, {"addend", -16}} &&
+          !calls[30].contains("target_load") && !calls[30].contains("target_observation"), calls.dump());
+  const auto& mixed = joins.at(4).at("incoming");
+  Require(mixed[0].at("source").at("kind") == "pc_relative" &&
+          mixed[0].at("source").at("pc_offset").get<unsigned>() +
+              mixed[0].at("source").at("addend").get<int>() == 40 &&
+          mixed[1].at("unknown") == true, mixed.dump());
+  for (auto i : {24, 25, 26, 27, 28, 29, 31})
     Require(!calls[i].contains("target_base_source") && calls[i].at("target_load").at("value_known") == false,
             calls[i].dump());
   Require(chain.size() == 3 && chain[2].at("byte_offset") == calls[13].at("target_base_source").at("byte_offset") &&

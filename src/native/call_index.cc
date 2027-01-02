@@ -1942,7 +1942,10 @@ static std::vector<LocalArgument> JumpProducers(std::span<const Point> points,
       detail::VisitTransferWrites(op, [&](unsigned reg, detail::TransferWrite kind) {
         if (reg >= roles.size || reg == roles.zero) return;
         after.writes[reg] = kind == detail::TransferWrite::kLoad ? writer : 0;
-        if (after.writes[reg]) after.sources[reg] = Origin{writer, static_cast<std::uint8_t>(reg)};
+        // Writeback supplies an address calculation on success. It is
+        // neither a loaded result nor a prepared argument definition.
+        if (after.writes[reg] || detail::PlainWriterUpdate(op))
+          after.sources[reg] = Origin{writer, static_cast<std::uint8_t>(reg)};
         else after.sources[reg].reset();
       });
     } else if (!Branch(op.op) && !op.PreservesRegisterFile() && !op.AdjustsStack()) {
@@ -2043,6 +2046,32 @@ static std::vector<LocalArgument> JumpProducers(std::span<const Point> points,
     }
     return address;
   };
+  // Interpret one resolved address identically for a common base and
+  // for a single incoming edge. Only common loads enter the demand queue.
+  const auto describe_address = [&](Origin origin, const Address& address) -> std::optional<Source> {
+    if (auto state = state_source(address.origin)) {
+      state->value = address.addend;
+      state->computed_index = address.index;
+      return state;
+    }
+    const auto prior = address.origin.writer - 1;
+    const auto& op = *points[prior].operation;
+    const auto offset = points[prior].Word(prior) * 4;
+    if (address.origin.reg == op.left && detail::PlainWriterUpdate(op))
+      return Source{offset, Source::Kind::kRegisterAtCalculation, address.origin.reg, 0,
+                    static_cast<std::uint64_t>(op.displacement) + address.addend,
+                    artifact::LoadPart::kSingle, address.index};
+    if (auto source = detail::DirectBaseSource(op, offset)) {
+      source->value += address.addend;
+      source->computed_index = address.index;
+      if (source->kind == Source::Kind::kConstant && address.addend) {
+        const auto calculation = origin.writer - 1;
+        source->offset = points[calculation].Word(calculation) * 4;
+      }
+      return source;
+    }
+    return {};
+  };
   struct Demand { std::size_t site; artifact::LoadPart part; };
   std::pmr::vector<Demand> demand(&scratch);
   // Sample the base at the load, even when the load itself overwrites it.
@@ -2053,26 +2082,11 @@ static std::vector<LocalArgument> JumpProducers(std::span<const Point> points,
     const auto origin = sources[site][load.left];
     if (!origin) return {};
     const auto address = resolve_address(*origin);
-    if (!address) return {};
-    if (auto state = state_source(address->origin)) {
-      state->value = address->addend;
-      state->computed_index = address->index;
-      return state;
-    }
+    if (!address || (address->origin.sample == Sample::kLocal && address->origin.writer == site + 1)) return {};
+    if (auto source = describe_address(*origin, *address)) return source;
     const auto prior = address->origin.writer - 1;
-    if (prior == site) return {};
-    const auto& op = *points[prior].operation;
     const auto offset = points[prior].Word(prior) * 4;
-    if (auto source = detail::DirectBaseSource(op, offset)) {
-      source->value += address->addend;
-      source->computed_index = address->index;
-      if (source->kind == Source::Kind::kConstant && address->addend) {
-        const auto calculation = origin->writer - 1;
-        source->offset = points[calculation].Word(calculation) * 4;
-      }
-      return source;
-    }
-    const auto part = detail::PointerResult(op, address->origin.reg, roles);
+    const auto part = detail::PointerResult(*points[prior].operation, address->origin.reg, roles);
     if (!part) return {};
     auto& queued = states[prior].base_load[*part == artifact::LoadPart::kSecond];
     if (!queued) {
@@ -2208,14 +2222,13 @@ static std::vector<LocalArgument> JumpProducers(std::span<const Point> points,
           if (!input)
             if (const auto ref = find_join({prior, slot})) row.value = *ref;
         }
-        if (input) {
-          if (auto state = state_source(*input)) row.value = *state;
+        if (const auto address = input ? resolve_address(*input) : std::nullopt) {
+          if (auto base = describe_address(*input, *address)) row.value = *base;
           else {
-            const auto writer = input->writer - 1;
-            const auto& op = *points[writer].operation;
-            if (auto base = detail::DirectBaseSource(op, offset_of(writer))) row.value = *base;
-            else if (auto part = detail::PointerResult(op, input->reg, roles))
-              row.value = TargetOperand(points[writer], writer, roles, *part);
+            const auto writer = address->origin.writer - 1;
+            if (auto part = detail::PointerResult(*points[writer].operation, address->origin.reg, roles))
+              row.value = Join::Load{TargetOperand(points[writer], writer, roles, *part),
+                                     address->addend, address->index};
           }
         }
       }

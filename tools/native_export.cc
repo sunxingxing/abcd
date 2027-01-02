@@ -333,13 +333,17 @@ Json DescribeBaseOrigin(const artifact::ReadingCall::BaseSource& base) {
   throw std::logic_error("unknown address source");
 }
 
-Json DescribeBaseSource(const artifact::ReadingCall::BaseSource& base) {
-  auto node = DescribeBaseOrigin(base);
-  if (const auto& term = base.computed_index) {
+void DescribeComputedIndex(Json& node, const std::optional<artifact::EvaluatedIndex>& term) {
+  if (term) {
     auto& index = node["computed_index"];
     DescribeIndex(index, term->index);
     index["index_offset"] = term->offset;
   }
+}
+
+Json DescribeBaseSource(const artifact::ReadingCall::BaseSource& base) {
+  auto node = DescribeBaseOrigin(base);
+  DescribeComputedIndex(node, base.computed_index);
   return node;
 }
 
@@ -469,13 +473,21 @@ void WriteBaseJoins(std::ostream& out, Json& view, std::span<const artifact::Jum
       Json row{{"edge", edge}, {"byte_offset", input.offset}};
       out << "//   " << edge << " at +" << input.offset;
       if (const auto* source = std::get_if<artifact::ReadingCall::BaseSource>(&input.value)) {
-        row["source"] = DescribeBaseSource(*source);
-        WriteBaseSource(out, row.at("source"));
-      } else if (const auto* load = std::get_if<artifact::TargetLoadOperand>(&input.value)) {
-        auto& read = row["load"] = DescribeTargetLoad(*load);
+        DescribeBaseObservation(row, *source, "source", "calculation");
+        if (row.contains("calculation")) WriteBaseCalculation(out, row.at("calculation"));
+        else WriteBaseSource(out, row.at("source"));
+      } else if (const auto* load = std::get_if<Join::Load>(&input.value)) {
+        auto& read = row["load"] = DescribeTargetLoad(load->operand);
         read["value_known"] = false;
-        out << ", load at +" << load->offset << " from " << LoadAddressText(read);
+        out << ", load at +" << load->operand.offset << " from " << LoadAddressText(read);
         if (read.contains("pair_element")) out << " element " << read.at("pair_element");
+        if (load->addend || load->index) {
+          if (load->addend) row["addend"] = std::bit_cast<std::int64_t>(load->addend);
+          DescribeComputedIndex(row, load->index);
+          out << ", loaded value";
+          WriteAddressAddend(out, row);
+          if (load->index) WritePhysicalIndex(out, row.at("computed_index"));
+        }
       } else if (const auto* prior = std::get_if<Join::Reference>(&input.value)) {
         row["join"] = prior->index;
         out << ", join #" << prior->index;

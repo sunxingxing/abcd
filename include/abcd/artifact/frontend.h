@@ -1671,11 +1671,18 @@ struct JumpRegion {
   // table anchor. References are indices in this region and can cycle.
   struct BaseJoin {
     struct Reference { std::size_t index; };
+    // Arithmetic on the loaded word is distinct from the addressing
+    // mode of the read itself. Both index samples retain their own PC.
+    struct Load {
+      TargetLoadOperand operand;
+      std::uint64_t addend;
+      std::optional<EvaluatedIndex> index;
+    };
     struct Incoming {
       enum class Edge { kLanding, kTaken, kFallthrough, kResume };
       Edge edge;
       std::size_t offset;  // landing itself, or the predecessor instruction
-      std::variant<std::monostate, ReadingCall::BaseSource, TargetLoadOperand, Reference> value;
+      std::variant<std::monostate, ReadingCall::BaseSource, Load, Reference> value;
     };
     std::size_t offset;
     unsigned reg;
