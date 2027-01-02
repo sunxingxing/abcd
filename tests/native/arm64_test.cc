@@ -12503,6 +12503,39 @@ void TestClosedExitContract() {
   // would leave the extent. Only an independent closed proof can remove it.
   check_binding({0x97ffff80u}, {}, 0);
   check_binding({0x97ffff80u, 0x9400003fu}, {}, 0);
+  // Closing a callee can make an entire suffix unreachable. The last
+  // word can still have an independent predecessor or a back edge.
+  for (unsigned length : {1u, 200u, 201u, 402u, 804u}) {
+    const auto fault = MemoryCode({trap});
+    const auto normal = MemoryCode({ret});
+    const auto update = MemoryCode({0x91000400u});  // ADD X0,X0,#1
+    for (bool bypass : {false, true}) {
+      auto code = bypass ? MemoryCode({choose, 0x97ffff7fu}) : MemoryCode({0x97ffff80u});
+      for (unsigned n = 0; n < length; ++n) code.insert(code.end(), update.begin(), update.end());
+      for (bool returns : {false, true}) {
+        const Function entries[]{
+            {VirtualAddress{0x3000}, Evidence::kDefinedFunction, "callee", returns ? normal : fault, {}},
+            {VirtualAddress{0x3200}, Evidence::kDefinedFunction, "caller", code, {}}};
+        const native::CallIndex calls(entries, native::AddressModel::kFixed, target,
+                                      native::detail::Solve<abi::Aapcs64>);
+        for (bool observe : {false, true, false, true}) {
+          RecoveryEvidence report;
+          const auto body = calls.Recover(1, nullptr, 0, {}, observe ? &report : nullptr);
+          const bool closed = !bypass && !returns;
+          CHECK(std::holds_alternative<Source>(body) == closed);
+          if (!closed) {
+            const auto& failure = std::get<Failure>(body);
+            CHECK(failure.reason == "fallthrough_outside" && failure.offset == code.size() - 4);
+          }
+          if (!observe) continue;
+          CHECK(report.summary.entry_guarantees.no_normal_return == closed);
+          CHECK(report.summary.incomplete_continuation == !closed);
+          CHECK(report.summary.calls.size() == 1 && report.summary.calls.front().function == 0);
+          CHECK(closed || (report.HasReading() && !report.open_body.empty()));
+        }
+      }
+    }
+  }
   {
     const auto fault = MemoryCode({trap});
     const auto wrapper = MemoryCode({0x97ffffc0u});

@@ -292,7 +292,9 @@ using CodeBase =
 // Only the rejected root may consume this projection. The first refusal
 // is immutable even if another path invalidates the whole projection.
 struct ReadingLimits {
-  // Without a reading sink only a final direct call can defer its normal edge.
+  // The component solver can also discharge a fallthrough by proving
+  // that the entire suffix is unreachable after a closed invocation.
+  bool defer_fallthrough = false;
   using Stops = std::vector<artifact::RecoveryEvidence::InstructionBoundary>;
   ReadingLimits() = default;
   explicit ReadingLimits(Stops& sink) : stops(&sink) {}

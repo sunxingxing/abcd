@@ -343,12 +343,34 @@ void CheckSharedBoundary(const Tools& tools, bool big) {
       Function("by_register", "adr x9,stop\nblr x9") +
       Function("earlier", "adr x9,stop\nblr x9\nblr x0") +
       Function("constant", "mov x9,#0x3000\nblr x9") +
-      Function("alternate", "cbz x0,1f\nbl .+0x10000\nret\n1: blr x1\nret"), big);
+      Function("alternate", "cbz x0,1f\nbl .+0x10000\nret\n1: blr x1\nret") +
+      Function("outer", "bl suffix\nret") + ".hidden suffix\n" +
+      Function("suffix", "bl stop\nstr x1,[x2]\nmov x19,x3") +
+      Function("register_suffix", "adr x9,stop\nblr x9\nmov x9,xzr") +
+      Function("bypass", "cbz x0,1f\nbl stop\n1: add x0,x0,#1") +
+      Function("loop_suffix", "bl stop\n1: cbnz x1,1b") +
+      Function("loop_bypass", "cbz x0,1f\nbl stop\n1: cbnz x1,1b") +
+      Function("unbound_suffix", "bl stop\nbl .+0x10000\nmov x0,x1") +
+      Function("returns", "bl .+0x10000\nmov x0,x1"), big);
   RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", "-z", "max-page-size=4096",
               "-Ttext=0x3000", "-o", "boundary.so", "boundary.o"});
   const auto rows = floating_guest::Export(tools, "boundary.so", folder, 3);
-  Require(rows.size() == 5 && rows[0].at("va") == 0x3000, rows.dump());
-  for (auto i : {1, 2}) {
+  Require(rows.size() == 13 && rows[0].at("va") == 0x3000, rows.dump());
+  for (auto i : {5, 6, 9, 11}) {
+    const auto& row = rows.at(i);
+    const auto& summary = row.at("call_summary");
+    const auto& guarantees = summary.at("entry_guarantees");
+    Require(row.contains("source") && !summary.contains("incomplete_continuation") &&
+            summary.at("calls").size() == 1 && summary.at("calls")[0].at("function") == (i == 5 ? 6 : 0) &&
+            std::count(guarantees.begin(), guarantees.end(), "no_normal_return") == 1, row.dump());
+  }
+  for (auto i : {8, 10, 12}) {
+    const auto& row = rows.at(i);
+    Require(!row.contains("source") && row.at("refused") == "fallthrough_outside" &&
+            row.at("byte_offset") == (i == 12 ? 4 : 8) && row.at("call_summary").at("incomplete_continuation") &&
+            row.contains("reading"), row.dump());
+  }
+  for (auto i : {1, 2, 7}) {
     const auto& row = rows.at(i);
     Require(row.contains("source"), row.dump());
     const auto& summary = row.at("call_summary");
@@ -366,24 +388,65 @@ void CheckSharedBoundary(const Tools& tools, bool big) {
               rows[4].at("indirect_call_origin").at("target_entry_register") == 1 &&
               rows[4].at("call_summary").at("calls").at(1).at("target_input").at("entry_register") == 1,
           rows[4].dump());
+  const auto& handoff = rows.at(8).at("semantic_verification").at("range_prefix");
+  const auto& requirements = handoff.at("requires");
+  Require(handoff.at("resume_offset") == 12 && handoff.at("requests") == 1 &&
+          std::count(requirements.begin(), requirements.end(), "fallthrough") == 1 &&
+          std::count(requirements.begin(), requirements.end(), "redirect_on_extent_end") == 0, handoff.dump());
   string host = R"(
 using u64 = unsigned long long;
 struct RegisterState {
-  u64 bias, x9 = 0, x30 = 0;
+  u64 bias, x9 = 0, x30 = 0, x0 = 0;
   [[noreturn]] void undefined_instruction(unsigned n) { throw n; }
   u64 function_address(unsigned i) const {
     constexpr u64 addresses[] = {)";
   for (const auto& row : rows) host += row.at("va").dump() + "ull,";
   host += "}; return bias + addresses[i]; }\n};\n";
-  for (auto i : {0, 1, 2}) host += floating_guest::Source(folder, rows[i]) + "\n";
+  for (auto i : {0, 1, 2, 6, 5, 7, 9, 11}) host += floating_guest::Source(folder, rows[i]) + "\n";
   host += R"(
+struct Environment {
+  u64 bias;
+  unsigned mode, calls = 0, exits = 0, redirects = 0;
+  u64 image_load_bias() const { return bias; }
+  struct Reply { bool resumed; u64 destination; };
+  Reply call_with_resume(RegisterState& s, u64 pc, u64 target) {
+    if (++calls != 1 || pc != s.function_address(8) + 4 || s.x30 != pc + 4 ||
+        target != s.function_address(0)) throw 3;
+    s.x0 = 19;
+    return {mode != 2, mode == 3 ? pc + 8 : pc + 4};
+  }
+  void redirect(RegisterState& s, u64 pc, u64 to) {
+    if (++redirects != 1 || mode != 3 || pc != s.function_address(8) + 4 ||
+        to != pc + 8 || s.x0 != 19) throw 4;
+  }
+  void fallthrough(RegisterState& s, u64 pc) {
+    if (++exits != 1 || mode > 1 || pc != s.function_address(8) + 12 ||
+        s.x0 != (mode ? 20 : 1)) throw 5;
+  }
+};
+void run_prefix(RegisterState& s, Environment& env) {
+)" + cli_fixture::Read(fs::path(folder) / handoff.at("path").get<string>()) + R"(
+}
 int main() {
   for (u64 bias : {0x100000ull, 0x100000000ull}) {
-    for (unsigned i = 1; i <= 2; ++i) {
+    for (unsigned mode = 0; mode < 4; ++mode) {
       RegisterState s{bias};
-      try { (i == 1 ? function_1 : function_2)(s); return 1; }
+      s.x0 = mode;
+      Environment env{bias, mode};
+      run_prefix(s, env);
+      if (env.calls != (mode != 0) || env.exits != (mode < 2) || env.redirects != (mode == 3) ||
+          (mode >= 2 && s.x0 != 19) || (!mode && s.x30)) return 6;
+    }
+    for (unsigned i : {1u, 2u, 5u, 6u, 7u, 9u, 11u}) {
+      RegisterState s{bias};
+      using Invoke = void (*)(RegisterState&);
+      constexpr Invoke invoke[] = {nullptr, function_1, function_2, nullptr, nullptr, function_5,
+                                   function_6, function_7, nullptr, function_9, nullptr, function_11};
+      try { invoke[i](s); return 1; }
       catch (unsigned n) {
-        if (n != 7 || s.x9 != s.function_address(0) || s.x30 != s.function_address(i) + 8) return 2;
+        const bool indirect = i == 1 || i == 2 || i == 7;
+        if (n != 7 || s.x9 != (indirect ? s.function_address(0) : 0) ||
+            s.x30 != s.function_address(i == 5 ? 6 : i) + (indirect ? 8 : 4)) return 2;
       }
     }
   }

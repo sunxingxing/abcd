@@ -1086,7 +1086,10 @@ void DirectCalls() {
       reject(changed);
     }
   }
-  CHECK(prefix({service, word, kNop}).open_body.empty());
+  const auto resumed_end = prefix({service, word, kNop}, false, Scope::kRangePrefix);
+  CHECK(resumed_end.verification.open_paths.fallthrough_exit &&
+        !resumed_end.verification.open_paths.terminal_supervisor &&
+        resumed_end.open_body.find("env.fallthrough(s, ") != std::string::npos);
   CHECK(prefix({0xd4000022, word}).open_body.empty());
   CHECK(prefix({word, 0xd4000043}).open_body.empty());
   const auto outside = prefix({0xb4000040, word}, false, Scope::kInstructionPrefix);
@@ -1099,7 +1102,15 @@ void DirectCalls() {
             .find("s.incomplete_before(8)") != std::string::npos);
   // At the last word the explicit edge can be local, or alias the implicit
   // successor address. Neither case permits dropping the predicate.
-  const auto end_loop = prefix({word, 0xb4ffffe0});
+  const auto end_loop = prefix({word, 0xb4ffffe0}, false, Scope::kRangePrefix);
+  CHECK(end_loop.verification.open_paths.fallthrough_exit &&
+        end_loop.open_body.find("env.fallthrough(s, ") != std::string::npos);
+  auto wrong_end = end_loop;
+  wrong_end.verification.open_paths.fallthrough_exit = false;
+  CHECK(!wrong_end.VisitCalls([](const auto&) {}).range_prefix);
+  wrong_end = end_loop;
+  wrong_end.summary.calls.front().offset = 4;
+  CHECK(!wrong_end.VisitCalls([](const auto&) {}).range_prefix);
   CHECK(end_loop.summary.incomplete_continuation && end_loop.reading_stops.empty());
   CHECK(end_loop.summary.calls.size() == 1 && end_loop.summary.calls[0].offset == 0);
   const auto call_in_loop = end_loop.reading.find("normal_return_of(");

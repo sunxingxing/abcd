@@ -1428,7 +1428,7 @@ struct CallFrame {
   bool self_edge = false;
   bool forwards_abrupt = false;
   bool terminal_calls = false;
-  // A normal edge from the last BL must be discharged before ABI solving.
+  // The last word's sequential edge must be discharged before ABI solving.
   bool pending_resume = false;
   Failure MissingResume() const {
     return {(flow.graph.size() - 1) * 4, "fallthrough_outside", Stage::kControl};
@@ -3089,7 +3089,9 @@ static Result SolveClosedCalls(CallFrame& frame, const Target& target, CallIndex
   auto& flow = frame.flow;
   const auto live = frame.frontier ? std::move(frame.frontier->walk.reached)
                                    : NormalClosure(flow, [](auto mark) { mark(0); });
-  if (frame.pending_resume && live.back() && !flow.graph.back().ordinary_call_no_return)
+  // A bypass may still reach the last word even after an earlier call
+  // loses its continuation. Test the surviving edge, not just the site.
+  if (frame.pending_resume && live.back() && ir::HasNext(flow.graph.back().NormalControl()))
     return frame.MissingResume();
   // An already consumed dependency must still have a reachable consumer.
   for (auto site : frame.Visited()) {
@@ -3770,7 +3772,9 @@ void CallIndex::ReadControl(std::size_t index, Flow& flow,
       });
   const bool cycle = summary.open_control && summary.reading_no_local_exit;
   const bool state = cycle || summary.reading_explicit_return;
-  const bool restricted = (stops || (range ? ends_call || ends_service : services || prefix || jumps || state)) &&
+  // A resumed call can reach a later ordinary instruction at the range
+  // boundary. Its sequential handoff is verified separately from a reply.
+  const bool restricted = (stops || (range ? !summary.calls.empty() || ends_service : services || prefix || jumps || state)) &&
       !evidence.reading_window && (evidence.reading_stops.empty() || stops) &&
       !flow.has_register_jumps;
   const auto fragmented = functions_[index].fragmented_instructions;
@@ -4111,7 +4115,7 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
       std::optional<ReadingLimits> limits;
       if (fn.calls.empty() && model_ != AddressModel::kSections) {
         if (observing) limits.emplace(evidence->reading_stops);
-        else if (!fn.exceptions && !return_checks && !fn.fragmented_instructions) limits.emplace();
+        else if (!fn.exceptions && !return_checks) limits.emplace().defer_fallthrough = true;
       }
       if (auto failure = DecodeFlow(fn.code, target_.decode, frame.flow, base,
                                     fn.calls, fn.embedded_data, limits ? &*limits : nullptr,
@@ -4127,13 +4131,13 @@ Result CallIndex::RecoverRoot(std::size_t index, detail::CheckedReturns* checked
           }
           return failure;
         }
-        // The only missing edge is the final call's normal resumption.
-        // It cannot feed any pre-call operand in this range. The sealed
-        // register walk follows only in-range successors and reads the
-        // target before the link write, even when both use the same slot.
+        // A single missing sequential successor cannot feed any earlier
+        // operand. An ordinary call may close that edge directly or cut
+        // every path to its source. No other missing edge is admissible.
         if (!limits->resume_outside || (limits->stops && !limits->stops->empty()) ||
-            !may_prune(frame) || !frame.flow.graph.back().operation ||
-            frame.flow.graph.back().operation->op != Op::kCall) {
+            !may_prune(frame) || !std::ranges::any_of(frame.flow.calls, [&](auto site) {
+              return frame.flow.graph[site].operation->op == Op::kCall;
+            })) {
           if (observing) expose_prefix(limits->resume_outside);
           return failure;
         }

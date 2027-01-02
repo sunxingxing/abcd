@@ -1457,7 +1457,8 @@ struct RecoveryEvidence {
                            &call == &summary.calls.back()
                                ? ResumeScope::kRangeEnd : ResumeScope::kLocal;
         located = binding->Include(call, limit, scope) &&
-                  (!paths.terminal_supervisor || call.offset != binding->bytes - binding->stride);
+                  (!(paths.terminal_supervisor || paths.fallthrough_exit) ||
+                   call.offset != binding->bytes - binding->stride);
       }
       previous = &call;
       tails += call.tail;
@@ -1503,7 +1504,8 @@ struct RecoveryEvidence {
       prior_stop = stop.offset;
     }
     if (taken != paths.taken_exits ||
-        (paths.fallthrough_exit && (!range || !stops || paths.terminal_supervisor))) return result;
+        (paths.fallthrough_exit && (!range || paths.terminal_supervisor ||
+                                    (!stops && summary.calls.empty())))) return result;
     if (paths.fragmented_instructions && (restricted || !summary.calls.empty())) return result;
     if (paths.register_exits != reading_jumps.size()) return result;
     const JumpBoundary* prior_jump = nullptr;

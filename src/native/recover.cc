@@ -1209,7 +1209,7 @@ std::optional<Failure> detail::ExtendFlow(artifact::Bytes code, const Decoder& d
       // Only the implicit edge reaches the end marker. A conditional's
       // taken edge was already queued or recorded as a separate boundary,
       // even when both outcomes have the same physical destination.
-      if (limits && (limits->stops || o.op == Op::kCall)) {
+      if (limits && (limits->stops || limits->defer_fallthrough || o.op == Op::kCall)) {
         limits->resume_outside = true;
         limits->Observe({at, "fallthrough_outside", artifact::Stage::kControl});
         continue;
