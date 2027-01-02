@@ -2302,7 +2302,7 @@ string ReadingField(const native::StructuredFunction& function, const native::Sc
       return VariableName(plan, binding.right) + (fields->size() == 1 ? "_" : ".") +
              FieldIdentifier(op.AccessDisplacement());
   }
-  if (binding.entry_object && (op.memory.mode == native::AddressMode::kOffset || op.memory.Writeback())) {
+  if (binding.entry_object && !op.DynamicMemoryOffset(kRegisters.zero)) {
     const unsigned reg = binding.entry_object - 1;
     const auto offset = op.AccessDisplacement(plan.reading_origins->EntryDelta(site));
     if (plan.reading_origins->record_bases & (1u << reg))

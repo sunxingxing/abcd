@@ -880,6 +880,12 @@ struct Operation {
   // For register offsets, right is instead the index. Extend it to 64 bits
   // using right_extension before scaling by 2^distance.
   MemoryAccess memory{};
+  // The encoded offset register can be architectural zero. Extension
+  // and scaling preserve zero. A post-index register only updates the
+  // base after the access, so it never contributes to this offset.
+  bool DynamicMemoryOffset(unsigned zero) const {
+    return memory.mode == AddressMode::kRegisterOffset && right != zero;
+  }
   // Constant part of the effective address in machine arithmetic.
   // A post-index displacement updates the base only after the transfer.
   std::int64_t AccessDisplacement(std::uint64_t origin = 0) const {

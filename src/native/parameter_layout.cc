@@ -1430,7 +1430,7 @@ void PlanReadingElements(const Flow& flow, const RegisterRoles& roles, ControlLa
     const auto& op = *flow.graph[site].operation;
     if (access.entry_object) {
       const auto bit = std::uint32_t{1} << (access.entry_object - 1);
-      if (op.memory.mode == AddressMode::kRegisterOffset) {
+      if (op.DynamicMemoryOffset(roles.zero)) {
         if (const auto stride = ReadingIndexStride(op, roles)) {
           reading.entry_arrays.insert({op.memory.bits / 8u, access.entry_object - 1u,
                                        reading.EntryDelta(site), stride});

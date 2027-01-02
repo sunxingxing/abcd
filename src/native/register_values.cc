@@ -5096,13 +5096,13 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       // A joined base can still have a unique index. Validate each
       // operand independently before resolving the base's storage.
       const auto& access = *flow_.graph[site].operation;
-      if (origins && access.memory.mode == AddressMode::kRegisterOffset) {
+      const bool indexed = access.DynamicMemoryOffset(roles_.zero);
+      if (origins && indexed) {
         plan[site].entry_subscript = from_entry(plan[site].accumulator, access.right);
         if (access.op == Op::kStore && access.GeneralData())
           plan[site].entry_store_data = from_entry(plan[site].left, access.dst);
       }
       const auto id = plan[site].right;
-      const bool indexed = access.memory.mode == AddressMode::kRegisterOffset;
       // The pre-transfer SSA input owns the access. AccessDisplacement
       // includes the update for pre-index only, independently of the
       // successful-edge definition used by subsequent operations.
