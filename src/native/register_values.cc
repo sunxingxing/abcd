@@ -6810,6 +6810,8 @@ static std::uint32_t ReadingVectorWords(const Flow& flow, const ControlLayout& l
   };
   const auto calls = layout.reading_calls;
   auto& refresh = layout.reading_origins->vector_refresh;
+  auto& stores = layout.reading_origins->vector_stores;
+  stores.clear();
   refresh.assign(calls.size(), 0);
   std::pmr::vector<std::uint32_t> call_inputs(calls.size(), candidates, &scratch);
   std::uint32_t mixed = 0;
@@ -6839,7 +6841,7 @@ static std::uint32_t ReadingVectorWords(const Flow& flow, const ControlLayout& l
     } else if (op.EnvironmentTransfer() || op.SystemAccess()) {
       state = {};
     } else if (!op.GeneralData()) {
-      if (const auto word = ReadingOrigins::VectorWord(op)) {
+      if (const auto word = ReadingOrigins::VectorWords(op)) {
         const std::size_t width_index = std::countr_zero(unsigned(op.bits) / 8);
         if (op.op == Op::kLoad) {
           for (std::size_t i = 0; i < state.available.size(); ++i) {
@@ -6849,12 +6851,17 @@ static std::uint32_t ReadingVectorWords(const Flow& flow, const ControlLayout& l
           state.pending &= ~word;
           if (!state.pending) state.call = absent;
         } else {
-          candidates &= state.available[width_index] | ~word;
-          if (!(state.pending & candidates & word)) return {};
+          if (!(candidates & word)) return {};
+          // Only remove unsupported operands at this use. Revisiting a
+          // join can withdraw either lane independently of the other.
+          auto& named = stores.try_emplace(site, candidates & word).first->second;
+          named &= state.available[width_index];
+          const auto needed = state.pending & named;
+          if (!needed) return {};
           // Only a store makes the most recent response observable. A
           // branch with several reaching calls retains every refresh.
-          if (state.call == absent) mixed |= word;
-          else refresh[state.call] |= word;
+          if (state.call == absent) mixed |= needed;
+          else refresh[state.call] |= needed;
         }
       } else if (op.ReadsScalableLength()) {
         state = {};
@@ -6871,7 +6878,9 @@ static std::uint32_t ReadingVectorWords(const Flow& flow, const ControlLayout& l
   if (detail::Propagate(flow, State{}, join, visit, artifact::Stage::kControl)) return 0;
   for (std::size_t i = 0; i < refresh.size(); ++i)
     refresh[i] = (refresh[i] | mixed) & call_inputs[i];
-  return candidates;
+  std::uint32_t used = 0;
+  for (const auto& [site, mask] : stores) used |= mask;
+  return candidates & used;
 }
 
 ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
@@ -7045,7 +7054,7 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
       const auto reads = effect.Mask();
       if (layout && layout->reading_origins) {
         if (!op.GeneralData()) {
-          const auto word = ReadingOrigins::VectorWord(op);
+          const auto word = ReadingOrigins::VectorWords(op);
           if (op.op == Op::kLoad) vector_loads |= word;
           else vector_stores |= word;
         }

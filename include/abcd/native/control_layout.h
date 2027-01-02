@@ -709,15 +709,26 @@ struct ReadingOrigins {
   std::vector<LocalArgument> join_reads{};
   // Scalar vector transfers use the low part of a 64-bit observation.
   // The projection separately checks width consistency per register.
-  static std::uint32_t VectorWord(const Operation& op) {
-    return op.data_view == RegisterView::kVectorLow && op.dst < 32 &&
-           (op.bits == 8 || op.bits == 16 || op.bits == 32 || op.bits == 64) &&
-           op.memory.bits == op.bits && op.PlainVectorTransfer() &&
-           !op.memory.stack && !op.memory.pair && !op.memory.discard_result &&
-           op.memory.layout == StructureLayout::kNone && op.memory.mode == AddressMode::kOffset
-               ? 1u << op.dst : 0u;
+  static std::uint32_t VectorWords(const Operation& op) {
+    const auto& access = op.memory;
+    if (op.data_view != RegisterView::kVectorLow || op.dst >= 32 ||
+        (op.bits != 8 && op.bits != 16 && op.bits != 32 && op.bits != 64) ||
+        access.bits != op.bits || !op.PlainVectorTransfer() || access.stack || access.discard_result ||
+        access.layout != StructureLayout::kNone || access.mode != AddressMode::kOffset) return 0;
+    const auto first = 1u << op.dst;
+    if (!access.pair) return first;
+    if (op.bits < 32 || access.second >= 32 || (op.op == Op::kLoad && op.dst == access.second)) return 0;
+    return first | (1u << access.second);
   }
   std::uint32_t vector_words = 0;
+  // Each physical store may have a different subset of named operands.
+  std::map<std::size_t, std::uint32_t> vector_stores{};
+  std::uint32_t NamedVectorWords(std::size_t site, const Operation& op) const {
+    if (!vector_words || op.GeneralData()) return 0;
+    if (op.op == Op::kLoad) return vector_words & VectorWords(op);
+    const auto found = vector_stores.find(site);
+    return found == vector_stores.end() ? 0 : found->second;
+  }
   std::vector<std::uint32_t> vector_refresh{};  // parallel to reading_calls when needed
   std::uint32_t entry_indices = 0;
   // One address view per origin, width and stride. Different views may

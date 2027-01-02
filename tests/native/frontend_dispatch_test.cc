@@ -4302,7 +4302,7 @@ int main(int argc, char**) {
           "callback fault changed visible memory, registers or resume address");
 }
 
-void VectorWords(const string& cli, const string& compiler, bool big) {
+void VectorWords(const string& cli, const string& compiler, const string& include, bool big) {
   const string name = big ? "vector_words_be" : "vector_words_le";
   const auto dir = name + "-out";
   string code;
@@ -4320,15 +4320,66 @@ void VectorWords(const string& cli, const string& compiler, bool big) {
   code += Function("mixed", "cbz x1,1f\nldr d8,[x2]\nblr x5\nstr d8,[x4]\nret\n"
                             "1: ldr s8,[x3]\nblr x6\nstr s8,[x7]\nret");
   code += Function("prior", "blr x6\nldr d8,[x2]\nblr x5\nstr d8,[x4]\nret");
+  code += Function("reverse", "ldp d8,d31,[x2]\nblr x5\nstp d31,d8,[x4]\nret");
+  code += Function("duplicate", "ldp s31,s8,[x2]\nblr x5\nstp s8,s8,[x4]\nret");
+  code += Function("replace_first", "ldp d8,d31,[x2]\nblr x5\nins v8.b[0],w7\nstp d8,d31,[x4]\nret");
+  code += Function("replace_second", "ldp d8,d31,[x2]\nblr x5\nldr s31,[x3]\nstp d8,d31,[x4]\nret");
+  code += Function("bypass", "ldr d8,[x2]\ncbz x1,1f\nldr d31,[x3]\n1: blr x5\nstp d31,d8,[x4]\nret");
+  code += Function("partial_refresh", "ldr d8,[x2]\nblr x5\nldr d31,[x3]\nstp d31,d8,[x4]\nret");
+  code += Function("withdraw", "ldp d8,d31,[x2]\nblr x5\nstp d8,d31,[x4]\n"
+                              "ins v8.b[0],w7\nstp d31,d8,[x4]\nret");
+  for (unsigned count : {200u, 201u, 400u, 800u})
+    code += Function("many" + std::to_string(count), "ldp d8,d31,[x2]\nblr x5\n.rept " +
+                     std::to_string(count) + "\nstp d31,d8,[x4]\n.endr\nret");
   Assemble(name, code, big);
   RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", name + ".o", "-o", name + ".so"});
   const auto rows = Export(cli, name + ".so", dir, 3);
-  Require(rows.size() == 12, name);
+  Require(rows.size() == 23, name);
   string bodies, runs;
   for (const auto& row : rows) {
     const auto symbol = row.at("symbol").get<string>();
     const auto text = Read(fs::path(dir) / row.at("reading").at("path").get<string>());
     const auto refresh = text.find("packed_v8 = s.vectors[8][0];");
+    if (symbol.starts_with("many")) {
+      const string operands = ", packed_v31, packed_v8, false, true)";
+      std::size_t count = 0;
+      for (auto at = text.find(operands); at != string::npos; at = text.find(operands, at + operands.size()))
+        ++count;
+      Require(count == std::stoul(symbol.substr(4)), symbol);
+      continue;
+    }
+    if (symbol == "withdraw") {
+      const auto prior = text.find(", packed_v8, packed_v31,");
+      const auto later = text.find(", packed_v31, s.vectors[8][0],");
+      Require(prior < later && later != string::npos, text);
+      continue;
+    }
+    if (symbol == "reverse" || symbol == "duplicate") {
+      const bool reverse = symbol == "reverse";
+      Require(text.find("packed_v8 = pair[" + string(reverse ? "0" : "1") + "]") != string::npos &&
+              refresh != string::npos, text);
+      Require(text.find(reverse ? ", packed_v31, packed_v8, false, true)" :
+                                  ", u32(packed_v8), u32(packed_v8), false, true)") != string::npos, text);
+      Require((text.find("packed_v31") != string::npos) == reverse, text);
+      const auto open = Read(fs::path(dir) / row.at("open_adapter").at("path").get<string>());
+      Require(open.find("packed_v") == string::npos && open.find("load_pair_") != string::npos &&
+              open.find("store_pair_") != string::npos, open);
+      bodies += "void run_" + symbol + "(State s){unsigned site;\n" + text + "\n}\n";
+      runs += "check(run_" + symbol + (reverse ? ",64,true);\n" : ",32,true);\n");
+      continue;
+    }
+    if (symbol == "replace_first" || symbol == "replace_second" || symbol == "bypass") {
+      const bool first = symbol == "replace_first";
+      Require((text.find("packed_v8") == string::npos) == first &&
+              (text.find("packed_v31") != string::npos) == first, text);
+      Require(text.find(first ? ", s.vectors[8][0], packed_v31," :
+                        symbol == "bypass" ? ", s.vectors[31][0], packed_v8," :
+                                              ", packed_v8, s.vectors[31][0],") != string::npos, text);
+      continue;
+    }
+    if (symbol == "partial_refresh")
+      Require(text.find("packed_v31 = s.vectors") == string::npos &&
+              text.find(", packed_v31, packed_v8,") != string::npos, text);
     if (symbol == "second" || symbol == "lower" || symbol == "joined") {
       Require(text.find("packed_v8") == string::npos, text);
       continue;
@@ -4350,13 +4401,24 @@ void VectorWords(const string& cli, const string& compiler, bool big) {
   const string order = big ? "be" : "le";
   Write(name + ".cc", R"cpp(
 #include <array>
+#include "abcd/native/guest_field.h"
 using u64=unsigned long long;
 using u32=unsigned;
 unsigned width,step,stop;
+bool paired;
 void tick(){if(step==stop)throw 1; ++step;}
 struct State {
   u64 x2=2,x4=4,x5=5,x30=30;
   std::array<u64,2> vectors[32]{};
+  template<unsigned bits> std::array<u64,2> load_pair_)cpp" + order + R"cpp((u64 address,bool stack,bool tag){
+    if(step||!paired||address!=2||width!=bits||stack||!tag)throw 7;
+    tick();tick();return bits==64?std::array<u64,2>{73,19}:std::array<u64,2>{19,73};
+  }
+  template<unsigned bits> void store_pair_)cpp" + order + R"cpp((u64 address,u64 a,u64 b,bool stack,bool tag){
+    if(step!=3||!paired||address!=41||width!=bits||stack||!tag||
+       a!=(bits==64?29ull:0xffffffffull)||b!=(~0ull>>(64-bits)))throw 8;
+    tick();tick();
+  }
   template<unsigned bits> u64 load_)cpp" + order + R"cpp((u64 address,bool stack,bool tag){
     if(step||address!=2||width!=bits||stack||!tag)throw 2;
     tick();return 73;
@@ -4367,23 +4429,25 @@ struct State {
   }
 };
 State normal_return_of(u64 target,State s,unsigned at){
-  if(step!=1||target!=5||at!=4||s.vectors[8][0]!=73||s.vectors[8][1])throw 4;
+  if(step!=(paired?2:1)||target!=5||at!=4||s.vectors[8][0]!=73||s.vectors[8][1])throw 4;
+  if(paired){if(s.vectors[31][0]!=19||s.vectors[31][1])throw 9;s.vectors[31]={29,31};}
   tick();s.vectors[8]={~0ull,77};s.x4=41;return s;
 }
 void return_to(u64 target,State s){
-  if(step!=3||target!=30||s.vectors[8][0]!=~0ull||s.vectors[8][1]!=77)throw 5;
+  if(step!=(paired?5:3)||target!=30||s.vectors[8][0]!=~0ull||s.vectors[8][1]!=77)throw 5;
   ++step;
 }
-void check(void (*run)(State),unsigned bits){
-  width=bits;
-  for(stop=0;stop<=3;++stop){
-    step=0;State s;s.vectors[8][1]=55;
-    try{run(s);if(stop!=3||step!=4)throw 6;}
-    catch(int e){if(e!=1||stop==3||step!=stop)throw;}
+void check(void (*run)(State),unsigned bits,bool pair=false){
+  width=bits;paired=pair;
+  unsigned total=pair?5:3;
+  for(stop=0;stop<=total;++stop){
+    step=0;State s;s.vectors[8][1]=55;s.vectors[31][1]=71;
+    try{run(s);if(stop!=total||step!=total+1)throw 6;}
+    catch(int e){if(e!=1||stop==total||step!=stop)throw;}
   }
 }
 )cpp" + bodies + "\nint main(){\n" + runs + "}\n");
-  RunChecked({"ccache", compiler, "-std=c++20", "-c", name + ".cc", "-o", name + ".o"});
+  RunChecked({"ccache", compiler, "-std=c++20", "-I", include, "-c", name + ".cc", "-o", name + ".o"});
   RunChecked({compiler, name + ".o", "-o", name + "-host"});
   RunChecked({"./" + name + "-host"});
 }
@@ -9317,7 +9381,7 @@ int main(int argc, char** argv) try {
   TruncatedFormat(cli);
   IndirectCalls(cli);
   for (bool big : {false, true}) RepeatedStores(cli, argv[2], big);
-  for (bool big : {false, true}) VectorWords(cli, argv[2], big);
+  for (bool big : {false, true}) VectorWords(cli, argv[2], argv[3], big);
   ReadingLocals(cli, argv[2], argv[3]);
   OpenCalls(cli, argv[2]);
   RedirectedCalls(cli, argv[2]);

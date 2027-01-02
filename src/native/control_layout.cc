@@ -38,6 +38,7 @@ std::optional<StructuredFunction::StoreRun> StructuredFunction::RepeatedStores(
   const bool descending = delta > INT64_MAX;
   const auto stride = descending ? 0 - delta : delta;
   const auto maximum_count = UINT64_MAX / stride;
+  const auto vector_words = layout.reading_origins->NamedVectorWords(first, store);
   const auto& bindings = layout.scalars.bindings;
   auto same_source = [&](std::size_t site, unsigned reg) {
     const auto* initial = layout.scalars.PairOperand(first, reg);
@@ -73,7 +74,8 @@ std::optional<StructuredFunction::StoreRun> StructuredFunction::RepeatedStores(
           b.relative_frame_field || b.reloaded_field || b.response_field ||
           b.reading_subscript || b.HasReadingArrays()) break;
     }
-    if (!same_source(site, op.left) ||
+    if ((!op.GeneralData() && layout.reading_origins->NamedVectorWords(site, op) != vector_words) ||
+        !same_source(site, op.left) ||
         (op.GeneralData() && (!same_source(site, op.dst) ||
                               (op.memory.pair && !same_source(site, op.memory.second))))) break;
     displacement += delta;

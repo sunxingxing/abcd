@@ -2415,8 +2415,8 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
   const auto& plan = function.layout;
   const auto& access = op.memory;
   if (access.Authenticated()) return AuthenticatedLoad(op, order);
-  const bool vector_word = plan.reading_origins &&
-      (plan.reading_origins->vector_words & native::ReadingOrigins::VectorWord(op));
+  const auto vector_words = plan.reading_origins ? plan.reading_origins->NamedVectorWords(site, op) : 0u;
+  const auto vector_word = [&](unsigned reg) { return reg < 32 && (vector_words & (1u << reg)); };
   const auto input = use ? use->input : op.left;
   const auto* binding = plan.scalars.bindings.empty() ? nullptr : &plan.scalars.bindings[site];
   const bool named = plan.NamedBase(op, use);
@@ -2713,7 +2713,7 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
     call += ", ";
     if (packed)
       call += PackedName(packed->left);
-    else if (vector_word)
+    else if (vector_word(op.dst))
       call += VectorLowBits(VectorWordName(op.dst), op.bits);
     else if (!parameter && saved && *saved < 32 &&
         ((plan.addresses.Registers() | plan.index_inputs) & (1u << *saved))) {
@@ -2741,7 +2741,9 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
     if (access.pair) {
       call += ", ";
       if (reading_pair) call += second_field() + " ";
-      if (binding && binding->accumulator)
+      if (vector_word(access.second))
+        call += VectorLowBits(VectorWordName(access.second), op.bits);
+      else if (binding && binding->accumulator)
         call += LocalRead(function, binding->accumulator, op.bits);
       else if (const auto* pair = !parameter && op.GeneralData()
                                       ? plan.scalars.PairOperand(site, access.second) : nullptr)
@@ -2826,8 +2828,9 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
                              const auto reg = half ? access.second : op.dst;
                              if (reading_pair && half)
                                value += " " + second_field();
-                             if (!capture) return assign(reg, std::move(value), half);
-                             const auto lane = PairName(site) + "[" + to_string(half) + "]";
+                             if (!capture && !vector_word(reg)) return assign(reg, std::move(value), half);
+                             const auto lane = capture ? PairName(site) + "[" + to_string(half) + "]"
+                                                       : VectorWordName(reg);
                              const auto line = site < pairs.jump_end ? ";\n    " : ";\n  ";
                              return lane + " = " + value + line + assign(reg, lane, half);
                            }, named_pair && !capture);
@@ -2835,7 +2838,7 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
     if (packed) {
       const auto name = PackedName(packed->site + 1);
       statement = "const u64 " + name + " = " + call + ";\n  " + assign(op.dst, name);
-    } else if (vector_word) {
+    } else if (vector_word(op.dst)) {
       const auto name = VectorWordName(op.dst);
       statement = name + " = " + call + ";\n  " + assign(op.dst, name);
     } else {
