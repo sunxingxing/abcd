@@ -2787,7 +2787,16 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
     }
     if (!op.GeneralData()) {
       if (witness) witness->Publish(half, id);
-      return WriteVector(op.data_view, id, value);
+      auto result = WriteVector(op.data_view, id, value);
+      if (plan.reading_origins && op.data_view == native::RegisterView::kVectorFull && id < 32) {
+        const auto low = native::RegisterView::kVectorLow;
+        if (plan.reading_origins->low_words.registers &
+            native::ReadingOrigins::VectorWords(op, low) & (1u << id)) {
+          result += site < pairs.jump_end ? "\n    " : "\n  ";
+          result += VectorWordName(low, id) + " = " + ReadBits(low, id, 64) + ";";
+        }
+      }
+      return result;
     }
     if (plan.stateful.named_result == site) return NamedResult(plan.stateful, value, site);
     if (plan.load_result && !plan.scalars.read_transform_bits) {

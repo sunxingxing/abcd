@@ -709,13 +709,17 @@ struct ReadingOrigins {
   std::vector<LocalArgument> join_reads{};
   // Low words and full vectors have distinct types and clobber rules.
   // Keep their proofs separate even when a register changes view.
-  static std::uint32_t VectorWords(const Operation& op) {
+  static std::uint32_t VectorWords(const Operation& op, RegisterView view) {
     // Name only the vector data. Address evaluation and base writeback
     // stay on the original memory operation, including its fault boundary.
     const auto& access = op.memory;
     const bool low = op.data_view == RegisterView::kVectorLow &&
                      (op.bits == 8 || op.bits == 16 || op.bits == 32 || op.bits == 64);
     const bool full = op.data_view == RegisterView::kVectorFull && op.bits == 128;
+    // A full load also defines the low word. The converse is not a
+    // proof of a full-width source, and stores consume their own view.
+    if (op.data_view != view && !(full && op.op == Op::kLoad && view == RegisterView::kVectorLow))
+      return 0;
     if ((!low && !full) || op.dst >= 32 ||
         access.bits != op.bits || access.discard_result ||
         (!op.PlainVectorDataTransfer() && !op.PlainLiteralLoad())) return 0;
@@ -735,7 +739,7 @@ struct ReadingOrigins {
   std::uint32_t NamedVectorWords(std::size_t site, const Operation& op) const {
     const auto& values = op.data_view == RegisterView::kVectorFull ? full_vectors : low_words;
     if (!values.registers || op.GeneralData()) return 0;
-    if (op.op == Op::kLoad) return values.registers & VectorWords(op);
+    if (op.op == Op::kLoad) return values.registers & VectorWords(op, op.data_view);
     const auto found = values.stores.find(site);
     return found == values.stores.end() ? 0 : found->second;
   }

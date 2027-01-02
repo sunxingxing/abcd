@@ -6842,11 +6842,11 @@ static std::uint32_t ReadingVectorWords(const Flow& flow, const ControlLayout& l
     } else if (op.EnvironmentTransfer() || op.SystemAccess()) {
       state = {};
     } else if (!op.GeneralData()) {
-      if (const auto word = ReadingOrigins::VectorWords(op); word && op.data_view == view) {
-        // The full view has just one admissible width. It never supplies
-        // a scalar observation or consumes a scalar reaching definition.
+      if (const auto word = ReadingOrigins::VectorWords(op, view)) {
+        // Full vectors have one width. A projection into a scalar can
+        // supply at most the low 64 bits, independent of byte order.
         const std::size_t width_index = view == RegisterView::kVectorFull
-                                            ? 0 : std::countr_zero(unsigned(op.bits) / 8);
+                                            ? 0 : std::countr_zero(std::min<unsigned>(op.bits, 64) / 8);
         if (op.op == Op::kLoad) {
           for (std::size_t i = 0; i < state.available.size(); ++i) {
             if (i <= width_index) state.available[i] |= word;
@@ -6869,12 +6869,17 @@ static std::uint32_t ReadingVectorWords(const Flow& flow, const ControlLayout& l
         }
       } else if (op.ReadsScalableLength()) {
         state = {};
-      } else if (op.HasFixedDataResult() &&
-                 (VectorDataAccess(op).Touches(0) ||
-                  (view == RegisterView::kVectorFull && VectorDataAccess(op).Touches(1)))) {
+      } else if (op.HasFixedDataResult()) {
+        const auto written = VectorDataAccess(op);
+        if (!written.Touches(0) && !(view == RegisterView::kVectorFull && written.Touches(1)))
+          return {};
         VisitVectorDestinations(op, [&](unsigned reg) {
-          for (auto& mask : state.available) mask &= ~(1u << reg);
-          state.pending &= ~(1u << reg);
+          // Scalar stores consume a prefix of the register. An insert
+          // above that prefix leaves its reaching observation intact.
+          for (std::size_t i = 0; i < state.available.size(); ++i)
+            if (view == RegisterView::kVectorFull || written.first < (1u << i))
+              state.available[i] &= ~(1u << reg);
+          if (!(state.available.front() & (1u << reg))) state.pending &= ~(1u << reg);
         });
         if (!state.pending) state.call = absent;
       }
@@ -7062,10 +7067,13 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
       const auto reads = effect.Mask();
       if (layout && layout->reading_origins) {
         if (!op.GeneralData()) {
-          const auto word = ReadingOrigins::VectorWords(op);
-          auto& values = op.data_view == RegisterView::kVectorFull ? full_vectors : low_words;
-          if (op.op == Op::kLoad) values.loads |= word;
-          else values.stores |= word;
+          auto collect = [&](RegisterView view, VectorCandidates& values) {
+            const auto word = ReadingOrigins::VectorWords(op, view);
+            if (op.op == Op::kLoad) values.loads |= word;
+            else values.stores |= word;
+          };
+          collect(RegisterView::kVectorLow, low_words);
+          collect(RegisterView::kVectorFull, full_vectors);
         }
         if (op.flags && op.bits == 64) {
           wide_operands |= reads;

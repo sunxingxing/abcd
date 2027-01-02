@@ -4456,6 +4456,7 @@ void VectorWords(const string& cli, const string& compiler, const string& includ
   };
   add("independent", "ldp q7,q9,[x3]");
   add("second", "ldp q7,q8,[x3]");
+  add("upper_word", "ins v8.s[1],w7\nstr s8,[x3]");
   add("upper", "ins v8.d[1],x7");
   add("lower", "ins v8.b[7],w7");
   add("joined", "cbz x1,1f\nldr s8,[x3]\n1:");
@@ -4477,7 +4478,7 @@ void VectorWords(const string& cli, const string& compiler, const string& includ
   Assemble(name, code, big);
   RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", name + ".o", "-o", name + ".so"});
   const auto rows = Export(cli, name + ".so", dir, 3);
-  Require(rows.size() == 23, name);
+  Require(rows.size() == 24, name);
   string bodies, runs;
   for (const auto& row : rows) {
     const auto symbol = row.at("symbol").get<string>();
@@ -4523,7 +4524,20 @@ void VectorWords(const string& cli, const string& compiler, const string& includ
     if (symbol == "partial_refresh")
       Require(text.find("packed_v31 = s.vectors") == string::npos &&
               text.find(", packed_v31, packed_v8,") != string::npos, text);
-    if (symbol == "second" || symbol == "lower" || symbol == "joined") {
+    if (symbol == "second") {
+      const auto replacement = text.find("s.vectors[8] = pair[1]");
+      Require(replacement > text.find("normal_return_of(") && refresh > replacement &&
+              text.find(", packed_v8,", refresh) != string::npos, text);
+      continue;
+    }
+    if (symbol == "upper_word") {
+      Require(text.rfind(", s.vectors[8][0],") != string::npos, text);
+      Require(refresh > text.find("normal_return_of(") &&
+              text.find("u32(packed_v8)", refresh) < text.rfind(", s.vectors[8][0],") &&
+              text.find(", packed_v8,") == string::npos, text);
+      continue;
+    }
+    if (symbol == "lower" || symbol == "joined") {
       Require(text.find("packed_v8") == string::npos, text);
       continue;
     }

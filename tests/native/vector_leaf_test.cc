@@ -12,6 +12,12 @@ void Check(const Tools& tools, bool big) {
   const auto code =
       Function("forward", "ldr d8,[x2],#8\nstr d8,[x4],#8\nret") +
       Function("reverse", "ldp q8,q31,[x2]\nstp q31,q8,[x4]\nret") +
+      Function("extract", "ldp q8,q31,[x2]\nstp d31,d8,[x4]\nret") +
+      Function("dual", "ldr q8,[x2]\nstr q8,[x4]\nstr d8,[x3]\nret") +
+      Function("mixed", "cbz x1,1f\nldr q8,[x2]\nb 2f\n1: ldr d8,[x3]\n2: str d8,[x4]\nret") +
+      Function("partial", "ldr q8,[x2]\nins v8.b[2],w7\nstr h8,[x4]\nstr s8,[x3]\nret") +
+      Function("lane_loop", "ldr d8,[x2]\n1: str b8,[x4]\nstr h8,[x3]\nins v8.b[1],w7\ncbnz x1,1b\nret") +
+      Function("blocked", "ldr q8,[x2]\nins v8.b[0],w7\nstr b8,[x4]\nret") +
       Function("skip", "cbz x1,1f\nldr d8,[x2]\n1: str d8,[x4]\nret") +
       Function("choose", "cbz x1,1f\nldr d8,[x2]\nb 2f\n1: ldr s8,[x3]\n2: str s8,[x4]\nret") +
       Function("narrow", "cbz x1,1f\nldr d8,[x2]\nb 2f\n1: ldr s8,[x3]\n2: str d8,[x4]\nret") +
@@ -20,7 +26,7 @@ void Check(const Tools& tools, bool big) {
   Assemble(dir, code, big);
   RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", dir + ".o", "-o", dir + ".so"});
   const auto rows = Export(tools, dir + ".so", dir, 3);
-  Require(rows.size() == 7, dir);
+  Require(rows.size() == 13, dir);
   std::map<string, string> bodies;
   for (const auto& row : rows) {
     const auto symbol = row.at("symbol").get<string>();
@@ -35,7 +41,20 @@ void Check(const Tools& tools, bool big) {
           forward.find(", packed_v8,") != string::npos, forward);
   const auto& reverse = bodies.at("reverse");
   Require(reverse.find(", whole_v31, /* field_16 */ whole_v8,") != string::npos, reverse);
-  for (const auto* name : {"skip", "narrow", "withdraw"}) {
+  const auto& extract = bodies.at("extract");
+  Require(extract.find("packed_v31 = s.vectors[31][0];") != string::npos &&
+          extract.find(", packed_v31, /* field_8 */ packed_v8,") != string::npos, extract);
+  const auto& dual = bodies.at("dual");
+  Require(dual.find("s.vectors[8] = whole_v8;") < dual.find("packed_v8 = s.vectors[8][0];") &&
+          dual.find(", whole_v8,") != string::npos && dual.find(", packed_v8,") != string::npos, dual);
+  Require(bodies.at("mixed").find(", packed_v8,") != string::npos, bodies.at("mixed"));
+  const auto& partial = bodies.at("partial");
+  Require(partial.find("u32(packed_v8) & 65535u") != string::npos &&
+          partial.find("u32(s.vectors[8][0])") != string::npos, partial);
+  const auto& loop = bodies.at("lane_loop");
+  Require(loop.find("u32(packed_v8) & 255u") != string::npos &&
+          loop.find("u32(s.vectors[8][0]) & 65535u") != string::npos, loop);
+  for (const auto* name : {"skip", "narrow", "withdraw", "blocked"}) {
     const auto& text = bodies.at(name);
     Require(text.find("packed_v8") == string::npos && text.find("whole_v8") == string::npos &&
             text.find("s.vectors[8]") != string::npos, text);
@@ -71,22 +90,29 @@ struct State {
         b!=Vector{73,11} || vectors[31]!=a || vectors[8]!=b) throw 5;
     tick(); tick();
   }
+  template<unsigned bits> void store_pair_)cpp" + order + R"cpp((u64 addr,u64 a,u64 b,bool stack,bool tag) {
+    if (step!=2 || bits!=64 || addr!=80 || stack || !tag || a!=29 || b!=73 ||
+        vectors[31]!=Vector{29,61} || vectors[8]!=Vector{73,11}) throw 7;
+    tick(); tick();
+  }
 };
 void return_to(u64 target,State s) {
   if (target!=9 || (step==2 ? s.x2!=40 || s.x4!=88 : step!=4 || s.x2!=32 || s.x4!=80)) throw 6;
   ++step;
 }
 void forward(State& s) {
-)cpp" + forward + "\n}\nvoid reverse(State& s) {\n" + reverse + R"cpp(
+)cpp" + forward + "\n}\nvoid reverse(State& s) {\n" + reverse +
+      "\n}\nvoid extract(State& s) {\n" + extract + R"cpp(
 }
 int main() {
-  for (unsigned count : {1u,2u}) {
+  for (auto run : {forward,reverse,extract}) {
+    const unsigned count = run==forward ? 1 : 2;
     for (fault=0; fault<=2*count; ++fault) {
       State s;
       s.vectors[8]={7,3}; s.vectors[31]={6,5};
       step=0;
       try {
-        (count==1 ? forward : reverse)(s);
+        run(s);
         if (step!=2*count+1 || fault!=2*count) return 1;
       } catch (int e) {
         if (e!=1 || step!=fault || fault==2*count || s.x4!=80) return 2;
