@@ -657,7 +657,7 @@ if(ABCD_BUILD_TOOLS)
                   call_entries call_windows call_dynamic_entries call_dynamic_images call_relocatable_execution
                   call_unwind_ranges call_cleanup elf_frontend_cli constrained_returns memory_observers frame_paths
                   frontend_dispatch system_registers checked_return_export ordered_memory
-                  local_address_export stack_index_execution indexed_reading
+                  local_address_export stack_index_execution indexed_reading vector_leaf
                   dereference_export dereference_execution unprivileged_execution prefetch_execution
                   bulk_execution guarded_store_execution
                   sve_length stateful_integer
@@ -729,6 +729,8 @@ if(ABCD_BUILD_TOOLS)
     add_test(NAME native_call_targets_test COMMAND native_call_targets_test
       $<TARGET_FILE:abc_structure> ${CMAKE_CXX_COMPILER}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/native/memory_state.inc)
+    add_test(NAME native_vector_leaf_test COMMAND native_vector_leaf_test
+      $<TARGET_FILE:abc_structure> ${CMAKE_CXX_COMPILER} ${CMAKE_CURRENT_SOURCE_DIR}/include)
     add_test(NAME native_indexed_reading_test COMMAND native_indexed_reading_test
       $<TARGET_FILE:abc_structure> ${CMAKE_CXX_COMPILER}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/native/memory_state.inc)
@@ -782,7 +784,7 @@ if(ABCD_BUILD_TOOLS)
       native_call_cleanup_test native_elf_frontend_cli_test native_constrained_returns_test native_memory_observers_test
       native_frame_paths_test native_checked_return_export_test native_ordered_memory_test
       native_ordered_memory_versions_test
-      native_local_address_export_test native_stack_index_execution_test native_indexed_reading_test
+      native_local_address_export_test native_stack_index_execution_test native_indexed_reading_test native_vector_leaf_test
       native_dereference_export_test native_dereference_execution_test native_unprivileged_execution_test
       native_prefetch_execution_test native_bulk_execution_test native_guarded_store_execution_test
       PROPERTIES SKIP_RETURN_CODE 77)

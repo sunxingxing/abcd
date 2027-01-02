@@ -7244,16 +7244,19 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
   repeated |= loaded & written;
   written |= loaded & consumed;
   std::uint32_t observations = 0, loop_seeds = 0;
+  // Vector definitions come from the loads. A normal response can
+  // refresh one, but neither a call nor a scalar result register is
+  // required to prove that a definition reaches a store.
+  if (state_reading && !layout->open_call_base && tails.empty() && state_calls.empty()) {
+    auto observe = [&](RegisterView view, VectorCandidates input, ReadingOrigins::VectorObservations& output) {
+      if (const auto candidates = input.loads & input.stores)
+        output.registers = ReadingVectorWords(flow, *layout, view, output, candidates, scratch);
+    };
+    observe(RegisterView::kVectorLow, low_words, layout->reading_origins->low_words);
+    observe(RegisterView::kVectorFull, full_vectors, layout->reading_origins->full_vectors);
+  }
   if (layout && !layout->reading_calls.empty() && layout->reading_register < roles.size &&
       layout->reading_register != roles.zero && tails.empty() && state_calls.empty()) {
-    if (layout->reading_origins && !layout->open_call_base) {
-      auto observe = [&](RegisterView view, VectorCandidates input, ReadingOrigins::VectorObservations& output) {
-        if (const auto candidates = input.loads & input.stores)
-          output.registers = ReadingVectorWords(flow, *layout, view, output, candidates, scratch);
-      };
-      observe(RegisterView::kVectorLow, low_words, layout->reading_origins->low_words);
-      observe(RegisterView::kVectorFull, full_vectors, layout->reading_origins->full_vectors);
-    }
     const auto primary = std::uint32_t{1} << layout->reading_register;
     const auto boundary = (copied_registers & (seen_bases | stored_words)) | indirect_targets;
     // An unrelated loop after the last call cannot carry a response.
