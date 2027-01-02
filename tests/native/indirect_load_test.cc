@@ -2493,6 +2493,34 @@ merged:
   mov w9,#3
   mul w0,w8,w9
   bl scalar
+  mov w0,#17
+  cbz w3,same
+  mov x0,#12
+  add x0,x0,#5
+same:
+  add x1,x0,#2
+  bl sum
+  mov w0,#17
+  cbz w3,unequal
+  mov x0,#17
+  movk x0,#1,lsl #32
+unequal:
+  bl scalar
+  mov w0,#23
+repeat:
+  cbz w3,stable
+  mov x0,#23
+  b repeat
+stable:
+  bl scalar
+  mov w8,#23
+vary:
+  add x0,x8,#7
+  cbz w3,leave
+  mov x8,#24
+  b vary
+leave:
+  bl scalar
   ldr x0,[x2,#8]
   str x0,[x2,#8]
   b scalar
@@ -2520,13 +2548,13 @@ sum: add x0,x0,x1
   const auto& first = calls.at(0).at("projection").at("input_origins");
   const auto& wide = calls.at(3).at("projection").at("input_origins");
   const auto& loaded = region.at("jumps").at(0).at("projection").at("input_origins");
-  Require(region.at("offsets") == Json::array({32, 36}) && calls.size() == 27 &&
+  Require(region.at("offsets") == Json::array({32, 36}) && calls.size() == 31 &&
           first.size() == 1 && first[0].at("register") == 4 && first[0].at("definition_offset") == 36 &&
           !calls[1].at("projection").contains("input_origins") &&
           !calls[2].at("projection").contains("input_origins") &&
           wide.size() == 1 && wide[0].at("definition_offset") == 76 &&
           wide[0].at("conversion") == "zero_extend64" && wide[0].at("evaluation") == "immutable" &&
-          loaded.size() == 1 && loaded[0].at("definition_offset") == 448 &&
+          loaded.size() == 1 && loaded[0].at("definition_offset") == 536 &&
           loaded[0].at("evaluation") == "definition", region.dump());
   const auto& declared = calls[4].at("pre_transfer_values");
   const auto& indirect = calls[5].at("pre_transfer_values");
@@ -2556,6 +2584,14 @@ sum: add x0,x0,x1
           inputs(24).at(0).at("expression") == "13ull" &&
           calls[25].at("target_base_source") == Json{{"kind", "constant"}, {"byte_offset", 412}, {"absolute", 60}} &&
           inputs(26).at(0).at("evaluation") == "definition", calls.dump());
+  const auto& equal = inputs(27);
+  Require(equal.size() == 2 && equal[0].at("evaluation") == "joined" &&
+          equal[0].at("expression") == "17ull" && !equal[0].contains("definition_offset") &&
+          equal[1].at("expression") == "19ull" && equal[1].at("definition_offset") == 464 &&
+          !calls[28].at("projection").contains("input_origins") &&
+          inputs(29).at(0).at("evaluation") == "joined" &&
+          inputs(29).at(0).at("expression") == "23ull" &&
+          inputs(30).at(0).at("evaluation") == "definition", calls.dump());
   for (unsigned i = 12; i < 16; ++i) {
     const auto& address = inputs(i).back();
     Require(address.at("register") == 4 && address.contains("initial_ascii") == (i < 14), address.dump());
@@ -2590,7 +2626,8 @@ sum: add x0,x0,x1
           text.find("\"reader\"(low32(9ull), /* guest address */ at(+252, s.sp - 8ull))") != string::npos &&
           text.find("\"scalar\"(zero_extend64(536936448u))") != string::npos &&
           text.find("\"scalar\"(zero_extend64(40u))") != string::npos &&
-          text.find("\"scalar\"(at(+448, read_u64(s.x2 + 8ull)))") != string::npos, text);
+          text.find("\"sum\"(17ull, 19ull)") != string::npos &&
+          text.find("\"scalar\"(at(+536, read_u64(s.x2 + 8ull)))") != string::npos, text);
 }
 
 void JumpTargets(const string& cli, const string& clang, const string& linker, bool big, unsigned depth) {

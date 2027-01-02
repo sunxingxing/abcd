@@ -1098,6 +1098,16 @@ void ProveSelectionFlags(const Flow& flow, const RegisterRoles& roles,
   });
 }
 
+using RegisterWords = std::array<std::uint64_t, 32>;
+static std::uint32_t CommonWords(std::uint32_t common, const RegisterWords& left,
+                                 const RegisterWords& right) {
+  for (auto bits = common; bits; bits &= bits - 1) {
+    const auto reg = std::countr_zero(bits);
+    if (left[reg] != right[reg]) common &= ~(std::uint32_t{1} << reg);
+  }
+  return common;
+}
+
 // In movable images a known word is either a translation-invariant integer
 // or a relative address. Only the latter may bind a transfer.
 struct RegisterTargets {
@@ -1128,12 +1138,8 @@ struct RegisterTargets {
     }
   }
   static JoinResult Join(RegisterTargets& dst, const RegisterTargets& src) {
-    auto common = dst.known & src.known & ~(dst.integers ^ src.integers);
-    for (auto bits = common; bits; bits &= bits - 1) {
-      const auto reg = std::countr_zero(bits);
-      if (dst.address[reg] != src.address[reg])
-        common &= ~(std::uint32_t{1} << reg);
-    }
+    const auto common = CommonWords(dst.known & src.known & ~(dst.integers ^ src.integers),
+                                    dst.address, src.address);
     auto shared = dst.signed_targets & src.signed_targets;
     for (auto bits = shared; bits; bits &= bits - 1) {
       const auto reg = std::countr_zero(bits);
@@ -1882,13 +1888,29 @@ static std::vector<LocalArgument> JumpProducers(std::span<const Point> points,
                                                std::span<const std::size_t> entries,
                                                const RegisterRoles& roles,
                                                artifact::JumpRegion& region,
-                                               ReadingOrigins::PreparedValues& prepared) {
+                                               ReadingOrigins::PreparedValues& prepared,
+                                               std::vector<std::uint64_t>& joined) {
   auto& calls = region.requests;
   using Writers = std::array<std::uint32_t, 32>;
   if (calls.empty() || points.size() > UINT32_MAX || roles.size > Writers{}.size())
     return {};
+  // Equal architectural words can survive a merge that has no common
+  // writer. Keep the value independent of writer and address identity.
+  struct Constants {
+    RegisterWords words{};
+    std::uint32_t known = 0;
+    void Set(unsigned reg, std::optional<std::uint64_t> value) {
+      const auto bit = std::uint32_t{1} << reg;
+      if (value) {
+        words[reg] = *value;
+        known |= bit;
+      } else known &= ~bit;
+    }
+    bool Has(unsigned reg) const { return known & (std::uint32_t{1} << reg); }
+  };
   struct State {
     Writers before{};
+    Constants constants{};
     bool reached = false, queued = false;
     bool address_visited = false;
     std::array<bool, 2> base_load{};
@@ -1913,6 +1935,8 @@ static std::vector<LocalArgument> JumpProducers(std::span<const Point> points,
   struct Contribution {
     Writers writes{};
     Origins sources{};
+    Constants constants{};
+    std::optional<std::uint64_t> result{};
   };
   const auto live_state = [&](std::uint32_t writer) {
     Contribution state;
@@ -1945,17 +1969,21 @@ static std::vector<LocalArgument> JumpProducers(std::span<const Point> points,
     }
     return changed;
   };
-  std::pmr::vector<std::uint32_t> discovery(&scratch);
   const auto merge = [&](std::size_t site, const Contribution& incoming) {
     auto& state = states[site];
     if (!state.reached) {
-      discovery.push_back(static_cast<std::uint32_t>(site));
+      state.constants = incoming.constants;
       state.reached = true;
       state.before = incoming.writes;
       if (!sources.empty()) sources[site] = incoming.sources;
       return true;
     }
     bool changed = intersect(state.before, incoming.writes, [](auto, auto) { return 0u; });
+    auto& prior = state.constants;
+    const auto common = CommonWords(prior.known & incoming.constants.known,
+                                    prior.words, incoming.constants.words);
+    changed |= prior.known != common;
+    prior.known = common;
     if (!sources.empty())
       changed |= intersect(sources[site], incoming.sources,
                            [&](const auto& a, const auto& b) { return common_sample(*a, b); });
@@ -1971,6 +1999,7 @@ static std::vector<LocalArgument> JumpProducers(std::span<const Point> points,
       detail::VisitTransferWrites(op, [&](unsigned reg, detail::TransferWrite kind) {
         if (reg >= roles.size || reg == roles.zero) return;
         after.writes[reg] = kind == detail::TransferWrite::kLoad ? writer : 0;
+        after.constants.Set(reg, {});
         // Writeback supplies an address calculation on success. It is
         // neither a loaded result nor a prepared argument definition.
         if (after.writes[reg] || detail::PlainWriterUpdate(op))
@@ -1978,9 +2007,21 @@ static std::vector<LocalArgument> JumpProducers(std::span<const Point> points,
         else after.sources[reg].reset();
       });
     } else if (!Branch(op.op) && !op.PreservesRegisterFile() && !op.AdjustsStack()) {
-      if (op.DerivesFrameAddress() || op.op == Op::kRelativeAddress ||
-          detail::ScalarTransfer::Describe(op, roles)) {
+      const auto rule = detail::ScalarTransfer::Describe(op, roles);
+      if (op.DerivesFrameAddress() || op.op == Op::kRelativeAddress || rule) {
         if (op.dst < roles.size && op.dst != roles.zero && !op.NoDataResult()) {
+          if (rule && !op.destination_stack) {
+            std::array<std::uint64_t, detail::ScalarTransfer::max_inputs> values{};
+            unsigned missing = 0;
+            for (unsigned i = 0; i < rule->count; ++i) {
+              const auto reg = rule->inputs[i];
+              if (reg == roles.zero) continue;
+              if (after.constants.Has(reg)) values[i] = after.constants.words[reg];
+              else missing |= 1u << i;
+            }
+            after.result = detail::ExactScalarValue(op, *rule, values, missing);
+          }
+          after.constants.Set(op.dst, after.result);
           after.writes[op.dst] = writer;
           const bool copy = op.bits == 64 && op.RegisterMove(roles.zero) && op.right < roles.size;
           after.sources[op.dst] = copy ? after.sources[op.right]
@@ -1989,6 +2030,7 @@ static std::vector<LocalArgument> JumpProducers(std::span<const Point> points,
       } else if (LocalRegisterEffect(op)) {
         if (op.GeneralData() && op.dst < roles.size && op.dst != roles.zero) {
           after.writes[op.dst] = 0;
+          after.constants.Set(op.dst, {});
           after.sources[op.dst].reset();
         }
       } else {
@@ -2004,40 +2046,19 @@ static std::vector<LocalArgument> JumpProducers(std::span<const Point> points,
     if (point.operation->op == Op::kBranch && point.operation->register_target) return;
     point.VisitNormalSuccessors(site, visit);
   };
+  std::pmr::vector<std::optional<std::uint64_t>> integers(points.size(), &scratch);
   graph::PropagateValues(pending, merge, [&](auto, const auto& offer) {
     const auto landing = live_state(0);
     for (auto offset : entries) offer(offset / 4, landing);
   }, [&](std::size_t site, const auto& offer) {
     Contribution before{states[site].before};
+    before.constants = states[site].constants;
     if (!sources.empty()) before.sources = sources[site];
     const auto after = transfer(site, before);
+    integers[site] = after.result;
     successors(site, [&](unsigned, ir::FlowEdgeKind, std::size_t next) { offer(next, after); });
   }, [&](std::size_t site) -> bool& { return states[site].queued; });
   using Source = artifact::ReadingCall::BaseSource;
-  // A surviving local writer was already present on the first path to
-  // its use: intersection can withdraw a writer but cannot add one.
-  // Discovery therefore orders dependencies even across backward jumps.
-  // Wait for convergence so a later landing can still revoke the proof.
-  std::pmr::vector<std::optional<std::uint64_t>> integers(points.size(), &scratch);
-  for (const auto site : discovery) {
-    const auto& op = *points[site].operation;
-    const auto rule = detail::ScalarTransfer::Describe(op, roles);
-    if (!rule || op.NoDataResult() || op.destination_stack) continue;
-    std::array<std::uint64_t, detail::ScalarTransfer::max_inputs> values{};
-    unsigned missing = 0;
-    for (unsigned i = 0; i < rule->count; ++i) {
-      const auto reg = rule->inputs[i];
-      if (reg == roles.zero) continue;
-      auto writer = states[site].before[reg];
-      if (!writer && !sources.empty()) {
-        const auto& source = sources[site][reg];
-        if (source && source->sample == Sample::kLocal) writer = source->writer;
-      }
-      if (writer && integers[writer - 1]) values[i] = *integers[writer - 1];
-      else missing |= 1u << i;
-    }
-    integers[site] = detail::ExactScalarValue(op, *rule, values, missing);
-  }
   const auto direct = [&](std::uint32_t site) -> std::optional<Source> {
     const auto offset = points[site].Word(site) * 4;
     if (integers[site]) return Source{offset, Source::Kind::kConstant, 0, 0, *integers[site]};
@@ -2212,7 +2233,15 @@ static std::vector<LocalArgument> JumpProducers(std::span<const Point> points,
     }
     for (unsigned reg = 0; reg < roles.size; ++reg) {
       const auto writer = states[site].before[reg];
-      if (!writer || (!call.tail && reg == roles.link)) continue;
+      if (!call.tail && reg == roles.link) continue;
+      if (!writer) {
+        const auto& constants = states[site].constants;
+        if (constants.Has(reg) && joined.size() < UINT32_MAX) {
+          joined.push_back(constants.words[reg]);
+          result.emplace_back(site, reg, static_cast<std::uint32_t>(joined.size())).joined_input = true;
+        }
+        continue;
+      }
       prepare_address(writer, reg);
       result.emplace_back(site, reg, writer);
     }
@@ -2438,8 +2467,9 @@ std::optional<artifact::JumpRegion> CallIndex::RecoverJumpRegion(
                               std::move(requests), limits.resume_outside, std::move(jumps)};
   layout.reading_calls = region.requests;
   ReadingOrigins::PreparedValues prepared;
-  const auto producers = JumpProducers(flow.graph, offsets, target_.roles, region, prepared);
-  const ReadingOperands operands{producers, region.inputs, prepared};
+  std::vector<std::uint64_t> joined;
+  const auto producers = JumpProducers(flow.graph, offsets, target_.roles, region, prepared, joined);
+  const ReadingOperands operands{producers, region.inputs, prepared, joined};
   StructuredFunction projection{flow.graph, layout, flow.instructions, target_.data_order};
   projection.jump_operands = &operands;
   auto result = target_.render(projection);

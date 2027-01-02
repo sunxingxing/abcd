@@ -250,7 +250,8 @@ struct LocalArgument {
   bool joined_reply : 1 = false;
   // The representative is sampled once at the common use, not at each call.
   bool deferred_reply : 1 = false;
-  // A pre-transfer read of a materialized web, not a writer ordinal.
+  // A pre-transfer read of a materialized web, or a one-based index
+  // into ReadingOperands::joined_integers for a jump region.
   bool joined_input : 1 = false;
   bool inline_observation : 1 = false;
   // A necessary condition for a multi-field view, never a layout proof.
@@ -1003,6 +1004,7 @@ struct ReadingOperands {
   std::span<const LocalArgument> producers;
   std::vector<artifact::ReadingInput>& output;
   const ReadingOrigins::PreparedValues& prepared_values;
+  std::span<const std::uint64_t> joined_integers{};
 };
 
 struct StructuredFunction {

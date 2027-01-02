@@ -3392,6 +3392,12 @@ void DescribeReadingInputs(const native::StructuredFunction& function, std::size
   for (; it != rows.end() && it->site == site; ++it) {
     const auto index = it->definition - 1;
     if (it->joined_input) {
+      if (function.jump_operands) {
+        if (index < origins.joined_integers.size())
+          origins.output.push_back({offset, offset, it->reg, 64,
+              Constant(origins.joined_integers[index], 64), artifact::ReadingInput::Evaluation::kJoined});
+        continue;
+      }
       if (index >= bindings.size()) continue;
       const auto& local = bindings[index];
       if (local.destination != it->definition || local.initialize || local.inline_next ||
