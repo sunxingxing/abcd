@@ -782,6 +782,16 @@ ELF 前端在已有动态符号遍历中记录函数定义所属的符号节点�
 
 `instance.try_entry(s, pc)` 接收实际程序计数器，核对减法下溢、精确入口和该入口的偏移上界及对齐。未命中返回 `false` 并保留状态。命中只执行一个适配器或叶函数，正常交还控制后返回 `true`。返回值不表示被调用函数正常返回，宿主仍需分别处理停止、重定向、尾调用及实际返回目标。故障原样传播。实例表不按名字、版本或链接地址在不同映像间选取实现，不授权全局分派，也不提供符号绑定证明。
 
+### 从普通或尾调用接续一层开放正文
+
+有开放调用适配器时，清单提供 `loaded_body_relay`。在映像命名空间包含 `loaded-body-relay.inc`，使用 `LoadedInstance<LoadedBodyRelay<Host>>`。同时有过程链接表跳板时，可改为包含 `procedure-body-relay.inc` 并构造 `LoadedInstance<ProcedureBodyRelay<Host>>`。后者已经包含前者，二者都包含 `loaded-dispatch.inc`。每个映像只需包含所选入口文件一次，保留同目录的依赖文件。
+
+普通路径用实际目标查询现有 `loaded_dispatch`，调用 `enter_loaded_body(s, pc, target, tail)`。跳板路径先执行前缀、读取当前槽值，在实际分支目标命中后调用 `enter_procedure_body(s, pc, entry, branch, target, tail)`。宿主确认同一映像实例和分支执行条件，拒绝时保留当前现场。未命中或拒绝时分别沿用原调用或原跳板回调。跳板读取和已完成的寄存器更新不会重放。声明地址、符号名和上次读取的值均不能决定下一次进入哪个正文。
+
+命中范围包括开放适配器和同表中的机器状态叶函数，排除不完整前缀。当前交接只执行一层。正文中的普通调用与尾转移直接交给下层宿主，即使目标是自身也不会递归进入本层。每个同步请求独立持有返回记录。实际返回才触发普通调用的 `resume_loaded_body(s, pc, actual_return)` 或 `resume_procedure_body(s, pc, actual_return)`，由宿主决定是否继续以及恢复地址。尾调用将实际返回交给 `return_to`。嵌套请求停止、改向或尾转交后没有本层返回，普通请求回复 `{false, 0}`。故障按原顺序传播。
+
+该入口与叶函数接续共用返回记录、实例偏移和有序表查找。每次请求额外持有常数大小的现场，正文入口查找耗时 O(log(N+1))，跳板另查一次跳板表。不复制函数图，也不授予调用约定保证、全局调度或运行时绑定证明。
+
 ### 从普通或尾调用进入同一映像的叶函数
 
 存在 `loaded_leaves` 时，清单提供可选的 `loaded_leaf_relay`。依次包含 `loaded-leaf-relay.inc` 和 `loaded-dispatch.inc`，使用 `LoadedInstance<LoadedLeafRelay<Host>>`。前者已经包含 `loaded-leaves.inc`。同一接口也可供 `LoadedPrefixes` 使用。只在同一已加载映像中选择实现，实例缓存一次加载偏移，不依据符号名、文件初值或历史命中推断本次目标。

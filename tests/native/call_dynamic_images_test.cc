@@ -3374,7 +3374,113 @@ int main(){
   RunChecked({"./state-only"});
 }
 
+void BodyRelays(const Tools& tools, bool big) {
+  using floating_guest::Function;
+  const string name = big ? "relay-bodies-be" : "relay-bodies-le";
+  const auto dir = name + "-out";
+  floating_guest::Assemble(name, Function("caller", "bl service\nb service") +
+      Function("service", "add x0,x0,#1\nblr x3\nadd x0,x0,#2\nret") +
+      Function("forward", "b service") + Function("unresolved", "br x3"), big);
+  RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", name + ".o", "-o", name});
+  const auto rows = Export(tools, name, dir, 3);
+  const auto manifest = Json::parse(Read(dir + "/manifest.json"));
+  Require(manifest.contains("loaded_body_relay") && manifest.contains("procedure_body_relay") &&
+          !manifest.contains("loaded_leaves") && !manifest.contains("loaded_state_leaves"), name);
+  const auto& module = manifest.at("procedure_body_relay");
+  Require(module.at("lookup") == "loaded_dispatch" && module.at("nested_requests") == "host" &&
+          !module.at("binding_verified") && !module.at("global_dispatch") &&
+          manifest.at("loaded_body_relay").at("type") == "LoadedBodyRelay", module.dump());
+  const auto& edge = rows.at(0).at("call_summary").at("calls").at(0);
+  Write("body.cc", "#include <initializer_list>\nusing u64=unsigned long long;\nconstexpr u64 caller=" + rows.at(0).at("va").dump() +
+      "ull, service=" + rows.at(1).at("va").dump() + "ull, forward=" + rows.at(2).at("va").dump() +
+      "ull, unresolved=" + rows.at(3).at("va").dump() + "ull, stub=" + edge.at("target_va").dump() + "ull, slot=" +
+      edge.at("procedure_definition").at("slot_va").dump() + R"cpp(ull;
+struct Fault {};
+struct RegisterState {
+  u64 bias,mode,x0=1,x3=bias+service,x16=0,x17=0,x30=77;
+  unsigned loads=0;
+  template<unsigned Bits> u64 load_)cpp" + (big ? "be" : "le") + R"cpp((u64 address,bool,bool) {
+    if(Bits!=64 || address!=bias+slot || ++loads!=1)throw 1;
+    if(mode==7)throw Fault{};
+    return bias+(mode==4?service+4:mode==5?forward:mode==8?unresolved:service);
+  }
+};
+struct Reply {bool resumed; u64 destination;};
+struct Host {
+  u64 bias;
+  unsigned queries=0,enters=0,nested=0,resumes=0,returns=0,misses=0,redirects=0;
+  explicit Host(u64 b):bias(b){}
+  u64 image_load_bias(){if(++queries!=1)throw 2;return bias;}
+  bool enter_loaded_body(RegisterState& s,u64 pc,u64 target,bool tail){
+    if(pc!=caller+bias || target!=bias+(s.mode==5?forward:service) ||
+       s.x30!=(tail?77:pc+4) || ++enters!=1)throw 3;
+    return s.mode!=3;
+  }
+  bool enter_procedure_body(RegisterState& s,u64 pc,u64 entry,u64 branch,u64 target,bool tail){
+    if(entry!=bias+stub || branch!=entry+12 || s.x16!=bias+slot || s.x17!=target)throw 4;
+    return enter_loaded_body(s,pc,target,tail);
+  }
+  Reply call_with_resume(RegisterState& s,u64 pc,u64 target){
+    if(pc==bias+caller){++misses;return {false,0};}
+    if(pc!=bias+service+4 || s.x30!=pc+4 || target!=bias+service || ++nested!=1 || s.x0!=2)throw 5;
+    if(s.mode==6)throw Fault{};
+    s.x30=123;
+    return {s.mode!=1,pc+(s.mode==2?12:4)};
+  }
+  void tail(RegisterState&,u64 pc,u64 target){
+    if(pc==bias+caller){++misses;return;}
+    if(pc!=bias+forward || target!=bias+stub || ++nested!=1)throw 6;
+  }
+  Reply procedure_call_with_resume(RegisterState& s,u64 pc,u64,u64,u64 target){
+    return call_with_resume(s,pc,target);
+  }
+  void procedure_tail(RegisterState& s,u64 pc,u64,u64,u64 target){tail(s,pc,target);}
+  void redirect(RegisterState&,u64 pc,u64 target){
+    if(pc!=bias+service+4 || target!=pc+12 || ++redirects!=1)throw 7;
+  }
+  void return_to(RegisterState& s,u64 target){if(s.x0!=4 || target!=123 || ++returns!=1)throw 8;}
+  Reply resume_loaded_body(RegisterState& s,u64 pc,u64 target){
+    if(s.x0!=4 || target!=123 || pc!=bias+caller || ++resumes!=1)throw 9;
+    return {true,456};
+  }
+  Reply resume_procedure_body(RegisterState& s,u64 pc,u64 target){return resume_loaded_body(s,pc,target);}
+};
+)cpp" + "#include \"" + dir + "/" + module.at("path").get<string>() + "\"\n" + R"cpp(
+template<class Relay> int check(bool procedure) {
+  constexpr u64 biases[]{0x200000,0x180000000};
+  for(auto bias:biases)for(unsigned mode=0;mode<9;++mode)for(bool tail:{false,true}){
+    if(!procedure && mode==7)continue;
+    Relay env{bias};
+    RegisterState s{bias,mode};
+    const u64 pc=bias+caller, target=bias+(procedure?stub:mode==4?service+4:mode==5?forward:mode==8?unresolved:service);
+    bool fault=false;
+    try {
+      if(tail) env.tail(s,pc,target);
+      else {
+        s.x30=pc+4;
+        auto reply=env.call_with_resume(s,pc,target);
+        if(reply.resumed!=(mode==0) || reply.destination!=(mode==0?456:0))return 1;
+      }
+    } catch(Fault&){fault=true;}
+    if(env.queries!=1 || fault!=(mode==6 || mode==7) || s.loads!=procedure ||
+       env.enters!=(mode!=4 && mode<7) || env.nested!=(mode!=3 && mode!=4 && mode<7) ||
+       env.resumes!=(mode==0 && !tail) || env.returns!=(mode==0 && tail) ||
+       env.misses!=(mode==3 || mode==4 || mode==8) || env.redirects!=(mode==2))return 2;
+  }
+  return 0;
+}
+int main(){
+  if(auto error=check<LoadedBodyRelay<Host>>(false))return error;
+  if(auto error=check<ProcedureBodyRelay<Host>>(true))return 10+error;
+}
+)cpp");
+  RunChecked({"ccache", tools.compiler, "-std=c++20", "-c", "body.cc", "-o", "body.o"});
+  RunChecked({tools.compiler, "body.o", "-o", "body"});
+  RunChecked({"./body"});
+}
+
 void ProcedureLeaves(const Tools& tools, bool big) {
+  BodyRelays(tools, big);
   using floating_guest::Function;
   const string name = big ? "relay-leaves-be" : "relay-leaves-le";
   const auto dir = name + "-out";
