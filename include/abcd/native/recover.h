@@ -110,7 +110,8 @@ struct RegisterFacts {
     kEntryAddress, kEntryAnchor, kTargetSource, kTableIndexUpper, kTableBaseLoad, kTableEntryBase,
     kRelativeLoad, kRelativeOperation, kRelativeBase, kRelativeAnchor,
     kEnvironmentConstant, kEnvironmentInput, kStopConstant, kForwardedConstant, kFrameCallbackInput,
-    kIsolatedFrameCallbackInput, kPreservedTargetLoad, kPartialIndex
+    kIsolatedFrameCallbackInput, kPreservedTargetLoad, kPartialIndex,
+    kTargetOneBits  // Bits set on every incoming path, never a target address.
   };
   enum class FrameExtent : std::uint8_t { kContinuous, kEndpoints, kWithInterior, kMask };
   struct Read {

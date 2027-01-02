@@ -1324,6 +1324,10 @@ class RegisterValues {
           record_address(read, fact, Purpose::kTableEntryBase);
         if (read.purpose == Purpose::kTableEntryBase) continue;
       }
+      if (flow_.entry_targets && read.purpose == Purpose::kEntryTarget) {
+        const auto ones = TargetOneBits(fact, masks.empty() ? 0 : masks[read.value]);
+        if (ones) result.reads.push_back({read.instruction, ones, Purpose::kTargetOneBits});
+      }
       // A memory base and a transfer operand use the same coordinate
       // evidence. Keep the historical load separately on a proven reload.
       if (flow_.entry_targets &&
@@ -1551,6 +1555,20 @@ class RegisterValues {
   }
 
  private:
+  // A symbolic displacement alone says nothing about the result. Only
+  // bits below the alignment of the unknown summand survive every bias,
+  // including modular wraparound and negative index coefficients.
+  std::uint64_t TargetOneBits(Fact fact, std::uint64_t mask) const {
+    if (fact.kind == Kind::kExact || fact.kind == Kind::kUnknown)
+      return Contribution{fact, mask}.Integer().value;
+    unsigned shift = 0;
+    if (fact.kind == Kind::kAnchored)
+      shift = flow_.graph[fact.index].operation->distance;
+    else if (fact.kind == Kind::kIndex)
+      shift = std::countr_zero(Term(fact.index).coefficient);
+    return shift < 64 ? fact.bits & ((std::uint64_t{1} << shift) - 1) : 0;
+  }
+
   // Only symbolic indices need wide coefficients. Facts carry stable IDs,
   // and joins compare the actual terms even when created on different paths.
   artifact::AddressIndex Term(Id id) const {

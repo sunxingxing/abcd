@@ -2696,6 +2696,7 @@ std::optional<artifact::EntryRegion> CallIndex::SolveEntry(
       }
       auto* reg = std::get_if<artifact::RegisterDestination>(&stop.destination);
       if (!reg || reg->authenticated) continue;
+      reg->proven_nonzero |= facts.At(stop.offset / 4, Purpose::kTargetOneBits).has_value();
       reg->address_expression = entry_address(stop.offset / 4);
       const auto target_load = [&](std::size_t site, artifact::LoadPart part = artifact::LoadPart::kSingle) {
         if (const auto* base = facts.Find(site, Purpose::kTableBaseLoad))
