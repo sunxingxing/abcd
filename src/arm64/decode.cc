@@ -1197,6 +1197,19 @@ native::Decoded DecodeInstruction(std::uint32_t w, std::size_t pc,
     op.flags = true;
     return op;
   }
+  // Predicate partition break. Flag-setting forms only allow zeroing.
+  if ((w & 0xff3fc200u) == 0x25104000u) {
+    const bool flags = w & (1u << 22), merge = w & (1u << 4);
+    if (flags && merge) return fail("unknown_encoding");
+    if (!features.scalable_vectors) return native::Failure::Disabled(pc, "requires_sve");
+    Operation op{w & (1u << 23) ? Op::kScalableBreakBefore : Op::kScalableBreakAfter,
+                 0, w & 15, (w >> 10) & 15, (w >> 5) & 15};
+    op.left_view = op.data_view = native::RegisterView::kScalablePredicate;
+    op.element_bits = 8;
+    op.flags = flags;
+    op.merge_inactive = merge;
+    return op;
+  }
   // Predicate logical group (Arm A64 XML 2026-03): op, o2 and o3
   // select a Boolean operation; the S slot above SEL is unallocated.
   if ((w & 0xff30c000) == 0x25004000) {

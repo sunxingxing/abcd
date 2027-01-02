@@ -85,6 +85,8 @@ enum class Op {
   kScalablePredicateTest,
   kScalablePredicateCount,
   kScalablePredicateLogic,
+  kScalableBreakBefore,
+  kScalableBreakAfter,
   kScalablePredicateFirst,
   kScalablePredicateNext,
   kScalablePredicateReverse,
@@ -441,6 +443,7 @@ struct Operation {
   // and logic adds Pm as extra. Neither fixed-width bank owns them.
   constexpr bool ReadsScalablePredicates() const {
     return op == Op::kScalablePredicateTest || op == Op::kScalablePredicateCount ||
+           op == Op::kScalableBreakBefore || op == Op::kScalableBreakAfter ||
            op == Op::kScalablePredicateFirst || op == Op::kScalablePredicateNext ||
            op == Op::kScalablePredicateLogic || op == Op::kScalablePredicateUnpack ||
            PermutesScalablePredicates();
@@ -786,6 +789,7 @@ struct Operation {
   RegisterView data_view = RegisterView::kGeneral;
   RegisterView left_view = RegisterView::kGeneral;
   PredicateLogic predicate_logic = PredicateLogic::kAnd;
+  bool merge_inactive = false;
   ir::BulkTransfer bulk{};
   LanePermutation Permutation() const {
     using Order = LanePermutation::Order;

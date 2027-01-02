@@ -5601,6 +5601,16 @@ native::Result Render(const native::StructuredFunction& function) {
         predicate_flags("abcd::arm64::ScalablePredicatePair(vector_bits, mask, result.Bytes()).Test(" +
                         width + ")");
         emit("    s.write_sve_predicate(" + to_string(o.dst) + ", result);\n");
+      } else if (o.op == Op::kScalableBreakBefore || o.op == Op::kScalableBreakAfter) {
+        const string boundary = o.op == Op::kScalableBreakBefore ? "kBefore" : "kAfter";
+        string previous;
+        if (o.merge_inactive)
+          previous = ", " + (o.dst == o.left ? "mask" : o.dst == o.right ? "operand" : read(o.dst));
+        emit("    const auto result = abcd::arm64::ScalablePredicate::Break(vector_bits, "
+             "abcd::arm64::ScalablePredicate::Boundary::" + boundary + ", mask, operand" + previous + ");\n");
+        if (o.flags)
+          predicate_flags("abcd::arm64::ScalablePredicatePair(vector_bits, mask, result.Bytes()).Test()");
+        emit("    s.write_sve_predicate(" + to_string(o.dst) + ", result);\n");
       } else if (o.op == Op::kScalablePredicateLogic) {
         constexpr std::array names{"kAnd", "kBitClear", "kXor", "kSelect", "kOr",
                                    "kOrNot", "kNor", "kNand"};

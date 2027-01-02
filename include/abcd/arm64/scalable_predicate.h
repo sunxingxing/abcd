@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <initializer_list>
 #include <limits>
+#include <optional>
 #include <span>
 #include <stdexcept>
 #include <type_traits>
@@ -131,6 +132,28 @@ class ScalablePredicate {
     result.size_ = ScalablePredicateBytes(vector_bits, {mask, left, right});
     for (unsigned i = 0; i < result.size_; ++i)
       result.bytes_[i] = native::ApplyPredicateLogic(op, mask[i], left[i], right[i]);
+    return result;
+  }
+
+  enum class Boundary { kBefore, kAfter };
+  static ScalablePredicate Break(unsigned vector_bits, Boundary boundary,
+                                 std::span<const std::uint8_t> mask,
+                                 std::span<const std::uint8_t> source,
+                                 std::optional<std::span<const std::uint8_t>> previous = std::nullopt) {
+    ScalablePredicate result;
+    result.size_ = ScalablePredicateBytes(vector_bits, {mask, source, previous.value_or(mask)});
+    bool stopped = false;
+    for (unsigned i = 0; i < result.size_; ++i) {
+      unsigned active = stopped ? 0 : mask[i];
+      if (const unsigned hits = active & source[i]) {
+        const unsigned first = 1u << std::countr_zero(hits);
+        active &= boundary == Boundary::kBefore ? first - 1 : 2 * first - 1;
+        stopped = true;
+      }
+      // Merging still reads inactive bits beyond the break.
+      if (previous) active |= (*previous)[i] & ~mask[i];
+      result.bytes_[i] = static_cast<std::uint8_t>(active);
+    }
     return result;
   }
 
