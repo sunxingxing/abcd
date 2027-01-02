@@ -104,7 +104,7 @@ struct RegisterFacts {
   enum class Purpose {
     kStackIndex, kCallTarget, kFrameBase, kUnwindFrame, kAddressIndex, kLinkSite, kForwardedAddress,
     kFrameArgument, kPossibleFrameMinimum, kPossibleFrameMaximum, kFrameMinimum, kFrameMaximum,
-    kFrameInteriorMinimum, kFrameInteriorMaximum,
+    kFrameInteriorMinimum, kFrameInteriorMaximum, kFrameOffsetMask,
     kStoredInput, kDerivedArgument, kForwardedWord, kAddressUpdate, kEntryTarget,
     kCodeArgument, kPointerSlot, kPointerIndex, kPointerTable, kCallbackInput, kTargetLoad,
     kEntryAddress, kEntryAnchor, kTargetSource, kTableIndexUpper, kTableBaseLoad, kTableEntryBase,
@@ -112,7 +112,7 @@ struct RegisterFacts {
     kEnvironmentConstant, kEnvironmentInput, kStopConstant, kForwardedConstant, kFrameCallbackInput,
     kIsolatedFrameCallbackInput, kPreservedTargetLoad, kPartialIndex
   };
-  enum class FrameExtent : std::uint8_t { kContinuous, kEndpoints, kWithInterior };
+  enum class FrameExtent : std::uint8_t { kContinuous, kEndpoints, kWithInterior, kMask };
   struct Read {
     std::size_t instruction;
     std::uint64_t value;
@@ -160,6 +160,22 @@ struct RegisterFacts {
     const auto last = std::bit_cast<std::int64_t>(*upper);
     if (first > last) return false;
     if (open || base.frame_extent == FrameExtent::kContinuous) return accept(first, last);
+    if (base.frame_extent == FrameExtent::kMask) {
+      const auto offsets = At(base.instruction, Purpose::kFrameOffsetMask, base.argument);
+      const auto span = static_cast<std::uint64_t>(last) - base.value;
+      if (!offsets || !(*offsets & 1) || !span || span >= 64 || (*offsets >> span) != 1)
+        return false;
+      // Consume contiguous runs. The verified high bit bounds both additions.
+      auto remaining = *offsets;
+      while (remaining) {
+        const auto start = std::countr_zero(remaining);
+        const auto length = std::countr_one(remaining >> start);
+        if (!accept(first + start, first + (start + length - 1))) return false;
+        if (start + length == 64) break;
+        remaining &= UINT64_MAX << (start + length);
+      }
+      return true;
+    }
     if (first == last || !accept(first, first)) return false;
     if (base.frame_extent == FrameExtent::kWithInterior) {
       const auto low = At(base.instruction, Purpose::kFrameInteriorMinimum, base.argument);

@@ -211,6 +211,8 @@ begin multiple_writer
   strb w2,[sp,#16]
   add x0,sp,#7
   cbz x3,1f
+  add x0,sp,#1
+  tbnz x3,#2,1f
   add x0,sp,#16
   tbz x3,#1,1f
   add x0,sp,#23
@@ -464,7 +466,8 @@ int main() {
                              std::pair{run_register, 0}, std::pair{run_joined, 0},
                              std::pair{run_joined, 1}, std::pair{run_separated, 0},
                              std::pair{run_separated, 1}, std::pair{run_multiple, 0},
-                             std::pair{run_multiple, 1}, std::pair{run_multiple, 2}}) {
+                             std::pair{run_multiple, 1}, std::pair{run_multiple, 2},
+                             std::pair{run_multiple, 4}}) {
     const bool choice = run == run_joined || run == run_separated || run == run_multiple;
     for (int fault = -1; fault < (choice ? 7 : 6); ++fault) {
       RegisterState initial;
@@ -481,6 +484,7 @@ int main() {
         if (choice) s.store_le<8>(s.sp + alternative, s.x2, true, false);
         s.x0 = s.sp + (choice && s.x3 ? alternative : 7);
         if (run == run_multiple && (s.x3 & 2)) s.x0 = s.sp + 23;
+        if (run == run_multiple && (s.x3 & 4)) s.x0 = s.sp + 1;
         reference_writer(s, run == run_multiple ? multiple_return_pc :
                             run == run_separated ? separated_return_pc :
                             run == run_joined ? joined_return_pc :
@@ -827,7 +831,7 @@ void Recover(const string& image, std::ostream& out, Bodies& bodies, bool strict
     Require(std::holds_alternative<artifact::Source>(separated_result), "save between disjoint writes rejected");
     const auto multiple = slots.at("multiple_writer");
     const auto multiple_result = backend.Recover(multiple);
-    Require(std::holds_alternative<artifact::Source>(multiple_result), "save below interior writes rejected");
+    Require(std::holds_alternative<artifact::Source>(multiple_result), "save between interior writes rejected");
     const auto via = slots.at("register_writer");
     const auto via_result = backend.Recover(via);
     Require(std::holds_alternative<artifact::Source>(via_result), "safe indirect frame writer rejected");
@@ -857,7 +861,7 @@ void Recover(const string& image, std::ostream& out, Bodies& bodies, bool strict
       const auto separated_start = std::get<artifact::VirtualAddress>(backend.Functions()[separated].start).value;
       const auto multiple_start = std::get<artifact::VirtualAddress>(backend.Functions()[multiple].start).value;
       out << std::get<artifact::Source>(multiple_result).text << "\nconstexpr auto run_multiple = function_" << multiple
-          << ";\nconstexpr u64 multiple_return_pc = " << multiple_start + 40 << "ull;\n";
+          << ";\nconstexpr u64 multiple_return_pc = " << multiple_start + 48 << "ull;\n";
       out << std::get<artifact::Source>(separated_result).text << "\nconstexpr auto run_separated = function_" << separated
           << ";\nconstexpr u64 separated_return_pc = " << separated_start + 32 << "ull;\n";
       out << std::get<artifact::Source>(joined_result).text << "\nconstexpr auto run_joined = function_" << joined

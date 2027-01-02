@@ -44,7 +44,26 @@ constexpr auto unproven = "unproven_callee";
 Examples Mixed() {
   const string gap = "sub sp,sp,#32\nstr x30,[sp,#8]\n";
   const string restore_gap = "ldr x30,[sp,#8]\nadd sp,sp,#32\nret";
+  // The extra candidate is strictly inside the four retained boundaries.
+  // Translate the full set after the join, including the hidden candidate.
+  const auto offsets = [](unsigned extra, unsigned last) {
+    return "sub sp,sp,#80\nstr x30,[sp,#8]\nadd x3,sp,#4\ncbz x2,1f\nadd x3,sp,#6\n"
+           "1: cbz x0,2f\nadd x3,sp,#" + std::to_string(extra + 4) +
+           "\n2: cbz x5,3f\nadd x3,sp,#20\n3: cbz x6,4f\nadd x3,sp,#" +
+           std::to_string(last + 4) +
+           "\n4: sub x3,x3,#4\nbl byte_writer\nldr x30,[sp,#8]\nadd sp,sp,#80\nret";
+  };
   return {
+      {"mask_top", offsets(7, 63)},
+      {"mask_hit", offsets(8, 63), unproven, {}, "byte_writer", 48},
+      {"mask_wrap_hit", offsets(15, 64), unproven, {}, "byte_writer", 48},
+      {"mask_slots", gap + "mov x3,sp\nmov x4,sp\ncbz x2,1f\nadd x3,sp,#9\nadd x4,sp,#6\n"
+                           "1: cbz x0,2f\nadd x3,sp,#16\nadd x4,sp,#15\n"
+                           "2: cbz x5,3f\nadd x3,sp,#24\nadd x4,sp,#24\n3: bl two_origins\n" + restore_gap},
+      {"mask_slot_hit", gap + "mov x3,sp\nmov x4,sp\ncbz x2,1f\nadd x3,sp,#9\nadd x4,sp,#7\n"
+                              "1: cbz x0,2f\nadd x3,sp,#16\nadd x4,sp,#15\n"
+                              "2: cbz x5,3f\nadd x3,sp,#24\nadd x4,sp,#24\n3: bl two_origins\n" + restore_gap,
+       unproven, {}, "two_origins", 52},
       // The two writes surround a live link save. Neither a wide envelope
       // nor checking only the first interval is sufficient.
       {"gap_local", gap + "mov x3,sp\nbl sparse_writer\n" + restore_gap},
@@ -2173,6 +2192,16 @@ int main(int argc, char** argv) try {
                  std::to_string(15 + i) + "\ncsel x3,x8,x3,eq\n";
     choices += "bl writer\nldr x30,[sp,#8]\nadd sp,sp,#1024\nret";
     chains.push_back({"choices" + std::to_string(count), choices});
+    // Repeated definitions on both sides of the save must keep its gap.
+    // Adjacent bases also exercise a run ending at the top bit.
+    string compact = "sub sp,sp,#80\nstr x30,[sp,#8]\nmov x3,sp\n";
+    for (unsigned i = 1; i < count; ++i) {
+      const auto offset = i % 53;
+      compact += "cmp x2,#" + std::to_string(i) + "\nadd x8,sp,#" +
+                 std::to_string(offset < 5 ? offset : offset + 11) + "\ncsel x3,x8,x3,eq\n";
+    }
+    compact += "bl writer\nldr x30,[sp,#8]\nadd sp,sp,#80\nret";
+    chains.push_back({"compact" + std::to_string(count), compact});
   }
   Check(cli, "chains", chains);
   // Conditional bodies alone do not satisfy even the non-strict export.
