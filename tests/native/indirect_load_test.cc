@@ -104,6 +104,35 @@ void PreparedHistory(const string& cli, const string& clang, const string& linke
 }
 
 void PhysicalTargets(const string& cli, const string& clang, const string& linker, bool big) {
+  const auto product = [&](const string& setup, bool preserves) {
+    cli_fixture::Workspace workspace;
+    const auto row = Export(cli, clang, linker, setup + "; br x10", big);
+    const auto& stop = row.at("entry_region").at("transfers").front();
+    Require(!row.contains("source") && !stop.contains("target_va") &&
+            stop.contains("target_entry_register") == preserves &&
+            (!preserves || stop.at("target_entry_register") == 3), stop.dump());
+  };
+  product("mov x8,#0; madd x10,x8,x2,x3", true);
+  product("mov x8,#0x100000000; smsubl x10,w2,w8,x3", true);
+  product("mov x8,#0x100000000; msub x10,x8,x8,x3", true);
+  product("mov x8,#0x80000000; msub x10,x8,x8,x3", false);
+  product("mov x8,#0; cbz x0,1f; sub x8,x2,x2; 1: madd x10,x2,x8,x3", true);
+  product("mov x8,#0x100000000; msub x10,x2,x8,x3", false);
+  product("mov w8,#0; madd w10,w8,w2,w3", false);
+  product("mov x8,#0; 1: umaddl x10,w8,w2,x3; mov x8,#1; cbnz x0,1b", false);
+  product("mov x8,#0; cbz x0,1f; mov x8,#1; 1: madd x10,x8,x2,x3", false);
+  product("mov x8,#0; cbz x0,1f; mov x8,#0x100000000; 1: msub x10,x8,x2,x3", false);
+  {
+    cli_fixture::Workspace workspace;
+    const auto row = Export(cli, clang, linker,
+        "add x6,x3,w4,sxtw #3; add x6,x6,#24; mov x8,#0; madd x6,x8,x1,x6; ldr x9,[x6,#16]; br x9", big);
+    const auto& stop = row.at("entry_region").at("transfers").front();
+    const auto& load = stop.at("target_load");
+    const Json base{{"kind", "entry"}, {"register", 3}, {"addend", 24}, {"index_register", 4},
+                    {"index_bits", 32}, {"sign_extend", true}, {"subtract", false}, {"stride_bytes", 8}};
+    Require(!row.contains("source") && !stop.contains("target_va") &&
+            load.at("base_source") == base && load.at("displacement") == 16, stop.dump());
+  }
   const auto inserted = [&](const string& setup, bool same) {
     cli_fixture::Workspace workspace;
     const auto row = Export(cli, clang, linker,
@@ -1299,6 +1328,9 @@ void EntryAddress(const string& cli, const string& clang, const string& linker, 
   const Json anchored{{"pc_offset", 0}, {"alignment", 1}, {"addend", -12}};
   const Case examples[] = {
       {"adr x4,.; sub x11,x4,#12; br x11", anchored},
+      {"adr x4,.-12; mov x8,#0; madd x11,x8,x2,x4; br x11", anchored},
+      {"adr x4,.-12; mov x8,#0x100000000; umsubl x11,w2,w8,x4; br x11", anchored},
+      {"adr x4,.-12; mov x8,#0x100000000; msub x11,x2,x8,x4; br x11", nullptr},
       {"adr x4,.-12; cbz w0,1f; mov x11,x4; b 2f; 1: mov x11,x4; 2: br x11", anchored},
       {"adr x4,.-12; sub sp,sp,#16; str x4,[sp]; ldr x11,[sp]; br x11", anchored},
       {"mov x11,#0x1234; br x11", {{"absolute", 0x1234}}},

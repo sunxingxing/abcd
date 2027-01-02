@@ -3209,6 +3209,22 @@ class RegisterValues {
       if (b.SymbolicAddress() && a.Bytes() == 0xff && ScalarTransfer::PreservesOperand(op, 1, a.bits))
         return b;
     }
+    // A zero product preserves the complete accumulator, including a
+    // frame origin, an aligned PC or an indexed entry address. Evaluate
+    // the delta with a zero addend, never with a symbolic operand's bits.
+    if (!node.vector && !node.flag_set && op.bits == 64 && node.input_count == 3 &&
+        (op.op == Op::kMultiplyAdd || op.op == Op::kMultiplySub)) {
+      const auto& sum = values_[uses_[node.first_use + 2].definition].fact;
+      if (sum.SymbolicAddress()) {
+        const auto& a = values_[uses_[node.first_use].definition].fact;
+        const auto& b = values_[uses_[node.first_use + 1].definition].fact;
+        if (a.kind == Kind::kPending || b.kind == Kind::kPending) return {};
+        const unsigned missing = (a.Bytes() != 0xff) | ((b.Bytes() != 0xff) << 1);
+        const ScalarTransfer inputs{{op.left, op.right, op.extra}, node.input_count};
+        if (detail::ExactScalarValue(op, inputs, {a.bits, b.bits, 0}, missing) == 0)
+          return sum;
+      }
+    }
     if (flow_.TrackExpressions() && op.bits == 64 && !node.flag_set &&
         node.input_count >= 2 &&
         (op.op == Op::kMultiplyAdd || op.op == Op::kMultiplySub ||

@@ -126,6 +126,10 @@ constexpr FrameCase accepted[]{
 
 constexpr auto modified = "preserved_register_modified";
 constexpr FrameCase unsafe_saves[]{
+    {"product_nonzero", "add x6,sp,#16\nmov x8,#1\nmadd x6,x8,x1,x6\nstr x19,[x6]\n"
+                        "mov x19,x0\nldr x19,[sp,#16]", modified},
+    {"product_revoked", "mov x8,#0\n1: add x6,sp,#16\nmsub x6,x1,x8,x6\nmov x8,#1\ncbnz x0,1b\n"
+                         "str x19,[x6]\nmov x19,x0\nldr x19,[sp,#16]", modified},
     {"insert_shifted", "fmov d1,x19\nins v1.s[1],w19\nmov x19,x1\nfmov x19,d1", modified},
     {"insert_other", "fmov d1,x19\nins v1.b[0],w20\nmov x19,x1\nfmov x19,d1", modified},
     {"insert_wrong_half", "dup v0.2d,x20\nins v0.d[1],x1\nins v0.h[3],v0.h[7]\nmov x20,x0\nfmov x20,d0", modified},
@@ -545,8 +549,9 @@ int main() {
   const auto high_rows = floating_guest::Export(tools, high, high + "-out", 0);
   Require(high_rows.size() == 1 && high_rows.front().contains("source"), high_rows.dump());
   const auto runtime = cli_fixture::Read(fs::path(tools.include).parent_path() / "tests/native/memory_state.inc");
-  const auto high_result = CompareFrame(tools, big, high, runtime + "\n#include \"abcd/native/vector.h\"\n" +
-      floating_guest::Source(high + "-out", high_rows.front()) + R"cpp(
+  const auto compare_save = [&](const string& image, const Json& row) {
+    return CompareFrame(tools, big, image, runtime + "\n#include \"abcd/native/vector.h\"\n" +
+      floating_guest::Source(image + "-out", row) + R"cpp(
 int main() {
   RegisterState s;
   s.x19 = 1ull << 48;
@@ -557,7 +562,18 @@ int main() {
   return std::fwrite(values, 8, 4, stdout) != 4;
 }
 )cpp");
+  };
+  const auto high_result = compare_save(high, high_rows.front());
   Require(high_result == Snapshot{18, 1ll << 48, 1ll << 48, 1ll << 48}, high + Json(high_result).dump());
+  const auto product = name + "-product";
+  Link(product, start + Function("probe",
+      "sub sp,sp,#16\nmov x6,sp\nmov x8,#0\nmadd x6,x8,x1,x6\nstr x19,[x6]\n"
+      "mov x19,#17\nmov x0,x19\nmov x8,#0x100000000\nsmsubl x6,w19,w8,x6\n"
+      "ldr x19,[x6]\nmov x1,x8\nmov x2,x19\nldr x3,[sp],#16\nret"), big);
+  const auto products = floating_guest::Export(tools, product, product + "-out", 0);
+  Require(products.size() == 1 && products.front().contains("source"), products.dump());
+  const auto restored = compare_save(product, products.front());
+  Require(restored == Snapshot{17, 1ll << 32, 1ll << 48, 1ll << 48}, product + Json(restored).dump());
   const auto links = name + "-links";
   Link(links, Function("stale", "mov x8,x30\npaciasp\nmov x30,x8\nret") +
               Function("signed_copy", "paciasp\nmov x8,x30\nmov x30,x0\nmov x30,x8\nret") +
