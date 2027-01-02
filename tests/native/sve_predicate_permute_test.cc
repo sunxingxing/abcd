@@ -3,6 +3,8 @@
 
 #include "sve_predicate_write_fixture.h"
 
+#include <bit>
+
 namespace {
 using namespace sve_predicate_write;
 using sve_predicate_guest::Assemble;
@@ -106,11 +108,23 @@ void CompileControl(const Target& target, const std::vector<Case>& probes) {
 
   // Use the same driver and record offsets. Only UZP is replaced, with
   // LDR/STR P transporting bytes to the independent general-register guest.
-  string alternate;
+  string alternate, vector_code;
   for (const auto& p : probes) {
     string body = p.instruction + "\nret";
+    string vector_body = body;
     if (p.operation.kind == Kind::Unzip) {
       const auto [pn, pm, pd] = p.regs;
+      // Expand each predicate bit to a byte before grouping. Vector UZP
+      // then permutes full groups, including bits between lane starts.
+      // Consume both operands before borrowing P0 as the governing mask.
+      const string suffix = string(".") + "bhsd"[std::countr_zero(p.operation.width / 8)];
+      vector_body = "mrs x9,nzcv\ncpy z0.b,p" + to_string(pn) + "/z,#-1\ncpy z1.b,p" +
+                    to_string(pm) + "/z,#-1\nuzp" + to_string(p.operation.part + 1) + " z2" +
+                    suffix + ",z0" + suffix + ",z1" + suffix + "\n";
+      if (pd != 0) vector_body += "sub sp,sp,#32\nstr p0,[sp]\n";
+      vector_body += "ptrue p0.b\ncmpne p" + to_string(pd) + ".b,p0/z,z2.b,#0\n";
+      if (pd != 0) vector_body += "ldr p0,[sp]\nadd sp,sp,#32\n";
+      vector_body += "msr nzcv,x9\nret";
       body = "sub sp,sp,#112\nmrs x9,nzcv\nstp x30,x9,[sp,#96]\nstr p" + to_string(pn) +
              ",[sp]\nadd x1,sp,#32\nstr p" + to_string(pm) +
              ",[x1]\nmov x0,sp\nadd x2,sp,#64\nrdvl x3,#1\nlsr x3,x3,#3\nmov w4,#" +
@@ -119,7 +133,11 @@ void CompileControl(const Target& target, const std::vector<Case>& probes) {
              ",[x2]\nldp x30,x9,[sp,#96]\nadd sp,sp,#112\nmsr nzcv,x9\nret";
     }
     alternate += Function(p.name, body);
+    vector_code += Function(p.name, vector_body);
   }
+  Assemble("vector_permutes", vector_code, target.big);
+  RunChecked({"aarch64-linux-gnu-ld", endian, "-static", "-o", "vector_guest",
+              "driver.o", "vector_permutes.o"});
   Assemble("scalar_permutes", alternate, target.big);
   const auto source = std::filesystem::path(target.tools.include) / ".." / "tests/native/sve_predicate_uzp_reference.cc";
   std::vector<string> command{"ccache", "clang++", "--target=aarch64-linux-gnu", "-std=c++20"};
@@ -161,6 +179,13 @@ Control<Permutation> CheckControl(const Target& target, const Model& model, cons
   if (!result.limited.empty()) {
     result.alternate = RunChecked({target.emulator, "-cpu", cpu, "scalar_guest"});
     Require(result.alternate.compare(0, 8, guest, 0, 8) == 0, cpu + ": scalar VL mismatch");
+    const auto vector_result = RunChecked({target.emulator, "-cpu", cpu, "vector_guest"});
+    if (vector_result != result.alternate) {
+      const auto mismatch = std::ranges::mismatch(vector_result, result.alternate);
+      throw std::runtime_error(cpu + ": vector and scalar UZP disagree at byte " +
+                               to_string(mismatch.in1 - vector_result.begin()));
+    }
+    result.control_mask = omission;
     result.alternate.erase(0, 8);
   }
   return result;

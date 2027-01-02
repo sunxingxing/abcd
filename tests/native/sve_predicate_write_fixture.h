@@ -231,6 +231,7 @@ template<class Operation>
 struct Control {
   std::set<Operation> limited;
   string alternate;
+  string control_mask;
 };
 
 template<std::size_t Roles, class Operation, class Reference>
@@ -247,13 +248,14 @@ void CheckWrites(const Target& target, const string& stem, const std::vector<Pro
   target.Compile(Host(target, rows, probes, inputs), Guest(probes, inputs), "predicate.o");
   if (setup) setup(target, probes);
   sve_predicate_guest::OracleLimits limits;
-  std::size_t mismatches = 0, excluded = 0;
+  std::size_t mismatches = 0, excluded = 0, outside_omission = 0;
   target.ExecuteModels([&](const Model& model, const string& cpu, unsigned bits, string_view guest, string_view host) {
     const auto stride = bits / 64 + 2;
     const auto size = stride * probes.size() * inputs.size();
     Require(guest.size() == size && host.size() == size, target.order + " " + cpu + ": result length");
     const auto oracle = control ? control(target, model, cpu, bits) : Control<Operation>{};
-    Require(oracle.limited.empty() || oracle.alternate.size() == size, cpu + ": scalar result length");
+    Require(oracle.limited.empty() || (oracle.alternate.size() == size && oracle.control_mask.size() == stride - 2),
+            cpu + ": invalid control length");
     // First occurrence determines the physical register's initial bytes.
     // Cache only across assignments with the same operation and alias shape.
     std::map<std::pair<Operation, Registers<Roles>>, std::array<string, 5>> expected;
@@ -279,6 +281,16 @@ void CheckWrites(const Target& target, const string& stem, const std::vector<Pro
         const auto scalar = limited ? string_view(oracle.alternate).substr(offset, stride) : string_view{};
         const bool valid = limited ? scalar == wanted && actual.substr(stride - 2) == scalar.substr(stride - 2)
                                    : actual == wanted;
+        if (limited) {
+          // The all-ones control identifies a broken operation. It is
+          // not a correction mask for the results of mixed inputs.
+          for (unsigned byte = 0; byte < stride - 2; ++byte) {
+            if ((actual[byte] ^ wanted[byte]) & oracle.control_mask[byte]) {
+              ++outside_omission;
+              break;
+            }
+          }
+        }
         if (recovered != wanted || !valid)
           throw std::runtime_error(target.order + " " + cpu + " " + p.instruction + " input " + to_string(i) +
                                    " host=" + Hex(recovered) + " guest=" + Hex(actual) + " scalar=" + Hex(scalar) +
@@ -297,6 +309,6 @@ void CheckWrites(const Target& target, const string& stem, const std::vector<Pro
   std::cout << '\n';
   if (!limits.empty())
     std::cout << target.order << " oracle limited: " << excluded << " direct comparisons not credited, "
-              << mismatches << " mismatches\n";
+              << mismatches << " mismatches, " << outside_omission << " differ outside control omissions\n";
 }
 }  // namespace sve_predicate_write
