@@ -706,10 +706,35 @@ void CheckRejections() {
 }
 void CheckWriteUnion() {
   using native::detail::ParameterWrites;
+  const auto decode = *arm64::SelectDecoder("arm64");
+  const auto store = std::get<native::Operation>(decode(0xb8227861, 0));  // STR W1,[X3,X2,LSL #2]
   const artifact::AddressArgument arguments[] = {
       {0, 1, 3, 1, {}, false, true, false},
       {0, 2, 3, -1, {}, false, true, false}};
   for (int count : {200, 201, 402, 804, 1608}) {
+    native::RegisterFacts facts;
+    facts.partial_indices.push_back({~std::uint64_t{5}, 0});
+    ParameterWrites indexed;
+    for (std::size_t i = 0; i < static_cast<std::size_t>(count); ++i) {
+      facts.reads.push_back({i, 0, native::RegisterFacts::Purpose::kPartialIndex});
+      facts.address_uses.push_back({i, 3, 32 * i});
+      indexed.Observe(i, store, 0, facts, arm64::kRegisters);
+    }
+    Check(indexed.inputs == (1u << 3));
+    auto revoked = indexed;
+    // Only the second interval overflows. A later successful observation
+    // must not resurrect the partially accumulated write set.
+    facts.address_uses.back().displacement = INT64_MAX - 12;
+    revoked.Observe(count - 1, store, 0, facts, arm64::kRegisters);
+    revoked.Observe(0, store, 0, facts, arm64::kRegisters);
+    Check(revoked.inputs == UINT32_MAX);
+    const auto projected = std::move(indexed).Finish();
+    Check(projected.size() == 1 && projected.front().bytes.size() == 2 * facts.reads.size());
+    for (int i = 0; i < 2 * count; ++i) {
+      const auto range = projected.front().bytes[i];
+      Check(range.begin == 16 * i && range.end == 16 * i + 8);
+    }
+
     ParameterWrites writes;
     writes.inputs = 1u << 3;
     auto& local = writes.Ranges(3);

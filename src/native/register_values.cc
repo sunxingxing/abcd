@@ -1485,7 +1485,7 @@ class RegisterValues {
       }
       if (fact.kind == Kind::kUnknown && !masks.empty() && masks[read.value]) {
         bool publish = flow_.track_bases && read.purpose == Purpose::kForwardedAddress;
-        if (read.purpose == Purpose::kStackIndex) {
+        if (read.purpose == Purpose::kStackIndex || read.purpose == Purpose::kAddressIndex) {
           const auto& op = *flow_.graph[read.instruction].operation;
           publish = op.memory.mode == AddressMode::kRegisterOffset &&
                     (op.op == Op::kStore || (op.memory.stack && op.op == Op::kLoad));

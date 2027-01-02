@@ -217,6 +217,28 @@ Examples Mixed() {
       {"direct_escape", gap + "and x2,x0,#8\nstr w1,[sp,x2,lsl #2]\n" + restore_gap,
                         "unproven_stack_index"},
       {"masked_index", gap + "mov x3,sp\nmov x4,#5\nand x2,x0,x4\nbl single_index\n" + restore_gap},
+      {"masked_writer", "mov x4,#5\nand x2,x0,x4\nstr w1,[x3,x2,lsl #2]\nret"},
+      {"callee_mask", gap + "mov x3,sp\nbl masked_writer\n" + restore_gap},
+      {"callee_alias", gap + "add x3,sp,#4\nbl masked_writer\n" + restore_gap,
+       unproven, {}, "masked_writer", 12},
+      {"callee_escape", gap + "add x3,sp,#12\nbl masked_writer\n" + restore_gap,
+       unproven, {}, "masked_writer", 12},
+      {"signed_writer", "add x8,x3,#8\norr w2,w0,#0xfffffffe\nstr w1,[x8,w2,sxtw #2]\nret"},
+      {"callee_negative", gap + "add x3,sp,#16\nbl signed_writer\n" + restore_gap},
+      {"callee_negative_alias", gap + "add x3,sp,#12\nbl signed_writer\n" + restore_gap,
+       unproven, {}, "signed_writer", 12},
+      {"mixed_writer", "cbz x1,1f\nand x2,x0,#1\n1: str w1,[x3,x2,lsl #2]\nret"},
+      {"callee_unknown", gap + "mov x3,sp\nbl mixed_writer\n" + restore_gap,
+       unproven, {}, "mixed_writer", 12},
+      {"vector_mask_writer", "and x2,x0,#1\nstr s0,[x3,x2,lsl #2]\nret"},
+      {"callee_vector", gap + "mov x3,sp\nbl vector_mask_writer\n" + restore_gap},
+      {"callee_vector_overlap", gap + "add x3,sp,#1\nbl vector_mask_writer\n" + restore_gap,
+       unproven, {}, "vector_mask_writer", 12},
+      {"extra_writer", "and x2,x0,#1\nstr w1,[x3,x2,lsl #2]\nstrb w1,[x3,#8]\nret"},
+      {"callee_extra", gap + "mov x3,sp\nbl extra_writer\n" + restore_gap,
+       unproven, {}, "extra_writer", 12},
+      {"masked_external", save_link + "mov x4,#5\nand x2,x0,x4\nstr w1,[x3,x2,lsl #2]\n" +
+                          restore_link, link_modified, {30}},
       {"masked_register", gap + "mov x3,sp\nmov x4,#5\nand x2,x0,x4\nadr x30,single_index\nblr x30\n" + restore_gap},
       {"negative_index", gap + "add x3,sp,#24\norr w2,w0,#0xfffffffe\nbl single_signed\n" + restore_gap},
       {"masked_overlap", gap + "mov x3,sp\nand x2,x0,#7\nbl single_index\n" + restore_gap,
@@ -461,6 +483,12 @@ using Rows = std::map<string, Json>;
 
 void CheckObservations(const Example& test, const Json& row) {
   const auto& facts = row.at("checked_return").at("observations");
+  if (test.name == "masked_external") {
+    const auto& writes = facts.at("stack_aliases").at(0).at("writes");
+    Require(writes.size() == 2 && writes.at(0).at("input") == 3 && writes.at(1).at("input") == 3 &&
+            writes.at(0).at("begin") == 0 && writes.at(0).at("end") == 8 &&
+            writes.at(1).at("begin") == 16 && writes.at(1).at("end") == 24, writes.dump());
+  }
   Require(facts.is_object() && facts.at("diagnostic_only") == true, row.dump());
   if (test.name.starts_with("checked_local")) {
     const auto& aliases = facts.at("stack_aliases");
@@ -763,14 +791,14 @@ struct RegisterState {
 };
 )cpp";
   for (const auto* name : {"single", "single_index", "single_signed", "single_bytes", "forward_signed",
-                           "computed_index_value",
+                           "computed_index_value", "masked_writer", "signed_writer",
                            "writer", "reader", "raw_split", "two_origins"})
     source << Read(directory / rows.at(name).at("source").get<string>()) << '\n';
   for (const auto* name : {"choice", "choice_register", "constant_scale", "constant_signed", "constant_bytes",
                            "constant_computed", "constant_register", "constant_join", "split_index",
                            "masked_load", "signed_load", "masked_link", "shifted_join",
                            "direct_masked", "derived_masked", "derived_negative",
-                           "masked_index", "masked_register", "negative_index"}) {
+                           "masked_index", "masked_register", "negative_index", "callee_mask", "callee_negative"}) {
     const auto& row = rows.at(name);
     Require(row.contains("source"), row.dump());
     source << Read(directory / row.at("source").get<string>()) << '\n'
@@ -869,10 +897,10 @@ int main() {
       if (s.sp != 64 || s.x30 != 91 || s.loads != 2) return 97;
     }
   }
-  for (auto run : {split_index, masked_index, masked_register, negative_index,
+  for (auto run : {split_index, masked_index, masked_register, negative_index, callee_mask, callee_negative,
                    direct_masked, derived_masked, derived_negative}) {
     const bool local = run == direct_masked || run == derived_masked || run == derived_negative;
-    const bool negative = run == negative_index || run == derived_negative;
+    const bool negative = run == negative_index || run == derived_negative || run == callee_negative;
     for (unsigned input = 0; input < 8; ++input) {
       const unsigned expected = run == split_index ? (input ? 80 : 64) :
                                 negative ? 80 + 4 * (input & 1) : 64 + 4 * (input & 5);

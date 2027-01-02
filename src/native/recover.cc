@@ -168,7 +168,8 @@ std::vector<ir::MemoryRange>& detail::ParameterWrites::Ranges(unsigned slot) {
 }
 
 void detail::ParameterWrites::Observe(std::size_t site, const Operation& op,
-                                      std::uint32_t available, std::span<const AddressUse> uses) {
+                                      std::uint32_t available, const RegisterFacts& reads,
+                                      const RegisterRoles& roles) {
   if (inputs == UINT32_MAX) return;
   const auto previous = std::exchange(inputs, UINT32_MAX);
   const auto dynamic = op.WritesMemory() ? op.RuntimeAccessEnvelope() : std::nullopt;
@@ -176,17 +177,32 @@ void detail::ParameterWrites::Observe(std::size_t site, const Operation& op,
   // the post-index increment. Later sites need fresh base provenance.
   const bool advances = op.op == Op::kStore && PlainWriterUpdate(op);
   const bool structure = op.op == Op::kStore && op.PlainStructureTransfer();
-  if (!structure && !op.PlainFieldStore() && !advances && (!dynamic || op.memory.Writeback())) return;
+  const bool indexed_store = op.op == Op::kStore && op.memory.mode == AddressMode::kRegisterOffset &&
+                             op.ReadingFieldAccess();
+  if (!indexed_store && !structure && !op.PlainFieldStore() && !advances && (!dynamic || op.memory.Writeback()))
+    return;
   const bool indexed_address = op.memory.Indexed() && !structure;
   auto base = op.left;
   std::uint64_t displacement = 0;
   if (base >= 32 || !(available & (1u << base)) || indexed_address) {
     // Never drop a dynamic term or mistake a physical index for zero.
+    const auto& uses = reads.address_uses;
     const auto use = std::ranges::lower_bound(uses, site, {}, &AddressUse::site);
-    if (use == uses.end() || use->site != site || use->index.width ||
-        (indexed_address && !use->folded_offset)) return;
+    if (use == uses.end() || use->site != site || use->index.width || use->input >= 32) return;
     base = use->input;
     displacement = use->displacement;
+    if (indexed_address && !use->folded_offset) {
+      // Keep disjoint alternatives separate. A failed translation revokes
+      // the whole footprint, including any earlier successful intervals.
+      const auto bits = reads.PartialIndex(site);
+      if (indexed_store && bits && AddressProjection::CheckIndexedTransfer(
+              op, roles, std::bit_cast<std::int64_t>(displacement), *bits, [&](ir::MemoryRange range) {
+                Ranges(base).push_back(range);
+                return true;
+              }))
+        inputs = previous | (1u << base);
+      return;
+    }
   }
   if (base >= 32) return;
   const auto range = dynamic ? dynamic->Translated(std::bit_cast<std::int64_t>(displacement))
@@ -291,7 +307,7 @@ void AppendAddressArguments(const RegisterFacts& facts, std::vector<RegisterFact
 }  // namespace
 
 void detail::CheckedReturns::Project(const Flow& flow, const RegisterFacts& reads,
-                                     std::uint32_t inputs, std::span<const StateCall> calls,
+                                     const RegisterRoles& roles, std::uint32_t inputs, std::span<const StateCall> calls,
                                      std::span<const artifact::AddressArgument> arguments) {
   writes.reserve(sites.size());
   auto read = reads.reads.begin();
@@ -317,7 +333,7 @@ void detail::CheckedReturns::Project(const Flow& flow, const RegisterFacts& read
         footprint.Forward(writer, evidence.offset, destinations);
       }
     } else {
-      footprint.Observe(site, *flow.graph[site].operation, checked.available, reads.address_uses);
+      footprint.Observe(site, *flow.graph[site].operation, checked.available, reads, roles);
     }
     if (footprint.inputs && footprint.inputs != UINT32_MAX && !(footprint.inputs & ~inputs))
       for (const auto& group : std::move(footprint).Finish())
@@ -1134,6 +1150,8 @@ std::optional<Failure> detail::ExtendFlow(artifact::Bytes code, const Decoder& d
     }
     if (o.WritesMemory() && o.ReadsAddressBase() && o.left < 32)
       flow.store_bases |= std::uint32_t{1} << o.left;
+    if (o.op == Op::kStore && !o.memory.stack && o.memory.mode == AddressMode::kRegisterOffset)
+      flow.indexed_store = true;
     ObserveAddress(flow, o);
     const auto path = flow.boundaries.Observe(point);
     // Cheap demand filter only. The sealed SSA transfer validates the

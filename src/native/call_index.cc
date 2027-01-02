@@ -3536,6 +3536,7 @@ static std::optional<Failure> DecodeFragmented(const artifact::Function& fn, con
   flow.split_address_bases = sparse.split_address_bases;
   flow.address_writebacks = sparse.address_writebacks;
   flow.store_bases = sparse.store_bases;
+  flow.indexed_store = sparse.indexed_store;
   flow.word_definitions = sparse.word_definitions;
   flow.boundaries = sparse.boundaries;
   flow.has_exit = true;

@@ -71,6 +71,7 @@ struct FlowStorage {
   // A writer can need the updated base solely for frame exclusion.
   // This demand does not authorize a derived parameter layout.
   std::uint32_t store_bases = 0;
+  bool indexed_store = false;
   // A low-word copy is relevant only to a consumer of an index. Do not
   // admit it as an address definition or demand SSA for unrelated W writes.
   std::uint32_t word_definitions = 0;
@@ -83,7 +84,7 @@ struct FlowStorage {
     return derives_stack && (address_bases || unwind_frame);
   }
   bool TrackInputs() const { return split_address_bases || (address_bases & address_definitions); }
-  bool TrackAddressUses() const { return TrackInputs() || (store_bases & address_writebacks); }
+  bool TrackAddressUses() const { return TrackInputs() || indexed_store || (store_bases & address_writebacks); }
   bool NeedsRegisterFacts() const {
     return stack_indices || link_modifiers || TrackBases() || TrackAddressUses();
   }
@@ -416,7 +417,7 @@ struct ParameterWrites {
   std::vector<ParameterWriteRanges> groups;
   std::vector<ir::MemoryRange>& Ranges(unsigned slot);
   void Observe(std::size_t site, const Operation& op, std::uint32_t available,
-               std::span<const AddressUse> uses);
+               const RegisterFacts& reads, const RegisterRoles& roles);
   void Forward(const StateCall& call, std::size_t offset,
                std::span<const artifact::AddressArgument> arguments);
   std::vector<ParameterWriteRanges> Finish() &&;
@@ -438,7 +439,7 @@ struct CheckedReturns {
   bool checks_closed_tail = false;
   std::vector<bool> pending_frames;
   std::vector<artifact::CallFrameCheck> call_frames;
-  void Project(const Flow& flow, const RegisterFacts& reads, std::uint32_t inputs,
+  void Project(const Flow& flow, const RegisterFacts& reads, const RegisterRoles& roles, std::uint32_t inputs,
                std::span<const StateCall> calls, std::span<const artifact::AddressArgument> arguments);
 };
 
@@ -699,7 +700,7 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
     std::uint32_t external_slots = 0;
     bool first_writer_visit = false;
     if (track_writes && op.WritesMemory() && !op.memory.stack)
-      effects.parameter_writes.Observe(i, op, state.entry_inputs, reads.address_uses);
+      effects.parameter_writes.Observe(i, op, state.entry_inputs, reads, target.roles);
     const auto& writers = effects.external_write_sites;
     const auto writer_site = op.op == Op::kCall && !writers.empty()
         ? std::ranges::lower_bound(writers, i, {}, &CallEffects::ExternalWrite::site)
@@ -1238,7 +1239,7 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
   else if (writes)
     writes->inputs = UINT32_MAX;
   if (effects.checked)
-    effects.checked->Project(flow, reads, Policy::scalar.inputs, calls, arguments);
+    effects.checked->Project(flow, reads, target.roles, Policy::scalar.inputs, calls, arguments);
   // Resolve the operand identity before collecting field uses. Only the
   // use of the loaded bits can flow back into the enclosing layout.
   if (!effects.entry_region && !effects.cleanup &&
