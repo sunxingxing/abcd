@@ -391,6 +391,21 @@ void CheckChains(const string& cli, const string& clang, const string& linker, b
   emit("via_branch_cycle", "bl branch_cycle");
   emit("branch_return", "cbz x0,1f\nb joined\n1: b ordinary");
   emit("via_branch_return", "bl branch_return");
+  emit("later_root", "bl later");
+  emit("later", "cbz x0,1f\nbl ordinary\ncbz x1,2f\nnop\n2: bl joined\nret\n1: b separate");
+  emit("later_shared_root", "bl later_shared");
+  emit("later_shared", "cbz x0,1f\ncbz x1,2f\nbl ordinary\nb 3f\n2: bl ordinary\n3: b joined\n1: b separate");
+  emit("later_direct_root", "bl later_direct");
+  emit("later_direct", "cbz x0,1f\nbl ordinary\nbl abort\nret\n1: b joined");
+  emit("later_bypass_root", "bl later_bypass");
+  emit("later_bypass", "cbz x0,1f\nbl ordinary\ncbz x1,2f\nbl joined\n2: ret\n1: b separate");
+  emit("later_escape_root", "bl later_escape");
+  emit("later_escape", "cbz x0,1f\nbl ordinary\nsvc #0\nbl joined\nret\n1: b separate");
+  emit("later_cost_root", "bl later_cost");
+  emit("later_cost", "cbz x0,1f\nbl step0\nbl short_path\nret\n1: b joined");
+  emit("short_path", "bl abort\nret");
+  emit("later_cycle_root", "bl later_cycle");
+  emit("later_cycle", "cbz x0,1f\nbl ordinary\nbl later_cycle\nret\n1: b joined");
   emit("branch_guard", "cbz x0,1f\nb landing_end\n1: b exposed");
   emit("branch_guard_root", "bl branch_guard");
   constexpr unsigned counts[]{200, 201, 400, 800};
@@ -407,6 +422,12 @@ void CheckChains(const string& cli, const string& clang, const string& linker, b
     for (unsigned i = 1; i < count; ++i)
       body += "cmp x2,#" + std::to_string(i) + "\nb.ne 1f\nb joined\n1: ";
     emit(local, body + "b separate");
+    const auto merging = "merging_" + target;
+    emit("root_" + merging, "bl " + merging);
+    body = "cbz x0,2f\n";
+    for (unsigned i = 1; i < count; ++i)
+      body += "cmp x2,#" + std::to_string(i) + "\nb.ne 1f\nbl ordinary\nb 3f\n1: ";
+    emit(merging, body + "bl ordinary\n3: b joined\n2: b separate");
   }
   emit("callback_bypass", "cbz x0,1f\nbl abort\nret\n1: blr x3");
   emit("callback_exit", "bl observer\nblr x2");
@@ -519,6 +540,20 @@ void CheckChains(const string& cli, const string& clang, const string& linker, b
     }
   }
   const auto& branches = manifest.at("required_call_branches");
+  const auto& cost = branches.at(ids.at("later_cost")).at("calls");
+  Require(cost.size() == 2 && cost[0].at("byte_offset") == 8 &&
+          cost[0].at("target_function") == ids.at("short_path"), cost.dump());
+  for (string name : {"later", "later_shared", "later_direct"}) {
+    Require(branches.contains(ids.at(name)), name);
+    const auto& sites = branches.at(ids.at(name)).at("calls");
+    const bool direct = name == "later_direct";
+    const bool shared = name == "later_shared";
+    Require(sites.size() == 2 && sites[0].at("byte_offset") == (direct ? 8 : shared ? 20 : 16) &&
+            sites[0].at("tail") == shared &&
+            (direct ? sites[0].at(imported ? "import" : "definition").at("name") == "abort"
+                    : sites[0].at("target_function") == ids.at("joined")) &&
+            sites[1].at("target_function") == ids.at(direct ? "joined" : "separate"), sites.dump());
+  }
   Require(!branches.contains(ids.at("branch_cycle")) && !branches.contains(ids.at("branch_return")),
           "unproved alternatives");
   const auto& fork = branches.at(ids.at("nested_split")).at("calls");
@@ -533,6 +568,10 @@ void CheckChains(const string& cli, const string& clang, const string& linker, b
           branches.at(ids.at("separate")).at("calls").size() == 2, mixed.dump());
   for (unsigned count : counts) {
     const auto& sites = branches.at(ids.at("local_fan" + std::to_string(count))).at("calls");
+    const auto& merged = branches.at(ids.at("merging_fan" + std::to_string(count))).at("calls");
+    Require(merged.size() == 2 && merged[0].at("byte_offset") == 16 * (count - 1) + 8 &&
+            merged[0].at("target_function") == ids.at("joined") &&
+            merged[1].at("target_function") == ids.at("separate"), merged.dump());
     Require(sites.size() == count, "missing local branch");
     for (unsigned i = 0; i < count; ++i) {
       const bool last = i + 1 == count;
@@ -546,6 +585,14 @@ void CheckChains(const string& cli, const string& clang, const string& linker, b
   for (const auto& row : rows) {
     const auto name = row.at("symbol").get<string>();
     const auto view = row.value("conditional_reading", Json::object());
+    if (name == "later_root" || name == "later_shared_root" || name == "later_direct_root") {
+      const auto& condition = view.at("requires_no_normal_return");
+      Require(!row.contains("source") && !view.at("executable") && !condition.at("binding_verified") &&
+              row.at("refused") == "fallthrough_outside" &&
+              condition.at("local_chain").at("branch_root") == ids.at(name.substr(0, name.size() - 5)), row.dump());
+    }
+    if (name == "later_bypass_root" || name == "later_escape_root" || name == "later_cycle_root")
+      Require(!view.contains("requires_no_normal_return"), row.dump());
     if (name == "guard_bypass") Require(!view.contains("requires_no_normal_return"), row.dump());
     if (name == "guard_root" || name == "guard_again" || name == "guard_direct") {
       const auto& condition = view.at("requires_no_normal_return");

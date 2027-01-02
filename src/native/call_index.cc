@@ -3512,7 +3512,37 @@ CallIndex::ResumeRequirements CallIndex::RequiredResumeCalls(std::size_t index,
             !dominance.forward.Dominates(site, exit) && (terminal(call) || local(call)))
           result.alternatives.push_back(call);
       }
-      if (result.alternatives.size() == direct || !covers()) result.alternatives.clear();
+      const auto candidates = result.alternatives.size();
+      if (candidates == direct || !covers()) {
+        result.alternatives.clear();
+      } else if (result.alternatives.size() < candidates) {
+        // The first cut may include returning helpers. In the original
+        // graph a postdominator is sufficient for every cut site in its
+        // subtree. Represent that set once, even across a shared join.
+        auto proof = graph::BuildPostdominators(NormalReplies{flow.graph});
+        const auto* tree = std::get_if<graph::DominatorTree>(&proof);
+        if (!tree) return result;
+        const auto order = [&](const artifact::ReadingCall& call) {
+          return tree->nodes[call.offset / 4].begin;
+        };
+        auto& cut = result.alternatives;
+        std::ranges::sort(cut, {}, order);
+        const auto rank = [&](std::uint32_t stamp) {
+          return std::size_t(std::ranges::lower_bound(cut, stamp, {}, order) - cut.begin());
+        };
+        for (const auto& call : summary.calls) {
+          const ir::BlockId site{static_cast<std::uint32_t>(call.offset / 4)};
+          if (call.target_register || !dominance.forward.nodes[site.value].begin ||
+              dominance.forward.Dominates(site, exit)) continue;
+          const auto& node = tree->nodes[site.value];
+          if (!node.begin) continue;
+          const auto first = rank(node.begin);
+          const auto end = rank(node.end);
+          if (first == end || order(cut[first]) == node.begin) continue;
+          if (terminal(call) || local(call))
+            result.replacements.push_back({call, first, end});
+        }
+      }
     }
     return result;
   } catch (graph::DominatorError) {

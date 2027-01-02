@@ -228,9 +228,21 @@ class TerminalChains {
     if (auto it = suffixes_.find(index); it != suffixes_.end()) return it->second;
     using Chain = Terminal::LocalChain;
     using Branch = Chain::Branch;
+    struct Coverage {
+      std::size_t first, end;
+    };
     struct Group {
-      std::vector<std::optional<Branch>> sites;
-      std::size_t remaining;
+      std::vector<Branch> sites;
+      std::set<std::size_t> pending;
+      bool Cover(Coverage range, Branch site) {
+        auto it = pending.lower_bound(range.first);
+        if (it == pending.end() || *it >= range.end) return false;
+        do {
+          it = pending.erase(it);
+        } while (it != pending.end() && *it < range.end);
+        sites.push_back(std::move(site));
+        return pending.empty();
+      }
     };
     std::map<std::size_t, Group> groups;
     struct Caller {
@@ -238,11 +250,12 @@ class TerminalChains {
       bool tail;
       Binding binding;
       bool omits_handlers;
-      std::optional<std::size_t> branch{};
+      std::optional<Coverage> branch{};
     };
     struct Witness {
       std::size_t function;
       Chain chain;
+      bool cached = false;
       auto Key() const {
         return std::tuple{chain.exception_boundaries, chain.assumed_local_bindings, chain.hops,
                           chain.endpoint_function, chain.endpoint_offset,
@@ -257,14 +270,13 @@ class TerminalChains {
     const auto propagate = [&](Caller caller, const Chain& suffix) {
       if (caller.branch) {
         auto& group = groups.at(caller.function);
-        group.sites[*caller.branch] = Branch{caller.offset, caller.tail,
-                                             Branch::Target{caller.binding, std::cref(suffix)}};
-        if (--group.remaining) return;
+        if (!group.Cover(*caller.branch, Branch{caller.offset, caller.tail,
+                                              Branch::Target{caller.binding, std::cref(suffix)}})) return;
         // Every path has a settled witness. Counts bound any single
         // path, not the sum of mutually exclusive suffixes.
         auto& sites = branches_[caller.function];
-        sites.reserve(group.sites.size());
-        for (auto& site : group.sites) sites.push_back(std::move(*site));
+        sites = std::move(group.sites);
+        std::ranges::sort(sites, {}, &Branch::offset);
         Chain chain{1, caller.function, sites.front().offset, Chain::Branches{sites}};
         chain.endpoint_omits_handlers = caller.omits_handlers;
         for (const auto& site : sites) {
@@ -328,32 +340,37 @@ class TerminalChains {
         }
       }
       if (direct) continue;
-      const auto subscribe = [&](const ReadingCall& call, std::optional<std::size_t> branch) {
+      const auto subscribe = [&](const ReadingCall& call, std::optional<Coverage> branch) {
         const auto child = Target(entries, call);
         if (!child) return;
         const Caller caller{owner, call.offset, call.tail, BindingOf(call), required.omits_handlers, branch};
-        if (auto it = suffixes_.find(*child); it != suffixes_.end()) {
-          if (it->second) propagate(caller, *it->second);
-          return;
-        }
         auto [target, fresh] = callers.try_emplace(*child);
-        if (fresh) work.push_back(*child);
+        if (fresh) {
+          // A cached suffix must compete with newly discovered substitutes
+          // at its original cost, independent of the order of root queries.
+          auto it = suffixes_.find(*child);
+          if (it == suffixes_.end()) work.push_back(*child);
+          else if (it->second) ready.push({*child, *it->second, true});
+        }
         target->second.push_back(caller);
       };
       for (const auto& call : required.mandatory) subscribe(call, {});
       if (!required.alternatives.empty()) {
         auto& group = groups[owner];
-        group.remaining = required.alternatives.size();
-        group.sites.resize(group.remaining);
+        for (std::size_t n = 0; n < required.alternatives.size(); ++n)
+          group.pending.insert(group.pending.end(), n);
         for (std::size_t n = 0; n < required.alternatives.size(); ++n) {
           const auto& call = required.alternatives[n];
-          if (auto symbol = declaration(call)) {
-            group.sites[n] = Branch{call.offset, call.tail, *symbol};
-            --group.remaining;
-          }
+          if (auto symbol = declaration(call))
+            group.Cover({n, n + 1}, Branch{call.offset, call.tail, *symbol});
         }
-        for (std::size_t n = 0; n < required.alternatives.size(); ++n)
-          if (!group.sites[n]) subscribe(required.alternatives[n], n);
+        for (const auto& [call, first, end] : required.replacements) {
+          if (auto symbol = declaration(call))
+            group.Cover({first, end}, Branch{call.offset, call.tail, *symbol});
+          else
+            subscribe(call, Coverage{first, end});
+        }
+        for (auto n : group.pending) subscribe(required.alternatives[n], Coverage{n, n + 1});
       }
     }
     // Each edge strictly increases (exception boundaries, assumed bindings,
@@ -363,7 +380,7 @@ class TerminalChains {
       ready.pop();
       // Link only to immutable map nodes, never to a queue temporary.
       const auto [stored, fresh] = suffixes_.emplace(best.function, best.chain);
-      if (!fresh) continue;
+      if (!fresh && !best.cached) continue;
       for (auto caller : callers.at(best.function)) propagate(caller, *stored->second);
     }
     // Only now can a cycle without a declaration be cached as a refusal.

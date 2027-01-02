@@ -1662,6 +1662,13 @@ class CallIndex {
     std::vector<artifact::ReadingCall> mandatory;
     // Collectively cover the exits. No individual member is mandatory.
     std::vector<artifact::ReadingCall> alternatives;
+    // A single later call postdominates alternatives[first, end).
+    // Indices belong to this result, independent of the temporary tree.
+    struct Replacement {
+      artifact::ReadingCall call;
+      std::size_t first, end;
+    };
+    std::vector<Replacement> replacements;
     // Valid only if execution stops before local exception handling.
     bool omits_handlers = false;
   };
