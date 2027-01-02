@@ -202,9 +202,10 @@ void VectorBases(const Tools& tools, bool big) {
   Require(mixed.at("read") && mixed.at("write") && !mixed.contains("members") &&
           !mixed.contains("fixed_access"), mixed.dump());
   const auto& advanced = bases("updated").front();
-  Require(advanced.at("register") == 2 && advanced.at("fixed_access") ==
-          Json{{"bits", 128}, {"displacement", 16}, {"read", false}, {"write", true}} &&
-          !advanced.contains("members"), advanced.dump());
+  Require(advanced.at("register") == 2 && advanced.at("members") == Json::array({
+              {{"bits", 128}, {"displacement", 0}, {"read", true}, {"write", false}},
+              {{"bits", 128}, {"displacement", 16}, {"read", false}, {"write", true}}}),
+          advanced.dump());
   for (auto symbol : {"expired", "dynamic_update", "narrow", "interleaved"})
     Require(!reading(symbol).contains("entry_bases"), reading(symbol).dump());
   const auto code = cli_fixture::Read(fs::path(output) / reading("wide").at("path").get<string>());
@@ -389,6 +390,8 @@ void ImageBases(const Tools& tools, bool big) {
       Function("shifted_single", "add x8,x4,#16\nldr w2,[x8,#8]\nblr x3\nret") +
       Function("cursor_chain", "ldr w8,[x0],#8\nldrh w7,[x0,#-2]!\nldr w6,[x0,#4]\nblr x3\nret") +
       Function("cursor_pair", "ldp x8,x9,[x1],#16\nldr w6,[x1,#8]\nblr x3\nret") +
+      Function("cursor_pair_pre", "ldp x8,x9,[x1,#-16]!\nldr w6,[x1,#24]\nblr x3\nret") +
+      Function("cursor_repeat", "ldr w8,[x1,#8]!\nstr w8,[x1],#-4\nblr x3\nret") +
       Function("cursor_vector", "ldr q1,[x1,#16]!\nldr w6,[x1,#8]\nblr x3\nret") +
       Function("cursor_store", "str x7,[x1],#16\nldr w6,[x1,#8]\nblr x3\nret") +
       Function("cursor_join", "cbz x2,1f\nldr x8,[x1],#16\nb 2f\n1: add x1,x1,#16\n"
@@ -461,21 +464,40 @@ void ImageBases(const Tools& tools, bool big) {
           pair_text.find("object2.field_minus_16.address") != string::npos &&
           pair_text.find("/* field_minus_12 */") != string::npos, pair_text);
   const auto& single = bases_of("shifted_single").front();
-  for (auto symbol : {"cursor_pair", "cursor_vector", "cursor_store", "cursor_join"}) {
+  for (auto symbol : {"cursor_pair", "cursor_store", "cursor_join"}) {
     const auto text = reading_text(symbol);
-    Require(text.find("GuestField<32> entry1_field_24{s.x1 + 24ull}") != string::npos &&
-            text.find("entry1_field_24.load_") != string::npos, string(symbol) + text);
+    Require(text.find("GuestField<32> field_24{address + 24ull}") != string::npos &&
+            text.find("object1.field_24.load_") != string::npos &&
+            text.find("s.x1 = object1.field_0.address + 16ull;") != string::npos, string(symbol) + text);
   }
+  const auto pre = reading_text("cursor_pair_pre");
+  Require(pre.find("s.x1 = object1.field_minus_16.address;") != string::npos &&
+          pre.find("/* field_minus_8 */") != string::npos &&
+          pre.find("object1.field_8.load_") != string::npos, pre);
+  const auto repeated_cursor = reading_text("cursor_repeat");
+  Require(repeated_cursor.find("entry1_field_8.load_") != string::npos &&
+          repeated_cursor.find("entry1_field_8.store_") != string::npos &&
+          repeated_cursor.find("s.x1 = entry1_field_8.address - 4ull;") != string::npos, repeated_cursor);
+  const auto& vector_overlap = bases_of("cursor_vector").front();
+  Require(vector_overlap.at("read") && !vector_overlap.contains("members") &&
+          !vector_overlap.contains("fixed_access") && !vector_overlap.contains("repeated_access"), vector_overlap.dump());
   const auto cursor_chain = reading_text("cursor_chain");
-  Require(cursor_chain.find("entry0_field_10.load_") != string::npos, cursor_chain);
+  Require(cursor_chain.find("object0.field_0.load_") != string::npos &&
+          cursor_chain.find("object0.field_6.load_") != string::npos &&
+          cursor_chain.find("object0.field_10.load_") != string::npos, cursor_chain);
   const auto cursor_array = reading_text("cursor_array");
   Require(cursor_array.find("entry1_plus_8_elements32{s.x1 + 8ull}") != string::npos &&
           cursor_array.find("entry1_plus_8_elements32[") != string::npos, cursor_array);
   const auto& cursor_overlap = bases_of("cursor_overlap").front();
   Require(cursor_overlap.at("read") && cursor_overlap.at("write") && !cursor_overlap.contains("members") &&
           !cursor_overlap.contains("fixed_access") && !cursor_overlap.contains("repeated_access"), cursor_overlap.dump());
-  for (auto symbol : {"cursor_conflict", "cursor_loop", "cursor_call", "cursor_data"})
-    Require(!rows.at(symbol).at("reading").contains("entry_bases"), string(symbol) + reading_text(symbol));
+  Require(!rows.at("cursor_loop").at("reading").contains("entry_bases"), reading_text("cursor_loop"));
+  for (auto symbol : {"cursor_conflict", "cursor_call", "cursor_data"}) {
+    const auto& initial = bases_of(symbol);
+    Require(initial.size() == 1 && initial.front().at("register") == 1 &&
+            initial.front().at("fixed_access").at("displacement") == 0 &&
+            initial.front().at("fixed_access").at("bits") == 64, string(symbol) + initial.dump());
+  }
   Require(single.at("register") == 4 && single.at("fixed_access").at("displacement") == 24, single.dump());
   const auto& overlap = bases_of("shifted_conflict").front();
   Require(overlap.at("read") && overlap.at("write") && !overlap.contains("fixed_access") &&
@@ -573,7 +595,39 @@ static void run(RegisterState& s) {
 )" + cursor_chain + R"(
 }
 };
+struct PairUpdate {
+static RegisterState normal_return_of(u64 target, RegisterState s, unsigned offset) {
+  if (target != 16 || offset != 8 || s.accesses != 3) throw 2;
+  s.x0 = 99;
+  return s;
+}
+static void pre(RegisterState& s) {
+  unsigned site;
+)" + pre + R"(
+}
+static void post(RegisterState& s) {
+  unsigned site;
+)" + reading_text("cursor_pair") + R"(
+}
+};
 int main() {
+  for (bool pre : {false, true}) for (int fault : {-1, 0, 1, 2}) {
+    RegisterState s;
+    const u64 old_base = pre ? 64 : 48;
+    const u64 new_base = pre ? 48 : 64;
+    s.x0 = 0; s.x1 = old_base; s.fault = fault;
+    constexpr unsigned low = )" + std::to_string(big ? 7 : 0) + R"(;
+    s.memory[48 + low] = 41;
+    s.memory[56 + low] = 52;
+    s.memory[72 + low / 2] = 63;
+    try { (pre ? PairUpdate::pre : PairUpdate::post)(s); if (fault >= 0) return 12; }
+    catch (int error) { if (error != 1 || fault < 0) return 13; }
+    const bool pair_done = fault < 0 || fault == 2;
+    if (s.accesses != unsigned(fault < 0 ? 3 : fault + 1) ||
+        s.x1 != (pair_done ? new_base : old_base) || s.x8 != (pair_done ? 41 : 0) ||
+        s.x9 != (pair_done ? 52 : 0) || s.x6 != (fault < 0 ? 63 : 0) ||
+        s.x0 != (fault < 0 ? 99 : 0)) return 14;
+  }
   for (int fault : {-1, 0, 1, 2}) {
     RegisterState s;
     s.x0 = 32; s.fault = fault;
@@ -810,8 +864,11 @@ void RepeatedFieldScale(const Tools& tools, bool big) {
             !rows.at("diverging" + id).at("reading").contains("entry_bases"), joined.dump());
     const auto& steps = rows.at("steps" + id).at("reading").at("entry_bases").front();
     const auto& cursor_base = rows.at("cursors" + id).at("reading").at("entry_bases").front();
-    Require(cursor_base.at("register") == 2 && cursor_base.at("fixed_access").at("displacement") == count + 4,
-            cursor_base.dump());
+    const auto& fields = cursor_base.at("members");
+    Require(cursor_base.at("register") == 2 && fields.size() == count + 1 &&
+            fields.back().at("displacement") == count + 4, cursor_base.dump());
+    for (unsigned i = 0; i < count; ++i)
+      Require(fields[i].at("displacement") == i && fields[i].at("bits") == 8, fields[i].dump());
     const auto& array_view = rows.at("arrays" + id).at("reading");
     const auto array_text = cli_fixture::Read(fs::path(output) / array_view.at("path").get<string>());
     const auto& arrays = array_view.at("entry_bases").front();
@@ -1029,6 +1086,7 @@ void ReadingControl(const Tools& tools, bool big) {
       Function("local_data", "ldr x8,[x2]\nstr x1,[x8,#8]\nldr x6,[x8,#8]\nblr x3\nret") +
       Function("pair_conflict", "stp x6,x7,[x1]\nldr w4,[x1,#12]\nblr x3\nret") +
       Function("pair_writeback", "stp x6,x7,[x1],#16\nblr x3\nret") +
+      Function("pair_writeback_overlap", "stp x6,x7,[x1],#16\nldur w4,[x1,#-4]\nblr x3\nret") +
       Function("replaced_base", "blr x3\nldr w7,[x0]\nstr w7,[x0,#4]\nret") +
       Function("mixed_base", "cbz x1,1f\nmov x0,x2\n1: ldr w7,[x0]\nstr w7,[x0,#4]\nblr x3\nret") +
       Function("opaque", "blr x1\nstr w0,[x2]\nret") +
@@ -1295,8 +1353,12 @@ void ReadingControl(const Tools& tools, bool big) {
             members.back().at("displacement") == (wide ? 0 : 12) &&
             members.front().at("read") == load && members.back().at("write") == !load, members.dump());
   }
-  for (auto name : {"pair_conflict", "pair_writeback"})
+  for (auto name : {"pair_conflict", "pair_writeback_overlap"})
     Require(body(name).find("EntryRecord") == string::npos, body(name));
+  const auto pair_update = body("pair_writeback");
+  Require(pair_update.find("(object1.field_0.address, ") != string::npos &&
+          pair_update.find("/* field_8 */") != string::npos &&
+          pair_update.find("s.x1 = object1.field_0.address + 16ull;") != string::npos, pair_update);
   Require(!rows.at("loaded_lost_base").at("reading").contains("entry_bases") &&
           body("loaded_lost_base").find("entry0_field_8") == string::npos, body("loaded_lost_base"));
   const auto& cursor_jump = rows.at("loaded_post_jump");

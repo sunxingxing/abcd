@@ -5054,12 +5054,10 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       }
       const auto id = plan[site].right;
       const bool indexed = access.memory.mode == AddressMode::kRegisterOffset;
-      if (origins && access.memory.Writeback()) {
-        if (id > zero && WritebackField(access)) observe_base(id);
-        // Only pairs already participated in the storage observations.
-        if (!access.PlainFieldPair()) continue;
-      }
-      if (origins && access.ReadingFieldAccess() && id > zero) {
+      // The pre-transfer SSA input owns the access. AccessDisplacement
+      // includes the update for pre-index only, independently of the
+      // successful-edge definition used by subsequent operations.
+      if (origins && id > zero && (access.ReadingFieldAccess() || WritebackField(access))) {
         auto origin = entries({absent, id});
         if (origin == absent) {
           auto base = observe_base(id);
@@ -5107,6 +5105,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
           }
         }
       }
+      if (access.memory.Writeback() && !access.PlainFieldPair()) continue;
       if (observations && id > zero) {
         auto& group = web(id);
         // The two fields are uses of this SSA base, not a forwarding
@@ -5149,12 +5148,12 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       plan[source].repeated_address |= plan[source].loaded_address;
       plan[source].loaded_address = true;
     }
-    // Extra cursor reads are witnesses only. They cannot contribute to
-    // local naming or to the entry and response layouts.
+    // Keep proven entry fields for layout validation. Other cursor
+    // observations cannot contribute to local or response naming.
     if (extra_writebacks)
       std::erase_if(projection.local_base_sites, [&](Id site) {
         const auto& op = *flow_.graph[site].operation;
-        return op.memory.Writeback() && !op.PlainFieldPair();
+        return op.memory.Writeback() && !op.PlainFieldPair() && !plan[site].entry_object;
       });
   }
   if (mirror_leaf || mode == JoinMode::kStateRegions) {
@@ -6949,7 +6948,7 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
         if (op.ScalarOffsetRead() && op.memory.bits == 64 && op.left == op.dst)
           observed_bases |= bit;
         seen_bases |= bit;
-        if (op.ReadingFieldAccess()) {
+        if (op.ReadingFieldAccess() || (layout->reading_origins && WritebackField(op))) {
           if (op.memory.Indexed()) indexed_bases |= bit;
           else fixed_bases |= bit;
         }

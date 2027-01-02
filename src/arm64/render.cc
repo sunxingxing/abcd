@@ -2302,7 +2302,7 @@ string ReadingField(const native::StructuredFunction& function, const native::Sc
       return VariableName(plan, binding.right) + (fields->size() == 1 ? "_" : ".") +
              FieldIdentifier(op.AccessDisplacement());
   }
-  if (binding.entry_object && op.memory.mode == native::AddressMode::kOffset) {
+  if (binding.entry_object && (op.memory.mode == native::AddressMode::kOffset || op.memory.Writeback())) {
     const unsigned reg = binding.entry_object - 1;
     const auto offset = op.AccessDisplacement(plan.reading_origins->EntryDelta(site));
     if (plan.reading_origins->record_bases & (1u << reg))
@@ -2455,6 +2455,7 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
   const bool literal = access.mode == native::AddressMode::kLiteral;
   auto adjusted =
       reading_pair ? std::move(field_name) + ".address"
+      : reading_field && access.Writeback() ? field_name + ".address"
       : reading_field ? string{}
       : array ? base
       : literal ? ProgramAddress(op, offset, plan.open_image_function ? plan.open_call_base : std::nullopt)
@@ -2651,6 +2652,7 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
     AppendNumber(call, access.bits);
     call += ">(";
     if (slot) call += SlotAddress(slot->range.begin);
+    else if (reading_pair) call += adjusted;
     else if (pair_field && access.mode == native::AddressMode::kPostIndex)
       call += FieldName(plan, *pair_field) + ".address";
     else call += access.mode == native::AddressMode::kPostIndex ? base : adjusted;
@@ -2822,6 +2824,10 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
   // Keep the faulting access before writeback. Aliasing a writeback
   // register with a transfer register was ruled out by the decoder.
   if (access.Writeback()) {
+    // The field already denotes the actual access address. Only a
+    // post-indexed request still owes a displacement after success.
+    if ((reading_pair || reading_field) && access.mode == native::AddressMode::kPostIndex)
+      adjusted = Adjusted(std::move(adjusted), op.displacement);
     if (!plan.address_updates.empty() &&
         std::ranges::binary_search(plan.address_updates, site, {}, &native::AddressUpdate::definition)) {
       const auto name = MemberName(op.displacement, site + 1);
