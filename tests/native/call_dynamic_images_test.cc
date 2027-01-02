@@ -979,6 +979,27 @@ void GuardedRegisterStops(const Tools& tools, bool big) {
   add("guard_equal", "cmp x9,#7\nb.ne 1f\nbr x9\n1: ret", {true});
   add("guard_unequal", "cmp x9,#7\nb.eq 1f\nbr x9\n1: ret", {false});
   add("guard_unknown_rhs", "cmp x9,x1\nb.eq 1f\nbr x9\n1: ret", {false});
+  add("guard_above", "cmp x9,x1\nb.ls 1f\nbr x9\n1: ret", {true});
+  add("guard_below", "cmp w1,w9\nb.hs 1f\nblr x9\n1: ret", {true});
+  add("guard_nonnegative", "cmp x9,x1\nb.lo 1f\nbr x9\n1: ret", {false});
+  add("guard_signed_order", "cmp x9,x1\nb.le 1f\nbr x9\n1: ret", {false});
+  add("guard_add_carry", "adds xzr,x1,x9,lsl #3\nb.cc 1f\nbr x9\n1: ret", {true});
+  add("guard_add_carry_in", "adcs xzr,x1,x9\nb.cc 1f\nbr x9\n1: ret", {false});
+  // Identical zero operands still consume different incoming carry sets
+  // under the hypotheses x0 == 0 and x9 == 0.
+  add("guard_carry_input", "cmp x0,#1\nadcs xzr,xzr,xzr\nb.eq 1f\nbr x0\n1: ret", {true});
+  add("guard_carry_unrelated", "cmp x0,#1\nadcs xzr,xzr,xzr\nb.eq 1f\nbr x9\n1: ret", {false});
+  add("guard_fresh_compare", "cmp x9,#1\ncmp x9,#0\nb.eq 1f\nbr x9\n1: ret", {true});
+  add("guard_fresh_loss", "cmp x9,#0\ncmp x9,#1\nb.eq 1f\nbr x9\n1: ret", {false});
+  add("guard_sub_carry", "cmp x1,#0\nsbcs xzr,x9,xzr\nb.eq 1f\nbr x9\n1: ret", {true});
+  add("guard_sub_borrow", "cmp x1,#1\nsbcs xzr,x9,xzr\nb.eq 1f\nbr x9\n1: ret", {false});
+  add("guard_carry_replace", "cmp x1,#0\nsbcs x9,x9,xzr\nb.eq 1f\nbr x9\n1: ret", {true});
+  add("guard_carry_zero", "cmp x1,#0\nsbcs x9,x9,xzr\nb.ne 1f\nbr x9\n1: ret", {false});
+  add("guard_write_flags", "msr nzcv,x9\nb.ne 1f\nbr x9\n1: ret", {true});
+  add("guard_write_zero", "msr nzcv,x9\nb.eq 1f\nbr x9\n1: ret", {false});
+  add("guard_read_flags", "cmp x1,#0\nmrs x9,nzcv\nb.ne 1f\nbr x9\n1: ret", {true});
+  add("guard_read_loss", "mrs x9,nzcv\ncmp x1,#0\nb.ne 1f\nbr x9\n1: ret", {false});
+  add("guard_order_loop", "mov x8,x9\n1: cbz x2,2f\nmov x8,x1\nb 1b\n2: cmp x8,x0\nb.ls 3f\nbr x9\n3: ret", {false});
   add("guard_test", "tst x3,x9\nb.eq 1f\nbr x9\n1: ret", {true});
   add("guard_inverted", "bics xzr,x3,x9\nb.eq 1f\nbr x9\n1: ret", {false});
   add("guard_alias", "subs x9,x9,#1\nb.ne 1f\nbr x9\n1: ret", {false});

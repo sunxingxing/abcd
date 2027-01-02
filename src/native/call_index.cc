@@ -2484,6 +2484,34 @@ static void ProveNonzeroTargets(const Flow& flow, const RegisterRoles& roles,
     }
     return JoinResult{old.flags != before.flags || old.required != before.required};
   };
+  const auto requirements = [&](const State& zero, unsigned reg) {
+    return reg == roles.zero ? UINT32_MAX : valid(reg) ? zero.required[reg] : 0u;
+  };
+  const auto update_flags = [&](const Operation& op, State& zero) {
+    // Under the hypothesis that r is zero, every input requiring r is
+    // zero too. Read the old relationships before killing the destination.
+    const auto left = requirements(zero, op.left);
+    const auto right = op.immediate ? 0u : requirements(zero, op.right);
+    // Plain flag writers ignore incoming NZCV. During this transfer only,
+    // reuse the evaluation for each pair of known-zero/unknown operands.
+    const bool reads_flags = detail::ConditionalCompare(op.op) || detail::UsesCarry(op.op) ||
+                             detail::UpdatesFlags(op.op);
+    std::array<detail::FlagSet, 4> evaluated{};
+    for (unsigned r = 0; r < zero.flags.size(); ++r) {
+      auto& prior = zero.flags[r];
+      if (!prior) continue;
+      const auto index = ((left >> r) & 1u) | (((right >> r) & 1u) << 1);
+      if (!reads_flags && evaluated[index]) {
+        prior = evaluated[index];
+        continue;
+      }
+      constexpr std::optional<std::uint64_t> known_zero{0};
+      const auto lhs = index & 1 ? known_zero : std::nullopt;
+      const auto rhs = index & 2 ? known_zero : std::nullopt;
+      prior = DiscoveryFlags(op, roles, prior, lhs, op.immediate ? std::optional{op.value} : rhs, {});
+      if (!reads_flags) evaluated[index] = prior;
+    }
+  };
   const auto transfer = [&](std::size_t i, const Operation& op, State& zero) -> std::string_view {
     if (op.op == Op::kRegionExit && op.register_target) {
       const auto offset = flow.graph[i].Word(i) * 4;
@@ -2500,26 +2528,7 @@ static void ProveNonzeroTargets(const Flow& flow, const RegisterRoles& roles,
         });
       } else if (const auto inputs = detail::ScalarTransfer::Describe(op, roles);
                  op.op == Op::kRelativeAddress || inputs) {
-        if (op.flags) {
-          for (auto& flags : zero.flags)
-            if (flags) flags = any;
-          // Evaluate under the hypothesis that one input is zero.
-          // Constrain old operands before replacing an aliased destination.
-          if (op.op == Op::kAnd || op.op == Op::kAndNot) {
-            const auto cleared = detail::LogicalFlags(op.bits, 0, 0);
-            if (valid(op.left)) zero.Constrain(op.left, cleared);
-            if (!op.immediate && op.op == Op::kAnd && valid(op.right))
-              zero.Constrain(op.right, cleared);
-          } else if (op.op == Op::kSub || op.op == Op::kAdd) {
-            const bool sub = op.op == Op::kSub;
-            if (valid(op.left) && (op.immediate || op.right == roles.zero || op.right == op.left)) {
-              const auto rhs = detail::ScalarTransfer::RightOperand(op, 0);
-              zero.Constrain(op.left, detail::AddWithFlags(op.bits, 0, sub ? ~rhs : rhs, sub).flags);
-            }
-            if (!op.immediate && op.left == roles.zero && valid(op.right))
-              zero.Constrain(op.right, detail::AddWithFlags(op.bits, 0, sub ? UINT64_MAX : 0, sub).flags);
-          }
-        }
+        if (op.flags) update_flags(op, zero);
         if (valid(op.dst)) {
           const bool copy = op.bits == 64 && op.RegisterMove(roles.zero) && valid(op.right);
           if (copy && op.dst == op.right) return {};
@@ -2549,20 +2558,6 @@ static void ProveNonzeroTargets(const Flow& flow, const RegisterRoles& roles,
           }
           if (op.flags) zero.Constrain(op.dst, detail::conditions[0]);  // A zero result sets Z.
         }
-      } else if (detail::ConditionalCompare(op.op)) {
-        // Under the hypothesis that r is zero, every operand requiring
-        // r to be nonzero is itself zero. The incoming tuples determine
-        // whether the comparison, its fallback, or both can execute.
-        for (unsigned r = 0; r < zero.flags.size(); ++r) {
-          auto& prior = zero.flags[r];
-          if (!prior) continue;
-          const auto operand = [&](unsigned reg) -> std::optional<std::uint64_t> {
-            if (reg == roles.zero || (valid(reg) && (zero.required[reg] & (1u << r)))) return 0;
-            return {};
-          };
-          prior = DiscoveryFlags(op, roles, prior, operand(op.left),
-                                 op.immediate ? std::optional{op.value} : operand(op.right), {});
-        }
       } else if (detail::Selects(op.op) && valid(op.dst) && op.GeneralData() &&
                  op.condition < detail::conditions.size() && !op.left_stack && !op.right_stack &&
                  (op.bits == 32 || op.bits == 64)) {
@@ -2579,19 +2574,16 @@ static void ProveNonzeroTargets(const Flow& flow, const RegisterRoles& roles,
         const auto result = (source(op.left) & yes) | (alternative & no);
         // A zero arm can never supply a nonzero result. Otherwise both
         // arms must imply the same live input, even for a narrow result.
-        const auto requirements = [&](unsigned reg) {
-          return reg == roles.zero ? UINT32_MAX : valid(reg) ? zero.required[reg] : 0u;
-        };
-        const auto common = preserves ? requirements(op.left) & requirements(op.right) : 0u;
+        const auto common = preserves ? requirements(zero, op.left) & requirements(zero, op.right) : 0u;
         zero.Write(op.dst, common);
         zero.flags[op.dst] = result;
       } else if (LocalRegisterEffect(op)) {
-        // A new flag tuple invalidates correlations, but a register
-        // already known nonzero cannot become zero through NZCV alone.
-        if (op.flags)
-          for (auto& flags : zero.flags)
-            if (flags) flags = any;
-        if (op.GeneralData() && valid(op.dst)) zero.Write(op.dst);
+        if (op.flags) update_flags(op, zero);
+        if (op.GeneralData() && valid(op.dst)) {
+          zero.Write(op.dst);
+          if (op.op == Op::kReadFlags) zero.flags[op.dst] = detail::Tuple(0);
+          if (op.flags && detail::UsesCarry(op.op)) zero.flags[op.dst] &= detail::conditions[0];
+        }
       } else {
         zero = initial;
       }
