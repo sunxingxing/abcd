@@ -3489,9 +3489,9 @@ struct LoadedRelayImpl : LoadedRelayContext<Host> {
     if (frame.returned) Host::return_to(s, frame.address);
   }
 };
-template<class Host, template<class> class Table, bool Body = false>
-struct ProcedureHostImpl : LoadedRelayContext<Host> {
-  using LoadedRelayContext<Host>::LoadedRelayContext;
+template<class Host, template<class> class Table, bool Body = false, class Context = LoadedRelayContext<Host>>
+struct ProcedureHostImpl : Context {
+  using Context::Context;
   using Frame = typename LoadedRelayContext<Host>::Frame;
   bool follow(Table<Frame>& frame, RegisterState& s, u64 pc, u64 entry,
               u64 branch, u64 target, bool tail) {
@@ -3547,9 +3547,9 @@ struct LoadedTailFrame : Frame {
   }
 };
 
-template<class Frame, bool Procedures>
-struct LoadedTailTable : LoadedInstance<Frame> {
-  using Base = LoadedInstance<Frame>;
+template<class Frame, bool Procedures, template<class> class Lookup = LoadedInstance>
+struct LoadedTailTable : Lookup<Frame> {
+  using Base = Lookup<Frame>;
   using Base::Base;
   template<class Enter>
   bool try_entry_if(RegisterState& s, u64 target, Enter enter) {
@@ -3633,6 +3633,50 @@ using ProcedureBodyChain = ProcedureRelay<ProcedureHostImpl<Host, ProcedureBodyS
       procedure["miss"] = "original_procedure_callback";
       procedure["requires"] = {"enter_procedure_body", "resume_procedure_body", "same_loaded_instance",
                                "unchanged_state_on_decline", "explicit_resume_after_return"};
+    }
+    if (strict) {
+      // Keep the larger register-state contract opt-in. Both tables share
+      // one frame, so a return from either table completes the same request.
+      source << (procedures ? "#include \"procedure-body-relay.inc\"\n" : "#include \"loaded-body-relay.inc\"\n")
+             << R"cpp(#include "loaded-leaves.inc"
+template<class Frame>
+struct LoadedMixedEntries : LoadedInstance<LoadedLeaves<Frame>> {
+  using Base = LoadedInstance<LoadedLeaves<Frame>>;
+  using Base::Base;
+  template<class Enter>
+  bool try_entry_if(RegisterState& s, u64 target, Enter enter) {
+    bool matched = false;
+    if (Base::try_entry_if(s, target, [&] { matched = true; return enter(); })) return true;
+    return !matched && this->try_leaf_if(s, target, enter);
+  }
+};
+template<class Frame>
+using LoadedMixedSteps = LoadedTailTable<LoadedTailFrame<Frame>, false, LoadedMixedEntries>;
+template<class Host>
+using LoadedMixedChain = LoadedRelayImpl<Host, LoadedMixedSteps, true>;
+)cpp";
+      constexpr auto mixed = "loaded-mixed-chain.inc";
+      auto& chain = manifest["loaded_mixed_chain"];
+      chain = relay;
+      chain.erase("tail_chain");
+      chain["path"] = mixed;
+      chain["type"] = "LoadedMixedChain";
+      chain["lookup"] = {"loaded_dispatch", "loaded_leaves"};
+      chain["tail_requests"] = "confirm_each_entry";
+      chain["recursive_dispatch"] = false;
+      if (procedures) {
+        source << R"cpp(template<class Frame>
+using ProcedureMixedSteps = LoadedTailTable<ProcedureTailFrame<Frame>, true, LoadedMixedEntries>;
+template<class Host>
+using ProcedureMixedChain = ProcedureRelay<ProcedureHostImpl<Host, ProcedureMixedSteps, true,
+    LoadedRelayImpl<Host, ProcedureMixedSteps, true>>>;
+)cpp";
+        chain["procedure_type"] = "ProcedureMixedChain";
+        chain["procedure_hooks"] = {"enter_procedure_body", "resume_procedure_body"};
+        chain["procedure_miss"] = "original_procedure_callback";
+      }
+      if (!Write(directory / mixed, source.str())) return false;
+      source.str({});
     }
   }
   source << "#include \"loaded-relay-support.inc\"\n";

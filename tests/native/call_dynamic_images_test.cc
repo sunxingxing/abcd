@@ -3374,6 +3374,89 @@ int main(){
   RunChecked({"./state-only"});
 }
 
+void MixedRelays(const Tools& tools, bool big) {
+  using floating_guest::Function;
+  for (bool procedures : {false, true}) {
+    const string name = string(big ? "mixed-be" : "mixed-le") + (procedures ? "-plt" : "-direct");
+    const auto dir = name + "-out";
+    floating_guest::Assemble(name, Function("hop", "b .Lservice") +
+        Function("service", ".Lservice: add x0,x0,#1\nret") +
+        Function("dirty", ".Ldirty: mov x19,x0\nret") +
+        Function("forward", procedures ? "b service" : "b .Ldirty"), big);
+    RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", name + ".o", "-o", name});
+    const auto rows = Export(tools, name, dir, 3);
+    const auto manifest = Json::parse(Read(dir + "/manifest.json"));
+    Require(manifest.contains("loaded_mixed_chain"), name);
+    const auto& chain = manifest.at("loaded_mixed_chain");
+    Require(chain.at("type") == "LoadedMixedChain" && chain.contains("procedure_type") == procedures &&
+            !chain.at("binding_verified") && !chain.at("abi_verified"), chain.dump());
+    string stub = "0", slot = "0";
+    if (procedures) {
+      const auto& edge = rows.at(3).at("call_summary").at("calls").at(0);
+      stub = edge.at("target_va").dump();
+      slot = edge.at("procedure_definition").at("slot_va").dump();
+    }
+    Write("mixed.cc", "#include <initializer_list>\nusing u64=unsigned long long;\nconstexpr u64 hop=" +
+        rows.at(0).at("va").dump() + "ull, service=" + rows.at(1).at("va").dump() +
+        "ull, dirty=" + rows.at(2).at("va").dump() + "ull, forward=" + rows.at(3).at("va").dump() +
+        "ull, stub=" + stub + "ull, slot=" + slot + R"cpp(ull;
+struct RegisterState {
+  u64 bias,dest,x0=5,x3=dest,x16=0,x17=0,x19=0,x30=71,reads=0;
+  template<unsigned Bits> u64 load_)cpp" + (big ? "be" : "le") + R"cpp((u64 address,bool,bool) {
+    if(Bits!=64 || address!=bias+slot || ++reads!=1)throw 1;
+    return dest;
+  }
+};
+struct Reply {bool resumed; u64 destination;};
+struct Host {
+  u64 bias, queries=0, enters=0, misses=0, resumes=0;
+  bool decline=false;
+  explicit Host(u64 b):bias(b){}
+  u64 image_load_bias(){if(++queries!=1)throw 2;return bias;}
+  bool enter_loaded_body(RegisterState&,u64 pc,u64 target,bool tail){
+    if(tail!=(enters!=0) || (tail && pc!=bias+hop && pc!=bias+forward))throw 3;
+    ++enters;
+    return !decline || target!=bias+service;
+  }
+  bool enter_procedure_body(RegisterState& s,u64 pc,u64 entry,u64 branch,u64 target,bool tail){
+    if(entry!=bias+stub || branch!=entry+12 || target!=s.dest || s.x17!=target)throw 4;
+    return enter_loaded_body(s,pc,target,tail);
+  }
+  Reply call_with_resume(RegisterState&,u64,u64){throw 5;}
+  Reply procedure_call_with_resume(RegisterState&,u64,u64,u64,u64){throw 6;}
+  void tail(RegisterState& s,u64 pc,u64 target){
+    if(target!=s.dest || (pc!=bias+hop && pc!=bias+forward))throw 7;
+    ++misses;
+  }
+  void procedure_tail(RegisterState& s,u64 pc,u64,u64,u64 target){tail(s,pc,target);}
+  Reply resume_loaded_body(RegisterState&,u64 pc,u64 address){
+    if(pc!=42 || address!=71 || ++resumes!=1)throw 8;
+    return {true,address};
+  }
+  Reply resume_procedure_body(RegisterState& s,u64 pc,u64 address){return resume_loaded_body(s,pc,address);}
+};
+#include ")cpp" + dir + "/" + chain.at("path").get<string>() + "\"\nusing Chain=" +
+        chain.at(procedures ? "procedure_type" : "type").get<string>() + R"cpp(<Host>;
+int main(){
+  for(u64 bias:{0ull,0x100000000ull})for(unsigned mode=0;mode<7;++mode){
+    if(!stub && mode>=3 && mode!=4)continue;
+    RegisterState s{bias,bias+(mode==3?service+4:mode==4?dirty:mode==6?hop:service)};
+    Chain host{bias};
+    host.decline=mode==2 || mode==5;
+    auto result=host.call_with_resume(s,42,bias+(mode==0?service:mode==1 || mode==2?hop:mode==6?stub:forward));
+    bool miss=host.decline || mode==3;
+    if(result.resumed==miss || host.resumes!=!miss || host.misses!=miss ||
+       host.enters!=(mode==0 || mode==3?1:2) || s.reads!=(stub && mode>=3) ||
+       s.x0!=(miss || mode==4?5:6) || s.x19!=(mode==4?5:0))return 10+mode;
+  }
+}
+)cpp");
+    RunChecked({"ccache", tools.compiler, "-std=c++20", "-c", "mixed.cc", "-o", "mixed.o"});
+    RunChecked({tools.compiler, "mixed.o", "-o", "mixed"});
+    RunChecked({"./mixed"});
+  }
+}
+
 void BodyRelays(const Tools& tools, bool big) {
   using floating_guest::Function;
   const string name = big ? "relay-bodies-be" : "relay-bodies-le";
@@ -3547,6 +3630,7 @@ int main(){
 }
 
 void ProcedureLeaves(const Tools& tools, bool big) {
+  MixedRelays(tools, big);
   BodyRelays(tools, big);
   using floating_guest::Function;
   const string name = big ? "relay-leaves-be" : "relay-leaves-le";
