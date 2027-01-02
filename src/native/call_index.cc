@@ -2549,6 +2549,42 @@ static void ProveNonzeroTargets(const Flow& flow, const RegisterRoles& roles,
           }
           if (op.flags) zero.Constrain(op.dst, detail::conditions[0]);  // A zero result sets Z.
         }
+      } else if (detail::ConditionalCompare(op.op)) {
+        // Under the hypothesis that r is zero, every operand requiring
+        // r to be nonzero is itself zero. The incoming tuples determine
+        // whether the comparison, its fallback, or both can execute.
+        for (unsigned r = 0; r < zero.flags.size(); ++r) {
+          auto& prior = zero.flags[r];
+          if (!prior) continue;
+          const auto operand = [&](unsigned reg) -> std::optional<std::uint64_t> {
+            if (reg == roles.zero || (valid(reg) && (zero.required[reg] & (1u << r)))) return 0;
+            return {};
+          };
+          prior = DiscoveryFlags(op, roles, prior, operand(op.left),
+                                 op.immediate ? std::optional{op.value} : operand(op.right), {});
+        }
+      } else if (detail::Selects(op.op) && valid(op.dst) && op.GeneralData() &&
+                 op.condition < detail::conditions.size() && !op.left_stack && !op.right_stack &&
+                 (op.bits == 32 || op.bits == 64)) {
+        // Read both arms before replacing an aliased destination. Only
+        // full-width identity and negation reflect zero in both directions.
+        const auto source = [&](unsigned reg) {
+          return op.bits == 64 && valid(reg) ? zero.flags[reg] : any;
+        };
+        const bool preserves = op.op == Op::kSelect || op.op == Op::kSelectNegate;
+        auto alternative = preserves ? source(op.right) : any;
+        if (op.right == roles.zero && detail::SelectAlternative(op, 0) != 0) alternative = 0;
+        const auto yes = detail::BranchFlags(op.condition, true);
+        const auto no = detail::BranchFlags(op.condition, false);
+        const auto result = (source(op.left) & yes) | (alternative & no);
+        // A zero arm can never supply a nonzero result. Otherwise both
+        // arms must imply the same live input, even for a narrow result.
+        const auto requirements = [&](unsigned reg) {
+          return reg == roles.zero ? UINT32_MAX : valid(reg) ? zero.required[reg] : 0u;
+        };
+        const auto common = preserves ? requirements(op.left) & requirements(op.right) : 0u;
+        zero.Write(op.dst, common);
+        zero.flags[op.dst] = result;
       } else if (LocalRegisterEffect(op)) {
         // A new flag tuple invalidates correlations, but a register
         // already known nonzero cannot become zero through NZCV alone.
@@ -2584,7 +2620,7 @@ std::optional<artifact::EntryRegion> CallIndex::SolveEntry(
   detail::CallEffects effects;
   effects.entry_region = true;
   effects.entry_stops = stops;
-  if (target_registers && flow.leaders > 1) ProveNonzeroTargets(flow, target_.roles, stops);
+  if (target_registers) ProveNonzeroTargets(flow, target_.roles, stops);
   artifact::EntryRegion::StopStatement statement;
   std::vector<artifact::TargetLoad> prior_loads;
   artifact::TargetSources target_sources;

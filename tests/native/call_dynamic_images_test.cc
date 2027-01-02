@@ -991,6 +991,25 @@ void GuardedRegisterStops(const Tools& tools, bool big) {
   add("guard_selected", "cbz x9,1f\ncsel x9,x1,x2,eq\nbr x9\n1: ret", {false});
   add("guard_compare", "cbz x9,1f\nccmp x1,x2,#0,ne\nbr x9\n1: ret", {true});
   add("guard_compare_flags", "cmp x9,#0\nccmp x1,x2,#0,ne\nb.eq 1f\nbr x9\n1: ret", {false});
+  add("guard_compare_skip", "cmp x9,#0\nccmp x1,x2,#4,ne\nb.eq 1f\nbr x9\n1: ret", {true});
+  add("guard_compare_taken", "cmp x1,#0\nccmp x9,#0,#4,ne\nb.eq 1f\nblr x9\n1: ret", {true});
+  add("guard_compare_add", "cmp x1,#0\nccmn w9,#0,#4,ne\nb.eq 1f\nbr x9\n1: ret", {true});
+  add("guard_compare_copy", "mov w8,w9\ncmp x1,#0\nccmp w8,#0,#4,ne\nb.eq 1f\nbr x9\n1: ret", {true});
+  add("guard_compare_loss", "cmp x1,#0\nccmp x9,#0,#0,ne\nb.eq 1f\nbr x9\n1: ret", {false});
+  add("guard_select_alias", "cmp x9,#0\ncsinc x9,x9,xzr,ne\nbr x9", {true});
+  add("guard_select_zero", "cmp x9,#0\ncsel x9,x9,xzr,ne\nbr x9", {false});
+  add("guard_select_invert", "cmp x9,#0\ncsinv x8,x9,xzr,ne\nblr x8\nret", {true});
+  add("guard_select_wrap", "cmp x9,#0\ncsinc x8,x9,x2,ne\nbr x8", {false});
+  add("guard_select_truncate", "cmp x9,#0\ncsinc w8,w9,wzr,ne\nbr x8", {false});
+  add("guard_select_negate", "cmp x9,#0\ncsneg x8,x1,x9,eq\nb.eq 1f\nbr x8\n1: ret", {true});
+  add("guard_select_other", "cmp x9,#0\ncsel x8,x1,x9,eq\nb.ne 1f\nbr x8\n1: ret", {false});
+  add("guard_select_join", "cbz x2,1f\ncmp x9,#0\nb 2f\n1: cmp x1,#0\n2: csinc x8,x9,xzr,ne\nbr x8", {false});
+  add("guard_select_common", "and x8,x9,x2\ncmp x0,#0\ncsneg x8,x8,x9,ne\ncbz x8,1f\nbr x9\n1: ret", {true});
+  add("guard_select_narrow", "cmp x0,#0\ncsel w8,w9,wzr,ne\ncbz w8,1f\nbr x9\n1: ret", {true});
+  add("guard_select_missing", "cmp x0,#0\ncsel x8,x9,x2,ne\ncbz x8,1f\nbr x9\n1: ret", {false});
+  add("guard_select_one", "cmp x0,#0\ncsinc x8,x9,xzr,ne\ncbz x8,1f\nbr x9\n1: ret", {false});
+  add("guard_compare_loop", "mov x8,x9\n1: cbz x2,2f\nmov x8,x1\nb 1b\n2: cmp x1,#0\n"
+                             "ccmp x8,#0,#4,ne\nb.eq 3f\nbr x9\n3: ret", {false});
   add("guard_phi", "cbz x2,1f\ncmp x9,#0\nb 2f\n1: tst w9,#4\n2: b.eq 3f\nbr x9\n3: ret", {true});
   add("guard_phi_loss", "cbz x2,1f\ncmp x9,#0\nb 2f\n1: cmp x9,#1\n2: b.eq 3f\nbr x9\n3: ret", {false});
   add("guard_flag_loop", "cmp x9,#0\n1: cbz x2,2f\ncmp x1,#0\nb 1b\n2: b.eq 3f\nbr x9\n3: ret", {false});
@@ -1015,6 +1034,9 @@ void GuardedRegisterStops(const Tools& tools, bool big) {
     string aliases = "mov x8,x9\n";
     for (int i = 0; i < count; ++i) aliases += "and x8,x8,x1\n";
     add("guard_derived_" + std::to_string(count), aliases + "cbz x8,1f\nbr x9\n1: ret", {true});
+    string compares = "cmp x9,#0\n";
+    for (int i = 0; i < count; ++i) compares += "ccmp x2,#0,#4,ne\n";
+    add("guard_compares_" + std::to_string(count), compares + "b.eq 1f\nbr x9\n1: ret", {true});
   }
   Write(name + ".S", source);
   RunChecked({"ccache", "aarch64-linux-gnu-gcc", big ? "-mbig-endian" : "-mlittle-endian",
