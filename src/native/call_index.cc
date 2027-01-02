@@ -2122,14 +2122,45 @@ static std::vector<LocalArgument> JumpProducers(std::span<const Point> points,
     }
     return Source{offset, Source::Kind::kLoad, 0, 0, address->addend, *part, address->index};
   };
+  // A redispatch starts a fresh landing state. Within one walk, a
+  // backedge through the stack sample can give it several distinct SPs.
+  // Borrow precisely the normal edges used by writer propagation above.
+  std::pmr::vector<bool> cyclic(&scratch);
+  const auto single = [&](std::uint32_t site) {
+    if (cyclic.empty()) {
+      struct RegionEdges {
+        std::span<const State> states;
+        const decltype(successors)& visit;
+        auto Size() const { return states.size(); }
+        bool Includes(std::uint32_t id) const { return states[id].reached; }
+        std::uint32_t First(std::uint32_t id) const { return Target(id, 0) == UINT32_MAX ? UINT32_MAX : 0; }
+        std::uint32_t Next(std::uint32_t id, std::uint32_t edge) const {
+          return Target(id, edge + 1) == UINT32_MAX ? UINT32_MAX : edge + 1;
+        }
+        std::uint32_t Target(std::uint32_t id, std::uint32_t edge) const {
+          std::uint32_t target = UINT32_MAX;
+          visit(id, [&](unsigned ordinal, ir::FlowEdgeKind, std::size_t next) {
+            if (ordinal == edge) target = static_cast<std::uint32_t>(next);
+          });
+          return target;
+        }
+      };
+      cyclic.resize(points.size());
+      graph::VisitDenseComponents(RegionEdges{states, successors}, scratch, [&](auto members, bool cycle) {
+        if (cycle) for (auto id : members) cyclic[id] = true;
+      });
+    }
+    return !cyclic[site];
+  };
   const auto prepare_address = [&](std::uint32_t writer, unsigned reg) {
     const auto address = resolve_address({writer, static_cast<std::uint8_t>(reg)});
     if (!address || address->index || address->origin.sample != Sample::kLocal) return;
     const auto site = address->origin.writer - 1;
     const auto& point = points[site];
-    if (auto base = detail::DirectBaseSource(*point.operation, point.Word(site) * 4);
-        base && base->kind == Source::Kind::kPcRelative)
-      prepared.try_emplace(writer - 1, base->value + address->addend, site);
+    auto base = detail::DirectBaseSource(*point.operation, point.Word(site) * 4);
+    if (!base || (site == writer - 1 && base->kind != Source::Kind::kPcRelative)) return;
+    base->value += address->addend;
+    ReadingOrigins::PrepareValue(prepared, writer - 1, *base, site, single);
   };
   std::vector<LocalArgument> result;
   for (auto& call : calls) {
@@ -2151,7 +2182,7 @@ static std::vector<LocalArgument> JumpProducers(std::span<const Point> points,
     for (unsigned reg = 0; reg < roles.size; ++reg) {
       const auto writer = states[site].before[reg];
       if (!writer || (!call.tail && reg == roles.link)) continue;
-      if (call.image_relative) prepare_address(writer, reg);
+      prepare_address(writer, reg);
       result.emplace_back(site, reg, writer);
     }
   }

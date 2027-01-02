@@ -3443,7 +3443,7 @@ void DescribeReadingInputs(const native::StructuredFunction& function, std::size
           continue;
         }
         const bool relative = value.anchor_site && bits == 64 && call.image_relative;
-        if (state_only || relative) {
+        if (state_only || relative || (function.jump_operands && !value.anchor_site)) {
           expression = !state_only && binding && binding->initialize && binding->destination == it->definition
                            ? LocalRead(function, it->definition, bits)
                            : PreparedExpression(function, value, bits);

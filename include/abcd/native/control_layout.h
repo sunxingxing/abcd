@@ -10,6 +10,7 @@
 #include <optional>
 #include <set>
 #include <span>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -669,6 +670,20 @@ struct ReadingOrigins {
     std::optional<std::uint32_t> anchor_site;
   };
   using PreparedValues = std::map<std::uint32_t, PreparedValue>;
+  // Only an unindexed value can replace the expression at a writer.
+  // A stack sample additionally needs one dynamic occurrence per walk.
+  static void PrepareValue(PreparedValues& values, std::uint32_t writer,
+                           const artifact::ReadingCall::BaseSource& source,
+                           std::uint32_t anchor, const auto& single) {
+    using Kind = artifact::ReadingCall::BaseSource::Kind;
+    if (source.computed_index) return;
+    if (source.kind == Kind::kConstant)
+      values.try_emplace(writer, source.value, std::nullopt);
+    else if (source.kind == Kind::kPcRelative ||
+             (source.kind == Kind::kStackPointer && anchor <= UINT32_MAX / 4 &&
+              std::in_range<std::int32_t>(std::bit_cast<std::int64_t>(source.value)) && single(anchor)))
+      values.try_emplace(writer, source.value, anchor);
+  }
   PreparedValues prepared_values{};
   struct TargetBase {
     std::size_t call;

@@ -2439,6 +2439,20 @@ spin:
 other:
   add x4,x8,#1
   bl reader
+  add x8,sp,#24
+  sub sp,sp,#16
+  sub x4,x8,#32
+  mov w1,#5
+  add x1,x1,#4
+  bl reader
+resample:
+  add x8,sp,#16
+  cbnz w3,resample
+  mov x4,x8
+  bl reader
+  mov w8,#1
+  sub x0,x8,#2
+  bl scalar
   ldr x0,[x2,#8]
   str x0,[x2,#8]
   b scalar
@@ -2466,13 +2480,13 @@ sum: add x0,x0,x1
   const auto& first = calls.at(0).at("projection").at("input_origins");
   const auto& wide = calls.at(3).at("projection").at("input_origins");
   const auto& loaded = region.at("jumps").at(0).at("projection").at("input_origins");
-  Require(region.at("offsets") == Json::array({32, 36}) && calls.size() == 16 &&
+  Require(region.at("offsets") == Json::array({32, 36}) && calls.size() == 19 &&
           first.size() == 1 && first[0].at("register") == 4 && first[0].at("definition_offset") == 36 &&
           !calls[1].at("projection").contains("input_origins") &&
           !calls[2].at("projection").contains("input_origins") &&
           wide.size() == 1 && wide[0].at("definition_offset") == 76 &&
           wide[0].at("conversion") == "zero_extend64" && wide[0].at("evaluation") == "immutable" &&
-          loaded.size() == 1 && loaded[0].at("definition_offset") == 252 &&
+          loaded.size() == 1 && loaded[0].at("definition_offset") == 304 &&
           loaded[0].at("evaluation") == "definition", region.dump());
   const auto& declared = calls[4].at("pre_transfer_values");
   const auto& indirect = calls[5].at("pre_transfer_values");
@@ -2482,6 +2496,15 @@ sum: add x0,x0,x1
           indirect.size() == 2 && indirect[0].at("register") == 2 && indirect[1].at("register") == 6 &&
           !calls[6].at("projection").contains("input_origins"), region.dump());
   const auto inputs = [&](unsigned i) -> const Json& { return calls.at(i).at("projection").at("input_origins"); };
+  const auto& prepared = inputs(16);
+  Require(prepared.size() == 2 && prepared[0].at("expression") == "9ull" &&
+          prepared[0].at("conversion") == "low32" && prepared[0].at("evaluation") == "immutable" &&
+          prepared[1].at("stack_pointer_offset") == 252 && prepared[1].at("definition_offset") == 260 &&
+          prepared[1].at("stack_displacement") == -8 && prepared[1].at("evaluation") == "stack_pointer" &&
+          !inputs(17).back().contains("stack_pointer_offset") &&
+          inputs(17).back().at("expression") == "s.x8" &&
+          inputs(18).at(0).at("evaluation") == "immutable" &&
+          inputs(18).at(0).at("expression") == "18446744073709551615ull", calls.dump());
   for (unsigned i = 12; i < 16; ++i) {
     const auto& address = inputs(i).back();
     Require(address.at("register") == 4 && address.contains("initial_ascii") == (i < 14), address.dump());
@@ -2513,7 +2536,8 @@ sum: add x0,x0,x1
           text.find("\"sum\"(at(+120, read_s32(s.x3 + 12ull)), at(+120, read_s32(s.x3 + 8ull)))") != string::npos &&
           text.find("\"sum\"(reg[0]:64, zero_extend64(4u))") != string::npos &&
           text.find("reg[4] [initial ASCII \"region data\"") != string::npos &&
-          text.find("\"scalar\"(at(+252, read_u64(s.x2 + 8ull)))") != string::npos, text);
+          text.find("\"reader\"(low32(9ull), /* guest address */ at(+252, s.sp - 8ull))") != string::npos &&
+          text.find("\"scalar\"(at(+304, read_u64(s.x2 + 8ull)))") != string::npos, text);
 }
 
 void JumpTargets(const string& cli, const string& clang, const string& linker, bool big, unsigned depth) {

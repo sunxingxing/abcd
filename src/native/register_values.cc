@@ -4885,17 +4885,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
             !(history && (op.op == Op::kConstant || op.op == Op::kRelativeAddress ||
                           op.DerivesFrameAddress()))) return;
         const auto [source, producer] = adjusted_base(writer);
-        if (!source || source->computed_index) return;
-        if (source->kind == Source::Kind::kPcRelative)
-          origins->prepared_values.try_emplace(site, source->value, producer);
-        // SP can differ between visits to the same instruction. Require
-        // a single physical sample before attributing a later write to it.
-        else if (source->kind == Source::Kind::kStackPointer && producer <= UINT32_MAX / 4 &&
-                 std::in_range<std::int32_t>(std::bit_cast<std::int64_t>(source->value)) &&
-                 single(producer))
-          origins->prepared_values.try_emplace(site, source->value, producer);
-        else if (source->kind == Source::Kind::kConstant)
-          origins->prepared_values.try_emplace(site, source->value, std::nullopt);
+        if (source) ReadingOrigins::PrepareValue(origins->prepared_values, site, *source, producer, single);
       };
       for (const auto& slot : snapshots) {
         if (convention.inputs & (1u << slot.reg))
