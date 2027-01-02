@@ -4500,6 +4500,18 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     const RegisterRoles& roles;
     std::span<const LocalRow> locals;
     const decltype(cursor_sites)* address_updates = nullptr;
+    // A constant records the instruction computing its final value.
+    // It cannot stand for distinct adjustments at a join.
+    bool AddressRoot(Id source, bool include_constants) const {
+      const auto& value = info[source];
+      if (value.count || value.first >= bindings.size()) return false;
+      if (value.auxiliary_response || value.pointer_result) return true;
+      if (bindings[value.first].destination != source) return false;
+      const auto& point = flow.graph[value.first];
+      const auto& op = *point.operation;
+      if (!include_constants && op.op == Op::kConstant) return false;
+      return AddressSelection(op, roles) || detail::DirectBaseSource(op, point.Word(value.first) * 4);
+    }
     // BindInputs put the sole logical source in left, including an
     // insertion's old destination. Effect rows do not have a scalar count.
     bool UnaryStep(Id site) const {
@@ -4523,15 +4535,9 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       if (!value.count && value.first < bindings.size()) {
         const auto& binding = bindings[value.first];
         if (address_updates) {
-          if (value.auxiliary_response || value.pointer_result) return {source};
-          if (binding.destination == source) {
-            const auto& point = flow.graph[value.first];
-            if (UnaryStep(value.first) ||
-                detail::LocalIndex(*point.operation, roles) ||
-                AddressSelection(*point.operation, roles) ||
-                detail::DirectBaseSource(*point.operation, point.Word(value.first) * 4))
-              return {source};
-          }
+          if ((binding.destination == source &&
+               (UnaryStep(value.first) || detail::LocalIndex(*flow.graph[value.first].operation, roles))) ||
+              AddressRoot(source, true)) return {source};
         }
         if (binding.call_result_bits == 64 && binding.destination == source &&
             flow.graph[value.first].operation->op == Op::kCall) return {source};
@@ -4564,6 +4570,67 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     bases.address_updates = &cursor_sites;
     std::optional<graph::PhiOriginSearch<EntryOrigins>> search;
     using Source = artifact::ReadingCall::BaseSource;
+    // Different writers can still compute the same address.
+    // Equal addresses require the same sealed root definition and
+    // the same modular displacement. This query does
+    // not merge the writers of scalar variables or target operands.
+    using BaseAddress = std::pair<Id, std::uint64_t>;
+    std::pmr::map<BaseAddress, Id> representatives(&memory_);
+    std::pmr::vector<BaseAddress> addresses(&memory_);
+    struct BaseAddresses {
+      const EntryOrigins& origins;
+      const decltype(cursor_sites)& cursors;
+      decltype(representatives)& ids;
+      std::pmr::vector<BaseAddress>& values;
+      Id Canonical(BaseAddress address) const {
+        auto [it, added] = ids.try_emplace(address, static_cast<Id>(values.size()));
+        if (added) values.push_back(address);
+        return it->second;
+      }
+      auto size() const { return origins.size(); }
+      Id Site(Id id) const {
+        const auto site = origins.info[id].first;
+        return site == absent ? cursors.at(id) : site;
+      }
+      bool Transforms(Id id) const {
+        const auto& value = origins.info[id];
+        const auto site = value.first;
+        if (site == absent) return cursors.contains(id);
+        return !value.count && site < origins.bindings.size() &&
+               origins.bindings[site].destination == id && origins.UnaryStep(site) &&
+               ImmediateAddressStep(*origins.flow.graph[site].operation);
+      }
+      Id Transform(Id id, Id input) const {
+        const auto& op = *origins.flow.graph[Site(id)].operation;
+        const auto [root, delta] = values[input];
+        if (op.memory.Writeback())
+          return Canonical({root, delta + static_cast<std::uint64_t>(op.displacement)});
+        return Canonical({root, ScalarTransfer::Evaluate(op, delta, 0)});
+      }
+      ir::PhiRow Row(Id id) const {
+        if (!Transforms(id)) return origins.Row(id);
+        const auto site = Site(id);
+        if (origins.uses.size() >= absent - site) return {};
+        return {static_cast<Id>(origins.uses.size() + site), 1};
+      }
+      ir::PhiOrigin Input(Id ordinal) const {
+        ir::PhiOrigin input;
+        if (ordinal >= origins.uses.size()) {
+          const auto site = ordinal - origins.uses.size();
+          const auto& binding = origins.bindings[site];
+          input = origins.Origin(ImmediateAddressStep(*origins.flow.graph[site].operation)
+                                     ? binding.left : binding.right);
+        } else input = origins.Input(ordinal);
+        // The sealed projection already exposes entry values and the
+        // primary reply. Preserve the exact SSA identity of each load
+        // lane and auxiliary response, even at a shared instruction.
+        if (input.join != absent && origins.AddressRoot(input.join, false)) input = {input.join};
+        if (input.definition != absent)
+          input.definition = Canonical({input.definition, 0});
+        return input;
+      }
+    };
+    std::optional<graph::PhiOriginSearch<BaseAddresses>> address_search;
     // Phi/copy search stops at each adjustment. Follow only a unique
     // input definition and retain the original PC and alignment. A
     // pending entry is also a negative result on a loop backedge.
@@ -4575,10 +4642,27 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     };
     std::pmr::map<Id, Adjustment> adjusted(&memory_);
     std::pmr::vector<decltype(adjusted)::iterator> steps(&memory_);
-    const auto adjusted_base = [&](Id id) {
+    const auto adjusted_base = [&](Id operand) {
       steps.clear();
       Adjustment result;
       auto& base = result.source;
+      if (!search) search.emplace(bases, &memory_);
+      std::uint64_t displacement = 0;
+      const auto resolve_base = [&](Id input) {
+        const auto physical = bases.Origin(input);
+        const auto origin = (*search)(physical);
+        if (origin != absent || physical.join == absent) return origin;
+        // Stop at a proven root. Its displacement belongs below any
+        // pending adjustments, including a later live index sample.
+        if (!address_search)
+          address_search.emplace(BaseAddresses{sealed, cursor_sites, representatives, addresses}, &memory_);
+        const auto address = (*address_search)(physical);
+        if (address == absent) return absent;
+        const auto [root, delta] = addresses[address];
+        displacement = delta;
+        return root;
+      };
+      auto id = resolve_base(operand);
       const auto follow = [&](Id input) {
         auto [it, inserted] = adjusted.try_emplace(id);
         if (!inserted) {
@@ -4586,7 +4670,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
           return absent;
         }
         steps.push_back(it);
-        return (*search)(bases.Origin(input));
+        return resolve_base(input);
       };
       while (id != absent) {
         const auto& value = info[id];
@@ -4637,6 +4721,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
         id = follow(plan[value.first].left);
       }
       if (base) {
+        base->value += displacement;
         for (auto it = steps.rbegin(); it != steps.rend(); ++it) {
           const auto definition = (*it)->first;
           const bool cursor = info[definition].first == absent;
@@ -4685,14 +4770,11 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       std::pmr::vector<bool> queued(&memory_);
       const auto input_source = [&](std::size_t site, Id input, bool address) -> std::optional<Source> {
         if (input <= zero || input == absent) return {};
-        if (!search) search.emplace(bases, &memory_);
-        const auto origin = (*search)(bases.Origin(input));
-        if (origin == absent) return {};
-        const auto [source, producer] = adjusted_base(origin);
+        const auto [source, producer] = adjusted_base(input);
         if (!source) {
           // The old base may disagree across paths. The unique update
           // still identifies a register sample before the transfer.
-          const auto cursor = cursor_sites.find(origin);
+          const auto cursor = cursor_sites.find((*search)(bases.Origin(input)));
           if (cursor == cursor_sites.end() || cursor->second == site) return {};
           const auto& point = flow_.graph[cursor->second];
           return Source{point.Word(cursor->second) * 4, Source::Kind::kRegisterAtCalculation,
@@ -4793,8 +4875,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
         if (!bases.UnaryStep(site) && !ScalarTransfer::Copy(op, roles_) &&
             !(history && (op.op == Op::kConstant || op.op == Op::kRelativeAddress ||
                           op.DerivesFrameAddress()))) return;
-        if (!search) search.emplace(bases, &memory_);
-        const auto [source, producer] = adjusted_base((*search)(bases.Origin(writer)));
+        const auto [source, producer] = adjusted_base(writer);
         if (!source || source->computed_index) return;
         if (source->kind == Source::Kind::kPcRelative)
           origins->prepared_values.try_emplace(site, source->value, producer);
@@ -4940,8 +5021,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
         for (const auto site : projection.local_base_sites) {
           const auto& op = *flow_.graph[site].operation;
           if (!op.ReadingFieldAccess() && !WritebackField(op)) continue;
-          const auto origin = (*search)(bases.Origin(plan[site].right));
-          const auto [source, producer] = adjusted_base(origin);
+          const auto [source, producer] = adjusted_base(plan[site].right);
           if (producer >= load_index.size() || source->kind != Source::Kind::kLoad ||
               index_of(producer, source->part) == absent) continue;
           auto& load = loads[index_of(producer, source->part)];
@@ -4971,70 +5051,11 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
             load.pointee.clear();
       }
     }
-    // Different writers can still compute the same entry-relative address.
-    // Only this field query may equate them. A historical load or a call
-    // argument still needs its own physical definition.
-    using EntryAddress = std::pair<Id, std::uint64_t>;
-    std::pmr::map<EntryAddress, Id> representatives(&memory_);
-    std::pmr::vector<EntryAddress> addresses(&memory_);
-    struct EntryAddresses {
-      const EntryOrigins& origins;
-      const decltype(cursor_sites)& cursors;
-      decltype(representatives)& ids;
-      std::pmr::vector<EntryAddress>& values;
-      Id Canonical(EntryAddress address) const {
-        auto [it, added] = ids.try_emplace(address, static_cast<Id>(values.size()));
-        if (added) values.push_back(address);
-        return it->second;
-      }
-      auto size() const { return origins.size(); }
-      Id Site(Id id) const {
-        const auto site = origins.info[id].first;
-        return site == absent ? cursors.at(id) : site;
-      }
-      bool Transforms(Id id) const {
-        const auto& value = origins.info[id];
-        const auto site = value.first;
-        if (site == absent) return cursors.contains(id);
-        return !value.count && site < origins.bindings.size() &&
-               origins.bindings[site].destination == id && origins.UnaryStep(site) &&
-               ImmediateAddressStep(*origins.flow.graph[site].operation);
-      }
-      Id Transform(Id id, Id input) const {
-        const auto& op = *origins.flow.graph[Site(id)].operation;
-        const auto [entry, delta] = values[input];
-        if (op.memory.Writeback())
-          return Canonical({entry, delta + static_cast<std::uint64_t>(op.displacement)});
-        return Canonical({entry, ScalarTransfer::Evaluate(op, delta, 0)});
-      }
-      ir::PhiRow Row(Id id) const {
-        if (!Transforms(id)) return origins.Row(id);
-        const auto site = Site(id);
-        if (origins.uses.size() >= absent - site) return {};
-        return {static_cast<Id>(origins.uses.size() + site), 1};
-      }
-      ir::PhiOrigin Input(Id ordinal) const {
-        ir::PhiOrigin input;
-        if (ordinal >= origins.uses.size()) {
-          const auto site = ordinal - origins.uses.size();
-          const auto& binding = origins.bindings[site];
-          input = origins.Origin(ImmediateAddressStep(*origins.flow.graph[site].operation)
-                                     ? binding.left : binding.right);
-        } else input = origins.Input(ordinal);
-        if (input.definition != absent) {
-          if (!origins.info[input.definition].entry_phi) return {};
-          input.definition = Canonical({input.definition, 0});
-        }
-        return input;
-      }
-    };
-    std::optional<graph::PhiOriginSearch<EntryAddresses>> address_search;
     // A physical base is an address even if the cursor advances or the
     // subscript stride does not justify an array. A computed register
     // sum, however, does not distinguish its addends' roles.
     const auto observe_base = [&](Id id) {
-      if (!search) search.emplace(bases, &memory_);
-      const auto [base, producer] = adjusted_base((*search)(bases.Origin(id)));
+      const auto [base, producer] = adjusted_base(id);
       if (base && base->kind == Source::Kind::kLoad && !base->computed_index &&
           producer < plan.size())
         plan[producer].ObserveFieldAddress(base->part);
@@ -5091,16 +5112,6 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
         if (origin == absent) {
           auto base = observe_base(id);
           const bool project = !indexed || detail::ReadingElementBytes(access, roles_);
-          if (!base && project) {
-            if (!address_search)
-              address_search.emplace(EntryAddresses{sealed, cursor_sites, representatives, addresses}, &memory_);
-            const auto address = (*address_search)({absent, id});
-            if (address != absent) {
-              const auto [root, delta] = addresses[address];
-              base = adjusted_base(root).source;
-              if (base) base->value = delta;
-            }
-          }
           if (project && base && base->kind == Source::Kind::kEntry && !base->computed_index) {
             const auto delta = std::bit_cast<std::int64_t>(base->value);
             const auto offset = ir::MemoryRange::Shift(access.AccessDisplacement(), delta);

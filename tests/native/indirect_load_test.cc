@@ -690,6 +690,45 @@ Json ComputedIndex(unsigned reg, unsigned offset, unsigned width = 64, bool sign
           {"sign_extend", sign}, {"stride_bytes", stride}, {"subtract", subtract}};
 }
 
+void JoinedBaseAddresses(const string& cli, const string& clang, const string& linker, bool big) {
+  const string split = "cbz x2,1f; add x8,x4,#16; b 2f; 1: add x8,x4,#24; sub x8,x8,#8; 2: ";
+  BaseSource(cli, clang, linker, split, {{"kind","entry"},{"register",4},{"addend",16}},
+             "entry reg4 + 16", big);
+  BaseSource(cli, clang, linker, "ldr x4,[x0]; " + split + "sub x8,x8,#8; ",
+             {{"kind","load"},{"byte_offset",0},{"addend",8}}, "load at +0 + 8", big);
+  BaseSource(cli, clang, linker, "ldp x5,x4,[x0]; " + split,
+             {{"kind","load"},{"byte_offset",0},{"pair_element",1},{"addend",16}},
+             "load at +0 element 1 + 16", big);
+  BaseSource(cli, clang, linker, "blr x1; mov x4,x0; " + split,
+             {{"kind","normal_response"},{"byte_offset",0},{"register",0},{"addend",16}},
+             "reg0 after normal response at +0 + 16", big);
+  BaseSource(cli, clang, linker, "adr x4,.+32; " + split,
+             {{"kind","pc_relative"},{"pc_offset",0},{"alignment",1},{"addend",48}},
+             "pc(+0) + 48", big);
+  BaseSource(cli, clang, linker, "sub x4,sp,#32; " + split,
+             {{"kind","stack_pointer"},{"byte_offset",0},{"addend",-16}}, "sp at +0 -16", big);
+  BaseSource(cli, clang, linker, "csel x4,x5,x6,eq; " + split,
+             {{"kind","selection"},{"byte_offset",0},{"nzcv_mask",0xf0f0},{"true_register",5},
+              {"false_register",6},{"false_action","identity"},{"addend",16}},
+             "selection at +0 (NZCV mask 61680 ? reg5 : reg6) + 16", big);
+  BaseSource(cli, clang, linker, "mov x8,x4; cbz x2,1f; ldr w5,[x8],#16; b 2f; 1: add x8,x8,#16; 2: ",
+             {{"kind","entry"},{"register",4},{"addend",16}}, "entry reg4 + 16", big);
+  BaseSource(cli, clang, linker, split + "add x8,x8,x3; ",
+             {{"kind","entry"},{"register",4},{"addend",16},{"computed_index",ComputedIndex(3,20)}},
+             "entry reg4 + 16 + u64(reg3) * 1 (index at +20)", big);
+  for (auto setup : {"cbz x2,1f; add x8,x4,#16; b 2f; 1: add x8,x4,#8; 2: ",
+                     "cbz x2,1f; add x8,x4,#16; b 2f; 1: add w8,w4,#16; 2: ",
+                     "cbz x2,1f; add x8,x4,#16; b 2f; 1: add x8,x5,#16; 2: ",
+                     "cbz x2,1f; adr x8,.+32; b 2f; 1: adr x8,.+24; 2: ",
+                     "cbz x2,1f; sub x8,sp,#16; b 2f; 1: sub x8,sp,#16; 2: ",
+                     "cbz x2,1f; csel x8,x5,x6,eq; b 2f; 1: csel x8,x5,x6,eq; 2: ",
+                     "ldp x4,x5,[x0]; cbz x2,1f; add x8,x4,#16; b 2f; 1: add x8,x5,#16; 2: ",
+                     "cbz x2,1f; ldr x4,[x0]; b 2f; 1: ldr x4,[x0]; 2: add x8,x4,#16; ",
+                     "cbz x2,1f; blr x1; b 2f; 1: blr x1; 2: add x8,x0,#16; ",
+                     "mov x8,x4; 1: add x8,x8,#8; cbnz x2,1b; "})
+    BaseSource(cli, clang, linker, setup, nullptr, {}, big);
+}
+
 void SelectedPointer(const string& cli, const string& clang, const string& linker, bool big) {
   cli_fixture::Workspace workspace;
   const auto row = Export(cli, clang, linker,
@@ -2963,6 +3002,15 @@ void RelativeCoordinates(const string& cli, const string& clang, const string& l
 
 int main(int argc, char** argv) try {
   Require(argc == 4, "expected abcd, clang and ld.lld");
+  for (bool big : {false, true}) JoinedBaseAddresses(argv[1], argv[2], argv[3], big);
+  for (unsigned count : {200u, 201u, 400u, 800u}) {
+    string body = "ldr x8,[x0]; ";
+    for (unsigned i = 0; i < count; ++i)
+      body += "cbz x2,1f; add x8,x8,#8; b 2f; 1: add x8,x8,#8; 2: ";
+    BaseSource(argv[1], argv[2], argv[3], body,
+               {{"kind","load"},{"byte_offset",0},{"addend",8 * count}},
+               "load at +0 + " + std::to_string(8 * count));
+  }
   for (bool big : {false, true}) {
     BaseSource(argv[1], argv[2], argv[3], "ldp x4,x5,[x0],#16; mov x8,x0; ",
                {{"kind", "entry"}, {"register", 0}, {"addend", 16}}, "entry reg0 + 16", big);
@@ -3186,6 +3234,9 @@ int main(int argc, char** argv) try {
   PointeeAfterCall(argv[1], argv[2], argv[3]);
   for (bool mixed : {false, true}) IndexedPointee(argv[1], argv[2], argv[3], mixed);
   const auto target = Field(16, 64);
+  Pointee(argv[1], argv[2], argv[3],
+          "cbz x2,1f; add x5,x8,#8; b 2f; 1: add x5,x8,#8; 2: ldr w3,[x5,#4]",
+          Json::array({Field(12, 32), target}));
   for (auto setup : {"mov x5,x8", "mov x5,x8; cbz x3,1f; mov x5,x8; 1: nop"})
     Pointee(argv[1], argv[2], argv[3], string(setup) + "\nldur w4,[x5,#-4]\nstur w6,[x8,#-4]",
             Json::array({Field(-4, 32, true, true), target}));
