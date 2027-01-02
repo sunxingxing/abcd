@@ -4302,6 +4302,105 @@ int main(int argc, char**) {
           "callback fault changed visible memory, registers or resume address");
 }
 
+void VectorAddressing(const string& cli, const string& compiler, const string& include, bool big) {
+  const string name = big ? "vector_address_be" : "vector_address_le";
+  const auto dir = name + "-out";
+  const auto code =
+      Function("advance", "ldr d8,[x8],#16\nblr x5\nstr d8,[x4,#-8]!\nret") +
+      Function("frame", "ldp d8,d31,[sp,#-16]!\nblr x5\nstp d31,d8,[sp],#16\nret") +
+      Function("indexed", "ldr h8,[x2,x1,lsl #1]\nblr x5\nstr h8,[x4,x1,lsl #1]\nret") +
+      Function("fixed", "ldr s8,[sp,#8]\nblr x5\nstr s8,[sp,#12]\nret") +
+      Function("literal", "ldr d8,.Lpool\nblr x5\nstr d8,[x4]\nret") +
+      Function("special", "ldnp d8,d31,[x2]\nblr x5\nstp d31,d8,[x4]\nret") +
+      Function("bypassed", "cbz x1,1f\nldr d8,[x8],#8\n1: blr x5\nstr d8,[x4],#8\nret") +
+      ".balign 8\n.Lpool: .quad 73\n";
+  Assemble(name, code, big);
+  RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", name + ".o", "-o", name + ".so"});
+  const auto rows = Export(cli, name + ".so", dir, 3);
+  Require(rows.size() == 7, name);
+  string bodies;
+  for (const auto& row : rows) {
+    const auto symbol = row.at("symbol").get<string>();
+    const auto text = Read(fs::path(dir) / row.at("reading").at("path").get<string>());
+    if (symbol == "special" || symbol == "bypassed") {
+      Require(text.find("packed_v8") == string::npos, text);
+      continue;
+    }
+    const auto refresh = text.find("packed_v8 = s.vectors[8][0];");
+    Require(refresh != string::npos && refresh > text.find("normal_return_of(") &&
+            text.find("packed_v8", refresh + 9) != string::npos, text);
+    if (symbol == "literal") {
+      Require(text.find("s.function_address(") != string::npos, text);
+      continue;
+    }
+    bodies += "void run_" + symbol + "(State& s){unsigned site;\n" + text + "\n}\n";
+  }
+  const string order = big ? "be" : "le";
+  Write(name + ".cc", R"cpp(
+#include <array>
+#include "abcd/native/guest_field.h"
+using u64=unsigned long long;
+using u32=unsigned;
+enum Mode {Advance,Frame,Indexed,Fixed};
+Mode mode;
+unsigned step,stop;
+void tick(){if(step==stop)throw 1;++step;}
+struct State {
+  u64 x1=3,x2=100,x4=4,x5=5,x8=32,x30=30,sp=64;
+  std::array<u64,2> vectors[32]{};
+  template<unsigned bits> u64 load_)cpp" + order + R"cpp((u64 address,bool stack,bool tag){
+    if(step||stack!=(mode==Fixed)||tag==stack||
+       address!=(mode==Advance?32:mode==Indexed?106:72)||bits!=(mode==Advance?64:mode==Indexed?16:32))throw 2;
+    tick();return 73;
+  }
+  template<unsigned bits> void store_)cpp" + order + R"cpp((u64 address,u64 value,bool stack,bool tag){
+    if(step!=2||stack!=(mode==Fixed)||tag==stack||x4!=80||
+       address!=(mode==Advance?72:mode==Indexed?90:108)||bits!=(mode==Advance?64:mode==Indexed?16:32)||
+       value!=(~0ull>>(64-bits)))throw 3;
+    tick();
+  }
+  template<unsigned bits> std::array<u64,2> load_pair_)cpp" + order + R"cpp((u64 address,bool stack,bool tag){
+    if(step||mode!=Frame||sp!=64||!stack||!tag||address!=48||bits!=64)throw 4;
+    tick();tick();return {73,91};
+  }
+  template<unsigned bits> void store_pair_)cpp" + order + R"cpp((u64 address,u64 a,u64 b,bool stack,bool tag){
+    if(step!=3||mode!=Frame||sp!=96||!stack||!tag||address!=96||bits!=64||a!=17||b!=~0ull)throw 5;
+    tick();tick();
+  }
+};
+State normal_return_of(u64 target,State s,unsigned at){
+  if(step!=(mode==Frame?2:1)||target!=5||at!=4||s.x8!=(mode==Advance?48:32)||
+     s.sp!=(mode==Frame?48:64)||s.vectors[8][0]!=73||s.vectors[8][1]||
+     (mode==Frame&&s.vectors[31][0]!=91))throw 6;
+  tick();s.x1=5;s.x4=80;s.sp=96;s.vectors[8]={~0ull,7};s.vectors[31]={17,8};return s;
+}
+void return_to(u64 target,State s){
+  if(target!=30||step!=(mode==Frame?5:3)||s.x4!=(mode==Advance?72:80)||
+     s.sp!=(mode==Frame?112:96)||s.vectors[8][1]!=7)throw 7;
+  ++step;
+}
+)cpp" + bodies + R"cpp(
+int main(){
+  void (*runs[])(State&)={run_advance,run_frame,run_indexed,run_fixed};
+  for(auto m:{Advance,Frame,Indexed,Fixed}){
+    mode=m;unsigned loads=m==Frame?2:1,total=2*loads+1;
+    for(stop=0;stop<=total;++stop){
+      State s;s.vectors[8]={42,13};step=0;
+      try{runs[m](s);if(stop!=total||step!=total+1)return 1;}
+      catch(int e){
+        if(e!=1||step!=stop||stop==total)return 2;
+        if(stop<loads&&(s.sp!=64||s.x8!=32||s.vectors[8][0]!=42||s.vectors[8][1]!=13))return 3;
+        if(stop>loads&&(s.sp!=96||s.x4!=80||s.vectors[8][0]!=~0ull))return 4;
+      }
+    }
+  }
+}
+)cpp");
+  RunChecked({"ccache", compiler, "-std=c++20", "-I", include, "-c", name + ".cc", "-o", name + ".o"});
+  RunChecked({compiler, name + ".o", "-o", name + "-host"});
+  RunChecked({"./" + name + "-host"});
+}
+
 void VectorWords(const string& cli, const string& compiler, const string& include, bool big) {
   const string name = big ? "vector_words_be" : "vector_words_le";
   const auto dir = name + "-out";
@@ -9382,6 +9481,7 @@ int main(int argc, char** argv) try {
   IndirectCalls(cli);
   for (bool big : {false, true}) RepeatedStores(cli, argv[2], big);
   for (bool big : {false, true}) VectorWords(cli, argv[2], argv[3], big);
+  for (bool big : {false, true}) VectorAddressing(cli, argv[2], argv[3], big);
   ReadingLocals(cli, argv[2], argv[3]);
   OpenCalls(cli, argv[2]);
   RedirectedCalls(cli, argv[2]);

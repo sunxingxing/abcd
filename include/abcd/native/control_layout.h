@@ -710,14 +710,17 @@ struct ReadingOrigins {
   // Scalar vector transfers use the low part of a 64-bit observation.
   // The projection separately checks width consistency per register.
   static std::uint32_t VectorWords(const Operation& op) {
+    // Name only the vector data. Address evaluation and base writeback
+    // stay on the original memory operation, including its fault boundary.
     const auto& access = op.memory;
     if (op.data_view != RegisterView::kVectorLow || op.dst >= 32 ||
         (op.bits != 8 && op.bits != 16 && op.bits != 32 && op.bits != 64) ||
-        access.bits != op.bits || !op.PlainVectorTransfer() || access.stack || access.discard_result ||
-        access.layout != StructureLayout::kNone || access.mode != AddressMode::kOffset) return 0;
+        access.bits != op.bits || access.discard_result ||
+        (!op.PlainVectorDataTransfer() && !op.PlainLiteralLoad())) return 0;
     const auto first = 1u << op.dst;
     if (!access.pair) return first;
-    if (op.bits < 32 || access.second >= 32 || (op.op == Op::kLoad && op.dst == access.second)) return 0;
+    if (op.bits < 32 || access.Indexed() || access.second >= 32 ||
+        (op.op == Op::kLoad && op.dst == access.second)) return 0;
     return first | (1u << access.second);
   }
   std::uint32_t vector_words = 0;
