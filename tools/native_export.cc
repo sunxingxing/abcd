@@ -1860,7 +1860,12 @@ void WriteTargetLoad(std::ostream& out, const Json& edge, const Json& load) {
   if (const auto step = edge.find("target_base_calculation"); step != edge.end())
     WriteBaseCalculation(out, *step);
   if (const auto root = edge.find("target_root"); root != edge.end()) {
-    out << ", address chain from entry reg" << root->at("entry_register") << " still in";
+    out << ", address chain from ";
+    if (root->contains("response_offset"))
+      out << "reg" << root->at("response_register") << " after normal response at +" << root->at("response_offset");
+    else
+      out << "entry reg" << root->at("entry_register");
+    out << " still in";
     for (const auto& reg : root->at("pre_transfer_registers")) out << " reg" << reg;
     out << " before transfer";
   }
@@ -4525,7 +4530,12 @@ Json DescribeTransfer(const artifact::Address& start, const artifact::ReadingCal
       DescribeBaseObservation(edge, *base, "target_base_source", "target_base_calculation");
       if (const auto& root = call.target_root) {
         auto& record = edge["target_root"];
-        record["entry_register"] = root->entry;
+        if (root->response_offset) {
+          record["response_register"] = root->reg;
+          record["response_offset"] = *root->response_offset;
+        } else {
+          record["entry_register"] = root->reg;
+        }
         for (auto mask = root->slots; mask; mask &= mask - 1)
           record["pre_transfer_registers"].push_back(std::countr_zero(mask));
       }

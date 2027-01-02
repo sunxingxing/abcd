@@ -222,6 +222,21 @@ void SharedConditionalBase(const string& cli, const string& clang, const string&
   }
 }
 
+void RepeatedRoots(const string& cli, const string& clang, const string& linker, unsigned count) {
+  cli_fixture::Workspace workspace;
+  string body = "blr x1\n";
+  for (unsigned i = 0; i < count; ++i)
+    body += "ldr x8,[x0]; ldr x9,[x8,#16]; mov x3,x0; blr x9\n";
+  const auto row = Export(cli, clang, linker, body + "ret");
+  const auto& calls = row.at("call_summary").at("calls");
+  Require(calls.size() == count + 1, "response root count");
+  for (unsigned i = 0; i < count; ++i) {
+    const auto& call = calls.at(i + 1);
+    Require(call.at("target_root") == Json{{"response_offset", 16 * i}, {"response_register", 0},
+                                           {"pre_transfer_registers", {0, 3}}}, call.dump());
+  }
+}
+
 void RepeatedBases(const string& cli, const string& clang, const string& linker, unsigned count) {
   cli_fixture::Workspace workspace;
   string body = "blr x1\n";
@@ -351,6 +366,41 @@ void TransferRoot(const string& cli, const string& clang, const string& linker,
   const auto& call = row.at("call_summary").at("calls").back();
   Require(call.at("implementation") == "unknown" && !row.contains("source"), row.dump());
   CheckRoot(call, Read("out/" + row.at("reading").at("path").get<string>()), 2, registers);
+}
+
+void ResponseRoot(const string& cli, const string& clang, const string& linker, bool big) {
+  struct Case { string setup; unsigned reg; Json slots; };
+  const Case cases[]{
+      {"blr x1; ldr x9,[x0]", 0, {0}},
+      {"blr x1; mov x3,x0; ldp x6,x7,[x0]; ldr x9,[x7,#8]", 0, {0,3}},
+      {"blr x1; add x8,x0,#16; mov x4,x0; mov w0,w0; ldr x9,[x8]", 0, {4}},
+      {"blr x1; ldr x2,[x19]; mov x4,x19; ldr x9,[x19]", 19, {4}},
+      {"blr x1; ldr x9,[x0]; cbz x1,1f; mov x3,x0; b 2f; 1: mov x3,x0; 2: nop", 0, {0,3}},
+      {"blr x1; ldr x9,[x0]; mov w0,w0", 0, {}},
+      {"blr x1; ldr x9,[x0]; add x0,x0,#8", 0, {}},
+      {"blr x1; ldr x9,[x0]; cbz x1,1f; mov x0,x1; 1: nop", 0, {}},
+      {"1: blr x1; cbnz x2,1b; ldr x9,[x0]", 0, {}},
+      {"blr x1; ldr x9,[x0]; ldr x0,[x0]", 0, {}},
+  };
+  for (const auto& test : cases) {
+    cli_fixture::Workspace workspace;
+    const auto row = Export(cli, clang, linker, test.setup + "; blr x9; ret", big);
+    const auto text = Read("out/" + row.at("reading").at("path").get<string>());
+    const auto note = "address chain from reg" + std::to_string(test.reg) + " after normal response at +0 still in";
+    for (const auto* view : {"call_summary", "reading"}) {
+      const auto& call = row.at(view).at("calls").back();
+      Require(call.contains("target_load") && call.at("implementation") == "unknown" &&
+              !call.contains("target_va") && !row.contains("source"), row.dump());
+      if (test.slots.empty()) {
+        Require(!call.contains("target_root") && text.find(note) == string::npos, call.dump() + text);
+      } else {
+        const Json expected{{"response_register", test.reg}, {"response_offset", 0},
+                            {"pre_transfer_registers", test.slots}};
+        Require(call.contains("target_root") && call.at("target_root") == expected &&
+                text.find(note) != string::npos, test.setup + call.dump() + text);
+      }
+    }
+  }
 }
 
 void LoadChain(const string& cli, const string& clang, const string& linker, unsigned depth) {
@@ -2439,6 +2489,7 @@ int main(int argc, char** argv) try {
     LoadedBase(argv[1], argv[2], argv[3], big);
     InitialBaseTable(argv[1], argv[2], argv[3], big);
     FixedPointerSlot(argv[1], argv[2], argv[3], big);
+    ResponseRoot(argv[1], argv[2], argv[3], big);
     PointerChain(argv[1], argv[2], argv[3], big, 2);
     PointerChain(argv[1], argv[2], argv[3], big, 3, true);
     ComputedTargets(argv[1], argv[2], argv[3], big);
@@ -2878,6 +2929,7 @@ int main(int argc, char** argv) try {
     RepeatedResponses(argv[1], argv[2], argv[3], count);
     SharedConditionalBase(argv[1], argv[2], argv[3], count);
     RepeatedBases(argv[1], argv[2], argv[3], count);
+    RepeatedRoots(argv[1], argv[2], argv[3], count);
   }
   for (auto setup : {"ldr x9,[x0,#16]", "ldr x8,[x0,#16]; mov x9,x8"})
     Verify(argv[1], argv[2], argv[3], setup, 4, 0, 16);

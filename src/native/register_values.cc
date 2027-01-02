@@ -2760,6 +2760,39 @@ class RegisterValues {
     }
   }
 
+  // A static response definition in a cycle can denote different dynamic
+  // observations at a load and at the following transfer. Borrow the sealed
+  // predecessor lists; reversing all edges preserves component membership.
+  void MarkSingleResponses(std::pmr::vector<bool>& single) {
+    struct Predecessors {
+      std::span<const Id> first;
+      std::span<const Incoming> incoming;
+      auto Size() const { return first.size(); }
+      Id First(Id block) const { return first[block]; }
+      Id Target(Id, Id edge) const { return incoming[edge].edge.source.value; }
+      Id Next(Id, Id edge) const { return incoming[edge].next; }
+    };
+    std::pmr::vector<bool> cyclic(first_.size(), false, &memory_);
+    graph::VisitDenseComponents(Predecessors{first_, incoming_}, memory_, [&](auto members, bool cycle) {
+      if (cycle) for (auto block : members) cyclic[block] = true;
+    });
+    single.assign(flow_.graph.size(), false);
+    Id block = 0;
+    for (std::size_t i = 0; i < flow_.graph.size(); ++i) {
+      const auto& point = flow_.graph[i];
+      if (!point.operation) continue;
+      if (point.leader) block = static_cast<Id>(point.leader);
+      if (point.operation->op == Op::kCall && !cyclic[block]) single[i] = true;
+    }
+    // Only unambiguous physical coordinates can identify a response.
+    for (std::size_t i = 0; i < flow_.graph.size(); ++i) {
+      const auto word = flow_.graph[i].Word(i);
+      if (word == i) continue;
+      single[i] = false;
+      if (word < single.size()) single[word] = false;
+    }
+  }
+
   void WritePermutation(Id block, std::size_t site,
                         LanePermutation permutation) {
     const auto& op = *flow_.graph[site].operation;
@@ -4570,26 +4603,29 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       // Follow only the published, unique load edges. Cache shared suffixes
       // and failures alike. A revisit during the walk sees a failed root.
       if (!origins->target_bases.empty() && !snapshots.empty()) {
-        constexpr unsigned no_entry = 32;
-        std::pmr::vector<Id> roots(loads.size(), absent, &memory_);
+        // Sources are stable after both discovery queues have drained.
+        // An engaged null pointer caches a failed walk, including cycles.
+        std::pmr::vector<std::optional<const Source*>> roots(loads.size(), &memory_);
+        std::pmr::vector<bool> single_responses(&memory_);
         std::pmr::vector<Id> path(&memory_);
         const auto root_of = [&](const Source* source) {
           path.clear();
-          unsigned root = no_entry;
+          const Source* root = nullptr;
           while (source && source->kind == Source::Kind::kLoad) {
             const auto site = source->offset / 4;
             if (site >= load_index.size() || flow_.graph[site].Word(site) != site) break;
             const auto index = index_of(site, source->part);
             if (index == absent) break;
-            if (roots[index] != absent) {
-              root = roots[index];
+            if (roots[index]) {
+              root = *roots[index];
               break;
             }
-            roots[index] = no_entry;
+            roots[index] = nullptr;
             path.push_back(index);
             source = loads[index].source ? &*loads[index].source : nullptr;
           }
-          if (source && source->kind == Source::Kind::kEntry) root = source->reg;
+          if (source && (source->kind == Source::Kind::kEntry || source->kind == Source::Kind::kNormalResponse))
+            root = source;
           for (auto index : path) roots[index] = root;
           return root;
         };
@@ -4608,15 +4644,29 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
           // A conditional load only supplies history. It cannot establish
           // a connection to the current pre-transfer register snapshot.
           if (!layout->reading_calls[target->call].target_load) continue;
-          const auto reg = root_of(&target->source);
-          if (reg >= entry.size() || !entry[reg]) continue;
-          std::uint32_t slots = 0;
+          const auto* root = root_of(&target->source);
+          if (!root) continue;
+          const auto reg = root->reg;
+          artifact::ReadingCall::TargetRoot evidence{reg, 0};
+          if (root->kind == Source::Kind::kNormalResponse) {
+            if (single_responses.empty()) MarkSingleResponses(single_responses);
+            const auto producer = root->offset / 4;
+            if (producer >= single_responses.size() || !single_responses[producer]) continue;
+            evidence.response_offset = root->offset;
+          } else if (reg >= entry.size() || !entry[reg]) continue;
           for (const auto& slot : group) {
             const auto bit = std::uint32_t{1} << slot.reg;
-            if ((bit & convention.inputs) && entries(sealed.Origin(slot.definition)) == entry[reg])
-              slots |= bit;
+            if (!(bit & convention.inputs)) continue;
+            if (evidence.response_offset) {
+              // The address may be adjusted. The observed input must
+              // still be the original full-width response register.
+              const auto id = (*search)(bases.Origin(slot.definition));
+              if (id == absent || info[id].count || info[id].first != root->offset / 4 ||
+                  info[id].auxiliary_response.value_or(layout->reading_register) != reg) continue;
+            } else if (entries(sealed.Origin(slot.definition)) != entry[reg]) continue;
+            evidence.slots |= bit;
           }
-          if (slots) target->root = artifact::ReadingCall::TargetRoot{static_cast<std::uint8_t>(reg), slots};
+          if (evidence.slots) target->root = evidence;
         }
       }
       // Resolve uses while the sealed SSA names still distinguish loads

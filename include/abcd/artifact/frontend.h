@@ -885,11 +885,13 @@ struct ReadingCall {
   };
   std::optional<BaseSource> target_base_source{};
   const ProcedureDefinition* procedure_definition = nullptr;  // Borrowed from the pinned image.
-  // An entry value rooted the target's address chain and is still in
-  // these input registers before transfer. No callee use is implied.
+  // The address chain starts at this register on entry or immediately
+  // after a specific normal response. The indicated input slots still
+  // contain that value before transfer. No callee use is implied.
   struct TargetRoot {
-    std::uint8_t entry;
+    std::uint8_t reg;
     std::uint32_t slots;
+    std::optional<std::size_t> response_offset{};
   };
   std::optional<TargetRoot> target_root{};
   const ProcedureResolver* procedure_resolver = nullptr;  // Borrowed from the pinned image.
