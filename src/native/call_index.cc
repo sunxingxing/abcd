@@ -1932,16 +1932,9 @@ static std::vector<LocalArgument> JumpProducers(std::span<const Point> points,
                            [&](const auto& a, const auto& b) { return common_sample(*a, b); });
     return changed;
   };
-  graph::PropagateValues(pending, merge, [&](auto, const auto& offer) {
-    const auto landing = live_state(0);
-    for (auto offset : entries) offer(offset / 4, landing);
-  }, [&](std::size_t site, const auto& offer) {
+  const auto transfer = [&](std::size_t site, Contribution after) {
     const auto& point = points[site];
     const auto& op = *point.operation;
-    // BR has no static successor. Its allowed destinations are roots.
-    if (op.op == Op::kBranch && op.register_target) return;
-    Contribution after{states[site].before};
-    if (!sources.empty()) after.sources = sources[site];
     const auto writer = static_cast<std::uint32_t>(site + 1);
     if (op.op == Op::kCall) {
       after = live_state(writer);
@@ -1971,9 +1964,22 @@ static std::vector<LocalArgument> JumpProducers(std::span<const Point> points,
         after = {};
       }
     }
-    point.VisitNormalSuccessors(site, [&](unsigned, ir::FlowEdgeKind, std::size_t next) {
-      offer(next, after);
-    });
+    return after;
+  };
+  const auto successors = [&](std::size_t site, auto visit) {
+    const auto& point = points[site];
+    // BR has no static successor. Its allowed destinations are roots.
+    if (point.operation->op == Op::kBranch && point.operation->register_target) return;
+    point.VisitNormalSuccessors(site, visit);
+  };
+  graph::PropagateValues(pending, merge, [&](auto, const auto& offer) {
+    const auto landing = live_state(0);
+    for (auto offset : entries) offer(offset / 4, landing);
+  }, [&](std::size_t site, const auto& offer) {
+    Contribution before{states[site].before};
+    if (!sources.empty()) before.sources = sources[site];
+    const auto after = transfer(site, before);
+    successors(site, [&](unsigned, ir::FlowEdgeKind, std::size_t next) { offer(next, after); });
   }, [&](std::size_t site) -> bool& { return states[site].queued; });
   using Source = artifact::ReadingCall::BaseSource;
   const auto state_source = [&](Origin origin) -> std::optional<Source> {
@@ -2111,6 +2117,110 @@ static std::vector<LocalArgument> JumpProducers(std::span<const Point> points,
   for (std::size_t i = 0; i < demand.size(); ++i) {
     const auto [site, part] = demand[i];
     region.target_base_loads.push_back({TargetOperand(points[site], site, roles, part), base_source(site)});
+  }
+  // A failed intersection is not a source. Keep the individual normal
+  // inputs to the merge in a separate, non-executable projection. The
+  // first demand builds a reverse edge index, never a copy of the graph.
+  using Join = artifact::JumpRegion::BaseJoin;
+  using Incoming = Join::Incoming;
+  using Edge = Incoming::Edge;
+  struct Predecessor { std::size_t site; Edge edge; };
+  std::pmr::multimap<std::size_t, Predecessor> incoming(&scratch);
+  using Slot = std::pair<std::size_t, unsigned>;
+  std::pmr::map<Slot, std::optional<Join::Reference>> paths(&scratch);
+  std::pmr::vector<Slot> work(&scratch), path(&scratch);
+  const auto index_edges = [&] {
+    for (auto offset : entries)
+      incoming.emplace(offset / 4, Predecessor{offset / 4, Edge::kLanding});
+    for (std::size_t site = 0; site < points.size(); ++site) {
+      if (!states[site].reached) continue;
+      successors(site, [&](unsigned, ir::FlowEdgeKind kind, std::size_t next) {
+        const auto edge = kind == ir::FlowEdgeKind::kTaken ? Edge::kTaken :
+                          points[site].operation->op == Op::kCall ? Edge::kResume : Edge::kFallthrough;
+        incoming.emplace(next, Predecessor{site, edge});
+      });
+    }
+  };
+  const auto offset_of = [&](std::size_t site) { return points[site].Word(site) * 4; };
+  // A synthetic landing labels each register with itself. Applying the
+  // same transfer tells us whether the output depends on an input slot,
+  // comes from a new definition, or lost its identity altogether.
+  const auto input_of = [&](std::size_t site, unsigned reg) {
+    return transfer(site, live_state(0)).sources[reg];
+  };
+  const auto find_join = [&](Slot slot) -> std::optional<Join::Reference> {
+    path.clear();
+    std::optional<Join::Reference> ref;
+    for (;;) {
+      const auto [it, fresh] = paths.try_emplace(slot);
+      if (!fresh) {
+        ref = it->second;
+        break;
+      }
+      path.push_back(slot);
+      const auto [site, reg] = slot;
+      const auto [first, last] = incoming.equal_range(site);
+      if (first == last) break;
+      if (std::next(first) != last) {
+        ref = Join::Reference{work.size()};
+        work.push_back(slot);
+        region.target_base_joins.push_back({offset_of(site), reg, {}, {}});
+        break;
+      }
+      const auto pred = first->second;
+      if (pred.edge == Edge::kLanding) break;
+      const auto input = input_of(pred.site, reg);
+      if (!input || input->sample != Sample::kLanding) break;
+      slot = {pred.site, input->reg};
+    }
+    for (const auto& key : path) paths.at(key) = ref;
+    return ref;
+  };
+  const auto collect = [&](const artifact::TargetLoadOperand& load) {
+    if (load.stack || sources[load.offset / 4][load.base]) return;
+    if (incoming.empty()) index_edges();
+    if (const auto ref = find_join({load.offset / 4, load.base})) {
+      auto& loads = region.target_base_joins[ref->index].loads;
+      loads.push_back(load.offset);
+    }
+  };
+  for (const auto& call : calls)
+    if (call.target_load && !call.target_base_source) collect(*call.target_load);
+  for (const auto& load : region.target_base_loads)
+    if (!load.base_source) collect(load.operand);
+  // Append upstream joins on demand. References, including loop backedges,
+  // are stable indices. Never retain a vector reference across insertion.
+  for (std::size_t id = 0; id < work.size(); ++id) {
+    const auto [site, reg] = work[id];
+    auto& loads = region.target_base_joins[id].loads;
+    std::ranges::sort(loads);
+    loads.erase(std::unique(loads.begin(), loads.end()), loads.end());
+    const auto [first, last] = incoming.equal_range(site);
+    for (auto it = first; it != last; ++it) {
+      const auto [prior, edge] = it->second;
+      Incoming row{edge, offset_of(prior), {}};
+      if (edge == Edge::kLanding) {
+        row.value = Source{0, Source::Kind::kLanding, static_cast<std::uint8_t>(reg)};
+      } else if (auto input = input_of(prior, reg)) {
+        if (input->sample == Sample::kLanding) {
+          const auto slot = input->reg;
+          input = sources[prior][slot];
+          if (!input)
+            if (const auto ref = find_join({prior, slot})) row.value = *ref;
+        }
+        if (input) {
+          if (auto state = state_source(*input)) row.value = *state;
+          else {
+            const auto writer = input->writer - 1;
+            const auto& op = *points[writer].operation;
+            if (auto base = detail::DirectBaseSource(op, offset_of(writer))) row.value = *base;
+            else if (auto part = detail::PointerResult(op, input->reg, roles))
+              row.value = TargetOperand(points[writer], writer, roles, *part);
+          }
+        }
+      }
+      region.target_base_joins[id].incoming.push_back(std::move(row));
+    }
   }
   return result;
 }

@@ -2348,6 +2348,14 @@ first:
   mov x2,x0
   sub x0,x1,#7
   blr x9
+  mov x4,x20
+  .rept )" << depth << R"(
+  cbz w0,8f
+  mov x4,x21
+8:
+  .endr
+  ldr x10,[x4]
+  blr x10
   ret
 .size dispatch,.-dispatch
 )";
@@ -2358,7 +2366,7 @@ first:
   const auto rows = Json::parse(Read("out/manifest.json")).at("entries");
   const auto& region = rows.at(0).at("relative_continuation");
   const auto& calls = region.at("calls");
-  Require(calls.size() == 12 && !rows[0].contains("source"), calls.dump());
+  Require(calls.size() == 13 && !rows[0].contains("source"), calls.dump());
   for (const auto& call : calls)
     Require(call.at("implementation") == "unknown" && call.at("transfer_resolution") == "unknown" &&
             !call.contains("function") && !call.contains("target_va") && !call.contains("target_input") &&
@@ -2377,7 +2385,16 @@ first:
           calls[6].at("target_base_source") == Json{{"kind", "constant"}, {"byte_offset", 104}, {"absolute", 48}} &&
           calls[9].at("target_load").at("byte_offset") == 156, calls.dump());
   const auto& indexed = calls.at(10);
-  const auto& other = calls.back();
+  const auto& other = calls.at(11);
+  const auto& joins = region.at("target_base_joins");
+  Require(joins.size() == depth && !calls.back().contains("target_base_source") &&
+          joins.front().at("loads") == Json::array({calls.back().at("target_load").at("byte_offset")}), joins.dump());
+  for (unsigned i = 0; i < depth; ++i) {
+    const auto& edges = joins[i].at("incoming");
+    Require(edges.size() == 2 && edges[1].at("source").at("register") == 21 &&
+            (i + 1 == depth ? edges[0].at("source").at("register") == 20 : edges[0].at("join") == i + 1),
+            edges.dump());
+  }
   const auto& prepared = other.at("pre_transfer_values");
   Require(prepared.size() >= 3, other.dump());
   for (unsigned reg = 0; reg < 3; ++reg)
@@ -2522,6 +2539,29 @@ adjust:
   cbz w0,2f
   csel x4,x2,x3,ne
 2: blr x4
+  ldp x5,x6,[x0]
+  mov x7,x5
+  cbz w0,3f
+  mov x7,x6
+3: mov x8,x7
+  mov x7,x1
+  ldr x9,[x8]
+  ldr x10,[x8,#8]
+  cbz w1,4f
+  blr x9
+  b 5f
+4: blr x10
+5: cbz w2,6f
+  csel x8,x5,x6,eq
+6: ldr x9,[x8]
+  blr x9
+  mov x8,x1
+  cbz w0,7f
+  mov x8,x2
+7: mov x6,x8
+8: cbnz w0,8b
+  ldr x9,[x6]
+  blr x9
   ret
 .type external_slot,%function
 .size dispatch,.-dispatch
@@ -2533,7 +2573,7 @@ adjust:
   const auto rows = Json::parse(Read("out/manifest.json")).at("entries");
   const auto& region = rows.at(0).at("relative_continuation");
   const auto& calls = region.at("calls");
-  Require(calls.size() == 24 && calls[0].at("target_observation") ==
+  Require(calls.size() == 28 && calls[0].at("target_observation") ==
               Json{{"evaluation", "landing"}, {"register", 9}, {"source_register", 20}} &&
           calls[1].at("target_observation") == Json{{"evaluation", "normal_return"}, {"register", 10},
               {"source_register", 21}, {"definition_offset", 40}} &&
@@ -2577,6 +2617,26 @@ adjust:
           calls[20].at("target_base_source").at("byte_offset") == calls[19].at("byte_offset"), calls[20].dump());
   for (auto i : {21, 22, 23})
     Require(!calls[i].contains("target_load") && !calls[i].contains("target_observation"), calls[i].dump());
+  const auto& joins = region.at("target_base_joins");
+  const auto& shared = joins.at(0);
+  const auto& merged = shared.at("incoming");
+  Require(shared.at("register") == 7 && shared.at("loads") ==
+              Json::array({calls[24].at("target_load").at("byte_offset"), calls[25].at("target_load").at("byte_offset")}) &&
+          merged.size() == 2 && merged[0].at("edge") == "taken" && merged[1].at("edge") == "fallthrough" &&
+          merged[0].at("load").at("pair_element") == 0 && merged[1].at("load").at("pair_element") == 1 &&
+          merged[0].at("load").at("byte_offset") == merged[1].at("load").at("byte_offset"), shared.dump());
+  const auto& partial = joins.at(1).at("incoming");
+  Require(partial.size() == 2 && partial[0].at("source").at("kind") == "latest_normal_return" &&
+          partial[1].at("unknown") == true, joins.dump());
+  const auto& back = joins.at(2).at("incoming");
+  const auto& upstream = joins.at(3).at("incoming");
+  Require(joins.size() == 4 && back.size() == 2 && back[0].at("join") == 3 &&
+          back[1].at("join") == 2 && back[1].at("edge") == "taken" &&
+          upstream[0].at("source").at("register") == 1 && upstream[1].at("source").at("register") == 2,
+          joins.dump());
+  for (auto i : {24, 25, 26, 27})
+    Require(!calls[i].contains("target_base_source") && calls[i].at("target_load").at("value_known") == false,
+            calls[i].dump());
   Require(chain.size() == 3 && chain[2].at("byte_offset") == calls[13].at("target_base_source").at("byte_offset") &&
           chain[2].at("pair_element") == 1 && chain[2].at("base_source") ==
               Json{{"kind", "normal_response"}, {"register", 21}, {"addend", 12},
@@ -2591,6 +2651,7 @@ adjust:
   }
   const auto text = Read("out/" + region.at("path").get<string>());
   Require(text.find("target from reg20 at latest landing") != string::npos &&
+          text.find("Base join at +") != string::npos &&
           text.find("base from landing reg19 -32") != string::npos &&
           text.find("target from reg21 after normal response at +40") != string::npos &&
           text.find("target loaded at +76 from [sp + 40]") != string::npos &&

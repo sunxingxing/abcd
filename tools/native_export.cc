@@ -454,6 +454,42 @@ void WriteBaseCalculation(std::ostream& out, const Json& base, std::string_view 
   if (auto index = base.find("computed_index"); index != base.end()) WritePhysicalIndex(out, *index);
 }
 
+void WriteBaseJoins(std::ostream& out, Json& view, std::span<const artifact::JumpRegion::BaseJoin> joins) {
+  using Join = artifact::JumpRegion::BaseJoin;
+  using Edge = Join::Incoming::Edge;
+  for (std::size_t id = 0; id < joins.size(); ++id) {
+    const auto& join = joins[id];
+    Json node{{"byte_offset", join.offset}, {"register", join.reg}, {"loads", join.loads}};
+    out << "// Base join at +" << join.offset << " reg" << join.reg << " (#" << id << ")";
+    for (auto offset : join.loads) out << ", load at +" << offset;
+    out << '\n';
+    for (const auto& input : join.incoming) {
+      const auto* edge = input.edge == Edge::kLanding ? "landing" : input.edge == Edge::kTaken ? "taken" :
+                         input.edge == Edge::kResume ? "resume" : "fallthrough";
+      Json row{{"edge", edge}, {"byte_offset", input.offset}};
+      out << "//   " << edge << " at +" << input.offset;
+      if (const auto* source = std::get_if<artifact::ReadingCall::BaseSource>(&input.value)) {
+        row["source"] = DescribeBaseSource(*source);
+        WriteBaseSource(out, row.at("source"));
+      } else if (const auto* load = std::get_if<artifact::TargetLoadOperand>(&input.value)) {
+        auto& read = row["load"] = DescribeTargetLoad(*load);
+        read["value_known"] = false;
+        out << ", load at +" << load->offset << " from " << LoadAddressText(read);
+        if (read.contains("pair_element")) out << " element " << read.at("pair_element");
+      } else if (const auto* prior = std::get_if<Join::Reference>(&input.value)) {
+        row["join"] = prior->index;
+        out << ", join #" << prior->index;
+      } else {
+        row["unknown"] = true;
+        out << ", unknown";
+      }
+      out << '\n';
+      node["incoming"].push_back(std::move(row));
+    }
+    view["target_base_joins"].push_back(std::move(node));
+  }
+}
+
 void WriteBaseLoads(std::ostream& out, const Json& view) {
   if (const auto selections = view.find("target_base_selections"); selections != view.end()) {
     for (const auto& selection : *selections) {
@@ -6443,6 +6479,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
             auto& continuation = entries.at(function)["relative_continuation"];
             const auto slots = DescribeBaseLoads(continuation, region->target_base_loads, functions[function].start, backend,
                               description.module);
+            WriteBaseJoins(notes, continuation, region->target_base_joins);
             WriteBaseLoads(notes, continuation);
             auto remaining = std::span<const artifact::ReadingInput>(region->inputs);
             auto states = std::span<const artifact::JumpRegion::TargetState>(region->target_states);

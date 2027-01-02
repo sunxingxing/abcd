@@ -1667,6 +1667,22 @@ struct JumpRegion {
     ReadingCall::BaseSource source;
   };
   std::vector<TargetState> target_states{};
+  // A path-specific explanation of a load base. Never a binding or a
+  // table anchor. References are indices in this region and can cycle.
+  struct BaseJoin {
+    struct Reference { std::size_t index; };
+    struct Incoming {
+      enum class Edge { kLanding, kTaken, kFallthrough, kResume };
+      Edge edge;
+      std::size_t offset;  // landing itself, or the predecessor instruction
+      std::variant<std::monostate, ReadingCall::BaseSource, TargetLoadOperand, Reference> value;
+    };
+    std::size_t offset;
+    unsigned reg;
+    std::vector<std::size_t> loads;
+    std::vector<Incoming> incoming;
+  };
+  std::vector<BaseJoin> target_base_joins{};
 };
 
 // A physical destination or range end with no verified function extent. Offsets
