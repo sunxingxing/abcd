@@ -407,6 +407,11 @@ void WriteBaseSource(std::ostream& out, const Json& base, std::string_view role 
 void WriteObservedFields(std::ostream& out, const Json& members, const artifact::ReadingInput* stack,
                          bool single = false);
 
+std::string CandidateCondition(const Json& candidate) {
+  const auto origin = candidate.at("requires_base") == "object_definition" ? "object definition" : "initial data";
+  return std::string("candidate if loaded base equals ") + origin + " at " + candidate.at("base_va").dump();
+}
+
 void WriteBaseSlot(std::ostream& out, const Json& load) {
   if (const auto address = load.find("linked_address"); address != load.end()) {
     out << ", linked address " << address->at("va") << " if load bias is a multiple of "
@@ -458,6 +463,10 @@ void WriteBaseLoads(std::ostream& out, const Json& view) {
       if (const auto base = load.find("base_source"); base != load.end()) WriteBaseSource(out, *base);
       if (const auto step = load.find("base_calculation"); step != load.end()) WriteBaseCalculation(out, *step);
       WriteBaseSlot(out, load);
+      if (const auto candidate = load.find("base_candidate"); candidate != load.end()) {
+        out << ", " << CandidateCondition(*candidate);
+        WriteBaseSlot(out, *candidate);
+      }
       if (const auto fields = load.find("pointee_accesses"); fields != load.end()) {
         out << ", observed accesses through loaded pointer";
         WriteObservedFields(out, *fields, nullptr);
@@ -1837,11 +1846,9 @@ std::string SlotNote(const Json& slot) {
 }
 
 std::string SlotCandidateNote(const Json& candidate) {
-  const auto origin = candidate.at("requires_base") == "object_definition" ? "object definition" : "initial data";
   for (const auto key : {"slot_import", "untyped_import", "slot_definition", "initial_code_slot"})
     if (const auto slot = candidate.find(key); slot != candidate.end())
-      return std::string("candidate if loaded base equals ") + origin + " at " + candidate.at("base_va").dump() +
-             ", " + SlotNote(*slot);
+      return CandidateCondition(candidate) + ", " + SlotNote(*slot);
   return {};
 }
 
@@ -2397,8 +2404,12 @@ std::optional<BaseSlotObservation> DescribeBaseSlot(
   return DescribeLinkedData(node, *base, backend, module, DataSlotRole::kLoadBase);
 }
 
-// Owned by one reading projection. Paired loads at the same offset have distinct values.
-using BaseSlotIndex = std::map<std::pair<std::size_t, artifact::LoadPart>, BaseSlotObservation>;
+using artifact::BaseSlotIndex;
+
+Json DescribeBaseCondition(const BaseSlotObservation& base) {
+  return {{"requires_base", base.object_bytes ? "object_definition" : "initial_data"},
+          {"base_va", base.coordinate.address}};
+}
 
 BaseSlotIndex DescribeBaseLoads(Json& view, std::span<const artifact::TargetBaseLoad> loads,
                                 const artifact::Address& start, const artifact::Backend& backend,
@@ -2432,6 +2443,12 @@ BaseSlotIndex DescribeBaseLoads(Json& view, std::span<const artifact::TargetBase
     }
     table.push_back(std::move(node));
   }
+  artifact::FollowBaseSlots(loads, result, [&](std::size_t index, const BaseSlotObservation& base,
+                                               artifact::LoadCoordinate address) {
+    auto& candidate = table.at(index)["base_candidate"] = DescribeBaseCondition(base);
+    candidate["linked_address"] = {{"va", address.address}, {"requires_bias_multiple_of", address.bias_alignment}};
+    return DescribeLinkedData(candidate, address, backend, module, DataSlotRole::kLoadBase);
+  });
   return result;
 }
 
@@ -2621,8 +2638,7 @@ void DescribeSlotCandidate(Json& node, const artifact::TargetLoadOperand& load, 
   // Neither a provider use nor an image reference follows from a hypothetical base.
   if (auto slot = DescribeLinkedSlot(module, *coordinate, entries, ProviderLinks::Site{})) {
     auto& candidate = node["slot_candidate"];
-    candidate = {{"requires_base", base.object_bytes ? "object_definition" : "initial_data"},
-                 {"base_va", base.coordinate.address}};
+    candidate = DescribeBaseCondition(base);
     candidate[slot->Key()] = std::move(slot->declaration);
   }
 }

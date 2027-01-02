@@ -1135,6 +1135,46 @@ void GuardedIndex(const string& cli, const string& clang, const string& linker,
           (!expected || index.at("upper_inclusive") == *expected), row.dump());
 }
 
+void PointerChain(const string& cli, const string& clang, const string& linker, bool big, unsigned depth,
+                  bool broken = false) {
+  cli_fixture::Workspace workspace;
+  string data = "here: .pushsection .data\n.balign 8\nslots: .quad table0\n";
+  string body = "adr x5,slots; ldr x5,[x5]\n";
+  for (unsigned i = 0; i < depth; ++i) {
+    const auto next = broken && i == 0 ? "0" : "table" + std::to_string(i + 1);
+    data += "table" + std::to_string(i) + ": .quad 0," + next + "\n";
+    body += "ldr x5,[x5,#8]\n";
+  }
+  const auto row = Export(cli, clang, linker, data + "table" + std::to_string(depth) +
+      ": .quad here,here\n.popsection\n" + body +
+      "cbz x2,1f; ldr x7,[x5]; blr x7; ret; 1: ldr x8,[x5,#8]; blr x8; ret", big);
+  const auto& summary = row.at("call_summary");
+  const auto& nodes = summary.at("target_base_loads");
+  Require(nodes.size() == depth + 1 && summary.at("calls").size() == 2, summary.dump());
+  auto base = nodes.back().at("initial_data_va").get<std::uint64_t>();
+  for (unsigned i = depth; i; --i) {
+    const auto& node = nodes.at(i - 1);
+    Require(!node.contains("linked_address") && !node.contains("initial_data_va") &&
+            !node.at("value_known") && node.contains("base_candidate") == (!broken || i == depth), node.dump());
+    if (broken && i != depth) continue;
+    const auto& candidate = node.at("base_candidate");
+    Require(candidate.at("base_va") == base && candidate.at("requires_base") == "initial_data" &&
+            candidate.at("linked_address").at("va") == base + 8 &&
+            candidate.contains("initial_data_va") == !broken, candidate.dump());
+    base += 16;
+    if (!broken) Require(candidate.at("initial_data_va") == base, candidate.dump());
+  }
+  for (const auto& call : summary.at("calls")) {
+    const auto& target = call.at("target_load");
+    Require(!call.contains("target_va") && call.at("implementation") == "unknown" &&
+            target.contains("slot_candidate") == !broken, call.dump());
+    if (!broken) Require(target.at("slot_candidate").at("initial_code_slot").at("slot_va") ==
+                         base + target.at("displacement").get<unsigned>(), call.dump());
+  }
+  const auto text = Read("out/" + row.at("reading").at("path").get<string>());
+  Require(text.find("candidate if loaded base equals initial data") != string::npos, text);
+}
+
 void FixedPointerSlot(const string& cli, const string& clang, const string& linker, bool big) {
   struct Case { string declaration, value, address, key; bool adjusted = false; };
   const string object = ".global table\n.type table,%object\n.size table,16\n";
@@ -2399,6 +2439,8 @@ int main(int argc, char** argv) try {
     LoadedBase(argv[1], argv[2], argv[3], big);
     InitialBaseTable(argv[1], argv[2], argv[3], big);
     FixedPointerSlot(argv[1], argv[2], argv[3], big);
+    PointerChain(argv[1], argv[2], argv[3], big, 2);
+    PointerChain(argv[1], argv[2], argv[3], big, 3, true);
     ComputedTargets(argv[1], argv[2], argv[3], big);
     EntryChoices(argv[1], argv[2], argv[3], big);
     EntryLocations(argv[1], argv[2], argv[3], big);
@@ -2813,6 +2855,7 @@ int main(int argc, char** argv) try {
     Resumption(argv[1], argv[2], argv[3], body, std::nullopt);
   for (unsigned count : {2u, 200u, 201u, 400u, 800u}) {
     SharedLoadChain(argv[1], argv[2], argv[3], count);
+    PointerChain(argv[1], argv[2], argv[3], false, count);
     string guards;
     for (unsigned i = 1; i <= count; ++i)
       guards += "cmp w3,#" + std::to_string(i) + "; b.ls 2f\n";

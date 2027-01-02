@@ -6,7 +6,9 @@
 #include <algorithm>
 #include <bit>
 #include <compare>
+#include <concepts>
 #include <cstdint>
+#include <map>
 #include <optional>
 #include <span>
 #include <variant>
@@ -87,6 +89,44 @@ struct BaseSlotObservation {
     return LoadCoordinate{*slot, coordinate.bias_alignment};
   }
 };
+
+// A projection publishes one source per physical load result. Start only
+// from anchored observations, so a cycle cannot seed itself. Each result
+// wakes its consumers once, even when several calls share a long suffix.
+using BaseSlotIndex = std::map<std::pair<std::size_t, LoadPart>, BaseSlotObservation>;
+
+inline void FollowBaseSlots(std::span<const TargetBaseLoad> loads, BaseSlotIndex& slots, auto observe)
+    requires requires(std::size_t index, const BaseSlotObservation& base, LoadCoordinate address) {
+      { observe(index, base, address) } -> std::same_as<std::optional<BaseSlotObservation>>;
+    }
+{
+  if (slots.empty()) return;
+  using Key = BaseSlotIndex::key_type;
+  std::multimap<Key, std::size_t> consumers;
+  for (std::size_t i = 0; i < loads.size(); ++i) {
+    const auto& source = loads[i].base_source;
+    if (!loads[i].selection_input_only && source && !source->computed_index &&
+        source->kind == ReadingCall::BaseSource::Kind::kLoad)
+      consumers.emplace(Key{source->offset, source->part}, i);
+  }
+  if (consumers.empty()) return;
+  std::vector<BaseSlotIndex::const_iterator> pending;
+  for (auto it = slots.begin(); it != slots.end(); ++it) pending.push_back(it);
+  while (!pending.empty()) {
+    const auto& [key, base] = *pending.back();
+    pending.pop_back();
+    const auto [first, last] = consumers.equal_range(key);
+    for (auto it = first; it != last; ++it) {
+      const auto& load = loads[it->second];
+      const auto address = base.FixedSlot(load.operand, load.base_source->value);
+      if (!address) continue;
+      if (auto next = observe(it->second, base, *address)) {
+        const auto [position, inserted] = slots.emplace(Key{load.operand.offset, load.operand.part}, *next);
+        if (inserted) pending.push_back(position);
+      }
+    }
+  }
+}
 
 // An operand of a computation is not itself a destination. Follow only
 // identity alternatives, once per region even when many stops share them.
