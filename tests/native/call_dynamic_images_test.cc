@@ -3225,6 +3225,15 @@ void DeclaredRequestValues(const Tools& tools, bool big) {
               !edge.contains("pre_transfer_values") && !first.contains("entry_interface") &&
               !first.contains("input_origins"), row.dump());
       const auto body = Read(std::filesystem::path(path + "-out") / reading.at("path").get<string>());
+      if (imported || through_stub) {
+        const auto& declaration = edge.at(imported ? "link_symbol" : "procedure_definition");
+        const auto operand = "image_address(" + edge.at("target_va").dump() +
+            "ull)[plt_" + (imported ? "import=" : "definition=") + declaration.at("name").dump() +
+            ", slot_va=" + declaration.at("slot_va").dump() + ", jump=reg[17]@+12]";
+        Require(body.find(operand) != string::npos, body);
+      } else {
+        Require(body.find("[plt_") == string::npos, body);
+      }
       if (symbol == "prepared_kill") {
         Require(sites.size() == 2 && !first.contains("pre_transfer_values") &&
                 sites.back().at("pre_transfer_values").front().at("expression") == "at(+8, s.x9 + 4ull)", body);
@@ -4458,6 +4467,10 @@ void DefinedProcedures(const Tools& tools, bool big) {
       }
       const auto body = Read(std::filesystem::path(path + "-out") / rows.at(0).at("reading").at("path").get<string>());
       Require((body.find("receives result of resolver") != string::npos) == valid, body);
+      const auto operand = "[plt_resolver_va=" + std::to_string(resolver) + ", slot_va=" +
+                           std::to_string(slot) + ", jump=reg[17]@+12]";
+      Require((body.find(operand) != string::npos) == valid &&
+              (!valid || body.find(operand) != body.rfind(operand)), body);
     };
     verify(indirect, "full", true);
     auto conflict = indirect;
@@ -5788,7 +5801,10 @@ void DynamicImages(const Tools& tools, bool register_call) {
     Require(start != string::npos && edge.at("byte_offset") == 4 * i && edge.at("tail") == (i == 2) &&
             edge.at("link_symbol").at("name") == name && edge.at("implementation") == "unknown", text);
     cursor = text.find('\n', start);
-    Require(text.find("declared import \"" + name + "\"", start) < cursor, text);
+    const auto operand = "[plt_import=\"" + name + "\", slot_va=" +
+                         edge.at("link_symbol").at("slot_va").dump() + ", jump=reg[17]@+12]";
+    Require(text.find(operand, start) < text.find(", s, site=", start) &&
+            text.find("declared import \"" + name + "\"", start) < cursor, text);
   }
   using floating_guest::Function;
   // A rebased PC is an image-scoped value, never a literal function index.
@@ -5888,7 +5904,8 @@ void DynamicImages(const Tools& tools, bool register_call) {
   for (const auto& row : escaped) {
     if (row.at("symbol") != "importer") continue;
     const auto escaped_text = reading("unusual-out", row);
-    Require(escaped_text.find(R"(declared import "x\n\"\\\ufffdabc")") != string::npos, escaped_text);
+    Require(escaped_text.find(R"(declared import "x\n\"\\\ufffdabc")") != string::npos &&
+            escaped_text.find(R"([plt_import="x\n\"\\\ufffdabc", slot_va=)") != string::npos, escaped_text);
     ++escaped_count;
   }
   Require(escaped_count == 1, escaped.dump());
@@ -5911,7 +5928,10 @@ void DynamicImages(const Tools& tools, bool register_call) {
               edge.at("target_source") == "direct" && edge.at("implementation") == "unknown" &&
               edge.contains("link_symbol") == matched && edge.contains("procedure_prefix") == matched, row.dump());
       if (matched) ExecuteProcedure(tools, name, edge, false, true);
-      Require((reading(name, row).find(declaration) != string::npos) == matched, row.dump());
+      const auto text = reading(name, row);
+      Require((text.find(declaration) != string::npos) == matched &&
+              (text.find("[plt_import=\"imported\"") != string::npos) == matched &&
+              (text.find(", jump=reg[17]@+16, pointer_ops=1]") != string::npos) == matched, text);
       if (matched) {
         const auto& symbol = edge.at("link_symbol");
         const auto slot = linked.Offset(linked.Get(tags.at(DT_JMPREL)));

@@ -1484,6 +1484,8 @@ const char* ReadingInterface(const Json& callee) {
 struct ReadingImage {
   artifact::InitialTextIndex& texts;
   const artifact::Address& start;
+  // Borrowed only during projection, before ProcedurePrefixes::Publish.
+  const Json* procedures = nullptr;
 
   // Keep the file observation outside the operand expression. It makes
   // no claim about runtime bytes or how the callee interprets them.
@@ -1987,6 +1989,36 @@ DeclarationKind DeclarationOf(const Json& edge) {
   return DeclarationKind::kNone;
 }
 
+// Attach a verified stub path to the original operand. This is a description
+// of the first hop, not a second load or a replacement for the runtime target.
+bool WriteProcedureOperand(std::ostream& out, const Json& records, const Json& edge,
+                           DeclarationKind kind) {
+  const auto& proof = records.at(edge.at("procedure_prefix").get_ref<const std::string&>());
+  if (edge.contains("target_register") || proof.at("linked_entry") != edge.at("target_va"))
+    return false;
+  const auto& slot = proof.at("slot_va");
+  if (kind == DeclarationKind::kResolver) {
+    const auto& resolver = edge.at("procedure_resolver");
+    if (slot != resolver.at("slot_va")) return false;
+    out << "[plt_resolver_va=" << resolver.at("resolver_va");
+  } else {
+    const bool definition = kind == DeclarationKind::kDefinition;
+    if (!definition && kind != DeclarationKind::kImport && kind != DeclarationKind::kUnnamedImport) return false;
+    const auto& declaration = edge.at(definition ? "procedure_definition" : "link_symbol");
+    if (slot != declaration.at("slot_va")) return false;
+    if (kind == DeclarationKind::kUnnamedImport)
+      out << "[plt_import_index=" << declaration.at("index");
+    else
+      out << (definition ? "[plt_definition=" : "[plt_import=")
+          << declaration.at("name").dump(-1, ' ', true, Json::error_handler_t::replace);
+  }
+  out << ", slot_va=" << slot << ", jump=reg[" << proof.at("target_register")
+      << "]@+" << proof.at("jump_offset");
+  if (proof.contains("pointer_operations")) out << ", pointer_ops=" << proof.at("pointer_operations");
+  out << ']';
+  return true;
+}
+
 void WriteDeclaration(std::ostream& out, const Json& edge, DeclarationKind kind) {
   // Quote untrusted symbol bytes, including line separators. Keep the
   // actual transfer operand and never infer a signature from a name.
@@ -2135,6 +2167,7 @@ bool WriteProjection(ReadingImage image, std::ostream& out, const Json& entries,
       std::string declarations;
       const auto declaration = DeclarationOf(edge);
       const bool named = declaration != DeclarationKind::kNone && declaration != DeclarationKind::kUnnamedImport;
+      const bool procedure = image.procedures && edge.contains("procedure_prefix");
       const bool observed = caller && !local &&
           (edge.contains("candidate_group") || edge.contains("forwarded_group"));
       const auto state = ReadingState(image, edge, notes, inputs, uses.Registers(),
@@ -2144,7 +2177,7 @@ bool WriteProjection(ReadingImage image, std::ostream& out, const Json& entries,
       const auto historical = edge.find("conditional_target_load");
       const bool show_history = historical != edge.end() &&
           (historical->contains("base_source") || historical->contains("base_calculation"));
-      if (state.empty() && !uses.Registers() && !observed && !named &&
+      if (state.empty() && !uses.Registers() && !observed && !named && !procedure &&
           load == edge.end() && !show_history) continue;
       if (!cursor && !bind) header(true);
       if (observed || !declarations.empty()) {
@@ -2162,6 +2195,11 @@ bool WriteProjection(ReadingImage image, std::ostream& out, const Json& entries,
         }
         out << declarations;
         cursor = site.statement;
+      }
+      if (procedure) {
+        out << text.substr(cursor, site.position - cursor);
+        if (!WriteProcedureOperand(out, *image.procedures, edge, declaration)) return false;
+        cursor = site.position;
       }
       out << text.substr(cursor, site.end - cursor);
       if (named) {
@@ -2375,9 +2413,9 @@ void WriteExceptionMetadata(std::ostream& out, const Json& boundary) {
 
 bool WriteReading(artifact::InitialTextIndex& texts, std::span<const artifact::Function> functions,
                   const std::filesystem::path& directory, Json& entries, const ReadingBody& body,
-                  const artifact::MappingEffects& mappings) {
+                  const artifact::MappingEffects& mappings, const Json& procedures) {
   auto& caller = entries.at(body.caller);
-  const ReadingImage image{texts, functions[body.caller].start};
+  const ReadingImage image{texts, functions[body.caller].start, &procedures};
   auto& reading = caller.at("reading");
   const auto& transfers = caller.contains("call_summary")
       ? caller.at("call_summary").at("calls") : reading.at("calls");
@@ -4599,6 +4637,8 @@ class ProcedurePrefixes {
  public:
   explicit ProcedurePrefixes(const artifact::Backend& backend) : backend_(backend) {}
 
+  const Json& Records() const { return records_; }
+
   void Describe(const artifact::ReadingCall& call, Json& edge) {
     if (!call.address || call.target_register || call.requires_preservation ||
         (!call.imported && !call.procedure_definition && !call.procedure_resolver)) return;
@@ -6286,7 +6326,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                 std::ofstream out(*output / path, std::ios::binary);
                 out << header;
                 WriteBaseLoads(out, view);
-                if (!WriteProjection({texts, f.start}, out, nullptr, view, {}, calls, body->text, body->inputs,
+                if (!WriteProjection({texts, f.start, &procedure_prefixes.Records()}, out, nullptr, view, {}, calls, body->text, body->inputs,
                                      body->positions, {})) return fail("conditional_call_projection");
                 out.close();
                 if (!out) return fail("write_conditional_body");
@@ -6551,10 +6591,10 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
             // Only these bodies depend on observations from later callers.
             if (callback_inputs.contains(index)) callback_bodies.push_back(std::move(body));
             else if (ready > index) waiting.emplace(ready, std::move(body));
-            else if (!WriteReading(texts, functions, *output, entries, body, mappings)) return fail("write_reading_body");
+            else if (!WriteReading(texts, functions, *output, entries, body, mappings, procedure_prefixes.Records())) return fail("write_reading_body");
           }
           while (!waiting.empty() && waiting.begin()->first == index) {
-            if (!WriteReading(texts, functions, *output, entries, waiting.begin()->second, mappings)) return fail("write_reading_body");
+            if (!WriteReading(texts, functions, *output, entries, waiting.begin()->second, mappings, procedure_prefixes.Records())) return fail("write_reading_body");
             waiting.erase(waiting.begin());
           }
         }
@@ -6948,7 +6988,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
           // Both sequences follow function index order. A receiver without
           // a guard still owns a reading, so drain before the empty-set exit.
           if (!callback_bodies.empty() && callback_bodies.front().caller == receiver) {
-            if (!WriteReading(texts, functions, *output, entries, callback_bodies.front(), mappings))
+            if (!WriteReading(texts, functions, *output, entries, callback_bodies.front(), mappings, procedure_prefixes.Records()))
               return fail("write_reading_body");
             callback_bodies.pop_front();
           }
