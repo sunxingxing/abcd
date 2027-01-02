@@ -5570,6 +5570,14 @@ native::Result Render(const native::StructuredFunction& function) {
              to_string(o.element_bits) + ", " + LanePermutationExpression(o.Permutation()) +
              (unary ? ", left" : ", left, operand") + ");\n    s.write_sve_predicate(" +
              to_string(o.dst) + ", result);\n");
+      } else if (o.op == Op::kScalablePredicateFirst || o.op == Op::kScalablePredicateNext) {
+        const auto width = to_string(o.element_bits);
+        const string action = o.op == Op::kScalablePredicateFirst
+                                  ? "First(vector_bits, " : "Next(vector_bits, " + width + ", ";
+        emit("    const auto result = abcd::arm64::ScalablePredicate::" + action + "mask, operand);\n");
+        predicate_flags("abcd::arm64::ScalablePredicatePair(vector_bits, mask, result.Bytes()).Test(" +
+                        width + ")");
+        emit("    s.write_sve_predicate(" + to_string(o.dst) + ", result);\n");
       } else if (o.op == Op::kScalablePredicateLogic) {
         constexpr std::array names{"kAnd", "kBitClear", "kXor", "kSelect", "kOr",
                                    "kOrNot", "kNor", "kNand"};

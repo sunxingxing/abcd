@@ -57,12 +57,13 @@ class ScalablePredicatePair {
   }
 
   struct Flags { bool n = false, z = true, c = true; };
-  // PTEST has byte elements. V is always false.
-  Flags Test() const {
+  // PTEST has byte elements. PNEXT only tests element-start bits.
+  Flags Test(unsigned element_bits = 8) const {
+    const auto lanes = 0xffu / ((1u << PredicateElementBits(element_bits)) - 1);
     Flags flags;
     bool seen = false;
     for (std::size_t i = 0; i < mask_.size(); ++i) {
-      const auto active = unsigned{mask_[i]};
+      const auto active = lanes & mask_[i];
       if (!active) continue;
       const auto matches = active & operand_[i];
       if (!seen) flags.n = (matches & (1u << std::countr_zero(active))) != 0;
@@ -130,6 +131,41 @@ class ScalablePredicate {
     result.size_ = ScalablePredicateBytes(vector_bits, {mask, left, right});
     for (unsigned i = 0; i < result.size_; ++i)
       result.bytes_[i] = native::ApplyPredicateLogic(op, mask[i], left[i], right[i]);
+    return result;
+  }
+
+  static ScalablePredicate First(unsigned vector_bits, std::span<const std::uint8_t> mask,
+                                 std::span<const std::uint8_t> previous) {
+    ScalablePredicate result;
+    result.size_ = ScalablePredicateBytes(vector_bits, {mask, previous});
+    std::copy(previous.begin(), previous.end(), result.bytes_.begin());
+    for (unsigned i = 0; i < result.size_; ++i) {
+      if (!mask[i]) continue;
+      result.bytes_[i] |= 1u << std::countr_zero(mask[i]);
+      break;
+    }
+    return result;
+  }
+  static ScalablePredicate Next(unsigned vector_bits, unsigned element_bits,
+                                std::span<const std::uint8_t> mask,
+                                std::span<const std::uint8_t> previous) {
+    ScalablePredicate result;
+    result.size_ = ScalablePredicateBytes(vector_bits, {mask, previous});
+    const auto stride = PredicateElementBits(element_bits);
+    // The last selected lane in the old destination determines the
+    // starting point even when that lane is outside the governing mask.
+    unsigned start = vector_bits / 8;
+    while (start) {
+      const auto bit = start - stride;
+      if (previous[bit / 8] & (1u << (bit % 8))) break;
+      start = bit;
+    }
+    for (auto bit = start; bit < vector_bits / 8; bit += stride) {
+      const auto flag = 1u << (bit % 8);
+      if (!(mask[bit / 8] & flag)) continue;
+      result.bytes_[bit / 8] = static_cast<std::uint8_t>(flag);
+      break;
+    }
     return result;
   }
 

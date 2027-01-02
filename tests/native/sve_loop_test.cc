@@ -28,6 +28,8 @@ constexpr Program programs[] = {
     {"reverse_mask", "whilelo p0.s,x0,x1\nrev p0.s,p0.s\ncntp x0,p0,p0.s\nret", 2, 0},
     {"unpack_mask", "whilelo p1.b,x0,x1\npunpklo p0.h,p1.b\ncntp x0,p0,p0.h\nret", 2, 0},
     {"shuffle", "whilelo p0.b,x0,x1\nzip1 p0.b,p0.b,p0.b\ncntp x0,p0,p0.b\nret", 2, 0},
+    {"iterate", "whilelo p1.s,x0,x1\npfalse p2.b\npfirst p2.b,p1,p2.b\nmov x2,#0\nb.none 2f\n"
+                "1: add x2,x2,#1\npnext p2.s,p1,p2.s\nb.any 1b\n2: mov x0,x2\nret", 2, 2},
     {"publish", "incw x0\nwhilelo p0.s,x0,x1\nret", 2, 0}};
 
 struct Input { unsigned start, end; };

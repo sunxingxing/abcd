@@ -85,6 +85,8 @@ enum class Op {
   kScalablePredicateTest,
   kScalablePredicateCount,
   kScalablePredicateLogic,
+  kScalablePredicateFirst,
+  kScalablePredicateNext,
   kScalablePredicateReverse,
   kScalablePredicateUnpack,
   kLoadScalablePredicate,
@@ -439,6 +441,7 @@ struct Operation {
   // and logic adds Pm as extra. Neither fixed-width bank owns them.
   constexpr bool ReadsScalablePredicates() const {
     return op == Op::kScalablePredicateTest || op == Op::kScalablePredicateCount ||
+           op == Op::kScalablePredicateFirst || op == Op::kScalablePredicateNext ||
            op == Op::kScalablePredicateLogic || op == Op::kScalablePredicateUnpack ||
            PermutesScalablePredicates();
   }

@@ -1184,6 +1184,19 @@ native::Decoded DecodeInstruction(std::uint32_t w, std::size_t pc,
     op.flags = test;
     return op;
   }
+  // PFIRST is byte-only. PNEXT takes its element size from bits 23:22.
+  // Both read the old destination before replacing it and NZCV.
+  constexpr unsigned first_mask = 0xfffffe10u, first_word = 0x2558c000u;
+  constexpr unsigned next_mask = 0xff3ffe10u, next_word = 0x2519c400u;
+  if (const bool first = (w & first_mask) == first_word; first || (w & next_mask) == next_word) {
+    if (!features.scalable_vectors) return native::Failure::Disabled(pc, "requires_sve");
+    Operation op{first ? Op::kScalablePredicateFirst : Op::kScalablePredicateNext,
+                 0, w & 15, (w >> 5) & 15, w & 15};
+    op.left_view = op.data_view = native::RegisterView::kScalablePredicate;
+    op.element_bits = first ? 8 : 8u << ((w >> 22) & 3);
+    op.flags = true;
+    return op;
+  }
   // Predicate logical group (Arm A64 XML 2026-03): op, o2 and o3
   // select a Boolean operation; the S slot above SEL is unallocated.
   if ((w & 0xff30c000) == 0x25004000) {
