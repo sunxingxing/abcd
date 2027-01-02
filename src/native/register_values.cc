@@ -3314,8 +3314,17 @@ class RegisterValues {
         return base;
       }
     }
+    const auto raw_input = [&](Id n) -> const Fact& {
+      return values_[uses_[node.first_use + n].definition].fact;
+    };
+    // A complete word can retain its translation or PC anchor. Never
+    // expose linked bits to the byte solver or infer a private frame.
+    const auto address_word = [&](const Fact& value) {
+      return value.kind == Kind::kRelative || value.kind == Kind::kAnchored ||
+             (flow_.TrackExpressions() && value.InputExpression());
+    };
     const auto input = [&](Id n) {
-      auto value = values_[uses_[node.first_use + n].definition].fact;
+      auto value = raw_input(n);
       // Byte-level transfer never implies a constant address. Full-word
       // copies of an input are handled separately from integer facts.
       if (value.SymbolicAddress() &&
@@ -3324,6 +3333,18 @@ class RegisterValues {
       return value;
     };
     if (node.vector && detail::LogicArity(op)) {
+      // An empty immediate mask leaves every lane unchanged. AND, OR
+      // and bit selection also preserve identical input words, even
+      // when the selector itself has no known bytes.
+      const auto& left = raw_input(0);
+      if (address_word(left)) {
+        if (op.immediate && !op.value) return left;
+        if (!op.immediate && (op.op == Op::kAnd || op.op == Op::kOr || op.op == Op::kBitSelect)) {
+          const auto& right = raw_input(1);
+          if (right.kind == Kind::kPending) return {};
+          if (left.SamePayload(right, terms_)) return left;
+        }
+      }
       // The decoder already shifted the immediate within one lane.
       // Repeat that lane within each independently tracked half.
       const Fact exact_zero{0, Kind::kExact};
@@ -3337,6 +3358,9 @@ class RegisterValues {
                          node.input_count == 3 ? input(2) : exact_zero);
     }
     if (const auto permutation = op.Permutation()) {
+      // WritePermutation orders operands by the first and last lane.
+      // A whole-word permutation reads only the first location.
+      if (address_word(raw_input(0)) && PermutedWord(op, node.upper)) return raw_input(0);
       const auto a = input(0);
       const auto b = node.input_count == 1 ? a : input(1);
       if (a.kind == Kind::kPending || b.kind == Kind::kPending) return {};
@@ -3359,17 +3383,11 @@ class RegisterValues {
     if (detail::TransfersBits(op.op) || op.op == Op::kLoad) {
       // Read the selected half, never the old destination. A full lane
       // replacement cannot depend on any byte of that prior definition.
-      if (flow_.TrackExpressions() && op.CopiesAddressWord()) {
-        const auto& source = values_[uses_[node.first_use].definition].fact;
-        if (source.InputExpression()) return source;
-      }
+      if (op.CopiesAddressWord() && address_word(raw_input(0))) return raw_input(0);
       // Compare the entire symbolic value before the byte transfer
       // discards it. Equal base registers alone do not prove equality.
-      if (flow_.TrackExpressions() && AlignedPartialInsert(op)) {
-        const auto& source = values_[uses_[node.first_use].definition].fact;
-        const auto& prior = values_[uses_[node.first_use + 1].definition].fact;
-        if (source.InputExpression() && source.SamePayload(prior, terms_)) return source;
-      }
+      if (AlignedPartialInsert(op) && address_word(raw_input(0)) &&
+          raw_input(0).SamePayload(raw_input(1), terms_)) return raw_input(0);
       const bool lane = op.op == Op::kInsertLane || op.op == Op::kLoad;
       return TransferBits(op, input(0),
                           lane ? input(1) : Fact{0, Kind::kUnknown});

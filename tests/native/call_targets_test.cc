@@ -1245,7 +1245,25 @@ void SealedReads(const Tools& tools, bool big) {
       {"mixed_select", "adr x8,.Lleaf\nmov x9,#0\ntst x0,x1\ncsel x8,x8,x9,eq\nblr x8", unknown_target},
       {"variable_sign", "adr x8,.Lleaf\nmov x9,#0x8000000000000001\nbics xzr,x9,x1,asr #1\n"
                         "csel x8,x8,x0,mi\nblr x8", unknown_target},
-      {"vector", "adr x8,.Lleaf\nfmov d0,x8\nfmov x9,d0\nblr x9", nullptr, unknown_target},
+      {"vector", "adr x8,.Lleaf\nfmov d0,x8\nfmov x9,d0\nblr x9"},
+      {"vector_upper", "adr x8,.Lleaf\nins v31.d[1],x8\nins v31.d[0],x1\numov x9,v31.d[1]\nblr x9"},
+      {"vector_shuffle", "adr x8,.Lleaf\nfmov d0,x8\nzip1 v0.2d,v1.2d,v0.2d\n"
+                         "ext v2.16b,v0.16b,v1.16b,#8\nfmov x9,d2\nblr x9"},
+      {"vector_select", "adr x8,.Lleaf\ndup v0.2d,x8\nadr x9,.Lleaf\nins v1.d[1],x9\n"
+                        "bsl v2.16b,v0.16b,v1.16b\numov x9,v2.d[1]\nblr x9"},
+      {"vector_mask", "adr x8,.Lleaf\nfmov d0,x8\norr v0.2s,#0\nmov v1.8b,v0.8b\nfmov x9,d1\nblr x9"},
+      {"vector_partial_equal", "adr x8,.Lleaf\ndup v0.2d,x8\nins v0.h[2],v0.h[6]\nfmov x9,d0\nblr x9"},
+      {"vector_join", "cbz x0,1f\nadr x8,.Lleaf\nfmov d0,x8\nb 2f\n"
+                      "1: adr x9,.Lleaf\ndup v0.2d,x9\n2: fmov x9,d0\nblr x9"},
+      {"vector_changed", "adr x8,.Lleaf\nfmov d0,x8\nins v0.b[2],w0\nfmov x9,d0\nblr x9", unknown_target},
+      {"vector_narrow", "adr x8,.Lleaf\nfmov d0,x8\numov w9,v0.s[0]\nblr x9", nullptr, unknown_target},
+      {"vector_cross", "adr x8,.Lleaf\nins v0.d[0],x8\next v0.16b,v0.16b,v1.16b,#1\n"
+                       "fmov x9,d0\nblr x9", unknown_target},
+      {"vector_conflict", "adr x8,.Lleaf\nfmov d0,x8\nadr x9,.Lother\nfmov d1,x9\n"
+                          "bsl v2.8b,v0.8b,v1.8b\nfmov x9,d2\nblr x9", unknown_target},
+      {"vector_revoked", "adr x8,.Lleaf\nfmov d0,x8\n1: fmov x9,d0\nfmov d0,x1\ncbnz x0,1b\nblr x9",
+                         unknown_target},
+      {"vector_volatile", "adr x8,.Lleaf\nfmov d0,x8\nbl .Lleaf\nfmov x9,d0\nblr x9", unknown_target},
       {"unavailable", "adr x8,.Lleaf\nldr x8,[sp,x4]\nblr x8", unknown_target},
       {"disjoint_masks", masked(0x100)},
       {"overlapping_masks", masked(0x80), unknown_target},
@@ -1259,6 +1277,43 @@ void SealedReads(const Tools& tools, bool big) {
   }
   program += Function("other", ".Lother: nop\nret");
   Link("sealed", program, big);
+  cli_fixture::RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", "-Bsymbolic",
+                           "sealed.o", "-o", "sealed.so"});
+  const string shared = big ? "sealed-shared-be" : "sealed-shared-le";
+  const auto linked = Entries(tools, "sealed.so", shared);
+  std::ostringstream definitions, checks;
+  definitions << cli_fixture::Read(tools.include) << "\n#include \"abcd/native/vector.h\"\n"
+              << Source(shared, linked.at("leaf"));
+  for (const auto& test : cases) {
+    if (!test.name.starts_with("vector")) continue;
+    const auto& row = linked.at(test.name);
+    Check(row, test.movable, shared);
+    if (test.movable) continue;
+    const auto& edge = row.at("call_summary").at("calls").at(0);
+    Require(edge.at("target_va") == linked.at("leaf").at("va") && edge.at("address_domain") == "image" &&
+            edge.at("target_evidence") == "register_dataflow" && edge.at("function") == 0, row.dump());
+    definitions << '\n' << Source(shared, row);
+    checks << "    run(" << row.at("id").get<string>() << ", " << row.at("va") << "ull);\n";
+  }
+  // Execute the emitted definitions at different biases. The upper bits
+  // must survive even when the link-time address fits in a narrow lane.
+  floating_guest::Write("vector_targets.cc", definitions.str() + R"cpp(
+int main() {
+  for (u64 bias : {0ull, 0x123456780000ull}) for (u64 input : {0ull, 1ull}) {
+    auto run = [&](auto function, u64 address) {
+      RegisterState s;
+      s.literal_pc = bias + address;
+      s.x0 = input;
+      s.vectors[2][1] = 0x55aa55aa55aa55aaull;
+      const auto sp = s.sp, link = s.x30;
+      function(s);
+      if (s.sp != sp || s.x30 != link || s.accesses != 3 || s.x9 != bias + )cpp" +
+      linked.at("leaf").at("va").dump() + "ull) throw 1;\n    };\n" + checks.str() + "  }\n}\n");
+  const auto include = fs::path(tools.include).parent_path().parent_path().parent_path() / "include";
+  cli_fixture::RunChecked({"ccache", tools.compiler, "-std=c++20", "-I", include.string(),
+                           "-c", "vector_targets.cc", "-o", "vector_targets.o"});
+  cli_fixture::RunChecked({tools.compiler, "vector_targets.o", "-o", "vector_targets"});
+  cli_fixture::RunChecked({"./vector_targets"});
   for (bool fixed : {true, false}) {
     const string output = string(fixed ? "sealed-fixed" : "sealed-movable") + (big ? "-be" : "-le");
     const auto rows = Entries(tools, fixed ? "sealed" : "sealed.o", output);
