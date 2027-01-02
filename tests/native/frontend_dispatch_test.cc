@@ -2234,6 +2234,110 @@ int main(){
   RunChecked({"./" + name + "-host"});
 }
 
+void IndexedProfileCalls(const string& cli, const string& compiler, bool big) {
+  const string name = big ? "indexed_call_be" : "indexed_call_le";
+  const string dir = name + "-out", profile = "arm64+bti";
+  Assemble(name, ".hidden local_leaf\n" +
+      Function("invoke", "add x0,x0,#1\nbl local_leaf\nbl local_leaf\nret") +
+      Function("forward", "b local_leaf") + Function("local_leaf", "bti c\nadd x0,x0,#9\nret") +
+      Function("indirect", "adr x3,local_leaf\nbr x3") + Function("external", "b public_leaf") +
+      Function("public_leaf", "bti c\nret") + Function("last_call", "bl local_leaf"), big, "armv8.5-a");
+  RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", name + ".o", "-o", name + ".so"});
+  const auto rows = Export(cli, name + ".so", dir, 3);
+  const auto manifest = Json::parse(Read(dir + "/manifest.json"));
+  Require(rows.size() == 7 && manifest.contains("loaded_profile_call_handoffs"), rows.dump());
+  const auto& table = manifest.at("loaded_profile_call_handoffs").at(profile);
+  Require(table.at("entries") == 4 && table.at("indexed_requests") == 4 &&
+          table.at("destinations") == 1 && !table.at("automatic") &&
+          !table.at("binding_verified") && !table.at("global_dispatch"), table.dump());
+  for (unsigned i : {0u, 1u, 6u}) {
+    const auto& calls = rows[i].at("call_summary").at("calls");
+    Require(calls.size() == (i ? 1u : 2u), calls.dump());
+    for (const auto& edge : calls)
+      Require(edge.at("function") == 2 && edge.at("profile_call_handoff") == profile &&
+              edge.at("profile_call_table") == "loaded_profile_leaves" &&
+              !edge.contains("profile_called_prefix") && !edge.contains("call_handoff"), edge.dump());
+  }
+  for (unsigned i : {3u, 4u})
+    Require(!rows[i].at("call_summary").at("calls").at(0).contains("profile_call_handoff"), rows[i].dump());
+  const auto base = Export(cli, name + ".so", name + "-base", 3, "arm64");
+  Require(!base[0].at("call_summary").at("calls")[0].contains("profile_call_handoff"), base.dump());
+  Write(name + ".cc", "#include <string_view>\nusing u64=unsigned long long;\n"
+      "constexpr u64 caller=" + rows[0].at("va").dump() + "ull,forward=" + rows[1].at("va").dump() +
+      "ull,entry=" + rows[2].at("va").dump() + "ull,last=" + rows[6].at("va").dump() + R"cpp(ull;
+struct RegisterState {
+  u64 x0=5,x30=71,landing=0;
+  void branch_target_identification_at(u64 pc,unsigned kind){
+    if(kind!=1||landing)throw 1;
+    landing=pc;
+  }
+};
+struct Host {
+  u64 bias,returned=0;
+  bool enabled=false,confirmed=false;
+  explicit Host(u64 base):bias(base){}
+  u64 image_load_bias()const{return bias;}
+  bool supports_target_profile(std::string_view p)const{return enabled&&p=="arm64+bti";}
+  bool confirm_call_handoff(const RegisterState&,u64 pc,u64 to,bool tail){
+    return confirmed&&to==bias+entry&&tail==(pc==bias+forward);
+  }
+  void return_to(RegisterState&,u64 pc){returned=pc;}
+};
+)cpp" + "#include \"" + dir + "/" + table.at("path").get<string>() +
+      "\"\nusing Calls=" + table.at("type").get<string>() + R"cpp(<Host>;
+int main(){
+  for(u64 bias:{0ull,0x20000ull})for(u64 pc:{caller+4,caller+8,forward,last}){
+    Calls env(bias);
+    RegisterState s;
+    bool tail=pc==forward;
+    auto go=[&]{return env.try_call_handoff(s,bias+pc,bias+entry,tail);};
+    if(go())return 1;
+    env.enabled=true;
+    if(go())return 2;
+    env.confirmed=true;
+    if(env.try_call_handoff(s,bias+pc,bias+entry,!tail)||
+       env.try_call_handoff(s,bias+pc,bias+entry+4,tail)||
+       env.try_call_handoff(s,bias+caller,bias+entry,false)||s.x0!=5||s.landing||env.returned)return 3;
+    if(!go()||s.x0!=14||s.landing!=bias+entry||env.returned!=71)return 4;
+  }
+}
+)cpp");
+  RunChecked({"ccache", compiler, "-std=c++20", "-c", name + ".cc", "-o", name + "-host.o"});
+  RunChecked({compiler, name + "-host.o", "-o", name + "-host"});
+  RunChecked({"./" + name + "-host"});
+}
+
+void SharedProfileDestinations(const string& cli, unsigned count) {
+  const auto name = "shared_profile_" + std::to_string(count);
+  const auto dir = name + "-out";
+  Assemble(name, ".hidden callee,partial\n" +
+      Function("many", ".rept " + std::to_string(count) + "\nbl callee\n.endr\nb partial") +
+      Function("callee", "bti c\nblr x3\nret") + Function("partial", "bti c\nblr x4") +
+      Function("unbound", "b .Lother") + ".Lother:\nbti c\nadd x0,x0,#1\nret\n",
+      false, "armv8.5-a");
+  RunChecked({"aarch64-linux-gnu-ld", "-shared", name + ".o", "-o", name + ".so"});
+  const auto rows = Export(cli, name + ".so", dir, 3);
+  const auto manifest = Json::parse(Read(dir + "/manifest.json"));
+  const auto& table = manifest.at("loaded_profile_call_handoffs").at("arm64+bti");
+  Require(table.at("entries") == count + 2 && table.at("destinations") == 3 &&
+          table.at("indexed_requests") == count + 1 && table.at("requires_explicit_resume"), table.dump());
+  const auto& sites = rows[0].at("call_summary").at("calls");
+  Require(sites.size() == count + 1, name);
+  for (unsigned i = 0; i <= count; ++i) {
+    const auto& site = sites.at(i);
+    Require(site.at("byte_offset") == i * 4 && site.at("tail") == (i == count) &&
+            site.at("profile_call_handoff") == "arm64+bti" &&
+            site.at("profile_call_table") == (i == count ? "loaded_profile_prefixes" : "loaded_profile_bodies"),
+            site.dump());
+  }
+  const auto& physical = rows[3].at("call_summary").at("calls").at(0);
+  Require(physical.contains("profile_called_prefix") && !physical.contains("profile_call_table"), physical.dump());
+  const auto source = Read(dir + "/" + table.at("path").get<string>());
+  const auto& body = rows[1].at("semantic_verification").at("profile_body").at("open_adapter");
+  const auto include = "#include \"" + body.at("path").get<string>() + "\"";
+  Require(source.find(include) != string::npos && source.find(include) == source.rfind(include), name);
+}
+
 void IndexedProfileEnds(const string& cli, const string& compiler, bool big) {
   const string name = big ? "indexed_end_be" : "indexed_end_le";
   const string dir = name + "-out", profile = "arm64+bti";
@@ -8990,6 +9094,8 @@ int main(int argc, char** argv) try {
   for (bool big : {false, true}) PlatformMachineLeaves(cli, argv[2], big);
   for (bool big : {false, true}) EffectfulGaps(cli, big);
   for (bool big : {false, true}) IndexedProfileEnds(cli, argv[2], big);
+  for (bool big : {false, true}) IndexedProfileCalls(cli, argv[2], big);
+  for (unsigned count : {200u, 201u, 400u, 800u}) SharedProfileDestinations(cli, count);
   for (bool big : {false, true})
     for (unsigned count : {0, 1, 200, 201, 402}) ProfileMachinePrefixes(cli, argv[2], big, count);
   LandingPolicy(cli, argv[2]);

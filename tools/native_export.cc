@@ -4229,9 +4229,12 @@ class ProfileEntries {
     return entry && destinations_.try_emplace(address, index, profile, table, *entry).second;
   }
 
-  const Destination* Find(std::uint64_t address) const {
+  const Destination* Find(const artifact::Backend& backend, std::uint64_t address) const {
     const auto found = destinations_.find(address);
-    return found == destinations_.end() ? nullptr : &found->second;
+    if (found == destinations_.end()) return nullptr;
+    const auto location = backend.LocateCode({address});
+    if (!location || location->offset || location->function != found->second.function) return nullptr;
+    return &found->second;
   }
 
   void Observe(const artifact::Backend& primary, const artifact::Failure& failure,
@@ -5538,9 +5541,16 @@ class CalledPrefixes {
  public:
   void Observe(const artifact::ReadingCall& call, std::size_t function, std::size_t position) {
     if (!call.address || call.target_register || call.requires_preservation ||
-        call.function || call.preemptible || call.imported || call.procedure_definition || call.procedure_resolver ||
+        call.preemptible || call.imported || call.procedure_definition || call.procedure_resolver ||
         call.relocation || call.section_target) return;
-    sites_[call.address->value].calls.push_back({function, position, call.offset, call.tail});
+    const Transfer site{function, position, call.offset, call.tail};
+    if (call.function) {
+      // Indexed entries already delimit physical windows. Never treat a
+      // known callee as an unbound prefix or change discovery boundaries.
+      if (call.image_relative) indexed_calls_[{call.address->value, *call.function}].push_back(site);
+      return;
+    }
+    sites_[call.address->value].calls.push_back(site);
   }
 
   void ObserveEnd(const artifact::OpenImageBinding& binding, std::size_t function) {
@@ -5553,7 +5563,7 @@ class CalledPrefixes {
                const LoadedDispatch& bodies,
                const LoadedDispatch& prefixes, const LoadedDispatch& leaves,
                const ProfileEntries& alternatives) const {
-    if (sites_.empty()) return true;
+    if (sites_.empty() && indexed_calls_.empty()) return true;
     std::vector<artifact::VirtualAddress> targets;
     targets.reserve(sites_.size());
     LoadedDispatch handoffs(LoadedDispatch::Scope::kHandoff);
@@ -5561,6 +5571,7 @@ class CalledPrefixes {
     struct ProfileTables {
       LoadedDispatch ends{LoadedDispatch::Scope::kProfileExtent};
       LoadedDispatch calls{LoadedDispatch::Scope::kCallHandoff};
+      std::size_t indexed_requests = 0;
     };
     std::map<std::string, ProfileTables> profiles;
     const auto describe_end = [&](std::uint64_t address, const auto& sites,
@@ -5615,10 +5626,8 @@ class CalledPrefixes {
       // The selected prefix (including any confirmed inert span) ends
       // exactly at the alternate entry. Never infer a binding from an
       // interior address, a profile name or an ABI-only definition.
-      const auto* alternate = alternatives.Find(to);
+      const auto* alternate = alternatives.Find(backend, to);
       if (!alternate) return target != nullptr;
-      const auto location = backend.LocateCode({to});
-      if (!location || location->offset || location->function != alternate->function) return target != nullptr;
       ok = describe_end(address, sites, alternate->entry,
                         {{"table", alternate->table}, {"function", alternate->function}},
                         span, alternate->profile);
@@ -5627,6 +5636,37 @@ class CalledPrefixes {
     for (const auto& [address, sites] : sites_) {
       if (!indexed(address, sites, nullptr)) targets.push_back({address});
       if (!ok) return false;
+    }
+    const auto describe_calls = [&](std::span<const Transfer> calls, std::uint64_t address,
+                                    const LoadedDispatch::Entry& target, const std::string& profile,
+                                    auto record) {
+      for (const auto& site : calls) {
+        // Only the caller's own published adapter proves the physical
+        // sequence, including the PC, transfer kind and rebased destination.
+        const auto kind = loaded[site.function];
+        if (kind != LoadedEntry::kBody && kind != LoadedEntry::kPrefix) continue;
+        const auto& fn = backend.Functions()[site.function];
+        const auto* start = std::get_if<artifact::VirtualAddress>(&fn.start);
+        if (!start || site.offset >= fn.code.size() || site.offset > UINT64_MAX - start->value) continue;
+        const auto* source = (kind == LoadedEntry::kBody ? bodies : prefixes).Find(start->value);
+        auto& table = profile.empty() ? transfers : profiles[profile].calls;
+        if (!source || !table.IncludeHandoff(start->value + site.offset, *source, address,
+                                             target, nullptr, site.tail)) return false;
+        auto& edge = entries.at(site.function).at("call_summary").at("calls").at(site.position);
+        record(edge);
+      }
+      return true;
+    };
+    for (const auto& [key, calls] : indexed_calls_) {
+      const auto [address, index] = key;
+      const auto* alternate = alternatives.Find(backend, address);
+      if (!alternate || alternate->function != index) continue;
+      const auto record = [&](Json& edge) {
+        edge["profile_call_handoff"] = alternate->profile;
+        edge["profile_call_table"] = alternate->table;
+        ++profiles[alternate->profile].indexed_requests;
+      };
+      if (!describe_calls(calls, address, alternate->entry, alternate->profile, record)) return false;
     }
     const auto description = backend.Describe();
     const auto publish = [&](const std::string& profile, artifact::CalledPrefix&& prefix) {
@@ -5754,26 +5794,11 @@ class CalledPrefixes {
         ok = false;
         return;
       }
-      for (const auto& site : sites.calls) {
-        // Only the caller's own published adapter proves the physical
-        // sequence, including the PC, transfer kind and rebased destination.
-        const auto kind = loaded[site.function];
-        if (kind != LoadedEntry::kBody && kind != LoadedEntry::kPrefix) continue;
-        const auto& fn = backend.Functions()[site.function];
-        const auto* start = std::get_if<artifact::VirtualAddress>(&fn.start);
-        if (!start || site.offset >= fn.code.size() || site.offset > UINT64_MAX - start->value) continue;
-        const auto* source = (kind == LoadedEntry::kBody ? bodies : prefixes).Find(start->value);
-        auto& table = profile.empty() ? transfers : profiles[profile].calls;
-        if (!source || !table.IncludeHandoff(start->value + site.offset, *source, binding.entry,
-                                             target, nullptr, site.tail)) {
-          ok = false;
-          return;
-        }
-        auto& edge = entries.at(site.function).at("call_summary").at("calls").at(site.position);
+      ok = describe_calls(sites.calls, binding.entry, target, profile, [&](Json& edge) {
         if (profile.empty()) edge["call_handoff"] = true;
         else if (additional) edge["additional_profile_call_handoffs"][profile] = name;
         else edge["profile_call_handoff"] = profile;
-      }
+      });
     };
     backend.RecoverCalledPrefixes(targets, [&](artifact::CalledPrefix&& prefix) {
       publish({}, std::move(prefix));
@@ -5784,6 +5809,11 @@ class CalledPrefixes {
     for (const auto& [profile, tables] : profiles) {
       if (!ok || !tables.calls.Publish(directory, manifest, profile, ordinal) ||
           !tables.ends.Publish(directory, manifest, profile, ordinal)) return false;
+      if (tables.indexed_requests) {
+        auto& table = manifest.at("loaded_profile_call_handoffs").at(profile);
+        table["indexed_requests"] = tables.indexed_requests;
+        table["hit"] = "one_confirmed_destination";
+      }
       ++ordinal;
     }
     return ok && handoffs.Publish(directory, manifest) && transfers.Publish(directory, manifest);
@@ -5799,6 +5829,7 @@ class CalledPrefixes {
     std::vector<std::pair<std::size_t, std::uint64_t>> ends;
   };
   std::map<std::uint64_t, Sites> sites_;
+  std::map<std::pair<std::uint64_t, std::size_t>, std::vector<Transfer>> indexed_calls_;
 };
 
 // A call-free reading can be identical to the already solved entry
