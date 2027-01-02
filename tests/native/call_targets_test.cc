@@ -171,6 +171,7 @@ void VectorBases(const Tools& tools, bool big) {
        Function("mixed", "ldr q1,[x2]\nstr w3,[x2,#8]\nblr x5\nret") +
        Function("expired", "blr x5\nldr d0,[x1]\nret") +
        Function("updated", "ldr q0,[x2],#16\nstr q0,[x2]\nblr x5\nret") +
+       Function("dynamic_update", "ld1 {v0.16b},[x2],x4\nstr q0,[x2]\nblr x5\nret") +
        Function("narrow", "mov w9,w6\nstr s9,[x9,#12]\nblr x5\nret") +
        Function("interleaved", "st2 {v0.2d,v1.2d},[x2]\nblr x5\nret"), big);
   const auto rows = Entries(tools, name, output);
@@ -200,7 +201,11 @@ void VectorBases(const Tools& tools, bool big) {
   const auto& mixed = bases("mixed").front();
   Require(mixed.at("read") && mixed.at("write") && !mixed.contains("members") &&
           !mixed.contains("fixed_access"), mixed.dump());
-  for (auto symbol : {"expired", "updated", "narrow", "interleaved"})
+  const auto& advanced = bases("updated").front();
+  Require(advanced.at("register") == 2 && advanced.at("fixed_access") ==
+          Json{{"bits", 128}, {"displacement", 16}, {"read", false}, {"write", true}} &&
+          !advanced.contains("members"), advanced.dump());
+  for (auto symbol : {"expired", "dynamic_update", "narrow", "interleaved"})
     Require(!reading(symbol).contains("entry_bases"), reading(symbol).dump());
   const auto code = cli_fixture::Read(fs::path(output) / reading("wide").at("path").get<string>());
   Require(code.find("object1.field_0.load_") != string::npos &&
@@ -382,6 +387,18 @@ void ImageBases(const Tools& tools, bool big) {
       Function("pair_both", "ldp x6,x7,[x2,#8]\nldr w9,[x7]\nblr x6\nret") +
       Function("pair_killed", "ldp x6,x7,[x2,#8]\nmov x6,x1\nblr x6\nret") +
       Function("shifted_single", "add x8,x4,#16\nldr w2,[x8,#8]\nblr x3\nret") +
+      Function("cursor_chain", "ldr w8,[x0],#8\nldrh w7,[x0,#-2]!\nldr w6,[x0,#4]\nblr x3\nret") +
+      Function("cursor_pair", "ldp x8,x9,[x1],#16\nldr w6,[x1,#8]\nblr x3\nret") +
+      Function("cursor_vector", "ldr q1,[x1,#16]!\nldr w6,[x1,#8]\nblr x3\nret") +
+      Function("cursor_store", "str x7,[x1],#16\nldr w6,[x1,#8]\nblr x3\nret") +
+      Function("cursor_join", "cbz x2,1f\nldr x8,[x1],#16\nb 2f\n1: add x1,x1,#16\n"
+                              "2: ldr w6,[x1,#8]\nblr x3\nret") +
+      Function("cursor_conflict", "cbz x2,1f\nldr x8,[x1],#16\n1: ldr w6,[x1,#8]\nblr x3\nret") +
+      Function("cursor_loop", "1: ldr x8,[x1],#16\nldr w6,[x1,#8]\ncbnz x2,1b\nblr x3\nret") +
+      Function("cursor_call", "ldr x8,[x1],#16\nblr x3\nldr w6,[x1,#8]\nret") +
+      Function("cursor_data", "ldr x8,[x1],#16\nldr w6,[x8,#8]\nblr x3\nret") +
+      Function("cursor_array", "ldr x8,[x1],#8\nldr w6,[x1,x2,lsl #2]\nblr x3\nret") +
+      Function("cursor_overlap", "ldr w6,[x1,#8]\nldr x8,[x1],#10\nstrh w6,[x1]\nblr x3\nret") +
       Function("rebased_single", "mov x10,x1\nsub x0,x0,#8\nmov x1,x2\nldrsh x6,[x0,#6]\n"
                                  "strh w6,[x10,#4]\nblr x3\nret") +
       Function("shifted_replay", "ldr w8,[x1]\nadd x9,x0,#8\nldursh x6,[x9,#-10]\n"
@@ -444,6 +461,21 @@ void ImageBases(const Tools& tools, bool big) {
           pair_text.find("object2.field_minus_16.address") != string::npos &&
           pair_text.find("/* field_minus_12 */") != string::npos, pair_text);
   const auto& single = bases_of("shifted_single").front();
+  for (auto symbol : {"cursor_pair", "cursor_vector", "cursor_store", "cursor_join"}) {
+    const auto text = reading_text(symbol);
+    Require(text.find("GuestField<32> entry1_field_24{s.x1 + 24ull}") != string::npos &&
+            text.find("entry1_field_24.load_") != string::npos, string(symbol) + text);
+  }
+  const auto cursor_chain = reading_text("cursor_chain");
+  Require(cursor_chain.find("entry0_field_10.load_") != string::npos, cursor_chain);
+  const auto cursor_array = reading_text("cursor_array");
+  Require(cursor_array.find("entry1_plus_8_elements32{s.x1 + 8ull}") != string::npos &&
+          cursor_array.find("entry1_plus_8_elements32[") != string::npos, cursor_array);
+  const auto& cursor_overlap = bases_of("cursor_overlap").front();
+  Require(cursor_overlap.at("read") && cursor_overlap.at("write") && !cursor_overlap.contains("members") &&
+          !cursor_overlap.contains("fixed_access") && !cursor_overlap.contains("repeated_access"), cursor_overlap.dump());
+  for (auto symbol : {"cursor_conflict", "cursor_loop", "cursor_call", "cursor_data"})
+    Require(!rows.at(symbol).at("reading").contains("entry_bases"), string(symbol) + reading_text(symbol));
   Require(single.at("register") == 4 && single.at("fixed_access").at("displacement") == 24, single.dump());
   const auto& overlap = bases_of("shifted_conflict").front();
   Require(overlap.at("read") && overlap.at("write") && !overlap.contains("fixed_access") &&
@@ -530,7 +562,32 @@ static void run(RegisterState& s) {
 )" + reading_text("pair_cursor") + R"(
 }
 };
+struct Chain {
+static RegisterState normal_return_of(u64 target, RegisterState s, unsigned offset) {
+  if (target != 16 || offset != 12 || s.accesses != 3 || s.x0 != 38) throw 2;
+  s.x0 = 99;
+  return s;
+}
+static void run(RegisterState& s) {
+  unsigned site;
+)" + cursor_chain + R"(
+}
+};
 int main() {
+  for (int fault : {-1, 0, 1, 2}) {
+    RegisterState s;
+    s.x0 = 32; s.fault = fault;
+    constexpr bool big = )" + string(big ? "true" : "false") + R"(;
+    s.memory[32 + (big ? 3 : 0)] = 11;
+    s.memory[38 + (big ? 1 : 0)] = 22;
+    s.memory[42 + (big ? 3 : 0)] = 33;
+    try { Chain::run(s); if (fault >= 0) return 9; }
+    catch (int error) { if (error != 1 || fault < 0) return 10; }
+    if (s.accesses != unsigned(fault < 0 ? 3 : fault + 1) ||
+        s.x0 != (fault < 0 ? 99 : fault == 0 ? 32 : fault == 1 ? 40 : 38) ||
+        s.x8 != (fault == 0 ? 0 : 11) || s.x7 != (fault == 0 || fault == 1 ? 0 : 22) ||
+        s.x6 != (fault < 0 ? 33 : 0)) return 11;
+  }
   for (int fault : {-1, 0, 1, 2}) {
     RegisterState s;
     s.x0 = 0; s.x2 = 16; s.fault = fault;
@@ -729,6 +786,8 @@ void RepeatedFieldScale(const Tools& tools, bool big) {
                Function("adjusted" + id, "add x9,x2,#8\n" + adjusted) +
                Function("conflicting" + id, "add x9,x2,#16\n" + adjusted) +
                Function("arrays" + id, arrays + "blr x3\nret") +
+               Function("cursors" + id, ".rept " + id +
+                        "\nldrb w8,[x2],#1\n.endr\nldr w6,[x2,#4]\nblr x3\nret") +
                Function("steps" + id, "mov x9,x2\n.rept " + id +
                         "\nadd x9,x9,#8\n.endr\nldr x8,[x9,#8]\nblr x3\nret") +
                Function("reads" + id, reads + "blr x3\nret") +
@@ -750,6 +809,9 @@ void RepeatedFieldScale(const Tools& tools, bool big) {
             joined.at("repeated_access").at("displacement") == 12 &&
             !rows.at("diverging" + id).at("reading").contains("entry_bases"), joined.dump());
     const auto& steps = rows.at("steps" + id).at("reading").at("entry_bases").front();
+    const auto& cursor_base = rows.at("cursors" + id).at("reading").at("entry_bases").front();
+    Require(cursor_base.at("register") == 2 && cursor_base.at("fixed_access").at("displacement") == count + 4,
+            cursor_base.dump());
     const auto& array_view = rows.at("arrays" + id).at("reading");
     const auto array_text = cli_fixture::Read(fs::path(output) / array_view.at("path").get<string>());
     const auto& arrays = array_view.at("entry_bases").front();

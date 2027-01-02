@@ -3927,6 +3927,9 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
   auto tail = tails.begin();
   auto memory_call = state_calls.begin();
   auto* origins = layout && mode == JoinMode::kStateRegions ? layout->reading_origins : nullptr;
+  // Only the entry-address projection may follow these state-only
+  // definitions. They never identify a scalar result of the transfer.
+  std::pmr::map<Id, Id> cursor_sites(&memory_);
   bool extra_writebacks = false;
   const bool track_pairs = mode == JoinMode::kStateRegions && layout &&
                            (ReadingPairs(layout) || (!layout->points.empty() && layout->reading_calls.empty())) &&
@@ -4090,6 +4093,13 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
         define(reg);
       };
       if (effect.defines && tracked_.Has(op.dst)) bind_success(op.dst);
+      if (origins && plan[i].right > zero && WritebackField(op)) {
+        // The old base is already bound. A fault cannot reach this edge.
+        // Keep the new version available for subsequent register kills.
+        const auto cursor = Slot(block, op.left) = fresh();
+        cursor_sites.emplace(cursor, static_cast<Id>(i));
+        available.Add(op.left);
+      }
       if (track_pairs && PairLoad(op, effect)) {
         // Both components are born only after a successful access. Their
         // register versions are independent even though the site is shared.
@@ -4268,6 +4278,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
   // layout. A reordered region or loop needs independent storage.
   std::uint32_t from_result = 0, to_result = 0;
   graph::DisjointSets webs(count, &memory_);
+  for (const auto& [id, site] : cursor_sites) webs.Connect(id, unknown);
   Id entry_end = track_pairs && layout->ranges.empty() && first_[0] == absent &&
                          (layout->points.empty() || layout->points.front().loop == LoopKind::kNone)
                      ? absent : 0;
@@ -4386,7 +4397,10 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     work.pop_back();
     auto& value = info[id];
     value.queued = false;
-    if (value.first == absent) return {};  // Unsealed predecessor domain.
+    if (value.first == absent) {
+      if (cursor_sites.contains(id)) continue;  // Effect operands are already live.
+      return {};  // Unsealed predecessor domain.
+    }
     if (!value.count) {
       if (value.demand == Demand::kReturned && flow_.graph[value.first].operation->bits != 32)
         wide_return = true;
@@ -4936,6 +4950,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     std::pmr::vector<EntryAddress> addresses(&memory_);
     struct EntryAddresses {
       const EntryOrigins& origins;
+      const decltype(cursor_sites)& cursors;
       decltype(representatives)& ids;
       std::pmr::vector<EntryAddress>& values;
       Id Canonical(EntryAddress address) const {
@@ -4944,21 +4959,28 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
         return it->second;
       }
       auto size() const { return origins.size(); }
+      Id Site(Id id) const {
+        const auto site = origins.info[id].first;
+        return site == absent ? cursors.at(id) : site;
+      }
       bool Transforms(Id id) const {
         const auto& value = origins.info[id];
         const auto site = value.first;
+        if (site == absent) return cursors.contains(id);
         return !value.count && site < origins.bindings.size() &&
                origins.bindings[site].destination == id && origins.UnaryStep(site) &&
                ImmediateAddressStep(*origins.flow.graph[site].operation);
       }
       Id Transform(Id id, Id input) const {
-        const auto& op = *origins.flow.graph[origins.info[id].first].operation;
+        const auto& op = *origins.flow.graph[Site(id)].operation;
         const auto [entry, delta] = values[input];
+        if (op.memory.Writeback())
+          return Canonical({entry, delta + static_cast<std::uint64_t>(op.displacement)});
         return Canonical({entry, ScalarTransfer::Evaluate(op, delta, 0)});
       }
       ir::PhiRow Row(Id id) const {
         if (!Transforms(id)) return origins.Row(id);
-        const auto site = origins.info[id].first;
+        const auto site = Site(id);
         if (origins.uses.size() >= absent - site) return {};
         return {static_cast<Id>(origins.uses.size() + site), 1};
       }
@@ -5044,7 +5066,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
           const bool project = !indexed || detail::ReadingElementBytes(access, roles_);
           if (!base && project) {
             if (!address_search)
-              address_search.emplace(EntryAddresses{sealed, representatives, addresses}, &memory_);
+              address_search.emplace(EntryAddresses{sealed, cursor_sites, representatives, addresses}, &memory_);
             const auto address = (*address_search)({absent, id});
             if (address != absent) {
               const auto [root, delta] = addresses[address];
