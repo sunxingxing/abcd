@@ -1402,7 +1402,7 @@ void PlanReadingElements(const Flow& flow, const RegisterRoles& roles, ControlLa
       const auto bit = std::uint32_t{1} << (access.entry_object - 1);
       if (op.memory.mode == AddressMode::kRegisterOffset) {
         if (const auto bytes = element_bytes(op)) {
-          reading.entry_arrays[std::countr_zero(bytes)] |= bit;
+          reading.entry_arrays.insert({bytes, access.entry_object - 1u, reading.EntryDelta(site)});
           subscript(access, op);
         } else {
           access.entry_object = 0;

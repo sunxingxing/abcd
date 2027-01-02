@@ -478,6 +478,81 @@ void ImageBases(const Tools& tools, bool big) {
   }
 }
 
+void ShiftedArrays(const Tools& tools, bool big) {
+  const string name = big ? "arrays-be" : "arrays-le";
+  const string output = name + "-out";
+  floating_guest::Assemble(name,
+      Function("multiple", "add x9,x0,#13\nsub x10,x0,#8\nmov x11,x9\n"
+               "ldr w6,[x9,w1,sxtw #2]\nstr w6,[x10,x2,lsl #2]\n"
+               "ldr w7,[x11,w1,uxtw #2]\nstr w7,[x0,x2,lsl #2]\nblr x3\nret") +
+      Function("adjusted", "add x9,x4,#16\nldr w0,[x9,w1,uxtw #2]\nblr x3\nret") +
+      Function("variable", "add x9,x4,x2\nldr w0,[x9,w1,uxtw #2]\nblr x3\nret") +
+      Function("expired", "sub x9,x4,#16\nblr x3\nldr w0,[x9,w1,uxtw #2]\nret") +
+      Function("narrow", "add w9,w4,#16\nldr w0,[x9,w1,uxtw #2]\nblr x3\nret") +
+      Function("unnatural", "add x9,x4,#16\nldr w0,[x9,x1]\nblr x3\nret"), big);
+  cli_fixture::RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", "--no-relax",
+                           "-o", name, name + ".o"});
+  const auto rows = Entries(tools, name, output);
+  const auto body = [&](const string& symbol) {
+    return cli_fixture::Read(fs::path(output) / rows.at(symbol).at("reading").at("path").get<string>());
+  };
+  const auto text = body("multiple");
+  const string positive = "GuestArray<32> entry0_plus_13_elements32{s.x0 + 13ull}";
+  Require(text.find(positive) != string::npos && text.find(positive) == text.rfind(positive) &&
+          text.find("GuestArray<32> entry0_minus_8_elements32{s.x0 - 8ull}") != string::npos &&
+          text.find("GuestArray<32> entry0_elements32{s.x0}") != string::npos, text);
+  const auto& base = rows.at("multiple").at("reading").at("entry_bases").front();
+  Require(base.at("register") == 0 && base.at("read") && base.at("write") && base.at("indexed") &&
+          base.at("strides_bytes") == Json::array({4}) && !base.contains("members"), base.dump());
+  const auto single = body("adjusted");
+  Require(single.find("entry4_plus_16_elements32[u32(s.x1)].load_") != string::npos &&
+          single.find("at(+4, read_u32(entry4_plus_16_elements32[u32(s.x1)]))") != string::npos &&
+          single.find("entry4_elements32") == string::npos, single);
+  for (auto symbol : {"variable", "expired", "narrow", "unnatural"})
+    Require(body(symbol).find("_elements32") == string::npos, body(symbol));
+  floating_guest::Write("arrays.cc", "#define ABCD_TEST_ACCESS_TRACE\n" + cli_fixture::Read(tools.include) + R"(
+#include "abcd/native/guest_field.h"
+struct Trace : RegisterState::AccessObserver {
+  unsigned events = 0;
+  void Before(const RegisterState& s, u64 address, unsigned bytes, bool write, std::array<u64, 2>) override {
+    // The two loads extend the same low word in different ways.
+    const u64 expected[]{s.x1 == 1 ? 49ull : 41ull, 36, s.x1 == 1 ? 49ull : 45ull + 4 * 0xffffffffull, 44};
+    if (events >= 4 || expected[events] != address || bytes != 4 || write != bool(events % 2)) throw 2;
+    ++events;
+  }
+};
+RegisterState normal_return_of(u64 target, RegisterState s, unsigned at) {
+  if (target != 16 || at != 28 || s.accesses != 4) throw 3;
+  s.x3 = 99;
+  return s;
+}
+void return_to(u64, const RegisterState&) {}
+void run(RegisterState& s) {
+  unsigned site;
+)" + text + R"(
+}
+int main() {
+  for (int fault = -1; fault < 4; ++fault) {
+    RegisterState s;
+    Trace trace;
+    s.observer = &trace;
+    s.x0 = 32; s.x1 = fault == 2 ? 0xffffffffull : 1; s.x2 = 3;
+    s.memory[49] = 17; s.memory[41] = 29; s.fault = fault;
+    try { run(s); if (fault >= 0) return 1; }
+    catch (int error) { if (error != 1 || fault < 0) return 2; }
+    if (trace.events != unsigned(fault < 0 ? 4 : fault + 1) || s.accesses != trace.events) return 3;
+    if (s.memory[36] != (fault == 2 ? 29 : fault < 0 || fault > 1 ? 17 : 0)) return 4;
+    if (s.memory[44] != (fault < 0 ? 17 : 0) || s.x3 != (fault < 0 ? 99 : 16)) return 5;
+  }
+}
+)");
+  const auto include = fs::path(tools.include).parent_path().parent_path().parent_path() / "include";
+  cli_fixture::RunChecked({"ccache", tools.compiler, "-std=c++20", "-I", include.string(),
+                           "-c", "arrays.cc", "-o", "arrays.o"});
+  cli_fixture::RunChecked({tools.compiler, "arrays.o", "-o", "arrays"});
+  cli_fixture::RunChecked({"./arrays"});
+}
+
 void RepeatedFieldScale(const Tools& tools, bool big) {
   const string name = big ? "repeat-be" : "repeat-le";
   const string output = name + "-out";
@@ -486,7 +561,11 @@ void RepeatedFieldScale(const Tools& tools, bool big) {
   for (auto count : counts) {
     const auto id = std::to_string(count);
     const string reads = ".rept " + id + "\nldr w8,[x2,#12]\n.endr\n";
+    string arrays;
+    for (unsigned i = 1; i <= count; ++i)
+      arrays += "add x9,x4,#" + std::to_string(i) + "\nldr w8,[x9,x1,lsl #2]\nstr w8,[x9,x2,lsl #2]\n";
     program += ".hidden reads" + id + "\n" +
+               Function("arrays" + id, arrays + "blr x3\nret") +
                Function("steps" + id, "mov x9,x2\n.rept " + id +
                         "\nadd x9,x9,#8\n.endr\nldr x8,[x9,#8]\nblr x3\nret") +
                Function("reads" + id, reads + "blr x3\nret") +
@@ -501,6 +580,19 @@ void RepeatedFieldScale(const Tools& tools, bool big) {
     const auto id = std::to_string(count);
     const auto& base = rows.at("reads" + id).at("reading").at("entry_bases").front();
     const auto& steps = rows.at("steps" + id).at("reading").at("entry_bases").front();
+    const auto& array_view = rows.at("arrays" + id).at("reading");
+    const auto array_text = cli_fixture::Read(fs::path(output) / array_view.at("path").get<string>());
+    const auto& arrays = array_view.at("entry_bases").front();
+    Require(arrays.at("register") == 4 && arrays.at("strides_bytes") == Json::array({4}), arrays.dump());
+    const string prefix = "GuestArray<32> entry4_plus_";
+    std::size_t cursor = 0;
+    for (unsigned i = 1; i <= count; ++i) {
+      const auto position = array_text.find(prefix, cursor);
+      const string expected = prefix + std::to_string(i) + "_elements32{s.x4 + " + std::to_string(i) + "ull}";
+      Require(position != string::npos && array_text.compare(position, expected.size(), expected) == 0, expected);
+      cursor = position + expected.size();
+    }
+    Require(array_text.find(prefix, cursor) == string::npos, id);
     Require(steps.at("register") == 2 && steps.at("fixed_access").at("displacement") == (count + 1) * 8,
             steps.dump());
     const auto loads = cli_fixture::Read(fs::path(output) /
@@ -2436,6 +2528,7 @@ int main(int argc, char** argv) try {
     LocalText(tools, big);
     ImageBases(tools, big);
     RepeatedFieldScale(tools, big);
+    ShiftedArrays(tools, big);
     ReadingControl(tools, big);
     CallbackArguments(tools, big);
     RegisterJumps(tools, big);

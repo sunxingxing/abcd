@@ -4977,13 +4977,15 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       const bool indexed = access.memory.mode == AddressMode::kRegisterOffset;
       if (origins && access.ReadingFieldAccess() && id > zero) {
         auto origin = entries({absent, id});
-        if (origin == absent && !indexed) {
+        if (origin == absent && (!indexed || detail::ReadingElementBytes(access, roles_))) {
           if (!search) search.emplace(bases, &memory_);
           const auto base = adjusted_base((*search)(bases.Origin(id))).source;
           if (base && base->kind == Source::Kind::kEntry && !base->computed_index) {
             const auto delta = std::bit_cast<std::int64_t>(base->value);
             const auto offset = ir::MemoryRange::Shift(access.AccessDisplacement(), delta);
-            if (offset && ir::MemoryRange::Project(*offset, access.TransferSequence())) {
+            // Indexed accesses retain their live subscript. Only the
+            // constant part of their base belongs to the entry view.
+            if (indexed || (offset && ir::MemoryRange::Project(*offset, access.TransferSequence()))) {
               origin = entry[base->reg];
               if (delta) origins->entry_deltas.emplace(site, delta);
             }
@@ -7028,7 +7030,8 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
       written |= address_bases & convention.inputs;
       // The only read of an entry register may be the first adjustment
       // or a copy feeding it. Nomination never implies preservation.
-      if ((target_bases || (fixed_bases & (offset_bases | updates | full_copies))) && adjustment_inputs)
+      if ((target_bases || ((fixed_bases | indexed_bases) & (offset_bases | updates | full_copies))) &&
+          adjustment_inputs)
         written |= (adjustment_inputs | copied_inputs) & convention.inputs;
       if (observed_bases || std::popcount(seen_bases) > 1 || (full_copies & address_bases))
         written |= copied_inputs & convention.inputs;
@@ -7039,7 +7042,7 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
   // them independently of any mutable storage or preserved call state.
   if (state_reading && flow.calls.empty() && seen_bases) {
     written |= (fixed_bases | indexed_bases | observed_bases | copied_inputs) & convention.inputs;
-    if (fixed_bases & (offset_bases | updates | full_copies))
+    if ((fixed_bases | indexed_bases) & (offset_bases | updates | full_copies))
       written |= adjustment_inputs & convention.inputs;
   }
   // Without a result definition, only read-after-write candidates and

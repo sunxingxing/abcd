@@ -4,9 +4,11 @@
 #pragma once
 #include <array>
 #include <bit>
+#include <compare>
 #include <cstddef>
 #include <map>
 #include <optional>
+#include <set>
 #include <span>
 #include <variant>
 #include <vector>
@@ -684,8 +686,20 @@ struct ReadingOrigins {
   std::uint32_t vector_words = 0;
   std::vector<std::uint32_t> vector_refresh{};  // parallel to reading_calls when needed
   std::uint32_t entry_indices = 0;
-  // One mask per log2 byte stride. Multiple widths may alias the same base.
-  artifact::ReadingStrides entry_arrays{};
+  // One address view per origin and natural stride. Different views may
+  // alias, and equal origins do not imply equal index values.
+  struct EntryArray {
+    unsigned bytes, reg;
+    std::int64_t delta;
+    auto operator<=>(const EntryArray&) const = default;
+  };
+  std::set<EntryArray> entry_arrays{};
+  artifact::ReadingStrides EntryStrides() const {
+    artifact::ReadingStrides strides{};
+    for (const auto& array : entry_arrays)
+      strides[std::countr_zero(array.bytes)] |= std::uint32_t{1} << array.reg;
+    return strides;
+  }
   std::vector<artifact::ReadingRecord> records{};
   std::vector<artifact::ReadingAccess> fixed_accesses{};
   // Only adjusted entry-relative operands, keyed by projection site.

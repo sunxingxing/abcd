@@ -3888,7 +3888,7 @@ void CallIndex::ReadControl(std::size_t index, Flow& flow,
   // carry entry evidence when an overlap withdraws the record layout.
   const bool entry_layout = !origins.records.empty() || !origins.entry_deltas.empty() ||
       std::ranges::any_of(origins.fixed_accesses, [](const auto& field) { return field.sites > 1; }) ||
-      std::ranges::any_of(origins.entry_arrays, [](auto mask) { return mask != 0; });
+      !origins.entry_arrays.empty();
   if (evidence.prepared_entry && !entry_layout &&
       std::ranges::none_of(layout.scalars.bindings, [](const auto& binding) {
         return binding.destination && !binding.dead && !binding.discard_result &&
@@ -3924,7 +3924,7 @@ void CallIndex::ReadControl(std::size_t index, Flow& flow,
                                                     load.source, std::move(load.pointee), std::move(load.accesses),
                                                     !load.address});
     evidence.reading_addresses = {origins.entry_bases, std::move(origins.records),
-                                  std::move(origins.fixed_accesses), origins.entry_arrays};
+                                  std::move(origins.fixed_accesses), origins.EntryStrides()};
     evidence.reading_stack_writes = std::move(origins.stack_writes);
     const auto& fn = functions_[index];
     if (!evidence.reading.empty() && summary.reading_omits_handlers &&
