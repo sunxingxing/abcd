@@ -682,7 +682,10 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
     copied = word_origin(0);
     upper = word_origin(1);
   }
-  if (native::PreservesEqualLanes(op)) {
+  if (native::PreservesMaskedLanes(op)) {
+    copied = entry_origin(VectorLowId(op.left));
+    if (op.bits == 128) upper = entry_origin(VectorHighId(op.left));
+  } else if (native::PreservesEqualLanes(op)) {
     const auto left = entry_origin(VectorLowId(op.left));
     if (left && left == entry_origin(VectorLowId(op.right))) copied = left;
     if (op.bits == 128) {

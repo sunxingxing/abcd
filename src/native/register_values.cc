@@ -3344,7 +3344,7 @@ class RegisterValues {
     };
     if (node.vector && detail::VectorWordArity(op)) {
       const auto& left = raw_input(0);
-      if (op.immediate && !op.value && address_word(left)) return left;
+      if (PreservesMaskedLanes(op) && address_word(left)) return left;
       // Compare complete words before reducing symbolic values to bytes.
       // Unknown bits in a lane can affect even its known bytes via carries.
       if (PreservesEqualLanes(op)) {

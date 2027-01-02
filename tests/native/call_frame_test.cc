@@ -75,6 +75,9 @@ constexpr FrameCase accepted[]{
     {"vector_copy", "fmov d0,x20\nmov x20,x1\nfmov d31,d0\nfmov x20,d31"},
     {"vector_origin", "fmov x9,d8\nfmov d8,x2\nfmov d8,x9"},
     {"vector_move", "mov v31.16b,v8.16b\nfmov d8,x2\nmov v8.8b,v31.8b"},
+    {"vector_zero_mask", "orr v8.2s,#0,lsl #24\nbic v9.4h,#0,lsl #8"},
+    {"vector_zero_halves", "fmov d2,x20\nins v2.d[1],x21\nbic v2.4s,#0\norr v2.8h,#0\n"
+                           "mov x20,x0\nmov x21,x1\nfmov x20,d2\numov x21,v2.d[1]"},
     {"vector_meet", "fmov d1,x19\nfmov d2,x19\nmov x19,x0\nand v3.8b,v1.8b,v2.8b\nfmov x19,d3"},
     {"vector_select", "fmov d1,x21\nfmov d2,x21\nmov x21,x0\nbsl v0.16b,v1.16b,v2.16b\nfmov x21,d0"},
     {"vector_merge", "mov v0.8b,v9.8b\nbit v9.8b,v0.8b,v2.8b\nbif v9.8b,v0.8b,v3.8b"},
@@ -178,6 +181,8 @@ constexpr FrameCase unsafe_saves[]{
     {"vector_mask", "fmov d1,x19\nfmov d2,x20\nmov x19,x0\nbsl v0.8b,v1.8b,v2.8b\nfmov x19,d0", "unrestored_register"},
     {"vector_xor", "mov v0.16b,v8.16b\neor v8.16b,v0.16b,v0.16b", "unrestored_register"},
     {"vector_immediate", "mov v1.8b,v9.8b\norr v9.2s,#1", "unrestored_register"},
+    {"vector_clear_mask", "mov v1.8b,v9.8b\nbic v9.8h,#1,lsl #8", "unrestored_register"},
+    {"vector_zero_narrow", "ins v3.d[1],x19\norr v3.2s,#0\nmov x19,x0\numov x19,v3.d[1]", modified},
     {"vector_upper_copy", "fmov d7,x19\nins v3.d[0],v7.d[1]\nmov x19,x1\numov x19,v3.d[0]", "unrestored_register"},
     {"vector_loop", "fmov d2,x19\n1: mov x19,x1\nfmov x19,d2\nfmov d2,x1\ncbnz x0,1b", modified},
     {"vector_lane_loop", "fmov d2,x19\nfmov d3,x19\n1: umax v2.8b,v2.8b,v3.8b\n"
@@ -412,6 +417,15 @@ int main() {
   const auto upper_rows = floating_guest::Export(tools, upper, upper + "-out", 0);
   Require(upper_rows.size() == 1 && upper_rows.front().contains("source"), upper_rows.dump());
   compare(upper, floating_guest::Source(upper + "-out", upper_rows.front()));
+  const auto immediate = name + "-immediate";
+  Link(immediate, start + Function("probe",
+      "fmov d4,x19\nins v4.d[1],x30\nmov x19,#7\nmov x30,#11\n"
+      "orr v4.4s,#0,lsl #24\nbic v4.8h,#0,lsl #8\n"
+      "add x0,x19,x30\nmov x1,x19\nmov x2,x30\n"
+      "umov x30,v4.d[1]\nbic v4.2s,#0\nfmov x19,d4\nmov x3,x19\nret"), big);
+  const auto immediate_rows = floating_guest::Export(tools, immediate, immediate + "-out", 0);
+  Require(immediate_rows.size() == 1 && immediate_rows.front().contains("source"), immediate_rows.dump());
+  compare(immediate, floating_guest::Source(immediate + "-out", immediate_rows.front()));
   const auto shuffle = name + "-shuffle";
   Link(shuffle, start + Function("probe",
       "fmov d0,x19\nfmov d31,x30\nzip1 v0.2d,v0.2d,v31.2d\nfmov d31,xzr\n"

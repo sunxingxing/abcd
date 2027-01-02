@@ -20,6 +20,17 @@ std::optional<ScalarReads> DescribeScalarReads(const Operation& op,
 // This classifies a writer, not the lifetime of any of its inputs.
 bool PureScalarWriter(const Operation& op, const RegisterRoles& roles);
 
+// The decoded mask repeats in each active lane. A 64-bit result still
+// clears the upper word, even with a zero mask.
+inline bool PreservesMaskedLanes(const Operation& op) {
+  return op.immediate && !op.value && (op.op == Op::kOr || op.op == Op::kAndNot) &&
+         op.data_view == RegisterView::kVectorFull && op.left_view == RegisterView::kVectorFull &&
+         op.left < 32 && (op.bits == 64 || op.bits == 128) &&
+         (op.element_bits == 16 || op.element_bits == 32) &&
+         op.lane_pattern == LanePattern::kIndependent && !op.input_element_bits &&
+         !op.upper_half && !op.indexed_right;
+}
+
 // A known low word suffices only when corresponding lanes stay together.
 // For equal integer lanes x, both floor((2*x)/2) and floor((2*x+1)/2)
 // give x, including negative signed inputs. Halving uses a widened sum.
