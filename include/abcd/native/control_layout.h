@@ -707,14 +707,16 @@ struct ReadingOrigins {
   std::vector<artifact::ReadingStackWrite> stack_writes{};
   // Physical instruction order, valid only for the current lexical layout.
   std::vector<LocalArgument> join_reads{};
-  // Scalar vector transfers use the low part of a 64-bit observation.
-  // The projection separately checks width consistency per register.
+  // Low words and full vectors have distinct types and clobber rules.
+  // Keep their proofs separate even when a register changes view.
   static std::uint32_t VectorWords(const Operation& op) {
     // Name only the vector data. Address evaluation and base writeback
     // stay on the original memory operation, including its fault boundary.
     const auto& access = op.memory;
-    if (op.data_view != RegisterView::kVectorLow || op.dst >= 32 ||
-        (op.bits != 8 && op.bits != 16 && op.bits != 32 && op.bits != 64) ||
+    const bool low = op.data_view == RegisterView::kVectorLow &&
+                     (op.bits == 8 || op.bits == 16 || op.bits == 32 || op.bits == 64);
+    const bool full = op.data_view == RegisterView::kVectorFull && op.bits == 128;
+    if ((!low && !full) || op.dst >= 32 ||
         access.bits != op.bits || access.discard_result ||
         (!op.PlainVectorDataTransfer() && !op.PlainLiteralLoad())) return 0;
     const auto first = 1u << op.dst;
@@ -723,16 +725,20 @@ struct ReadingOrigins {
         (op.op == Op::kLoad && op.dst == access.second)) return 0;
     return first | (1u << access.second);
   }
-  std::uint32_t vector_words = 0;
-  // Each physical store may have a different subset of named operands.
-  std::map<std::size_t, std::uint32_t> vector_stores{};
+  struct VectorObservations {
+    std::uint32_t registers = 0;
+    // Each physical store may have a different subset of named operands.
+    std::map<std::size_t, std::uint32_t> stores{};
+    std::vector<std::uint32_t> refresh{};  // parallel to reading_calls when needed
+  };
+  VectorObservations low_words{}, full_vectors{};
   std::uint32_t NamedVectorWords(std::size_t site, const Operation& op) const {
-    if (!vector_words || op.GeneralData()) return 0;
-    if (op.op == Op::kLoad) return vector_words & VectorWords(op);
-    const auto found = vector_stores.find(site);
-    return found == vector_stores.end() ? 0 : found->second;
+    const auto& values = op.data_view == RegisterView::kVectorFull ? full_vectors : low_words;
+    if (!values.registers || op.GeneralData()) return 0;
+    if (op.op == Op::kLoad) return values.registers & VectorWords(op);
+    const auto found = values.stores.find(site);
+    return found == values.stores.end() ? 0 : found->second;
   }
-  std::vector<std::uint32_t> vector_refresh{};  // parallel to reading_calls when needed
   std::uint32_t entry_indices = 0;
   // One address view per origin, width and stride. Different views may
   // alias, and equal origins do not imply equal index values.

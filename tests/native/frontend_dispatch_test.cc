@@ -4310,6 +4310,12 @@ void VectorAddressing(const string& cli, const string& compiler, const string& i
       Function("frame", "ldp d8,d31,[sp,#-16]!\nblr x5\nstp d31,d8,[sp],#16\nret") +
       Function("indexed", "ldr h8,[x2,x1,lsl #1]\nblr x5\nstr h8,[x4,x1,lsl #1]\nret") +
       Function("fixed", "ldr s8,[sp,#8]\nblr x5\nstr s8,[sp,#12]\nret") +
+      Function("wide", "ldp q8,q31,[sp,#-32]!\nblr x5\nstp q31,q8,[sp],#32\nret") +
+      Function("whole", "ldr q8,[x2]\nblr x5\nstr q8,[x4]\nret") +
+      Function("patch_high", "ldr q8,[x2]\nblr x5\nins v8.d[1],x7\nstr q8,[x4]\nret") +
+      Function("patch_low", "ldr q8,[x2]\nblr x5\nins v8.b[1],w7\nstr q8,[x4]\nret") +
+      Function("split", "ldr q8,[x2]\nblr x5\nstr q8,[x4]\nldr d8,[x2]\nblr x5\nstr d8,[x4]\nstr q8,[x4]\nret") +
+      Function("union_paths", "ldr q8,[x2]\ncbz x1,1f\nldr d8,[x3]\n1: blr x5\nstr q8,[x4]\nret") +
       Function("literal", "ldr d8,.Lpool\nblr x5\nstr d8,[x4]\nret") +
       Function("special", "ldnp d8,d31,[x2]\nblr x5\nstp d31,d8,[x4]\nret") +
       Function("bypassed", "cbz x1,1f\nldr d8,[x8],#8\n1: blr x5\nstr d8,[x4],#8\nret") +
@@ -4317,13 +4323,29 @@ void VectorAddressing(const string& cli, const string& compiler, const string& i
   Assemble(name, code, big);
   RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", name + ".o", "-o", name + ".so"});
   const auto rows = Export(cli, name + ".so", dir, 3);
-  Require(rows.size() == 7, name);
+  Require(rows.size() == 13, name);
   string bodies;
   for (const auto& row : rows) {
     const auto symbol = row.at("symbol").get<string>();
     const auto text = Read(fs::path(dir) / row.at("reading").at("path").get<string>());
     if (symbol == "special" || symbol == "bypassed") {
       Require(text.find("packed_v8") == string::npos, text);
+      continue;
+    }
+    if (symbol == "patch_high" || symbol == "patch_low" || symbol == "union_paths") {
+      Require(text.find("whole_v8") == string::npos && text.find(", s.vectors[8],") != string::npos, text);
+      continue;
+    }
+    if (symbol == "whole" || symbol == "wide" || symbol == "split") {
+      const auto refresh = text.find("whole_v8 = s.vectors[8];");
+      Require(refresh != string::npos && refresh > text.find("normal_return_of(") &&
+              text.find(symbol == "wide" ? ", whole_v31, whole_v8," : ", whole_v8,", refresh) != string::npos, text);
+      if (symbol == "split") {
+        Require(text.find(", packed_v8,") < text.rfind(", s.vectors[8],") &&
+                text.rfind("whole_v8") < text.rfind("normal_return_of("), text);
+        continue;
+      }
+      bodies += "void run_" + symbol + "(State& s){unsigned site;\n" + text + "\n}\n";
       continue;
     }
     const auto refresh = text.find("packed_v8 = s.vectors[8][0];");
@@ -4338,20 +4360,31 @@ void VectorAddressing(const string& cli, const string& compiler, const string& i
   const string order = big ? "be" : "le";
   Write(name + ".cc", R"cpp(
 #include <array>
+#include <type_traits>
 #include "abcd/native/guest_field.h"
 using u64=unsigned long long;
 using u32=unsigned;
-enum Mode {Advance,Frame,Indexed,Fixed};
+using Vector=std::array<u64,2>;
+enum Mode {Advance,Frame,Indexed,Fixed,Whole,Wide};
 Mode mode;
 unsigned step,stop;
 void tick(){if(step==stop)throw 1;++step;}
 struct State {
   u64 x1=3,x2=100,x4=4,x5=5,x8=32,x30=30,sp=64;
   std::array<u64,2> vectors[32]{};
-  template<unsigned bits> u64 load_)cpp" + order + R"cpp((u64 address,bool stack,bool tag){
-    if(step||stack!=(mode==Fixed)||tag==stack||
-       address!=(mode==Advance?32:mode==Indexed?106:72)||bits!=(mode==Advance?64:mode==Indexed?16:32))throw 2;
-    tick();return 73;
+  template<unsigned bits> auto load_)cpp" + order + R"cpp((u64 address,bool stack,bool tag){
+    if constexpr(bits==128){
+      if(step||mode!=Whole||stack||!tag||address!=100)throw 8;
+      tick();return Vector{73,53};
+    }else{
+      if(step||stack!=(mode==Fixed)||tag==stack||
+         address!=(mode==Advance?32:mode==Indexed?106:72)||bits!=(mode==Advance?64:mode==Indexed?16:32))throw 2;
+      tick();return 73ull;
+    }
+  }
+  template<unsigned bits> void store_)cpp" + order + R"cpp((u64 address,Vector value,bool stack,bool tag){
+    if(step!=2||mode!=Whole||stack||!tag||address!=80||bits!=128||value!=Vector{~0ull,7})throw 9;
+    tick();
   }
   template<unsigned bits> void store_)cpp" + order + R"cpp((u64 address,u64 value,bool stack,bool tag){
     if(step!=2||stack!=(mode==Fixed)||tag==stack||x4!=80||
@@ -4359,9 +4392,19 @@ struct State {
        value!=(~0ull>>(64-bits)))throw 3;
     tick();
   }
-  template<unsigned bits> std::array<u64,2> load_pair_)cpp" + order + R"cpp((u64 address,bool stack,bool tag){
-    if(step||mode!=Frame||sp!=64||!stack||!tag||address!=48||bits!=64)throw 4;
-    tick();tick();return {73,91};
+  template<unsigned bits> auto load_pair_)cpp" + order + R"cpp((u64 address,bool stack,bool tag){
+    if constexpr(bits==128){
+      if(step||mode!=Wide||sp!=64||!stack||!tag||address!=32)throw 10;
+      tick();tick();return std::array{Vector{73,53},Vector{91,23}};
+    }else{
+      if(step||mode!=Frame||sp!=64||!stack||!tag||address!=48||bits!=64)throw 4;
+      tick();tick();return Vector{73,91};
+    }
+  }
+  template<unsigned bits> void store_pair_)cpp" + order + R"cpp((u64 address,Vector a,Vector b,bool stack,bool tag){
+    if(step!=3||mode!=Wide||sp!=96||!stack||!tag||address!=96||bits!=128||
+       a!=Vector{17,8}||b!=Vector{~0ull,7})throw 11;
+    tick();tick();
   }
   template<unsigned bits> void store_pair_)cpp" + order + R"cpp((u64 address,u64 a,u64 b,bool stack,bool tag){
     if(step!=3||mode!=Frame||sp!=96||!stack||!tag||address!=96||bits!=64||a!=17||b!=~0ull)throw 5;
@@ -4369,21 +4412,22 @@ struct State {
   }
 };
 State normal_return_of(u64 target,State s,unsigned at){
-  if(step!=(mode==Frame?2:1)||target!=5||at!=4||s.x8!=(mode==Advance?48:32)||
-     s.sp!=(mode==Frame?48:64)||s.vectors[8][0]!=73||s.vectors[8][1]||
+  if(step!=((mode==Frame||mode==Wide)?2:1)||target!=5||at!=4||s.x8!=(mode==Advance?48:32)||
+     s.sp!=(mode==Wide?32:mode==Frame?48:64)||s.vectors[8][0]!=73||s.vectors[8][1]!=(mode>=Whole?53:0)||
+     (mode==Wide&&s.vectors[31]!=Vector{91,23})||
      (mode==Frame&&s.vectors[31][0]!=91))throw 6;
   tick();s.x1=5;s.x4=80;s.sp=96;s.vectors[8]={~0ull,7};s.vectors[31]={17,8};return s;
 }
 void return_to(u64 target,State s){
-  if(target!=30||step!=(mode==Frame?5:3)||s.x4!=(mode==Advance?72:80)||
-     s.sp!=(mode==Frame?112:96)||s.vectors[8][1]!=7)throw 7;
+  if(target!=30||step!=((mode==Frame||mode==Wide)?5:3)||s.x4!=(mode==Advance?72:80)||
+     s.sp!=(mode==Wide?128:mode==Frame?112:96)||s.vectors[8][1]!=7)throw 7;
   ++step;
 }
 )cpp" + bodies + R"cpp(
 int main(){
-  void (*runs[])(State&)={run_advance,run_frame,run_indexed,run_fixed};
-  for(auto m:{Advance,Frame,Indexed,Fixed}){
-    mode=m;unsigned loads=m==Frame?2:1,total=2*loads+1;
+  void (*runs[])(State&)={run_advance,run_frame,run_indexed,run_fixed,run_whole,run_wide};
+  for(auto m:{Advance,Frame,Indexed,Fixed,Whole,Wide}){
+    mode=m;unsigned loads=(m==Frame||m==Wide)?2:1,total=2*loads+1;
     for(stop=0;stop<=total;++stop){
       State s;s.vectors[8]={42,13};step=0;
       try{runs[m](s);if(stop!=total||step!=total+1)return 1;}
@@ -6747,10 +6791,11 @@ int main() {
               latest_response.find("store_le<128>(base_x19_after_call3,") &&
           latest_response.find("store_le<128>(base_x19_after_call3,") != string::npos, latest_response);
   Require(vector_base.find("const ResponseRecord1 base_x19_after_call1{s.x19};") != string::npos &&
-          vector_base.find("s.vectors[19] = base_x19_after_call1.field_16.load_le(s)") != string::npos &&
+          vector_base.find("whole_v19 = base_x19_after_call1.field_16.load_le(s);\n"
+                           "  s.vectors[19] = whole_v19;") != string::npos &&
           vector_base.find("store_pair_le<128>(base_x19_after_call1.field_32.address, "
-                           "s.vectors[19], /* field_48 */ s.vectors[20]") != string::npos &&
-          vector_base.find("base_x19_after_call1.field_64.store_le(s, s.vectors[19])") != string::npos,
+                           "whole_v19, /* field_48 */ s.vectors[20]") != string::npos &&
+          vector_base.find("base_x19_after_call1.field_64.store_le(s, whole_v19)") != string::npos,
           vector_base);
   for (auto offset : {"16", "32", "48", "64"})
     Require(vector_base.find(string("GuestField<128> field_") + offset + "{address + " +

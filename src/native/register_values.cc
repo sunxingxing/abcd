@@ -6799,6 +6799,7 @@ static bool ValidCallShape(const ScalarCall& call, const RegisterRoles& roles,
 // observation from the actual normal response, never from ABI assumptions.
 // Meet all candidates together using the sealed block graph.
 static std::uint32_t ReadingVectorWords(const Flow& flow, const ControlLayout& layout,
+                                        RegisterView view, ReadingOrigins::VectorObservations& values,
                                         std::uint32_t candidates, PhaseArena& scratch) {
   struct State {
     // A store may use a narrower part of the observed value. Each mask
@@ -6809,8 +6810,8 @@ static std::uint32_t ReadingVectorWords(const Flow& flow, const ControlLayout& l
     bool operator==(const State&) const = default;
   };
   const auto calls = layout.reading_calls;
-  auto& refresh = layout.reading_origins->vector_refresh;
-  auto& stores = layout.reading_origins->vector_stores;
+  auto& stores = values.stores;
+  auto& refresh = values.refresh;
   stores.clear();
   refresh.assign(calls.size(), 0);
   std::pmr::vector<std::uint32_t> call_inputs(calls.size(), candidates, &scratch);
@@ -6841,8 +6842,11 @@ static std::uint32_t ReadingVectorWords(const Flow& flow, const ControlLayout& l
     } else if (op.EnvironmentTransfer() || op.SystemAccess()) {
       state = {};
     } else if (!op.GeneralData()) {
-      if (const auto word = ReadingOrigins::VectorWords(op)) {
-        const std::size_t width_index = std::countr_zero(unsigned(op.bits) / 8);
+      if (const auto word = ReadingOrigins::VectorWords(op); word && op.data_view == view) {
+        // The full view has just one admissible width. It never supplies
+        // a scalar observation or consumes a scalar reaching definition.
+        const std::size_t width_index = view == RegisterView::kVectorFull
+                                            ? 0 : std::countr_zero(unsigned(op.bits) / 8);
         if (op.op == Op::kLoad) {
           for (std::size_t i = 0; i < state.available.size(); ++i) {
             if (i <= width_index) state.available[i] |= word;
@@ -6865,7 +6869,9 @@ static std::uint32_t ReadingVectorWords(const Flow& flow, const ControlLayout& l
         }
       } else if (op.ReadsScalableLength()) {
         state = {};
-      } else if (op.HasFixedDataResult() && VectorDataAccess(op).Touches(0)) {
+      } else if (op.HasFixedDataResult() &&
+                 (VectorDataAccess(op).Touches(0) ||
+                  (view == RegisterView::kVectorFull && VectorDataAccess(op).Touches(1)))) {
         VisitVectorDestinations(op, [&](unsigned reg) {
           for (auto& mask : state.available) mask &= ~(1u << reg);
           state.pending &= ~(1u << reg);
@@ -6915,7 +6921,9 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
   std::uint32_t copied_inputs = 0, adjustment_inputs = 0;
   std::uint32_t copied_registers = 0;
   std::uint32_t full_copies = 0, argument_sources = 0;
-  std::uint32_t vector_loads = 0, vector_stores = 0;
+  struct VectorCandidates {
+    std::uint32_t loads = 0, stores = 0;
+  } low_words, full_vectors;
   std::uint32_t word_operands = 0, wide_operands = 0, stored_scalars = 0, scalar_seeds = 0;
   std::uint32_t compared = 0, scaled_offsets = 0;
   std::uint32_t offset_bases = 0, indexed_bases = 0;
@@ -7055,8 +7063,9 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
       if (layout && layout->reading_origins) {
         if (!op.GeneralData()) {
           const auto word = ReadingOrigins::VectorWords(op);
-          if (op.op == Op::kLoad) vector_loads |= word;
-          else vector_stores |= word;
+          auto& values = op.data_view == RegisterView::kVectorFull ? full_vectors : low_words;
+          if (op.op == Op::kLoad) values.loads |= word;
+          else values.stores |= word;
         }
         if (op.flags && op.bits == 64) {
           wide_operands |= reads;
@@ -7237,9 +7246,14 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
   std::uint32_t observations = 0, loop_seeds = 0;
   if (layout && !layout->reading_calls.empty() && layout->reading_register < roles.size &&
       layout->reading_register != roles.zero && tails.empty() && state_calls.empty()) {
-    if (layout->reading_origins && !layout->open_call_base && (vector_loads & vector_stores))
-      layout->reading_origins->vector_words =
-          ReadingVectorWords(flow, *layout, vector_loads & vector_stores, scratch);
+    if (layout->reading_origins && !layout->open_call_base) {
+      auto observe = [&](RegisterView view, VectorCandidates input, ReadingOrigins::VectorObservations& output) {
+        if (const auto candidates = input.loads & input.stores)
+          output.registers = ReadingVectorWords(flow, *layout, view, output, candidates, scratch);
+      };
+      observe(RegisterView::kVectorLow, low_words, layout->reading_origins->low_words);
+      observe(RegisterView::kVectorFull, full_vectors, layout->reading_origins->full_vectors);
+    }
     const auto primary = std::uint32_t{1} << layout->reading_register;
     const auto boundary = (copied_registers & (seen_bases | stored_words)) | indirect_targets;
     // An unrelated loop after the last call cannot carry a response.
