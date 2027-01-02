@@ -31,6 +31,8 @@ struct Aapcs64 {
 
    private:
     friend struct Aapcs64;
+    // Full-word zero on every incoming normal path. No entry assumptions.
+    std::uint32_t known_zero = 0;
     struct Saves;
     std::shared_ptr<Saves> slots;
     native::StackDefinitions initialized;

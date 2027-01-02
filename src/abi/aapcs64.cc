@@ -213,6 +213,7 @@ bool Aapcs64::VerifyCleanup(State state, const native::RegisterRoles& roles,
   state.dirty |= std::uint64_t{1} << roles.link;
   state.link_origin = 0;
   state.register_saves = {};
+  state.known_zero = 0;
   if (path.first_machine >= path.graph.size()) return false;
   auto rows = path.FrameRows();
   const auto reads =
@@ -390,6 +391,8 @@ native::JoinResult Aapcs64::Join(State& previous, const State& incoming) {
   }
   changed |= (previous.entry_inputs & ~incoming.entry_inputs) != 0;
   previous.entry_inputs &= incoming.entry_inputs;
+  changed |= (previous.known_zero & ~incoming.known_zero) != 0;
+  previous.known_zero &= incoming.known_zero;
   for (unsigned i = 0; i < previous.register_saves.size(); ++i) {
     auto& save = previous.register_saves[i];
     if (save && save != incoming.register_saves[i]) {
@@ -488,6 +491,7 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
     if (roles.link != 30 || (!zero_modifier && state.offset) ||
         (state.dirty & (std::uint64_t{1} << 30)))
       return "unproven_link_origin";
+    state.known_zero &= ~(1u << roles.link);
     // With PACM enabled these hints can use different secondary operands.
     // Do not assume a runtime mode or a matching value in X16.
     if (op.link_modifier == native::LinkModifier::kDynamic)
@@ -537,6 +541,7 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
     if (op.EnvironmentTransfer()) {
       state.entry_inputs = 0;
       state.register_saves = {};
+      state.known_zero = 0;
       return {};
     }
     // SYSL also overwrites a GPR. Continue through normal ABI checks.
@@ -669,6 +674,9 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
   // Capture the source before killing the destination. Signed links require
   // their own modifier proof and remain confined to the stack-save path.
   auto copied = CopiedOrigin(op, roles, entry_origin);
+  const auto identity = op.GeneralData() ? native::ScalarIdentity(op, roles, state.known_zero)
+                                          : std::nullopt;
+  if (identity && *identity != roles.zero) copied = entry_origin(*identity);
   // Each half needs its own proof, even for a destructive select with
   // one input from the old destination. Capture both before any writes.
   std::optional<Origin> upper;
@@ -725,8 +733,11 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
     if (copied && !copied->link && id == data_id(op.dst)) origin = copied->id + 1;
     if (saved && protected_id(saved->id) && !saved->link)
       origin = saved->id + 1;
-    if (id < 32)
+    if (id < 32) {
       state.entry_inputs &= ~(std::uint32_t{1} << id);
+      state.known_zero &= ~(1u << id);
+      if (id == op.dst && identity == roles.zero) state.known_zero |= 1u << id;
+    }
     state.register_saves[id] = id != roles.zero && origin != id + 1 ? origin : 0;
     if (id == roles.platform && roles.ReservesPlatform()) return "platform_register_modified";
     if (!protected_id(id)) return {};
@@ -773,6 +784,7 @@ std::string_view Aapcs64::Transfer(const native::Operation& op,
           state.slots->origins.rbegin()->first > -8)))
       return "invalid_call_frame";
     state.entry_inputs = 0;  // X0-X7 are caller-saved.
+    state.known_zero &= roles.PreservedMask();
     // The same normal-return convention that preserves clean registers
     // preserves the current contents of dirty callee-saved registers.
     // LR is overwritten by the call. Cleanup starts with no copies.

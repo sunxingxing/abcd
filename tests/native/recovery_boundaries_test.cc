@@ -78,6 +78,75 @@ void RegisterPreservation() {
   }
 }
 
+void ZeroOperandPreservation() {
+  // Independent A64 encodings. None of the multiplicands or shift
+  // counts below use the architectural zero register directly.
+  constexpr unsigned zero9 = 0xd2800009;  // MOVZ X9,#0
+  constexpr unsigned one9 = 0xd2800029;
+  constexpr unsigned zeroW9 = 0x52800009;
+  for (unsigned saved : {19u, 23u, 29u}) {
+    auto check = [&](unsigned word) {
+      for (unsigned clear : {zero9, zeroW9}) {
+        const auto valid = native::Recover<abi::Aapcs64>(Code({clear, word, kRet}), target);
+        CHECK(std::holds_alternative<artifact::Source>(valid));
+      }
+      const auto unknown = native::Recover<abi::Aapcs64>(Code({kNop, word, kRet}), target);
+      Rejected(word, std::get_if<artifact::Failure>(&unknown), Stage::kCallingConvention,
+               "preserved_register_modified");
+      const auto replaced = native::Recover<abi::Aapcs64>(Code({zero9, one9, word, kRet}), target);
+      Rejected(word, std::get_if<artifact::Failure>(&replaced), Stage::kCallingConvention,
+               "preserved_register_modified", 8);
+    };
+    for (unsigned form : {0x9b000000u, 0x9b200000u, 0x9ba00000u})
+      for (unsigned subtract : {0u, 1u << 15})
+        for (unsigned factor : {9u << 5, 9u << 16})
+          check(form | subtract | factor | (saved << 10) | saved);
+    for (unsigned opcode : {8u, 9u, 10u, 11u})
+      check(0x9ac00000u | (9u << 16) | (opcode << 10) | (saved << 5) | saved);
+  }
+  const unsigned word = 0x9b094c13;  // MADD X19,X0,X9,X19
+  auto recover = [&](std::initializer_list<unsigned> words) {
+    return native::Recover<abi::Aapcs64>(Code(words), target);
+  };
+  // CBZ X1 skips a competing definition. Both paths must establish zero.
+  CHECK(std::holds_alternative<artifact::Source>(recover({zero9, 0xb4000041, zeroW9, word, kRet})));
+  CHECK(std::holds_alternative<artifact::Failure>(recover({zero9, 0xb4000041, one9, word, kRet})));
+  // The backedge invalidates a proof that held on the first visit.
+  CHECK(std::holds_alternative<artifact::Failure>(recover({zero9, word, one9, 0xb5ffffc1, kRet})));
+  CHECK(std::holds_alternative<artifact::Failure>(recover({zero9, word & 0x7fffffffu, kRet})));
+  CHECK(std::holds_alternative<artifact::Failure>(recover({zero9, word ^ (1u << 10), kRet})));
+  CHECK(std::holds_alternative<artifact::Failure>(recover({zero9, 0xf9400009, word, kRet})));
+  // AND with an unknown argument preserves zero. An OR with the same
+  // argument does not. ADDS must still execute even for a zero addend.
+  CHECK(std::holds_alternative<artifact::Source>(recover({zero9, 0x8a020129, 0xab090273, kRet})));
+  CHECK(std::holds_alternative<artifact::Failure>(recover({zero9, 0xaa020129, 0xab090273, kRet})));
+  CHECK(std::holds_alternative<artifact::Source>(recover({zero9, 0x8b130133, kRet})));
+  CHECK(std::holds_alternative<artifact::Failure>(recover({zero9, 0x8b130533, kRet})));
+  CHECK(std::holds_alternative<artifact::Source>(recover({zero9, 0x9b094c08, 0xaa0003f3, 0xaa0803f3, kRet})));
+
+  // Calls preserve a zero held in a saved register, but may overwrite X9.
+  using abi::Aapcs64;
+  auto step = [&](Aapcs64::State& state, unsigned instruction) {
+    const auto decoded = arm64::Baseline(instruction, 0);
+    CHECK(std::holds_alternative<native::Operation>(decoded));
+    return Aapcs64::Transfer(std::get<native::Operation>(decoded), arm64::kRegisters, state);
+  };
+  auto state = Aapcs64::Entry();
+  CHECK(step(state, 0xf81f0ffe).empty());  // Save X30.
+  CHECK(step(state, 0xf81f0ff4).empty());  // Save X20.
+  CHECK(step(state, 0xd2800014).empty());  // MOVZ X20,#0
+  CHECK(step(state, zero9).empty());
+  native::Operation call{Op::kCall, 64};
+  call.value = 4;
+  CHECK(Aapcs64::Transfer(call, arm64::kRegisters, state).empty());
+  auto volatile_zero = state;
+  CHECK(step(volatile_zero, word) == "preserved_register_modified");
+  CHECK(step(state, 0x9b144c13).empty());  // MADD X19,X0,X20,X19
+  CHECK(step(state, 0xf84107f4).empty());
+  CHECK(step(state, 0xf84107fe).empty());
+  CHECK(step(state, kRet).empty());
+}
+
 void DuplicateSaveJoin() {
   using abi::Aapcs64;
   using artifact::ByteOrder;
@@ -1597,6 +1666,7 @@ void DirectCalls() {
 
 int main() {
   RegisterPreservation();
+  ZeroOperandPreservation();
   DuplicateSaveJoin();
   InterleavedSaveJoin();
   ExclusiveSaveJoin();

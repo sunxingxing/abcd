@@ -8039,6 +8039,33 @@ bool PureScalarWriter(const Operation& op, const RegisterRoles& roles) {
   return !op.flags && ScalarIntegerResult(op, roles);
 }
 
+std::optional<unsigned> ScalarIdentity(const Operation& op, const RegisterRoles& roles,
+                                       std::uint32_t known_zero) {
+  if (op.destination_stack || op.element_bits || op.dst >= roles.size ||
+      op.dst == roles.zero || roles.size > 32) return {};
+  const auto inputs = ScalarTransfer::Describe(op, roles);
+  if (!inputs) return {};
+  unsigned missing = 0;
+  for (unsigned i = 0; i < inputs->count; ++i) {
+    const auto reg = inputs->inputs[i];
+    if (reg != roles.zero && !(known_zero & (1u << reg))) missing |= 1u << i;
+  }
+  if (detail::ExactScalarValue(op, *inputs, {}, missing) == 0) return roles.zero;
+  if (op.bits != 64 || op.immediate) return {};
+  if (inputs->count == 3 && (op.op == Op::kMultiplyAdd || op.op == Op::kMultiplySub)) {
+    // Prove the delta independently of the accumulator. Long forms
+    // extend both factors, but never truncate the accumulator.
+    if (detail::ExactScalarValue(op, *inputs, {}, missing & 3u) == 0) return op.extra;
+  }
+  if (inputs->count != 2 || op.left_extension.width) return {};
+  if (missing == 1 && (op.PreservesLeftPrefix() || ScalarTransfer::PreservesOperand(op, 0, 0)))
+    return op.left;
+  if (missing == 2 && !op.distance && !op.right_extension.width &&
+      (op.op == Op::kAdd || ScalarTransfer::PreservesOperand(op, 1, 0)))
+    return op.right;
+  return {};
+}
+
 std::optional<ScalarReads> DescribeScalarReads(const Operation& op,
                                                const RegisterRoles& roles) {
   // P-only operations (including PTEST) and counts consume no GPRs.

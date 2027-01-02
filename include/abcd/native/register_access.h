@@ -23,6 +23,12 @@ bool ScalarIntegerResult(const Operation& op, const RegisterRoles& roles);
 // A single result without a flag write.
 bool PureScalarWriter(const Operation& op, const RegisterRoles& roles);
 
+// Given registers known to be zero before the instruction, identify
+// a register whose entire value equals the result. roles.zero denotes
+// a proven zero, including a zero-extended narrow result.
+std::optional<unsigned> ScalarIdentity(const Operation& op, const RegisterRoles& roles,
+                                       std::uint32_t known_zero);
+
 // Both register operands and the condition flags belong to the same
 // pre-write snapshot. Reading just the two registers is insufficient.
 bool FlagDependentScalarWriter(const Operation& op, const RegisterRoles& roles);
