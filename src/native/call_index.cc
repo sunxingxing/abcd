@@ -3434,7 +3434,10 @@ artifact::CallSummary CallIndex::DescribeCalls(std::size_t index, const Flow& fl
     if (call.target_register && !partial.empty()) {
       while (!partial.empty() && partial.front().instruction <= i) {
         const auto& read = partial.front();
-        if (resolution == CallResolution::kPartial && read.instruction == i &&
+        // Both partial binding and a missing sequential successor use
+        // sealed reads from the original graph. The link PC in op.value
+        // may already have replaced the register target.
+        if (read.instruction == i &&
             read.purpose == RegisterFacts::Purpose::kCallTarget &&
             read.value % 4 == 0) settled = &read;
         if (read.instruction == i) origins.Observe(call, read);

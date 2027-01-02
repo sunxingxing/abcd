@@ -212,7 +212,7 @@ class TerminalChains {
 
  private:
   std::optional<std::size_t> Target(ProcedureEntries& entries, const ReadingCall& call) const {
-    if (call.target_register || call.requires_preservation || call.imported ||
+    if ((call.target_register && !call.address) || call.requires_preservation || call.imported ||
         call.procedure_resolver || DescribeBinding(call).conflicting) return {};
     if (call.function) return call.function;
     if (!allow_local_) return {};
@@ -409,11 +409,13 @@ void ProjectTerminalCall(const Backend& backend, const ModuleInfo& module, const
   if (call.tail || call.requires_preservation || call.offset != bytes - 4)
     return;
   Terminal terminal{call.offset};
-  if (call.target_register) {
+  // An independently proven register address can identify the same
+  // first hop as a direct transfer. A slot alone needs its own assumption.
+  if (call.target_register && !call.address) {
     // A loader declaration describes the slot, not the runtime operand.
     // Never feed this assumption to direct binding or to local chains.
     const auto& base = call.target_base_source;
-    if (!call.target_load || call.conditional_target_load || call.address || call.section_target ||
+    if (!call.target_load || call.conditional_target_load || call.section_target ||
         call.function || call.HasUnboundDeclaration() || DescribeBinding(call).conflicting ||
         !base || base->kind != ReadingCall::BaseSource::Kind::kPcRelative || base->computed_index) return;
     const auto slot = LoadCoordinate::LinkedSlot(function.start, *call.target_load,

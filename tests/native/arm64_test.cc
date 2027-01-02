@@ -12452,7 +12452,8 @@ void TestClosedExitContract() {
   // Binding is not completion. The same external or interposable site
   // must block strict recovery if an independent path can still reach it.
   const auto check_binding = [&](std::initializer_list<std::uint32_t> words,
-                                 std::string_view refusal, std::size_t offset, std::uint64_t bias = 0) {
+                                 std::string_view refusal, std::size_t offset, std::uint64_t bias = 0,
+                                 std::optional<std::size_t> first_hop = {}) {
     const auto caller = MemoryCode(words);
     const auto fault = MemoryCode({trap});
     const auto normal = MemoryCode({ret});
@@ -12477,7 +12478,12 @@ void TestClosedExitContract() {
         CHECK(!summary.entry_guarantees.no_normal_return && summary.incomplete_continuation);
         CHECK(report.HasReading() && !report.open_body.empty() && !summary.calls.empty());
         const auto& last = summary.calls.back();
-        CHECK(!last.tail && last.offset == offset && last.target_register == 8 && !last.function);
+        CHECK(!last.tail && last.offset == offset && last.target_register == 8);
+        CHECK(last.address.has_value() == first_hop.has_value());
+        CHECK(last.preemptible == (first_hop == 1));
+        CHECK(last.function == (last.preemptible ? std::nullopt : first_hop));
+        if (first_hop)
+          CHECK(last.address->value == std::get<VirtualAddress>(entries[*first_hop].start).value);
         continue;
       }
       if (refusal == "misaligned_target" || refusal == "unproven_register_target" ||
@@ -12614,9 +12620,9 @@ void TestClosedExitContract() {
   check_binding({stop_address, invoke_x8, invoke_x8}, {}, 0);
   check_binding({0x97ffff80u, invoke_x8}, {}, 0);
   check_binding({invoke_x8}, "fallthrough_outside", 0);
-  check_binding({0xd2866008u, invoke_x8}, "fallthrough_outside", 4);  // Returns.
-  check_binding({0xd2862008u, invoke_x8}, "fallthrough_outside", 4);  // Interposable.
-  check_binding({0xd2864008u, invoke_x8}, "fallthrough_outside", 4);  // Recursive.
+  check_binding({0xd2866008u, invoke_x8}, "fallthrough_outside", 4, 0, 3);  // Returns.
+  check_binding({0xd2862008u, invoke_x8}, "fallthrough_outside", 4, 0, 1);  // Interposable.
+  check_binding({0xd2864008u, invoke_x8}, "fallthrough_outside", 4, 0, 2);  // Recursive.
   check_binding({choose, 0x97ffff7fu, invoke_x8}, "fallthrough_outside", 8);
   check_binding({stop_address, invoke_x8, ret}, {}, 0);
   check_binding({stop_address, invoke_x8, invoke_x8, ret}, {}, 0);

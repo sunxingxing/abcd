@@ -3,6 +3,7 @@
 
 #include "cli_fixture.h"
 
+#include <cstdint>
 #include <fstream>
 #include <iostream>
 #include <map>
@@ -231,8 +232,13 @@ void Check(const string& cli, const string& clang, const string& linker, bool bi
     Require(!row.contains("source") && row.at("refused") == "fallthrough_outside", row.dump());
     for (const auto* view : {"reading", "call_summary"}) {
       const auto& last = row.at(view).at("calls").back();
-      Require(!last.contains("conditional_transfer") && !last.contains("target_va") &&
+      Require(last.contains("conditional_transfer") == dependent && last.contains("target_va") != dependent &&
               !last.contains("function") && last.at("target_register") == (dependent ? 19 : 9), last.dump());
+      const auto& transfer = dependent ? last.at("conditional_transfer") : last;
+      Require(transfer.at("target_va") == row.at("va").get<std::uint64_t>() + 4 &&
+              transfer.at("address_domain") == "image" &&
+              (!dependent || transfer.at("requires") == "preceding_normal_returns_preserve_abi_state"),
+              last.dump());
     }
   }
   Require(service.find("normal_return_of(") < service.find("normal_resume_of(supervisor_call") &&

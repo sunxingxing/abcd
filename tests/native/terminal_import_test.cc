@@ -286,6 +286,12 @@ void CheckChains(const string& cli, const string& clang, const string& linker, b
     emit("step" + std::to_string(i), i + 1 == depth ? "cbz w1,1f\nmov x0,x3\n1: bl abort"
                                                    : "bl step" + std::to_string(i + 1));
   emit("shared", "bl step0");
+  emit("register_entry", "adr x9,step0\nblr x9");
+  emit("register_merge", "adr x11,step0\ncbz x1,1f\nadr x11,step0\n1: blr x11");
+  emit("register_split", "adr x9,step0\ncbz x1,1f\nadr x9,step1\n1: blr x9");
+  emit("register_changed", "adr x9,step0\nmov x9,x1\nblr x9");
+  emit("register_saved", "adr x19,step0\nbl observer\nblr x19");
+  emit("register_fresh", "bl observer\nadr x19,step0\nblr x19");
   code << ".global exposed, relay_export, returning_export, cyclic_export\n";
   emit("exposed_root", "bl exposed");
   emit("exposed", ".Lexposed:\ncbz x1,1f\nnop\n1: bl abort\nret");
@@ -582,9 +588,30 @@ void CheckChains(const string& cli, const string& clang, const string& linker, b
     }
   }
   int accepted = 0, rejected = 0, additional = 0, grouped = 0, branched = 0;
+  unsigned register_cases = 0;
   for (const auto& row : rows) {
     const auto name = row.at("symbol").get<string>();
     const auto view = row.value("conditional_reading", Json::object());
+    if (name.starts_with("register_")) {
+      ++register_cases;
+      const bool merge = name == "register_merge";
+      const bool saved = name == "register_saved", fresh = name == "register_fresh";
+      const bool exact = merge || fresh || name == "register_entry";
+      const auto& call = row.at("call_summary").at("calls").back();
+      Require(!row.contains("source") && row.at("refused") == "fallthrough_outside" &&
+              call.at("target_register") == (merge ? 11 : saved || fresh ? 19 : 9) &&
+              call.contains("conditional_transfer") == saved &&
+              call.contains("target_va") == exact &&
+              view.contains("requires_no_normal_return") == exact, row.dump());
+      if (exact) {
+        const auto& proof = view.at("requires_no_normal_return");
+        Require(!view.at("executable") && !proof.at("binding_verified") &&
+                proof.at("byte_offset") == (merge ? 12 : fresh ? 8 : 4) &&
+                proof.at("local_chain").at("entry_function") == ids.at("step0") &&
+                proof.at("local_chain").at("hops") == depth, row.dump());
+      }
+      continue;
+    }
     if (name == "later_root" || name == "later_shared_root" || name == "later_direct_root") {
       const auto& condition = view.at("requires_no_normal_return");
       Require(!row.contains("source") && !view.at("executable") && !condition.at("binding_verified") &&
@@ -737,8 +764,8 @@ void CheckChains(const string& cli, const string& clang, const string& linker, b
     else Require(chain.at("soname") == "libc.so", row.dump());
     ++accepted;
   }
-  Require(accepted == depth + 1 && rejected == 33 && additional == 35 && grouped == 3 && branched == 5,
-          "missing chain cases");
+  Require(register_cases == 6 && accepted == depth + 1 && rejected == 33 && additional == 35 &&
+          grouped == 3 && branched == 5, "missing chain cases");
 }
 
 void CheckDefinition(const string& cli, const string& clang, const string& linker) {
