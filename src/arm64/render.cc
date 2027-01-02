@@ -3464,6 +3464,9 @@ void DescribeReadingInputs(const native::StructuredFunction& function, std::size
         }
       }
     }
+    // Jump regions have no ordinary-entry predicate bindings. A select
+    // samples the physical flags and both arms at its original writer.
+    const bool selection = function.jump_operands && native::ConditionalScalarWriter(op, kRegisters);
     if (binding && binding->initialize && binding->destination == it->definition) {
       expression = LocalRead(function, it->definition, bits);
       evaluation = Evaluation::kImmutable;
@@ -3505,13 +3508,13 @@ void DescribeReadingInputs(const native::StructuredFunction& function, std::size
       // proven subscript. Never substitute the updated address.
       evaluation = Evaluation::kMemoryRead;
       expression = ReadingLoad(function, index, nullptr, op, it->reg);
-    } else if ((!index || bindings.empty() || !bindings[index - 1].inline_next) &&
+    } else if (selection || ((!index || bindings.empty() || !bindings[index - 1].inline_next) &&
                (state_only ? native::PureScalarWriter(op, kRegisters)
-                           : native::ScalarBinding::PlainBinary(op, kRegisters) || op.op == Op::kUnsignedField)) {
+                           : native::ScalarBinding::PlainBinary(op, kRegisters) || op.op == Op::kUnsignedField))) {
       // These bindings emit declarations even in the expression renderer.
       if (state_only && binding && (binding->member_address || binding->element_field_bits)) continue;
       // Reuse the scalar renderer without disturbing the main traversal's
-      // flag cursor. No implicit flag inputs or folded temporaries here.
+      // flag cursor. Only the physical select above reads flags.
       // A pure operation on captured values can describe a prepared
       // slot even if the physical registers have since changed. Keep
       // the original producer offset and the actual machine write.
@@ -3521,7 +3524,7 @@ void DescribeReadingInputs(const native::StructuredFunction& function, std::size
           scalars.ImmutableReadingOperand(binding->left) &&
           (op.immediate || scalars.ImmutableReadingOperand(binding->right)))
         evaluation = Evaluation::kImmutable;
-      else if (state_only || (op.immediate && !op.symbolic_pc && op.GeneralData() &&
+      else if (selection || state_only || (op.immediate && !op.symbolic_pc && op.GeneralData() &&
                               (op.op == Op::kAdd || op.op == Op::kSub) &&
                               native::ScalarBinding::PlainBinary(op, kRegisters)))
         evaluation = Evaluation::kRegisterRead;

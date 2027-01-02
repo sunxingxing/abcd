@@ -7851,6 +7851,13 @@ RegisterFacts ProveCleanupReads(const CleanupPath& path,
   return RegisterValues(projection, roles, {}).Run();
 }
 
+bool ConditionalScalarWriter(const Operation& op, const RegisterRoles& roles) {
+  return detail::Selects(op.op) && op.GeneralData() && !op.flags &&
+         !op.left_stack && !op.right_stack && !op.destination_stack &&
+         op.left_view == RegisterView::kGeneral && (op.bits == 32 || op.bits == 64) &&
+         op.left < roles.size && op.right < roles.size && op.dst < roles.size && op.dst != roles.zero;
+}
+
 bool PureScalarWriter(const Operation& op, const RegisterRoles& roles) {
   return op.dst < roles.size && op.dst != roles.zero && !op.flags &&
          !op.destination_stack && !op.element_bits &&

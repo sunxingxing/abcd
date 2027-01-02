@@ -20,6 +20,7 @@
 #include "abcd/ir/exception_routes.h"
 #include "abcd/native/call_view.h"
 #include "abcd/native/recover.h"
+#include "abcd/native/register_access.h"
 #include "../phase_arena.h"
 #include "cleanup_regions.h"
 #include "condition_values.h"
@@ -1035,6 +1036,36 @@ detail::FlagSet DiscoveryFlags(const Operation& op, const RegisterRoles& roles,
   return ArithmeticFlagSet(op, left, right, prior & test, prior & ~test, difference).value_or(UINT16_MAX);
 }
 
+// Structural walks retain both successors. An empty intersection cannot
+// establish which arm of a later selection supplies the result.
+detail::FlagSet StructuralFlags(const Operation& op, ir::FlowEdgeKind edge, detail::FlagSet prior) {
+  if (op.op != Op::kConditional) return prior;
+  prior &= detail::BranchFlags(op.condition, edge == ir::FlowEdgeKind::kTaken);
+  return prior ? prior : UINT16_MAX;
+}
+
+struct SelectedWord {
+  std::uint64_t value;
+  bool relative;
+};
+
+// Every feasible arm must agree in both bits and load-bias coefficient.
+std::optional<SelectedWord> SelectWord(const Operation& op, detail::FlagSet flags,
+                                       std::optional<std::uint64_t> left,
+                                       std::optional<std::uint64_t> right,
+                                       bool left_relative, bool right_relative) {
+  if (!flags) return {};
+  const bool yes = flags & detail::BranchFlags(op.condition, true);
+  const bool no = flags & detail::BranchFlags(op.condition, false);
+  const auto mask = op.bits == 32 ? std::uint64_t{UINT32_MAX} : UINT64_MAX;
+  if ((yes && (!left || (left_relative && op.bits != 64))) ||
+      (no && (!right || (right_relative && !detail::SelectPreservesBase(op)))) ||
+      (yes && no && (left_relative != right_relative ||
+                     (*left & mask) != detail::SelectAlternative(op, *right)))) return {};
+  return SelectedWord{yes ? *left & mask : detail::SelectAlternative(op, *right),
+                      yes ? left_relative : right_relative};
+}
+
 // A reaching writer and the set of possible NZCV tuples are independent
 // facts. Distinct definitions can still agree on the selection outcome.
 void ProveSelectionFlags(const Flow& flow, const RegisterRoles& roles,
@@ -1284,24 +1315,14 @@ std::optional<Failure> detail::ProveRegisterTargets(FlowStorage<Graph>& flow,
     if (op.op == Op::kRelativeAddress && op.symbolic_pc && !op.distance) {
       dst = start + i * 4 + static_cast<std::uint64_t>(op.displacement);
     } else if (Selects(op.op)) {
-      // Every feasible outcome must agree in both load-bias coefficient
-      // and low result bits, including after a late predecessor widens NZCV.
-      const auto left = operand(op.left);
-      const auto right = operand(op.right);
-      const auto mask = op.bits == 32 ? std::uint64_t{UINT32_MAX} : UINT64_MAX;
-      const bool left_relative = !fixed && address_known(op.left);
-      const bool right_relative = !fixed && address_known(op.right);
-      const bool yes = op.condition >= conditions.size() || (state.flags & conditions[op.condition]);
-      const bool no = op.condition >= conditions.size() || (state.flags & ~conditions[op.condition]);
-      if ((yes && (!left || (left_relative && op.bits != 64))) ||
-          (no && (!right || (right_relative && !SelectPreservesBase(op)))) ||
-          (yes && no && (left_relative != right_relative ||
-                         (*left & mask) != SelectAlternative(op, *right)))) {
+      const auto selected = SelectWord(op, state.flags, operand(op.left), operand(op.right),
+                                       !fixed && address_known(op.left), !fixed && address_known(op.right));
+      if (!selected) {
         state.known &= ~bit(op.dst);
         return {};
       }
-      integer = !fixed && !(yes ? left_relative : right_relative);
-      dst = yes ? *left & mask : SelectAlternative(op, *right);
+      integer = !fixed && !selected->relative;
+      dst = selected->value;
     } else {
       const auto rule = ScalarTransfer::Describe(op, roles);
       if (!rule) {
@@ -1347,12 +1368,7 @@ std::optional<Failure> detail::ProveRegisterTargets(FlowStorage<Graph>& flow,
     return {};
   };
   const auto edge = [](const Operation& op, ir::FlowEdgeKind kind, RegisterTargets& state) {
-    if (op.op != Op::kConditional) return;
-    const auto mask = BranchFlags(op.condition, kind == ir::FlowEdgeKind::kTaken);
-    // Discovery still visits both structural successors. An infeasible
-    // edge must not select either operand by vacuous implication.
-    state.flags &= mask;
-    if (!state.flags) state.flags = UINT16_MAX;
+    state.flags = StructuralFlags(op, kind, state.flags);
   };
   auto failure =
       detail::Propagate<true>(flow, RegisterTargets{}, RegisterTargets::Join,
@@ -1882,8 +1898,7 @@ static bool LocalRegisterEffect(const Operation& op) {
 }
 
 // A landing can receive arbitrary live state, including from a redispatch.
-// Track the last physical writer, not its value. The same load in a loop
-// still denotes the last execution of that load, never an immutable read.
+// A load in a loop denotes its last execution, never an immutable read.
 static std::vector<LocalArgument> JumpProducers(std::span<const Point> points,
                                                std::span<const std::size_t> entries,
                                                const RegisterRoles& roles,
@@ -1899,6 +1914,7 @@ static std::vector<LocalArgument> JumpProducers(std::span<const Point> points,
   struct Constants {
     RegisterWords words{};
     std::uint32_t known = 0;
+    detail::FlagSet flags = UINT16_MAX;
     void Set(unsigned reg, std::optional<std::uint64_t> value) {
       const auto bit = std::uint32_t{1} << reg;
       if (value) {
@@ -1984,6 +2000,9 @@ static std::vector<LocalArgument> JumpProducers(std::span<const Point> points,
                                     prior.words, incoming.constants.words);
     changed |= prior.known != common;
     prior.known = common;
+    const auto flags = prior.flags | incoming.constants.flags;
+    changed |= prior.flags != flags;
+    prior.flags = flags;
     if (!sources.empty())
       changed |= intersect(sources[site], incoming.sources,
                            [&](const auto& a, const auto& b) { return common_sample(*a, b); });
@@ -1993,6 +2012,15 @@ static std::vector<LocalArgument> JumpProducers(std::span<const Point> points,
     const auto& point = points[site];
     const auto& op = *point.operation;
     const auto writer = static_cast<std::uint32_t>(site + 1);
+    const auto operand = [&](unsigned reg) -> std::optional<std::uint64_t> {
+      if (reg == roles.zero) return 0;
+      if (reg >= roles.size || !after.constants.Has(reg)) return {};
+      return after.constants.words[reg];
+    };
+    if (op.flags)
+      after.constants.flags = DiscoveryFlags(op, roles, after.constants.flags,
+          op.left_stack ? std::nullopt : operand(op.left),
+          op.immediate ? std::optional{op.value} : op.right_stack ? std::nullopt : operand(op.right), {});
     if (op.op == Op::kCall) {
       after = live_state(writer);
     } else if (op.PlainIntegerTransfer() || op.PlainVectorDataTransfer()) {
@@ -2008,15 +2036,19 @@ static std::vector<LocalArgument> JumpProducers(std::span<const Point> points,
       });
     } else if (!Branch(op.op) && !op.PreservesRegisterFile() && !op.AdjustsStack()) {
       const auto rule = detail::ScalarTransfer::Describe(op, roles);
-      if (op.DerivesFrameAddress() || op.op == Op::kRelativeAddress || rule) {
+      const bool selection = ConditionalScalarWriter(op, roles);
+      if (selection) {
+        if (auto selected = SelectWord(op, after.constants.flags, operand(op.left), operand(op.right),
+                                       false, false))
+          after.result = selected->value;
+      }
+      if (op.DerivesFrameAddress() || op.op == Op::kRelativeAddress || rule || selection) {
         if (op.dst < roles.size && op.dst != roles.zero && !op.NoDataResult()) {
           if (rule && !op.destination_stack) {
             std::array<std::uint64_t, detail::ScalarTransfer::max_inputs> values{};
             unsigned missing = 0;
             for (unsigned i = 0; i < rule->count; ++i) {
-              const auto reg = rule->inputs[i];
-              if (reg == roles.zero) continue;
-              if (after.constants.Has(reg)) values[i] = after.constants.words[reg];
+              if (const auto value = operand(rule->inputs[i])) values[i] = *value;
               else missing |= 1u << i;
             }
             after.result = detail::ExactScalarValue(op, *rule, values, missing);
@@ -2054,9 +2086,13 @@ static std::vector<LocalArgument> JumpProducers(std::span<const Point> points,
     Contribution before{states[site].before};
     before.constants = states[site].constants;
     if (!sources.empty()) before.sources = sources[site];
-    const auto after = transfer(site, before);
+    auto after = transfer(site, before);
     integers[site] = after.result;
-    successors(site, [&](unsigned, ir::FlowEdgeKind, std::size_t next) { offer(next, after); });
+    const auto flags = after.constants.flags;
+    successors(site, [&](unsigned, ir::FlowEdgeKind edge, std::size_t next) {
+      after.constants.flags = StructuralFlags(*points[site].operation, edge, flags);
+      offer(next, after);
+    });
   }, [&](std::size_t site) -> bool& { return states[site].queued; });
   using Source = artifact::ReadingCall::BaseSource;
   const auto direct = [&](std::uint32_t site) -> std::optional<Source> {
