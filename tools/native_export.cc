@@ -6319,14 +6319,19 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                 if (!guard && !local && body->profile_machine_leaf) {
                   const auto& machine = *body->profile_machine_leaf;
                   auto& table = profile_leaves.try_emplace(profile, LoadedDispatch::Scope::kLeaf).first->second;
-                  const auto file = id + ".profile-machine.inc";
+                  // Share only the emitted text. The exact profile replay
+                  // supplies its own binding, path proof and dispatch guard.
+                  const bool shared = open.state_leaf && machine.body == facts.open_body;
+                  const auto file = id + (shared ? StateFile(open).suffix : ".profile-machine.inc");
                   if (!table.IncludeLeaf(machine, file)) return fail("invalid_profile_machine_leaf");
                   if (loaded_entry == LoadedEntry::kNone) loaded_entry = LoadedEntry::kProfileOnly;
-                  if (!Write(*output / file, machine.body)) return fail("write_profile_machine_leaf");
+                  if (!shared && !Write(*output / file, machine.body)) return fail("write_profile_machine_leaf");
                   auto& state = proof["machine_state"];
                   DescribeLoadedLeaf(state, machine, file);
                   state["target_profile"] = profile;
                   state["requires"].push_back("supports_target_profile");
+                  if (const auto reg = body->caller_saved_platform_register)
+                    state["requires_caller_saved_platform_register"] = *reg;
                 }
                 if (calls) proof["targets"] = calls->targets;
                 if (local) proof["requires_local_definitions"] = true;

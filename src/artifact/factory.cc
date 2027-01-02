@@ -836,8 +836,8 @@ class NativeBackend final : public Backend {
       if (leaf->text != view.text) return;
       view.verified_leaf_profile = std::move(profile);
       // Keep the original image's ownership index. Replay the exact ISA
-      // decoder, never the permissive decoder that collected extensions.
-      if (model_ == native::AddressModel::kRebased && !view.extensions.empty()) {
+      // and register roles, including profiles that only change the ABI.
+      if (model_ == native::AddressModel::kRebased) {
         if (auto machine = Calls().RecoverOpenLeaf(index, target))
           view.profile_machine_leaf = std::make_shared<const OpenTailLeaf>(std::move(*machine));
       }

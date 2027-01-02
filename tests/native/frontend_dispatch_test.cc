@@ -1897,6 +1897,57 @@ int main(){
   RunChecked({"./" + name + "-host"});
 }
 
+void PlatformMachineLeaves(const string& cli, const string& compiler, bool big) {
+  const string name = big ? "platform_be" : "platform_le";
+  Assemble(name, Function("use_platform", "add x18,x0,x1\nmov x0,x18\nret") +
+                 Function("clobber_saved", "mov x18,x0\nmov x19,x1\nret"), big);
+  RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", name + ".o", "-o", name + ".so"});
+  const auto dir = name + "-out";
+  const auto rows = Export(cli, name + ".so", dir, 3);
+  const auto manifest = Json::parse(Read(dir + "/manifest.json"));
+  const auto& proof = rows.at(0).at("semantic_verification");
+  const auto& machine = proof.at("profile_leaf").at("machine_state");
+  const string profile = "arm64+x18-scratch";
+  const auto& table = manifest.at("loaded_profile_leaves").at(profile);
+  Require(table.at("entries") == 1 && machine.at("target_profile") == profile &&
+          machine.at("requires_caller_saved_platform_register") == 18 &&
+          machine.at("path") == proof.at("state_leaf").at("path") &&
+          !proof.at("strict").get<bool>() && !rows.at(0).contains("source") &&
+          !rows.at(1).at("semantic_verification").contains("profile_leaf") &&
+          manifest.at("loaded_entry_coverage").at("refused").at("profile_only") == 0, manifest.dump());
+  const auto exact = Export(cli, name + ".so", name + "-exact", 3, profile);
+  const auto& selected = exact.at(0).at("semantic_verification").at("loaded_leaf");
+  Require(Read(fs::path(dir) / machine.at("path").get<string>()).ends_with(
+              Read(fs::path(name + "-exact") / selected.at("path").get<string>())), name);
+  const auto limited = Export(cli, name + ".so", name + "-base", 3, "arm64");
+  Require(!limited.at(0).at("semantic_verification").contains("profile_leaf"), name);
+  Write(name + ".cc", "#include <string_view>\nusing u64=unsigned long long;\nconstexpr u64 entry=" +
+        rows.at(0).at("va").dump() + R"cpp(ull;
+struct RegisterState { u64 x0=5,x1=7,x18=42,x30=81; };
+struct Host {
+  std::string_view allowed="arm64";
+  u64 returned=0;
+  u64 image_load_bias(){return 0x20000;}
+  bool supports_target_profile(std::string_view p)const{return p==allowed;}
+  void return_to(RegisterState&,u64 pc){returned=pc;}
+};
+)cpp" + "#include \"" + dir + "/" + table.at("path").get<string>() + "\"\nusing Image=" +
+        table.at("type").get<string>() + R"cpp(<Host>;
+int main(){
+  Image env;
+  RegisterState s;
+  const auto pc=entry+env.image_load_bias();
+  if(env.try_leaf(s,pc) || s.x0!=5 || s.x18!=42 || env.returned)return 1;
+  env.allowed="arm64+x18-scratch";
+  if(env.try_leaf(s,pc+4) || s.x0!=5 || s.x18!=42 || env.returned)return 2;
+  if(!env.try_leaf(s,pc) || s.x0!=12 || s.x18!=12 || env.returned!=81)return 3;
+}
+)cpp");
+  RunChecked({"ccache", compiler, "-std=c++20", "-c", name + ".cc", "-o", name + "-host.o"});
+  RunChecked({compiler, name + "-host.o", "-o", name + "-host"});
+  RunChecked({"./" + name + "-host"});
+}
+
 void ProfileMachineLeaves(const string& cli, const string& compiler, bool big) {
   const string name = big ? "profile_be" : "profile_le";
   Assemble(name, Function("replace", "bti c\ncasal x0,x1,[x2]\nret") +
@@ -8852,6 +8903,7 @@ int main(int argc, char** argv) try {
   for (bool big : {false, true}) ProfileMachineLeaves(cli, argv[2], big);
   for (bool big : {false, true}) ProfileMachineBodies(cli, argv[2], big);
   for (bool big : {false, true}) ProfileRegisterEffects(cli, argv[2], big);
+  for (bool big : {false, true}) PlatformMachineLeaves(cli, argv[2], big);
   for (bool big : {false, true}) EffectfulGaps(cli, big);
   for (bool big : {false, true})
     for (unsigned count : {0, 1, 200, 201, 402}) ProfileMachinePrefixes(cli, argv[2], big, count);
