@@ -214,6 +214,18 @@ Examples Mixed() {
       {"register_join", save_link + "add x3,sp,#12\ncbz x2,1f\nadd x3,sp,#12\n"
                                     "1: adr x9,writer\nblr x9\n" + restore_link},
       {"different_safe", save_link + "add x3,sp,#8\ncbz x2,1f\nadd x3,sp,#12\n1: bl writer\n" + restore_link},
+      {"shifted_join", save_link + "mov x3,sp\ncbz x2,1f\nadd x3,sp,#4\n1: add x3,x3,#8\nbl writer\n" +
+                       restore_link},
+      {"shifted_choice", save_link + "add x5,sp,#16\nadd x4,sp,#20\ncsel x3,x5,x4,eq\n"
+                         "sub x3,x3,#9\nadd x3,x3,#1\nadr x9,writer\nblr x9\n" + restore_link},
+      {"shifted_hit", save_link + "mov x3,sp\ncbz x2,1f\nadd x3,sp,#4\n1: add x3,x3,#7\nbl writer\n" +
+                      restore_link, unproven, {}, "writer", 20},
+      {"shifted_escape", save_link + "mov x3,sp\ncbz x2,1f\nadd x3,sp,#4\n1: add x3,x3,#9\nbl writer\n" +
+                         restore_link, unproven, {}, "writer", 20},
+      {"shifted_cycle", save_link + "add x3,sp,#8\n1: add x3,x3,#1\ncbnz x2,1b\nbl writer\n" +
+                        restore_link, unproven, {}, "writer", 16},
+      {"shifted_open", save_link + "cbz x2,1f\nmov x3,sp\n1: add x3,x3,#8\nbl writer\n" +
+                       restore_link, unproven, {}, "writer", 16},
       {"select_safe", save_link + "add x3,sp,#8\nadd x4,sp,#12\ncsel x3,x3,x4,eq\n"
                                   "adr x9,writer\nblr x9\n" + restore_link},
       {"select_alias", save_link + "add x3,sp,#7\nadd x4,sp,#12\ncsel x3,x3,x4,eq\n"
@@ -701,7 +713,7 @@ struct RegisterState {
     source << Read(directory / rows.at(name).at("source").get<string>()) << '\n';
   for (const auto* name : {"choice", "choice_register", "constant_scale", "constant_signed", "constant_bytes",
                            "constant_computed", "constant_register", "constant_join", "split_index",
-                           "masked_load", "signed_load", "masked_link",
+                           "masked_load", "signed_load", "masked_link", "shifted_join",
                            "direct_masked", "derived_masked", "derived_negative",
                            "masked_index", "masked_register", "negative_index"}) {
     const auto& row = rows.at(name);
@@ -745,6 +757,20 @@ int main() {
     try { (void)missing_slot(s); return 63; }
     catch (const Fault&) {
       if (s.loads || s.sp != 64 || s.bytes[40] != (address == 71 ? 17 : 0) || s.bytes[71]) return 64;
+    }
+  }
+  for (unsigned branch : {0u, 1u}) {
+    RegisterState s;
+    s.x2 = branch;
+    const unsigned address = 88 + 4 * branch;
+    s.bytes[address] = 41;
+    shifted_join(s);
+    if (s.sp != 96 || s.x30 != s.link || s.loads != 2 || s.bytes[address] != 42 ||
+        s.bytes[address ^ 4] != 0) return 111;
+    s.fault_address = address;
+    try { shifted_join(s); return 112; }
+    catch (const Fault&) {
+      if (s.sp != 80 || s.x30 == s.link || s.loads != 3 || s.bytes[address] != 42) return 113;
     }
   }
   for (auto run : {constant_scale, constant_signed, constant_bytes, constant_register, constant_join, constant_computed}) {
@@ -2098,6 +2124,14 @@ int main(int argc, char** argv) try {
   CheckComposition(cli, "forward", false);
   CheckComposition(cli, "reverse", true);
   Check(cli, "mixed", Mixed());
+  Examples chains{{"writer", "ldr w8,[x3]\nadd w0,w8,#1\nstr w0,[x3]\nret"}};
+  for (unsigned count : {200, 201, 400, 800}) {
+    string body = save_link + "mov x3,sp\ncbz x2,1f\nadd x3,sp,#4\n1:\n";
+    for (unsigned i = 0; i < count; ++i) body += "add x3,x3,#1\n";
+    body += "sub x3,x3,#" + std::to_string(count - 8) + "\nbl writer\n" + restore_link;
+    chains.push_back({"chain" + std::to_string(count), body});
+  }
+  Check(cli, "chains", chains);
   // Conditional bodies alone do not satisfy even the non-strict export.
   Check(cli, "conditional", {{"guarded", external, link_modified, {30}}});
   Check(cli, "ordinary", {{"identity", "ret"}, {"unsaved", "mov x19,x0\nret", saved_modified}});

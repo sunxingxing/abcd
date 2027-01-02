@@ -894,6 +894,12 @@ MemoryLeaf EntryReads(std::span<const Point> graph, const RegisterRoles& roles,
   return result;
 }
 
+bool ImmediateAddressStep(const Operation& op) {
+  return (op.op == Op::kAdd || op.op == Op::kSub) && op.bits == 64 &&
+         op.immediate && !op.flags && !op.left_stack && !op.destination_stack &&
+         op.GeneralData();
+}
+
 // Slice all requested reads together once local edges are sealed. A call
 // reads its target before killing the outgoing register file.
 class RegisterValues {
@@ -912,60 +918,6 @@ class RegisterValues {
                                        std::uint32_t join_candidates, bool observe_words,
                                        bool memory_loop_leaf);
 
-  // Walk only ambiguous call operands after convergence. Shared and cyclic
-  // joins contribute no offset of their own. Require a concrete frame leaf.
-  void ProjectFrameJoin(const Read& read, const AddressOrigins& origins,
-                        std::pmr::vector<Id>& work, std::pmr::vector<bool>& seen,
-                        RegisterFacts& result) const {
-    if (values_[read.value].first_use == absent) return;
-    if (seen.empty()) seen.resize(values_.size());
-    const auto add = [&](Id id) {
-      if (!seen[id]) {
-        seen[id] = true;
-        work.push_back(id);
-      }
-    };
-    add(read.value);
-    bool complete = true;
-    std::int64_t low = INT64_MAX, high = INT64_MIN;
-    for (std::size_t i = 0; i < work.size(); ++i) {
-      const auto id = work[i];
-      const auto& node = values_[id];
-      if (node.fact.kind == Kind::kFrame) {
-        const auto offset = std::bit_cast<std::int64_t>(node.fact.bits);
-        low = std::min(low, offset);
-        high = std::max(high, offset);
-      } else if (node.fact.kind != Kind::kUnknown || node.first_use == absent ||
-                 node.vector || node.flag_set) {
-        complete = false;
-      } else if (node.site == SIZE_MAX) {
-        const auto row = origins.Row(id);
-        if (!row.count) complete = false;
-        for (Id n = 0; n < row.count; ++n) add(uses_[row.first + n].definition);
-      } else {
-        const auto& op = *flow_.graph[node.site].operation;
-        if (op.op == Op::kSelect && op.bits == 64 && node.input_count == 2) {
-          add(uses_[node.first_use].definition);
-          add(uses_[node.first_use + 1].definition);
-        } else {
-          complete = false;
-          if (node.address_delta) add(uses_[node.first_use].definition);
-        }
-      }
-    }
-    for (auto id : work) seen[id] = false;
-    work.clear();
-    if (low > high) return;
-    // An open join bounds only the recognized frame leaves. Keep both
-    // endpoints separate from the closed proof consumed by typed stores.
-    result.reads.push_back({read.instruction, static_cast<std::uint64_t>(low),
-                            complete ? Purpose::kFrameMinimum : Purpose::kPossibleFrameMinimum,
-                            read.argument});
-    result.reads.push_back({read.instruction, static_cast<std::uint64_t>(high),
-                            complete ? Purpose::kFrameMaximum : Purpose::kPossibleFrameMaximum,
-                            read.argument});
-  }
-
   bool NarrowSource(const Operation& op) const {
     if (op.op != Op::kLoad || !op.PlainFieldTransfer() || op.memory.discard_result ||
         op.memory.bits >= 64 || (op.bits != 32 && op.bits != 64) ||
@@ -982,11 +934,12 @@ class RegisterValues {
 
   // Distinguish ordered computation from identity-preserving alternatives.
   // The condition flags of a select are not a third possible address.
-  struct TargetInputs {
+  struct ChoiceInputs {
     using Binary = artifact::TargetSources::Binary;
     const RegisterProjection& flow;
     const AddressOrigins& origins;
-    std::span<const unsigned char> demanded;
+    std::span<unsigned char> demanded;
+    enum class Query { kTarget, kFrame } query = Query::kTarget;
     std::size_t Size() const { return origins.size(); }
     bool Includes(Id id) const { return demanded[id]; }
     std::optional<Binary::Kind> Computation(Id id) const {
@@ -1015,8 +968,11 @@ class RegisterValues {
           node.flag_set || node.first_use == absent) return absent;
       if (node.site == SIZE_MAX) return node.first_use;
       const auto& op = *flow.graph[node.site].operation;
-      return ((op.op == Op::kSelect && op.bits == 64 && node.input_count == 2) || Computation(id))
-          ? node.first_use : absent;
+      if (op.op == Op::kSelect && op.bits == 64 && node.input_count == 2) return node.first_use;
+      if (query == Query::kFrame)
+        return node.address_delta || (node.input_count == 1 && ImmediateAddressStep(op))
+            ? node.first_use : absent;
+      return Computation(id) ? node.first_use : absent;
     }
     Id Next(Id id, Id edge) const {
       const auto& node = origins.values[id];
@@ -1026,7 +982,89 @@ class RegisterValues {
           ? edge + 1 : absent;
     }
     Id Target(Id, Id edge) const { return origins.uses[edge].definition; }
+    void Include(Id root, std::pmr::vector<Id>& work) const {
+      const auto add = [&](Id id) {
+        if (demanded[id]) return;
+        demanded[id] = 1;
+        work.push_back(id);
+      };
+      work.clear();
+      add(root);
+      for (std::size_t i = 0; i < work.size(); ++i) {
+        const auto id = work[i];
+        for (auto e = First(id); e != absent; e = Next(id, e)) add(Target(id, e));
+      }
+    }
   };
+
+  struct FrameBounds {
+    std::int64_t low = INT64_MAX, high = INT64_MIN;
+    bool complete = true, solved = false;
+
+    void Publish(const Read& read, RegisterFacts& result) const {
+      if (low > high) return;
+      result.reads.push_back({read.instruction, static_cast<std::uint64_t>(low),
+                              complete ? Purpose::kFrameMinimum : Purpose::kPossibleFrameMinimum,
+                              read.argument});
+      result.reads.push_back({read.instruction, static_cast<std::uint64_t>(high),
+                              complete ? Purpose::kFrameMaximum : Purpose::kPossibleFrameMaximum,
+                              read.argument});
+    }
+  };
+
+  // Solve a shared suffix once for all call operands in this sealed projection.
+  // Only identity cycles can use their external inputs as a closed envelope.
+  void SolveFrameBounds(const AddressOrigins& origins, std::pmr::vector<FrameBounds>& bounds) {
+    bounds.resize(values_.size());
+    std::pmr::vector<unsigned char> demanded(values_.size(), 0, &memory_);
+    const ChoiceInputs view{flow_, origins, demanded, ChoiceInputs::Query::kFrame};
+    std::pmr::vector<Id> work(&memory_);
+    for (const auto& read : reads_)
+      if (read.purpose == Purpose::kForwardedAddress && values_[read.value].fact.kind == Kind::kUnknown)
+        view.Include(read.value, work);
+    graph::VisitDenseComponents(view, memory_, [&](std::span<const Id> members, bool cyclic) {
+      FrameBounds range;
+      bool translated_cycle = false;
+      for (auto id : members) {
+        const auto& node = values_[id];
+        const auto first = view.First(id);
+        if (first == absent) {
+          if (node.fact.kind == Kind::kFrame)
+            range.low = range.high = std::bit_cast<std::int64_t>(node.fact.bits);
+          else
+            range.complete = false;
+          continue;
+        }
+        // A stack update may expose a possible frame input, but is not
+        // an ordinary scalar translation. Never close a proof through it.
+        if (node.address_delta) range.complete = false;
+        std::int64_t delta = 0;
+        if (node.site != SIZE_MAX && !node.address_delta && node.input_count == 1) {
+          const auto& op = *flow_.graph[node.site].operation;
+          delta = std::bit_cast<std::int64_t>(ScalarTransfer::Evaluate(op, 0, 0));
+          translated_cycle |= cyclic && delta != 0;
+        }
+        for (auto edge = first; edge != absent; edge = view.Next(id, edge)) {
+          const auto& input = bounds[view.Target(id, edge)];
+          if (!input.solved) continue;  // Internal edge of this component.
+          range.complete &= input.complete;
+          if (input.low > input.high) continue;
+          const auto low = ir::MemoryRange::Shift(input.low, delta);
+          const auto high = ir::MemoryRange::Shift(input.high, delta);
+          if (!low || !high) {
+            range = {INT64_MIN, INT64_MAX, false};
+            continue;
+          }
+          range.low = std::min(range.low, *low);
+          range.high = std::max(range.high, *high);
+        }
+      }
+      if (range.low > range.high) range.complete = false;
+      else if (translated_cycle) range = {INT64_MIN, INT64_MAX, false};
+      range.solved = true;
+      for (auto id : members) bounds[id] = range;
+    });
+  }
 
   artifact::EntryAddress EntryAddressOf(Fact fact) const {
     return {fact.origin, std::bit_cast<std::int64_t>(fact.bits), Term(fact.index)};
@@ -1034,20 +1072,10 @@ class RegisterValues {
 
   void ProjectTargetSources(const AddressOrigins& origins, RegisterFacts& result) {
     std::pmr::vector<unsigned char> demanded(values_.size(), 0, &memory_);
-    const TargetInputs view{flow_, origins, demanded};
+    const ChoiceInputs view{flow_, origins, demanded};
     std::pmr::vector<Id> work(&memory_);
-    const auto include = [&](Id id) {
-      if (!demanded[id]) {
-        demanded[id] = 1;
-        work.push_back(id);
-      }
-    };
     for (const auto& read : result.reads)
-      if (read.purpose == Purpose::kTargetSource) include(static_cast<Id>(read.value));
-    for (std::size_t i = 0; i < work.size(); ++i) {
-      const auto id = work[i];
-      for (auto e = view.First(id); e != absent; e = view.Next(id, e)) include(view.Target(id, e));
-    }
+      if (read.purpose == Purpose::kTargetSource) view.Include(static_cast<Id>(read.value), work);
     // Components close in dependency order. A back edge is neutral, a
     // closed unknown input poisons the whole choice, and a cycle lacking
     // any concrete source cannot justify itself.
@@ -1100,14 +1128,14 @@ class RegisterValues {
           accumulator = resolved[view.Target(first, node.first_use + 2)].source;
           if (accumulator == absent) return publish(absent);
         }
-        const auto extension = [&](Extension ext) -> TargetInputs::Binary::Extension {
+        const auto extension = [&](Extension ext) -> ChoiceInputs::Binary::Extension {
           return ext.width && ext.width < op.bits
-              ? TargetInputs::Binary::Extension{ext.width, ext.sign}
-              : TargetInputs::Binary::Extension{};
+              ? ChoiceInputs::Binary::Extension{ext.width, ext.sign}
+              : ChoiceInputs::Binary::Extension{};
         };
         // RightOperand already incorporates the immediate. Register
         // extension is followed by left scaling, never a signed shift.
-        nodes.emplace_back(TargetInputs::Binary{*kind, left, right, op.bits,
+        nodes.emplace_back(ChoiceInputs::Binary{*kind, left, right, op.bits,
             extension(op.left_extension), extension(op.right_extension),
             op.right_extension.width ? Shift::kLeft : op.shift, op.immediate ? 0u : op.distance});
         // Both stages wrap at the destination width. Only the factors
@@ -1119,8 +1147,8 @@ class RegisterValues {
             nodes.emplace_back(artifact::TargetLoad::TableBase{0});
           }
           next = next_id();
-          using Kind = TargetInputs::Binary::Kind;
-          nodes.emplace_back(TargetInputs::Binary{
+          using Kind = ChoiceInputs::Binary::Kind;
+          nodes.emplace_back(ChoiceInputs::Binary{
               op.op == Op::kMultiplySub ? Kind::kSubtract : Kind::kAdd,
               accumulator, product, op.bits, {}, {}});
         }
@@ -1220,8 +1248,7 @@ class RegisterValues {
     // must reject a join with even one inherited operand, including cycles.
     const AddressOrigins fresh{values_, uses_, AddressOrigins::Scope::kSinceResponse};
     graph::PhiOriginSearch fresh_origin(fresh, &memory_);
-    std::pmr::vector<Id> frame_work(&memory_);
-    std::pmr::vector<bool> frame_seen(&memory_);
+    std::pmr::vector<FrameBounds> frame_bounds(&memory_);
     const auto bounds = IndexBounds();
     if (flow_.track_inputs && !flow_.track_bases && !flow_.stack_indices &&
         !flow_.unwind_frame && !flow_.link_modifiers && !calls_)
@@ -1359,7 +1386,7 @@ class RegisterValues {
         if (read.purpose == Purpose::kEntryTarget) {
           const auto root = definition == absent ? read.value : definition;
           if (fact.kind == Kind::kUnknown &&
-              (NarrowSource(values_[root]) || TargetInputs{flow_, origins, {}}.First(root) != absent)) {
+              (NarrowSource(values_[root]) || ChoiceInputs{flow_, origins, {}}.First(root) != absent)) {
             result.reads.push_back({read.instruction, root, Purpose::kTargetSource});
             target_choices = true;
           }
@@ -1393,7 +1420,10 @@ class RegisterValues {
           continue;
         }
         if (flow_.track_bases && fact.kind == Kind::kUnknown && read.purpose == Purpose::kForwardedAddress) {
-          ProjectFrameJoin(read, origins, frame_work, frame_seen, result);
+          if (values_[read.value].first_use != absent) {
+            if (frame_bounds.empty()) SolveFrameBounds(origins, frame_bounds);
+            frame_bounds[read.value].Publish(read, result);
+          }
           continue;
         }
         if (fact.kind == Kind::kFrame && read.purpose == Purpose::kForwardedAddress) {
@@ -3570,12 +3600,6 @@ struct InputDemands {
 bool UpdatesLeftOperand(const Operation& op) {
   return (op.op == Op::kAdd || op.op == Op::kSub) && op.left == op.dst &&
          !op.left_stack && !op.destination_stack && op.GeneralData();
-}
-
-bool ImmediateAddressStep(const Operation& op) {
-  return (op.op == Op::kAdd || op.op == Op::kSub) && op.bits == 64 &&
-         op.immediate && !op.flags && !op.left_stack && !op.destination_stack &&
-         op.GeneralData();
 }
 
 // Capture the physical operands before the write. The flags and both
