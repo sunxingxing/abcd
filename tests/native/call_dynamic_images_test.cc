@@ -5804,6 +5804,36 @@ void DynamicImages(const Tools& tools, bool register_call) {
   reject("wrong-addend", damaged, relocation + 16, 8, 8);
 
   if (register_call) return;
+  // The same verified jump slot can reference declarations with very
+  // different types. The stub alone never establishes a function type.
+  const auto symbols = damaged.Offset(damaged.Get(damaged.TagValues(true).at(DT_SYMTAB)));
+  const auto info = symbols + (damaged.Get(relocation + 8) >> 32) * 24 + 4;
+  for (const unsigned type : {STT_FUNC, STT_NOTYPE, STT_LOOS, STT_OBJECT}) {
+    for (const bool bare : {false, true}) {
+      auto image = damaged;
+      image.Set(info, ELF64_ST_INFO(STB_GLOBAL, type), 1);
+      if (bare) image.RemoveSections();
+      const auto name = "slot-type-" + std::to_string(type) + (bare ? "-bare" : "");
+      Write(name, image.bytes);
+      const auto rows = Export(tools, name, name + "-out", 3);
+      const auto caller = std::ranges::find_if(rows, [](const auto& row) { return row.at("symbol") == "importer"; });
+      Require(caller != rows.end(), rows.dump());
+      const auto& edge = caller->at("call_summary").at("calls").at(0);
+      const auto text = reading(name + "-out", *caller);
+      Require(edge.at("implementation") == "unknown" && !edge.contains("function") &&
+              !caller->contains("source"), edge.dump());
+      if (type == STT_OBJECT) {
+        Require(!edge.contains("link_symbol") && text.find(declaration) == string::npos, edge.dump());
+        continue;
+      }
+      const auto& link = edge.at("link_symbol");
+      const auto note = type == STT_FUNC ? "function symbol" :
+                        type == STT_NOTYPE ? "untyped symbol" : "unknown symbol type";
+      Require(link.at("kind") == (type == STT_FUNC ? "function" : "unknown") &&
+              link.value("untyped", false) == (type == STT_NOTYPE) &&
+              text.find(declaration + ", " + note) != string::npos, edge.dump() + text);
+    }
+  }
   // The first call has no preceding definitions. Its position still matters.
   floating_guest::Assemble("sequence", floating_guest::Function(
       "sequence", "bl first_import\nbl second_import\nb first_import"));

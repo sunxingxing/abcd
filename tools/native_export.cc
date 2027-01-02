@@ -2075,8 +2075,13 @@ void WriteDeclaration(std::ostream& out, const Json& edge, DeclarationKind kind)
         << edge.at("entry_symbol").dump(-1, ' ', true, Json::error_handler_t::replace) << SpellingNote(edge);
   }
   out << " (runtime implementation unknown)";
-  if (kind == DeclarationKind::kImport && edge.at("link_symbol").value("weak", false))
-    out << ", weak symbol";
+  if (kind == DeclarationKind::kImport) {
+    const auto& symbol = edge.at("link_symbol");
+    if (symbol.value("weak", false)) out << ", weak symbol";
+    if (symbol.value("untyped", false)) out << ", untyped symbol";
+    else if (symbol.contains("kind"))
+      out << (symbol.at("kind") == "function" ? ", function symbol" : ", unknown symbol type");
+  }
   if (kind == DeclarationKind::kDefinition) {
     const auto& definition = edge.at("procedure_definition");
     if (definition.at("weak").get<bool>()) out << ", weak definition";
@@ -2546,14 +2551,20 @@ void DescribeVersion(Json& target, const artifact::UndefinedSymbol& symbol) {
   }
 }
 
-Json DescribeUndefined(const artifact::UndefinedSymbol& symbol) {
+// A procedure slot proves a use, not a type. Keep the existing broad
+// category while distinguishing an explicit lack of type from other kinds.
+void DescribeSymbolKind(Json& item, artifact::SymbolKind kind) {
   using enum artifact::SymbolKind;
-  const auto kind = symbol.kind == kData          ? "data"
-                    : symbol.kind == kFunction    ? "function"
-                    : symbol.kind == kThreadLocal ? "thread_local"
-                                                  : "unknown";
-  Json item{{"index", symbol.index}, {"name", symbol.name}, {"kind", kind}, {"weak", symbol.weak}};
-  if (symbol.kind == kFunction || symbol.kind == kUntyped) DescribeSpelling(item, symbol.name);
+  item["kind"] = kind == kData ? "data" : kind == kFunction ? "function"
+                 : kind == kThreadLocal ? "thread_local" : "unknown";
+  if (kind == kUntyped) item["untyped"] = true;
+}
+
+Json DescribeUndefined(const artifact::UndefinedSymbol& symbol) {
+  Json item{{"index", symbol.index}, {"name", symbol.name}, {"weak", symbol.weak}};
+  DescribeSymbolKind(item, symbol.kind);
+  if (symbol.kind == artifact::SymbolKind::kFunction || symbol.kind == artifact::SymbolKind::kUntyped)
+    DescribeSpelling(item, symbol.name);
   DescribeVersion(item, symbol);
   return item;
 }
@@ -2785,7 +2796,7 @@ Json DescribeSlotImport(const artifact::UndefinedSymbol& declaration, artifact::
             {"slot_va", base.address}, {"requires_bias_multiple_of", base.bias_alignment}};
   slot["weak"] = declaration.weak;
   slot["value_known"] = false;
-  if (declaration.kind == artifact::SymbolKind::kUntyped) slot["untyped"] = true;
+  DescribeSymbolKind(slot, declaration.kind);
   DescribeSpelling(slot, declaration.name);
   DescribeVersion(slot, declaration);
   return slot;
@@ -2862,6 +2873,7 @@ void DescribeRequiredSymbol(Json& site, const RequiredChain::Symbol& declaration
     const auto& symbol = imported->get();
     auto& entry = site["import"];
     entry = {{"index", symbol.index}, {"name", symbol.name}, {"weak", symbol.weak}};
+    DescribeSymbolKind(entry, symbol.kind);
     DescribeVersion(entry, symbol);
   } else {
     site["definition"] = DescribeSymbol(
@@ -4951,7 +4963,10 @@ Json DescribeTransfer(const artifact::Address& start, const artifact::ReadingCal
                            {"linkage", binding.linkage}, {"evidence", "procedure_linkage_table"}};
     if (description.module) {
       const auto* declaration = description.module->FindUndefined(call.imported->symbol_index);
-      if (declaration) edge["link_symbol"]["weak"] = declaration->weak;
+      if (declaration) {
+        edge["link_symbol"]["weak"] = declaration->weak;
+        DescribeSymbolKind(edge["link_symbol"], declaration->kind);
+      }
       if (declaration && !declaration->name.empty()) {
         edge["link_symbol"]["name"] = declaration->name;
         DescribeSpelling(edge["link_symbol"], declaration->name);
