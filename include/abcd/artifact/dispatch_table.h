@@ -68,6 +68,12 @@ struct LoadCoordinate {
     if (!target) return {};
     return LoadCoordinate{*target, pc->bias_alignment};
   }
+
+  static std::optional<LoadCoordinate> ReadingValue(const Address& start, const ReadingInput& input) {
+    if (!input.pc_address || input.bits != 64 ||
+        input.evaluation != ReadingInput::Evaluation::kImmutable) return {};
+    return LinkedTarget(start, *input.pc_address);
+  }
 };
 
 // Conditional on the first load still holding the observed pointer.

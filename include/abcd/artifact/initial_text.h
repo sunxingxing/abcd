@@ -27,19 +27,20 @@ class InitialTextIndex {
   explicit InitialTextIndex(const Backend& backend) : backend_(backend) {}
 
   std::optional<InitialText> Observe(const Address& start, const ReadingInput& input) {
-    if (!input.pc_address || input.bits != 64 ||
-        input.evaluation != ReadingInput::Evaluation::kImmutable) return {};
-    const auto key = LoadCoordinate::LinkedTarget(start, *input.pc_address);
-    if (!key) return {};
-    const auto bytes = backend_.ReadOnlyData(VirtualAddress{key->address});
+    const auto key = LoadCoordinate::ReadingValue(start, input);
+    return key ? Observe(*key) : std::nullopt;
+  }
+
+  std::optional<InitialText> Observe(LoadCoordinate key) {
+    const auto bytes = backend_.ReadOnlyData(VirtualAddress{key.address});
     // A continuation cannot start text or split an existing cached scalar.
     if (bytes.empty() || Continuation(bytes.front()) ||
-        bytes.size() - 1 > UINT64_MAX - key->address) return {};
-    const auto run = Scan(key->address, bytes);
-    if (!run.terminated || run.last == key->address || run.last - key->address >= bytes.size()) return {};
-    return InitialText{*key, {reinterpret_cast<const char*>(bytes.data()),
-                              static_cast<std::size_t>(run.last - key->address)},
-                       key->address >= run.last_continuation};
+        bytes.size() - 1 > UINT64_MAX - key.address) return {};
+    const auto run = Scan(key.address, bytes);
+    if (!run.terminated || run.last == key.address || run.last - key.address >= bytes.size()) return {};
+    return InitialText{key, {reinterpret_cast<const char*>(bytes.data()),
+                             static_cast<std::size_t>(run.last - key.address)},
+                       key.address >= run.last_continuation};
   }
 
  private:

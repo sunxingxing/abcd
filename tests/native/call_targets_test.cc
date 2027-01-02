@@ -322,6 +322,13 @@ void LocalText(const Tools& tools, bool big) {
       caller("mutable_data", "adr x2,.Lmutable", "reader") +
       caller("integer", "adr x2,.Ltext", "number") +
       caller("dynamic", "adr x9,.Ltext\nadd x2,x9,x1", "reader") +
+      caller("local_code", "adr x2,.Lservice", "reader") +
+      caller("page_code", "adrp x8,.Lservice\nadd x2,x8,:lo12:.Lservice", "number") +
+      Function("service", ".Lservice: nop\nadd x0,x0,#1\nret") +
+      Function("external_code", "adr x9,.Lservice\nmov x2,x9\nmov x9,x1\nbl observer\nret") +
+      Function("tail_code", "adrp x9,.Lservice+4\nadd x2,x9,:lo12:.Lservice+4\nb observer") +
+      Function("unaligned", "adr x2,.Lservice+1\nbl observer\nret") +
+      Function("replaced", "adr x2,.Lservice\nmov w2,w1\nbl observer\nret") +
       ".hidden reader,number\n" +
       Function("reader", "ldr w8,[x2]\nldr w9,[x2,#4]\nadd w0,w8,w9\nret") +
       Function("number", "eor x0,x2,#3\nret") +
@@ -330,6 +337,30 @@ void LocalText(const Tools& tools, bool big) {
   cli_fixture::RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", "--no-relax",
               "-o", name, name + ".o"});
   const auto rows = Entries(tools, name, output);
+  for (const string symbol : {"local_code", "page_code", "external_code", "tail_code", "unaligned", "replaced"}) {
+    const auto& row = rows.at(symbol);
+    const auto& view = row.at("reading");
+    const auto& call = view.at("calls").back();
+    const auto text = cli_fixture::Read(std::filesystem::path(output) / view.at("path").get<string>());
+    const bool expected = symbol != "unaligned" && symbol != "replaced";
+    Require((text.find("physical location function_") != string::npos) == expected &&
+            row.at("call_summary").dump().find("code_location") == string::npos, call.dump() + text);
+    if (!expected) {
+      Require(call.dump().find("code_location") == string::npos, call.dump());
+      continue;
+    }
+    const bool local = symbol == "local_code" || symbol == "page_code";
+    const bool interior = symbol == "tail_code";
+    const bool page = interior || symbol == "page_code";
+    const auto& values = call.at(local ? "input_origins" : "pre_transfer_values");
+    const auto& location = values.front().at("code_location");
+    Require(values.front().at("register") == 2 && location.at("scope") == "physical_only" &&
+            location.at("function") == rows.at("service").at("id") &&
+            location.at("byte_offset") == (interior ? 4 : 0) &&
+            location.at("linked_target_va") == rows.at("service").at("va").get<uint64_t>() + (interior ? 4 : 0) &&
+            location.at("requires_bias_multiple_of") == (page ? 4096 : 1) &&
+            (local || !call.contains("function")), call.dump() + text);
+  }
   for (const string symbol : {"direct", "page", "copied", "mutable_data", "integer", "dynamic"}) {
     const auto& row = rows.at(symbol);
     const auto& view = row.at("reading");

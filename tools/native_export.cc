@@ -1481,18 +1481,39 @@ const char* ReadingInterface(const Json& callee) {
          callee.contains("register_projection") ? "register_projection" : "scalar_projection";
 }
 
+std::string PhysicalLocation(Json& item, const char* field, artifact::LoadCoordinate linked,
+                             artifact::ProcedureEntries& entries) {
+  const artifact::VirtualAddress target{linked.address};
+  const auto location = entries.Locate(target);
+  if (!location) return {};
+  DescribeLanding(item, field, *location, target);
+  item[field]["requires_bias_multiple_of"] = linked.bias_alignment;
+  return "physical location function_" + std::to_string(location->function) +
+         " +" + std::to_string(location->offset) + " if load bias is a multiple of " +
+         std::to_string(linked.bias_alignment) + " (binding unknown)";
+}
+
 struct ReadingImage {
   artifact::InitialTextIndex& texts;
   const artifact::Address& start;
+  artifact::ProcedureEntries& locations;
   // Borrowed only during projection, before ProcedurePrefixes::Publish.
   const Json* procedures = nullptr;
 
   // Keep the file observation outside the operand expression. It makes
   // no claim about runtime bytes or how the callee interprets them.
-  void AppendText(Json& value, const artifact::ReadingInput& input, std::string& text,
-                  bool identify_slot) const {
-    const auto initial = texts.Observe(start, input);
-    if (!initial) return;
+  void AppendObservation(Json& value, const artifact::ReadingInput& input, std::string& text,
+                         bool identify_slot, bool allow_text) const {
+    const auto key = artifact::LoadCoordinate::ReadingValue(start, input);
+    if (!key) return;
+    const auto initial = allow_text ? texts.Observe(*key) : std::nullopt;
+    if (!initial) {
+      const auto location = PhysicalLocation(value, "code_location", *key, locations);
+      if (location.empty()) return;
+      if (identify_slot) text += "; reg[" + std::to_string(input.reg) + "]";
+      text += " [" + location + "]";
+      return;
+    }
     const auto alignment = initial->coordinate.bias_alignment;
     const Json literal = std::string(initial->text);
     value[initial->ascii ? "initial_ascii" : "initial_utf8"] = {
@@ -1506,7 +1527,7 @@ struct ReadingImage {
 
 std::string ReadingArguments(ReadingImage image, const Json& edge, Json& notes, const Json& callee,
                              const EntryAddressUses& uses,
-                             std::span<const artifact::ReadingInput> origins, std::string& initial_text) {
+                             std::span<const artifact::ReadingInput> origins, std::string& observations) {
   const auto key = ReadingInterface(callee);
   if (!callee.contains(key)) return {};
   notes["entry_interface"] = key;
@@ -1585,8 +1606,8 @@ std::string ReadingArguments(ReadingImage image, const Json& edge, Json& notes, 
     if (width != origin->bits) args += ')';
     if (bits) args += ')';
     DescribeReplyCopy(source, *origin);
-    if (!bits && reg < 32 && (address_slots & (1u << reg)))
-      image.AppendText(source, *origin, initial_text, true);
+    if (!bits && width == 64 && reg < 32)
+      image.AppendObservation(source, *origin, observations, true, address_slots & (1u << reg));
     notes["input_origins"].push_back(std::move(source));
   }
   // Both physical interfaces emit one operand per slot in register order.
@@ -1834,7 +1855,7 @@ std::string ReadingState(ReadingImage image, const Json& edge, Json& notes, std:
     else value["definition_offset"] = input.definition_offset;
     if (input.stack_pointer_offset) value["stack_pointer_offset"] = *input.stack_pointer_offset;
     if (at_definition) value["evaluation"] = input.stack_pointer_offset ? "stack_pointer" : "definition";
-    image.AppendText(value, input, text, false);
+    image.AppendObservation(value, input, text, false, true);
   }
   return text;
 }
@@ -2144,8 +2165,8 @@ bool WriteProjection(ReadingImage image, std::ostream& out, const Json& entries,
     writes = writes.subspan(count);
     first_input = site.inputs_end;
     const EntryAddressUses uses(target);
-    std::string initial_text;
-    const auto arguments = target ? ReadingArguments(image, edge, notes, *target, uses, inputs, initial_text)
+    std::string observations;
+    const auto arguments = target ? ReadingArguments(image, edge, notes, *target, uses, inputs, observations)
                                   : std::string{};
     if (arguments.empty()) {
       const TransferOrigins producers{inputs, site.call_offset};
@@ -2280,7 +2301,7 @@ bool WriteProjection(ReadingImage image, std::ostream& out, const Json& entries,
         << text.substr(site.position, site.end - site.position)
         << " // on normal return -> ";
     WriteRegisterResult(out, shape);
-    out << initial_text;
+    out << observations;
     cursor = site.end;
   }
   if (first_input != origins.size() || !writes.empty()) return false;
@@ -2411,11 +2432,12 @@ void WriteExceptionMetadata(std::ostream& out, const Json& boundary) {
   }
 }
 
-bool WriteReading(artifact::InitialTextIndex& texts, std::span<const artifact::Function> functions,
+bool WriteReading(artifact::InitialTextIndex& texts, artifact::ProcedureEntries& locations,
+                  std::span<const artifact::Function> functions,
                   const std::filesystem::path& directory, Json& entries, const ReadingBody& body,
                   const artifact::MappingEffects& mappings, const Json& procedures) {
   auto& caller = entries.at(body.caller);
-  const ReadingImage image{texts, functions[body.caller].start, &procedures};
+  const ReadingImage image{texts, functions[body.caller].start, locations, &procedures};
   auto& reading = caller.at("reading");
   const auto& transfers = caller.contains("call_summary")
       ? caller.at("call_summary").at("calls") : reading.at("calls");
@@ -5203,14 +5225,8 @@ void DescribeTargetLocation(Json& item, std::string& header, const artifact::Add
                             artifact::ProcedureEntries& entries) {
   const auto linked = artifact::LoadCoordinate::LinkedTarget(start, expression);
   if (!linked) return;
-  const artifact::VirtualAddress target{linked->address};
-  const auto location = entries.Locate(target);
-  if (!location) return;
-  DescribeLanding(item, "target_location", *location, target);
-  item["target_location"]["requires_bias_multiple_of"] = linked->bias_alignment;
-  header += ", physical location function_" + std::to_string(location->function) +
-            " +" + std::to_string(location->offset) + " if load bias is a multiple of " +
-            std::to_string(linked->bias_alignment) + " (binding unknown)";
+  const auto location = PhysicalLocation(item, "target_location", *linked, entries);
+  if (!location.empty()) header += ", " + location;
 }
 
 void DescribeEntrySources(Json& view, std::string& header, const artifact::TargetSources& sources,
@@ -5738,11 +5754,11 @@ bool ProviderSources::Recover(const artifact::Backend& provider, const std::set<
     } else {
       DescribeBoundaries(view, provider, f.start, facts.reading_stops, facts.reading_jumps);
       WriteBaseLoads(out, view);
-      written = WriteProjection({texts, f.start}, out, nullptr, view, {}, calls, facts.reading, facts.reading_inputs,
+      written = WriteProjection({texts, f.start, entries}, out, nullptr, view, {}, calls, facts.reading, facts.reading_inputs,
                                 facts.reading_positions, facts.reading_stack_writes);
     }
     if (written && facts.candidate_handlers)
-      written = WriteLandingReading({texts, f.start}, out, nullptr, view, {}, facts.candidate_handlers.get(),
+      written = WriteLandingReading({texts, f.start, entries}, out, nullptr, view, {}, facts.candidate_handlers.get(),
                                     view.at("exception_boundary").contains("verified_layout"));
     if (!written) {
       machine_files.erase(stem + ".exception-selection.inc");
@@ -6386,7 +6402,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                 std::ofstream out(*output / path, std::ios::binary);
                 out << header;
                 WriteBaseLoads(out, view);
-                if (!WriteProjection({texts, f.start, &procedure_prefixes.Records()}, out, nullptr, view, {}, calls, body->text, body->inputs,
+                if (!WriteProjection({texts, f.start, procedure_entries, &procedure_prefixes.Records()}, out, nullptr, view, {}, calls, body->text, body->inputs,
                                      body->positions, {})) return fail("conditional_call_projection");
                 out.close();
                 if (!out) return fail("write_conditional_body");
@@ -6651,10 +6667,10 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
             // Only these bodies depend on observations from later callers.
             if (callback_inputs.contains(index)) callback_bodies.push_back(std::move(body));
             else if (ready > index) waiting.emplace(ready, std::move(body));
-            else if (!WriteReading(texts, functions, *output, entries, body, mappings, procedure_prefixes.Records())) return fail("write_reading_body");
+            else if (!WriteReading(texts, procedure_entries, functions, *output, entries, body, mappings, procedure_prefixes.Records())) return fail("write_reading_body");
           }
           while (!waiting.empty() && waiting.begin()->first == index) {
-            if (!WriteReading(texts, functions, *output, entries, waiting.begin()->second, mappings, procedure_prefixes.Records())) return fail("write_reading_body");
+            if (!WriteReading(texts, procedure_entries, functions, *output, entries, waiting.begin()->second, mappings, procedure_prefixes.Records())) return fail("write_reading_body");
             waiting.erase(waiting.begin());
           }
         }
@@ -6811,14 +6827,14 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                   // Only the destination owns this interface. The region
                   // proves its own writers independently of the ordinary entry.
                   Json projection;
-                  std::string initial_text;
-                  const auto arguments = ReadingArguments({texts, functions[function].start}, request, projection,
-                                                          *target, uses, inputs, initial_text);
+                  std::string observations;
+                  const auto arguments = ReadingArguments({texts, functions[function].start, procedure_entries}, request, projection,
+                                                          *target, uses, inputs, observations);
                   if (!arguments.empty()) {
                     notes << arguments << " on normal return -> ";
                     const auto& key = projection.at("entry_interface").get_ref<const std::string&>();
                     WriteRegisterResult(notes, target->at(key));
-                    notes << initial_text;
+                    notes << observations;
                     request["projection"] = std::move(projection);
                   }
                 } else if (declaration == DeclarationKind::kUnnamedImport) {
@@ -6865,7 +6881,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                 StackViews views;
                 std::string declarations;
                 Json observation;
-                const auto state = ReadingState({texts, functions[function].start}, request, observation, inputs, uses.Registers(),
+                const auto state = ReadingState({texts, functions[function].start, procedure_entries}, request, observation, inputs, uses.Registers(),
                                                 declaration != DeclarationKind::kNone,
                                                 views, 0, declarations);
                 if (!state.empty()) {
@@ -7048,7 +7064,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
           // Both sequences follow function index order. A receiver without
           // a guard still owns a reading, so drain before the empty-set exit.
           if (!callback_bodies.empty() && callback_bodies.front().caller == receiver) {
-            if (!WriteReading(texts, functions, *output, entries, callback_bodies.front(), mappings, procedure_prefixes.Records()))
+            if (!WriteReading(texts, procedure_entries, functions, *output, entries, callback_bodies.front(), mappings, procedure_prefixes.Records()))
               return fail("write_reading_body");
             callback_bodies.pop_front();
           }
