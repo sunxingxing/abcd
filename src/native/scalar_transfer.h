@@ -765,6 +765,15 @@ struct ScalarTransfer {
     return state;
   }
 
+  // Only full-width immediate addition and subtraction commute with an
+  // unknown base or index. Other single-input transfers need the entire
+  // word, including the bits preserved by an insertion.
+  static bool ApplyUnaryStep(const Operation& op, std::uint64_t& value, bool exact) {
+    if (!exact && !ImmediateAddressStep(op)) return false;
+    value = Evaluate(op, value, 0);
+    return true;
+  }
+
   static std::uint64_t Evaluate(const Operation& op, std::uint64_t left,
                                 std::uint64_t right,
                                 std::uint64_t accumulator = 0) {

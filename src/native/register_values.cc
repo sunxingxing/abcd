@@ -4749,15 +4749,11 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
             }
             base->computed_index = artifact::EvaluatedIndex{*index, point.Word(site) * 4};
           } else {
-            // Only full-width addition and subtraction commute with an
-            // unknown base or index. Other unary transforms require an
-            // exact word, including all bits retained by an insertion.
-            if (!ImmediateAddressStep(*point.operation) &&
-                (base->kind != Source::Kind::kConstant || base->computed_index)) {
+            const bool exact = base->kind == Source::Kind::kConstant && !base->computed_index;
+            if (!ScalarTransfer::ApplyUnaryStep(*point.operation, base->value, exact)) {
               result = {};
               break;
             }
-            base->value = ScalarTransfer::Evaluate(*point.operation, base->value, 0);
             if (base->kind == Source::Kind::kConstant)
               base->offset = point.Word(site) * 4;
           }
