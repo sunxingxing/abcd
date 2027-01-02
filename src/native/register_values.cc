@@ -6553,6 +6553,7 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
   std::uint32_t repeated_reads = 0, response_operands = 0, updates = 0;
   std::uint32_t wide_loads = 0;
   std::uint32_t slot_loads = 0, prepared_candidates = 0, values_before_call = 0;
+  std::uint32_t address_candidates = 0;
   std::uint32_t literal_writers = 0, result_copies = 0;
   std::uint32_t copied_inputs = 0, adjustment_inputs = 0;
   std::uint32_t copied_registers = 0;
@@ -6621,7 +6622,9 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
       // of one slot. Its definition still needs the sealed SSA proof.
       const bool anchored = request && (request->HasUnboundDeclaration() ||
           (request->target_load && !request->function && !request->requires_preservation));
-      if (!local_inputs && (anchored || (prepared & slot_loads) ||
+      // A PC or SP sample can explain one slot even with no target
+      // declaration. Only the sealed value can establish its address.
+      if (!local_inputs && (anchored || (prepared & (slot_loads | address_candidates)) ||
           std::popcount(prepared) > 1 || (op.register_target && seen_bases && (prepared & full_copies))))
         consumed |= prepared;
     }
@@ -6734,7 +6737,10 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
         const auto bit = std::uint32_t{1} << op.dst;
         if (layout && layout->reading_origins) {
           if (op.PlainScalarRead()) slot_loads |= bit;
-          if (op.op == Op::kRelativeAddress) prepared_candidates |= bit;
+          if (op.op == Op::kRelativeAddress) {
+            address_candidates |= bit;
+            prepared_candidates |= bit;
+          }
           // Flag-setting arithmetic travels through the effect view, but
           // reads the same old counter as its non-flag-setting counterpart.
           if (op.flags && UpdatesLeftOperand(op)) updates |= bit & reads;
@@ -6774,8 +6780,14 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
     // Reuse the validated operand mask. Only a reaching SSA definition
     // can later nominate an observation for a particular call slot.
     if (layout && layout->reading_origins) {
+      const bool copy = ScalarTransfer::Copy(op, roles);
+      if (op.DerivesFrameAddress() ||
+          ((ImmediateAddressStep(op) || copy) && (address_candidates & operands)))
+        address_candidates |= bit;
+      // Post-call observations also include unary integer transforms.
+      // Keep their nomination independent of the address-only filter.
       if (op.op == Op::kConstant || op.DerivesFrameAddress() ||
-          ((inputs->count == 1 || ScalarTransfer::Copy(op, roles)) && (prepared_candidates & operands)))
+          ((inputs->count == 1 || copy) && (prepared_candidates & operands)))
         prepared_candidates |= bit;
       if (UpdatesLeftOperand(op)) updates |= bit & operands;
       if (ImmediateAddressStep(op) || AddressSelection(op, roles)) adjustment_inputs |= operands;

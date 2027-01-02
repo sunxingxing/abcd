@@ -2960,6 +2960,13 @@ void PreparedText(const Tools& tools, bool big) {
       Function("bad_end", "adr x0,.Lbad\nb first_import") +
       Function("empty_text", "adr x0,.Llong+81\nb first_import") +
       Function("dynamic_text", "adr x8,.Ltext\nadd x0,x8,x9\nb first_import") +
+      Function("opaque_text", "adr x3,.Ltext\nblr x9\nblr x10\nret") +
+      Function("opaque_page", "adrp x8,.Ltext\nadd x3,x8,:lo12:.Ltext\nblr x9\nret") +
+      Function("opaque_stack", "add x3,sp,#24\nsub sp,sp,#32\nblr x9\nadd sp,sp,#32\nret") +
+      Function("opaque_copy", "sub x8,sp,#16\nmov x3,x8\nmov x8,x1\nblr x9\nret") +
+      Function("opaque_kill", "adr x3,.Ltext\nmov x3,#1\nblr x9\nret") +
+      Function("opaque_dynamic", "adr x8,.Ltext\nadd x3,x8,x5\nblr x9\nret") +
+      Function("opaque_target", "add x3,sp,#16\nblr x3\nret") +
       ".section .rodata\n.Ltext: .byte 97,34,92,98,0\n.Lcontrol: .byte 97,1,98,0\n"
       ".Llong: .fill 81,1,65\n.byte 0\n"
       ".Lescaped_long: .fill 201,1,66\n.Lescaped: .byte 9,99,13,10,0\n"
@@ -2969,19 +2976,44 @@ void PreparedText(const Tools& tools, bool big) {
       ".data\n.Lmutable: .asciz \"mutable\"\n", big);
   RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", "--no-relax", name + ".o", "-o", name});
   const auto rows = Export(tools, name, name + "-out", 3);
-  Require(rows.size() == 15, rows.dump());
+  Require(rows.size() == 22, rows.dump());
   for (const auto& row : rows) {
     const auto& reading = row.at("reading");
-    const auto& value = reading.at("calls").front().at("pre_transfer_values").front();
     const auto body = Read(std::filesystem::path(name + "-out") / reading.at("path").get<string>());
+    const auto symbol = row.at("symbol").get<string>();
+    const auto& call = reading.at("calls").front();
+    if (symbol.starts_with("opaque_")) {
+      Require(!row.contains("source") && !call.contains("input_origins") &&
+              !row.at("call_summary").at("calls").front().contains("pre_transfer_values"), row.dump());
+      if (symbol == "opaque_kill" || symbol == "opaque_dynamic" || symbol == "opaque_target") {
+        Require(!call.contains("pre_transfer_values"), body);
+        continue;
+      }
+      Require(call.contains("pre_transfer_values") && call.at("pre_transfer_values").size() == 1, body);
+      const auto& slot = call.at("pre_transfer_values").front();
+      Require(slot.at("register") == 3 && slot.at("definition_bits") == 64 &&
+              !slot.contains("callee_base") && body.find("pre-transfer state only: reg[3]:64=") != string::npos, body);
+      if (symbol == "opaque_stack" || symbol == "opaque_copy") {
+        const bool copy = symbol == "opaque_copy";
+        Require(slot.at("expression") == (copy ? "at(+0, s.sp - 16ull)" : "at(+0, s.sp + 24ull)") &&
+                slot.at("definition_offset") == (copy ? 4 : 0) &&
+                slot.at("stack_displacement") == (copy ? -16 : 24) &&
+                slot.contains("stack_pointer_offset") == copy, body);
+        continue;
+      }
+      if (symbol == "opaque_text")
+        Require(reading.at("calls").size() == 2 &&
+                !reading.at("calls").back().contains("pre_transfer_values"), body);
+    }
+    const auto& value = call.at("pre_transfer_values").front();
     const bool unicode = row.at("symbol") == "unicode_page";
     const bool tail = row.at("symbol") == "unicode_tail";
-    const bool page = row.at("symbol") == "page_text" || unicode;
+    const bool page = symbol == "page_text" || symbol == "opaque_page" || unicode;
     const bool limit = row.at("symbol") == "inline_limit";
     const bool longer = row.at("symbol") == "over_limit";
     const bool multiline = row.at("symbol") == "escaped_long";
     const bool escaped = multiline || row.at("symbol") == "escaped_text";
-    const bool observed = page || limit || longer || escaped || tail || row.at("symbol") == "direct_text";
+    const bool observed = page || limit || longer || escaped || tail || symbol == "direct_text" || symbol == "opaque_text";
     Require(row.contains("refused") && !row.contains("source") &&
             !row.at("call_summary").at("calls").front().contains("pre_transfer_values") &&
             value.contains("initial_ascii") == (observed && !unicode) &&

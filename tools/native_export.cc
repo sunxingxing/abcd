@@ -1697,7 +1697,9 @@ std::string ReadingState(ReadingImage image, const Json& edge, Json& notes, std:
     if (edge.contains("target_register") && edge.at("target_register") == first->reg) return {};
     // A target read provides context for a separate slot observation
     // without supplying a declaration or a callee interface.
-    if (!declared && !(unresolved && edge.contains("target_load")) &&
+    const bool address = first->bits == 64 &&
+                         (first->evaluation == Evaluation::kStackAddress || first->pc_address);
+    if (!declared && !address && !(unresolved && edge.contains("target_load")) &&
         !base_value(*first) && !caller_base(*first) &&
         first->evaluation != Evaluation::kMemoryRead && first->evaluation != Evaluation::kJoined)
       return {};
@@ -1725,7 +1727,7 @@ std::string ReadingState(ReadingImage image, const Json& edge, Json& notes, std:
       value["caller_entry_base"] = input.caller_base - 1;
       value["evaluation"] = "entry";
     }
-    if ((declared || base_value(input)) && input.evaluation == Evaluation::kStackAddress)
+    if (input.evaluation == Evaluation::kStackAddress)
       value["stack_displacement"] = input.detail.stack_displacement;
     if (base_value(input)) {
       value["callee_base"] = true;

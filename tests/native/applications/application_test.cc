@@ -1368,8 +1368,12 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
           Require(!projected && !values.empty(), view.dump());
           if (values.size() == 1) {
             const auto& load = values.front();
+            const bool address = load.at("definition_bits") == 64 &&
+                (load.contains("stack_displacement") ||
+                 (!load.contains("evaluation") &&
+                  load.at("expression").get<string>().find("s.function_address(") != string::npos));
             Require((load.value("callee_base", false) || load.contains("caller_entry_base") ||
-                     view.contains("target_load") || load.value("evaluation", "") == "joined" ||
+                     address || view.contains("target_load") || load.value("evaluation", "") == "joined" ||
                      (load.value("evaluation", "") == "definition" &&
                       load.at("expression").get<string>().starts_with(
                           "at(+" + load.at("definition_offset").dump() + ", read_"))) &&
@@ -1420,9 +1424,13 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
             Require(value.value("callee_base", false) == base, view.dump());
             if (value.contains("stack_displacement")) {
               const auto delta = value.at("stack_displacement").get<std::int64_t>();
-              string expression = "at(+" + value.at("definition_offset").dump() + ", s.sp";
+              const bool sampled = value.contains("stack_pointer_offset");
+              const auto& at = value.at(sampled ? "stack_pointer_offset" : "definition_offset");
+              string expression = "at(+" + at.dump() + ", s.sp";
               if (delta) expression += (delta < 0 ? " - " : " + ") + std::to_string(delta < 0 ? -delta : delta) + "ull";
-              Require(base && value.at("evaluation") == "definition" &&
+              Require(value.at("definition_bits") == 64 &&
+                      value.at("evaluation") == (sampled ? "stack_pointer" : "definition") &&
+                      (!sampled || at != value.at("definition_offset")) &&
                       value.at("expression") == expression + ")", view.dump());
             }
             if (base) expected += "base ";
@@ -1549,14 +1557,17 @@ Json Assess(const Tools& tools, const Application& app, const string& language, 
                       (joined ? joined_local(origin)
                               : origin.at("definition_offset") < view.at("byte_offset")), origin.dump());
               const auto anchor = evaluation == "normal_return" ? "after_return(+" : "at(+";
+              const bool sampled = evaluation == "stack_pointer";
+              Require(sampled == origin.contains("stack_pointer_offset"), origin.dump());
               Require((joined || evaluation == "immutable" ||
-                       ((evaluation == "normal_return" || evaluation == "definition") &&
-                        line.find(anchor + origin.at("definition_offset").dump()) != string::npos)) &&
+                       ((evaluation == "normal_return" || evaluation == "definition" || sampled) &&
+                        line.find(anchor + origin.at(sampled ? "stack_pointer_offset" : "definition_offset").dump()) !=
+                            string::npos)) &&
                       line.find(origin.value("expression", "")) != string::npos, line);
               const auto bits = origin.at("definition_bits").get<unsigned>();
               const auto width = input->at("bits").get<unsigned>();
               if (origin.contains("stack_displacement"))
-                Require(bits == 64 && width == 64 && evaluation == "definition" &&
+                Require(bits == 64 && width == 64 && (sampled || evaluation == "definition") &&
                         origin.at("expression").get<string>().starts_with("s.sp") &&
                         std::ranges::any_of(roles, [&](const Json& role) {
                           return role.at("register") == reg;
