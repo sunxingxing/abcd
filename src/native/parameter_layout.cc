@@ -1374,6 +1374,7 @@ void PlanReadingElements(const Flow& flow, const RegisterRoles& roles, ControlLa
   auto& reading = *layout.reading_origins;
   // The mask is only a nomination until every observed interval agrees.
   const auto bases = reading.record_bases;
+  std::uint32_t invalid_bases = 0;
   reading.record_bases = 0;
   reading.records.reserve(std::popcount(bases));
   for (auto mask = bases; mask; mask &= mask - 1)
@@ -1410,7 +1411,10 @@ void PlanReadingElements(const Flow& flow, const RegisterRoles& roles, ControlLa
       }
       if (!(bases & bit)) continue;
       auto& members = reading.records[std::popcount(bases & (bit - 1))].members;
-      if (!AppendReadingMembers(members, op, access.loaded_address)) access.entry_object = 0;
+      if (!AppendReadingMembers(members, op, access.loaded_address)) {
+        invalid_bases |= bit;
+        access.entry_object = 0;
+      }
       continue;
     }
     if (access.right > bindings.size()) {
@@ -1520,10 +1524,22 @@ void PlanReadingElements(const Flow& flow, const RegisterRoles& roles, ControlLa
     reading.reload_layouts.push_back({load_site(reloads[first]), std::move(members)});
     for (auto j = first; j < i; ++j) bindings[reloads[j]].reloaded_field = true;
   }
+  const auto singles = reading.fixed_accesses.size();
   for (auto& record : reading.records) {
-    if (CoalesceDirect(record.members, MemberAnchor::kInterior) && record.members.size() >= 2)
-      reading.record_bases |= std::uint32_t{1} << record.reg;
+    const auto bit = std::uint32_t{1} << record.reg;
+    const auto sites = record.members.size();
+    if ((invalid_bases & bit) || !CoalesceDirect(record.members, MemberAnchor::kInterior)) continue;
+    if (record.members.size() >= 2) {
+      reading.record_bases |= bit;
+    } else if (sites >= 2) {
+      // Both lanes of a pair are disjoint, so a single surviving interval
+      // necessarily came from one field per site. Keep the combined uses.
+      reading.fixed_accesses.push_back({record.reg, record.members.front(), sites});
+    }
   }
+  // The two disjoint sets contain at most one observation per register.
+  if (singles && singles != reading.fixed_accesses.size())
+    std::ranges::sort(reading.fixed_accesses, {}, &artifact::ReadingAccess::reg);
   if (reading.record_bases != bases)
     std::erase_if(reading.records, [&](const auto& record) {
       return !(reading.record_bases & (std::uint32_t{1} << record.reg));

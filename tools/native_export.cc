@@ -1133,8 +1133,12 @@ void DescribeAddressInputs(Json& row, const char* key, const artifact::AddressIn
     if (!reading) continue;
     // Both lists follow the register mask in increasing order.
     const auto& accesses = reading->accesses;
-    if (next_access < accesses.size() && accesses[next_access].reg == id)
-      inputs.back()["fixed_access"] = DescribeMember(accesses[next_access++].member);
+    if (next_access < accesses.size() && accesses[next_access].reg == id) {
+      const auto& access = accesses[next_access++];
+      auto& field = inputs.back()[access.sites == 1 ? "fixed_access" : "repeated_access"];
+      field = DescribeMember(access.member);
+      if (access.sites > 1) field["sites"] = access.sites;
+    }
     const auto& records = reading->records;
     if (next_record < records.size() && records[next_record].reg == id)
       inputs.back()["members"] = DescribeMembers(records[next_record++].members);
@@ -2104,6 +2108,9 @@ void WriteAddressUses(std::ostream& out, Json& notes, const EntryAddressUses& us
       if (const auto access = base.find("fixed_access"); access != base.end()) {
         out << " fixed access";
         WriteObservedFields(out, *access, producers.StackBase(base.at("register").get<unsigned>()), true);
+      } else if (const auto repeated = base.find("repeated_access"); repeated != base.end()) {
+        out << " " << repeated->at("sites") << " sites";
+        WriteObservedFields(out, *repeated, producers.StackBase(base.at("register").get<unsigned>()), true);
       }
       if (base.contains("members")) {
         const auto& members = base.at("members");

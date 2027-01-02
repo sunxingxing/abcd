@@ -274,10 +274,12 @@ struct AddressMember {
 using AddressMembers = std::vector<AddressMember>;
 
 // Observation views only. Adjacent offsets need not share an allocation.
-// A single fixed access is a use of an entry value, not a record type.
+// One fixed interval relative to an entry value. Sites count static
+// observations, not dynamic executions or an ordered read/write pair.
 struct ReadingAccess {
   unsigned reg;
   AddressMember member;
+  std::size_t sites = 1;
 };
 struct ReadingRecord {
   unsigned reg;

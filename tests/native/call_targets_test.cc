@@ -326,11 +326,38 @@ void ImageBases(const Tools& tools, bool big) {
       Function("derive", "add x3,x1,x2,lsl #3\nb load_word") +
       Function("through", "bl forward\nb derive") +
       Function("external", "b unknown_reader") +
+      Function("repeat", "ldr w8,[x1]\nmov x9,x0\nldursh x6,[x9,#-2]\nldurh w7,[x0,#-2]\nsturh w8,[x0,#-2]\nblr x3\nret") +
+      Function("repeat_route", "add x0,sp,#16\nbl repeat\nret") +
+      Function("conflict", "ldr w8,[x0]\nstr w8,[x0]\nstrh w7,[x0]\nblr x3\nret") +
+      Function("choice", "cbz x2,1f\nldr w8,[x0]\nb 2f\n1: str w7,[x0]\n2: blr x3\nret") +
+      Function("expired", "ldr w8,[x0]\nblr x3\nstr w7,[x0]\nret") +
       ".data\n.balign 8\n.Lslots: .quad .Lopen,.Lopen+4\n", big);
   cli_fixture::RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", "--no-relax",
                            "-o", name, name + ".o"});
   const auto rows = Entries(tools, name, output);
   const auto& through = rows.at("through").at("reading");
+  const auto bases_of = [&](const string& symbol) -> const Json& {
+    return rows.at(symbol).at("reading").at("entry_bases");
+  };
+  const auto& repeated = bases_of("repeat");
+  Require(repeated.size() == 2 && repeated[0].at("register") == 0 && !repeated[0].contains("members") &&
+          repeated[0].contains("repeated_access") &&
+          repeated[0].at("repeated_access") == Json{{"bits", 16}, {"displacement", -2}, {"sites", 3},
+              {"read", true}, {"write", true}, {"uses", {{"sign_to_64", true}, {"zero_to_32", true}}}} &&
+          repeated[1].at("fixed_access").at("bits") == 32, repeated.dump());
+  const auto& choice = bases_of("choice").front().at("repeated_access");
+  Require(choice.at("sites") == 2 && choice.at("read") && choice.at("write") &&
+          !choice.contains("uses"), choice.dump());
+  const auto& conflict = bases_of("conflict").front();
+  Require(!conflict.contains("repeated_access") && !conflict.contains("fixed_access") &&
+          !conflict.contains("members"), conflict.dump());
+  const auto& expired = bases_of("expired").front();
+  Require(expired.at("fixed_access").at("read") && !expired.at("write") &&
+          !expired.contains("repeated_access"), expired.dump());
+  const auto& route = rows.at("repeat_route").at("reading");
+  const auto route_text = cli_fixture::Read(std::filesystem::path(output) / route.at("path").get<string>());
+  Require(route_text.find("3 sites {-2:16RW (sign-extend to 64, zero-extend to 32)}") != string::npos &&
+          route_text.find("at SP(") == string::npos, route_text);
   const auto body = cli_fixture::Read(std::filesystem::path(output) / through.at("path").get<string>());
   for (unsigned i = 0; i < 2; ++i) {
     const auto& site = through.at("calls").at(i);
@@ -361,6 +388,36 @@ void ImageBases(const Tools& tools, bool big) {
             call.contains("image_interface") == tail, call.dump() + text);
     Require(text.find(tail ? "reg[3] (read)" : "reg[0] (read) fixed access {+12:32R}, reg[1] (write) fixed access {+2:16W}") !=
                 string::npos && text.find("fixed access at SP") == string::npos, text);
+  }
+}
+
+void RepeatedFieldScale(const Tools& tools, bool big) {
+  const string name = big ? "repeat-be" : "repeat-le";
+  const string output = name + "-out";
+  constexpr unsigned counts[] = {2, 200, 201, 400, 800};
+  string program;
+  for (auto count : counts) {
+    const auto id = std::to_string(count);
+    const string reads = ".rept " + id + "\nldr w8,[x2,#12]\n.endr\n";
+    program += ".hidden reads" + id + "\n" +
+               Function("reads" + id, reads + "blr x3\nret") +
+               Function("caller" + id, "add x2,sp,#16\nbl reads" + id + "\nret") +
+               Function("overlap" + id, reads + "strh w8,[x2,#14]\nblr x3\nret");
+  }
+  floating_guest::Assemble(name, program, big);
+  cli_fixture::RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", "--no-relax",
+                           "-o", name, name + ".o"});
+  const auto rows = Entries(tools, name, output);
+  for (auto count : counts) {
+    const auto id = std::to_string(count);
+    const auto& base = rows.at("reads" + id).at("reading").at("entry_bases").front();
+    const auto& conflict = rows.at("overlap" + id).at("reading").at("entry_bases").front();
+    const auto& view = rows.at("caller" + id).at("reading");
+    const auto text = cli_fixture::Read(fs::path(output) / view.at("path").get<string>());
+    Require(base.at("repeated_access").at("sites") == count &&
+            !conflict.contains("repeated_access") && !conflict.contains("members") &&
+            !conflict.contains("fixed_access") &&
+            text.find(id + " sites at SP(+0) {+28:32R}") != string::npos, base.dump() + conflict.dump() + text);
   }
 }
 
@@ -2278,6 +2335,7 @@ int main(int argc, char** argv) try {
     VectorBases(tools, big);
     LocalText(tools, big);
     ImageBases(tools, big);
+    RepeatedFieldScale(tools, big);
     ReadingControl(tools, big);
     CallbackArguments(tools, big);
     RegisterJumps(tools, big);
