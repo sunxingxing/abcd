@@ -756,7 +756,11 @@ void ShiftedArrays(const Tools& tools, bool big) {
       Function("variable", "add x9,x4,x2\nldr w0,[x9,w1,uxtw #2]\nblr x3\nret") +
       Function("expired", "sub x9,x4,#16\nblr x3\nldr w0,[x9,w1,uxtw #2]\nret") +
       Function("narrow", "add w9,w4,#16\nldr w0,[x9,w1,uxtw #2]\nblr x3\nret") +
-      Function("unnatural", "add x9,x4,#16\nldr w0,[x9,x1]\nblr x3\nret"), big);
+      Function("unnatural", "add x9,x4,#16\nldr w0,[x9,x1]\nblr x3\nret") +
+      Function("byte_offsets", "sub x9,x4,#8\nmov x10,x9\nmov x4,x5\n"
+               "str x0,[x10,w1,sxtw]\nldr w2,[x9,w3,uxtw]\nblr x6\nret") +
+      Function("byte_conflict", "cbz x2,1f\nadd x9,x4,#8\nb 2f\n1: add x9,x5,#8\n"
+               "2: ldr w0,[x9,x1]\nblr x3\nret"), big);
   cli_fixture::RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", "--no-relax",
                            "-o", name, name + ".o"});
   const auto rows = Entries(tools, name, output);
@@ -775,8 +779,21 @@ void ShiftedArrays(const Tools& tools, bool big) {
   Require(single.find("entry4_plus_16_elements32[u32(s.x1)].load_") != string::npos &&
           single.find("at(+4, read_u32(entry4_plus_16_elements32[u32(s.x1)]))") != string::npos &&
           single.find("entry4_elements32") == string::npos, single);
-  for (auto symbol : {"variable", "expired", "narrow", "unnatural"})
+  for (auto symbol : {"variable", "expired", "narrow", "unnatural", "byte_offsets", "byte_conflict"})
     Require(body(symbol).find("_elements32") == string::npos, body(symbol));
+  for (auto symbol : {"unnatural", "byte_offsets"}) {
+    const auto& reading = rows.at(symbol).at("reading");
+    Require(reading.contains("entry_bases"), reading.dump());
+    const auto& bases = reading.at("entry_bases");
+    const auto& input = bases.front();
+    Require(bases.size() == 1 && input.at("register") == 4 && input.at("read") &&
+            input.at("write") == (string(symbol) == "byte_offsets") && input.at("indexed") &&
+            !input.contains("strides_bytes") && !input.contains("fixed_access") &&
+            !input.contains("members") && body(symbol).find("GuestArray<") == string::npos,
+            reading.dump());
+  }
+  for (auto symbol : {"variable", "expired", "narrow", "byte_conflict"})
+    Require(!rows.at(symbol).at("reading").contains("entry_bases"), rows.at(symbol).dump());
   floating_guest::Write("arrays.cc", "#define ABCD_TEST_ACCESS_TRACE\n" + cli_fixture::Read(tools.include) + R"(
 #include "abcd/native/guest_field.h"
 struct Trace : RegisterState::AccessObserver {

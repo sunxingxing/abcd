@@ -5110,15 +5110,17 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
         auto origin = entries({absent, id});
         if (origin == absent) {
           auto base = observe_base(id);
-          const bool project = !indexed || detail::ReadingElementBytes(access, roles_);
-          if (project && base && base->kind == Source::Kind::kEntry && !base->computed_index) {
+          if (base && base->kind == Source::Kind::kEntry && !base->computed_index) {
             const auto delta = std::bit_cast<std::int64_t>(base->value);
             const auto offset = ir::MemoryRange::Shift(access.AccessDisplacement(), delta);
             // Indexed accesses retain their live subscript. Only the
             // constant part of their base belongs to the entry view.
             if (indexed || (offset && ir::MemoryRange::Project(*offset, access.TransferSequence()))) {
               origin = entry[base->reg];
-              if (delta) origins->entry_deltas.emplace(site, delta);
+              // A byte index still consumes the entry address. Only a
+              // representable field or array needs a layout displacement.
+              if (delta && (!indexed || detail::ReadingElementBytes(access, roles_)))
+                origins->entry_deltas.emplace(site, delta);
             }
           }
         }
