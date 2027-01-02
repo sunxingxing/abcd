@@ -5590,7 +5590,7 @@ class CalledPrefixes {
       const auto group = profile.empty() ? (sites.calls.empty() ? "extent_prefixes" : "called_prefixes") :
                          (sites.calls.empty() ? "profile_extent_prefixes" : "profile_called_prefixes");
       const ProviderLinks::Prefix owner{group, name};
-      const auto file = name + ".prefix.inc";
+      const auto file = name + (profile.empty() ? ".prefix.inc" : ".profile.prefix.inc");
       Json proof{{"path", file}, {"scope", "until_first_abrupt_completion_or_handoff"},
                  {"linked_entry", binding.entry}, {"extent_bytes", binding.bytes},
                  {"address_model", prefix.maximum_bias ? "rebased" : "fixed"},

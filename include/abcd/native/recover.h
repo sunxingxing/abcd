@@ -305,8 +305,13 @@ struct ReadingLimits {
   // also permits a reading. In that case no cut was observed (no first).
   bool verified = false;
   std::optional<Failure> first{};
+  // A taken edge or an operand refusal can precede a feature gate.
+  // Choose by physical offset independently of worklist order.
+  std::optional<std::size_t> disabled_offset{};
   void Observe(Failure refusal) {
     if (!first) first = refusal;
+    if (refusal.feature_disabled && (!disabled_offset || refusal.offset < *disabled_offset))
+      disabled_offset = refusal.offset;
   }
 };
 // Only the component solver can discharge a missing local exit using a

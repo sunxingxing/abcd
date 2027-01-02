@@ -669,6 +669,60 @@ void ProfileTargetWindows() {
   verify(joined, true);
   verify(joined, false);
   verify(all, true);
+  // A gate in the interior has two independent outcomes. The selected
+  // decoder must still stop even when the alternate can reach a return.
+  const auto delayed = [&](unsigned padding, unsigned last, bool enabled, bool inert = false) {
+    auto body = Code({inert ? kNop : 0x91000400u});  // ADD X0, X0, #1
+    const auto nop = Code({kNop});
+    for (unsigned i = 1; i < padding; ++i) body.insert(body.end(), nop.begin(), nop.end());
+    const auto suffix = Code({word, last});
+    body.insert(body.end(), suffix.begin(), suffix.end());
+    const artifact::CodeWindow window[]{{0x1000, body}};
+    const VirtualAddress start[]{{0x1000}};
+    unsigned primary = 0, alternate = 0, probes = 0;
+    physical.RecoverCalledPrefixes(window, start, [&](artifact::CalledPrefix&& prefix) {
+      ++primary;
+      CHECK(prefix.instruction_stops.size() == 1 && prefix.instruction_stops.front().offset == padding * 4 &&
+            prefix.binding.bytes == (padding + 1) * 4);
+    }, {}, [&](const std::string& profile, artifact::CalledPrefix&& prefix) {
+      ++alternate;
+      CHECK(profile == "arm64+bti" && prefix.paths.CoversLoadedLeaf() &&
+            prefix.instruction_stops.empty() && prefix.binding.bytes == body.size());
+    }, [&](artifact::Bytes gate) {
+      ++probes;
+      CHECK(std::ranges::equal(gate, windows[0].bytes.first(4)));
+      const std::string profile = enabled ? "arm64+bti" : "arm64";
+      return std::pair{profile, *arm64::SelectDecoder(profile)};
+    });
+    CHECK(primary == unsigned(!inert) && probes == 1 && alternate == unsigned(enabled && last == kRet));
+  };
+  for (unsigned count : {1u, 200u, 201u, 400u, 800u}) {
+    delayed(count, kRet, true);
+    delayed(count, kRet, true, true);
+  }
+  delayed(2, kRet, false);
+  delayed(2, 0xffffffff, true);
+  // The alternate configuration only enables BTI. The other reachable
+  // gate remains a pre-instruction stop, with no further profile retry.
+  const auto split = Code({0xb4000060, 0x91000400, word, 0xd503233f, kRet});
+  const artifact::CodeWindow window[]{{0x1000, split}};
+  const VirtualAddress start[]{{0x1000}};
+  unsigned primary = 0, alternate = 0, probes = 0;
+  physical.RecoverCalledPrefixes(window, start, [&](artifact::CalledPrefix&& prefix) {
+    ++primary;
+    CHECK(prefix.instruction_stops.size() == 2 && prefix.instruction_stops[0].offset == 8 &&
+          prefix.instruction_stops[1].offset == 12);
+  }, {}, [&](const std::string& profile, artifact::CalledPrefix&& prefix) {
+    ++alternate;
+    CHECK(profile == "arm64+bti" && prefix.instruction_stops.size() == 1 &&
+          prefix.instruction_stops.front().offset == 12 &&
+          prefix.instruction_stops.front().reason == "requires_pauth");
+  }, [&](artifact::Bytes gate) {
+    ++probes;
+    CHECK(std::ranges::equal(gate, windows[0].bytes.first(4)));
+    return std::pair{std::string("arm64+bti"), *arm64::SelectDecoder("arm64+bti")};
+  });
+  CHECK(primary == 1 && alternate == 1 && probes == 1);
 }
 
 void DirectCalls() {

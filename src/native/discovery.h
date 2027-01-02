@@ -35,6 +35,12 @@ class DiscoveryGraph {
     return points_.empty() ? 0 : points_.rbegin()->first + 1;
   }
 
+  bool DecodedInstruction(std::size_t word) const {
+    const auto found = points_.find(word);
+    return found != points_.end() && found->second.operation &&
+           found->second.operation->op != Op::kRegionExit;
+  }
+
   bool InertSpan() const {
     if (!limit_ || points_.size() != limit_ || extent() != limit_) return false;
     for (const auto& [_, point] : points_) {

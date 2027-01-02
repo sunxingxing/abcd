@@ -755,135 +755,139 @@ void CallIndex::RecoverCalledPrefixes(std::span<const artifact::CodeWindow> wind
     // Follow only local successors. A register jump has no speculative
     // destination. Do not allocate a dense graph for a whole section.
     const CodeBase base = model_ == AddressModel::kFixed ? CodeBase{targets[i]} : CodeBase{FunctionBase{0}};
-    detail::SparseFlow flow;
-    flow.graph.SetLimit(bytes.size() / 4);
-    ReadingLimits::Stops cuts;
-    ReadingLimits limits{cuts};
-    auto failure = detail::ExtendFlow(bytes, target_.decode, flow, base, 0, nullptr, &limits);
-    std::optional<Target> alternative;
-    std::string profile;
-    if (failure && !failure->offset && failure->feature_disabled && conditional && replay &&
-        model_ == AddressModel::kRebased) {
-      // Keep the original ownership bounds. No primary graph, cut or
-      // conclusion can enter the alternate physical solve.
-      auto exact = replay(bytes.first(4));
-      if (!exact || exact->first.empty() || !exact->second) continue;
-      profile = std::move(exact->first);
-      alternative = target_;
-      alternative->decode = std::move(exact->second);
-      flow = {};
+    std::optional<std::size_t> gate;
+    for (bool retry : {false, true}) {
+      std::optional<Target> alternative;
+      std::string profile;
+      if (retry) {
+        if (!gate || *gate % 4 || *gate > bytes.size() - 4) break;
+        auto exact = replay(bytes.subspan(*gate, 4));
+        if (!exact || exact->first.empty() || !exact->second) break;
+        profile = std::move(exact->first);
+        alternative = target_;
+        alternative->decode = std::move(exact->second);
+      }
+      // Both profiles start at the same physical entry. Never continue
+      // from the first graph or borrow its cuts or register facts.
+      const auto& selected = alternative ? *alternative : target_;
+      detail::SparseFlow flow;
       flow.graph.SetLimit(bytes.size() / 4);
-      cuts.clear();
-      limits = ReadingLimits{cuts};
-      failure = detail::ExtendFlow(bytes, alternative->decode, flow, base, 0, nullptr, &limits);
-    }
-    // Only another observed direct destination in the same physical
-    // range can delimit a sequential handoff. Never run its first word.
-    const bool fallthrough = !failure && limits.resume_outside &&
-        flow.graph[flow.graph.size() - 1].operation->op != Op::kCall;
-    if (fallthrough && interior) {
-      if (flow.has_register_jumps || i + 1 == targets.size() || targets[i + 1].value != end ||
-          occupied - end < 4 || !direct(targets[i + 1])) continue;
-    } else if (failure || fallthrough) {
-      // A fully decoded inert window can end only by falling through.
-      // Require the immediately following indexed entry, never a guessed
-      // window boundary or the next unowned call target.
-      if (!interior && !alternative && inert && model_ == AddressModel::kRebased && next != addresses_.end() &&
-          !next->ambiguous && !next->location.first && next->location.second == end &&
-          flow.instructions == bytes.size() / 4 && flow.graph.InertSpan())
-        inert({address, bytes.size(), 4});
-      continue;
-    }
-    if ((!alternative && !visit) || flow.boundaries.environment_transfer || !flow.instructions) continue;
-    const auto publish = [&](artifact::CalledPrefix&& result) {
-      result.interior = interior;
-      if (alternative) conditional(profile, std::move(result));
-      else visit(std::move(result));
-    };
-    const bool leaf = !flow.has_register_jumps && flow.calls.empty() && cuts.empty();
-    const auto words = flow.graph.extent();
-    // A pre-instruction stop occupies a word but executes no instruction.
-    // A taken-only stop still executes the conditional branch.
-    const std::size_t skipped = std::ranges::count_if(cuts, [](const auto& cut) { return !cut.taken_displacement; });
-    const bool fragmented = words != flow.instructions + skipped;
-    if (fragmented && (flow.has_register_jumps || skipped != cuts.size() || limits.resume_outside)) continue;
-    // The host may enter at an observed range end as well as a direct
-    // destination. The isolated root carries no caller provenance.
-    artifact::Function prefix{targets[i], artifact::Evidence::kEntry, {},
-                              bytes.first(words * 4), {}};
-    if (fragmented) prefix.fragmented_instructions = flow.instructions + skipped;
-    // Never insert inferred stops into the address index or publish a
-    // callee contract. The open lowering uses the linked PC, not index 0.
-    const auto& selected = alternative ? *alternative : target_;
-    CallIndex isolated({&prefix, 1}, model_, selected, solve_, reading_);
-    if (leaf || fragmented || (fallthrough && cuts.empty())) {
-      if (model_ != AddressModel::kRebased) continue;
-      // Only the physical entry is known. A verified machine return does
-      // not prove the calling convention or create a new function range.
+      ReadingLimits::Stops cuts;
+      ReadingLimits limits{cuts};
+      const auto failure = detail::ExtendFlow(bytes, selected.decode, flow, base, 0, nullptr, &limits);
+      if (retry) {
+        if (failure || !flow.graph.DecodedInstruction(*gate / 4)) break;
+      } else if (conditional && replay && model_ == AddressModel::kRebased) {
+        if (!failure) gate = limits.disabled_offset;
+        else if (!failure->offset && failure->feature_disabled) gate = 0;
+      }
+      // Only another observed direct destination in the same physical
+      // range can delimit a sequential handoff. Never run its first word.
+      const bool fallthrough = !failure && limits.resume_outside &&
+          flow.graph[flow.graph.size() - 1].operation->op != Op::kCall;
+      if (fallthrough && interior) {
+        if (flow.has_register_jumps || i + 1 == targets.size() || targets[i + 1].value != end ||
+            occupied - end < 4 || !direct(targets[i + 1])) continue;
+      } else if (failure || fallthrough) {
+        // A fully decoded inert window can end only by falling through.
+        // Require the immediately following indexed entry, never a guessed
+        // window boundary or the next unowned call target.
+        if (!interior && !alternative && inert && model_ == AddressModel::kRebased && next != addresses_.end() &&
+            !next->ambiguous && !next->location.first && next->location.second == end &&
+            flow.instructions == bytes.size() / 4 && flow.graph.InertSpan())
+          inert({address, bytes.size(), 4});
+        continue;
+      }
+      if ((!alternative && !visit) || flow.boundaries.environment_transfer || !flow.instructions) continue;
+      const auto publish = [&](artifact::CalledPrefix&& result) {
+        result.interior = interior;
+        if (alternative) conditional(profile, std::move(result));
+        else visit(std::move(result));
+      };
+      const bool leaf = !flow.has_register_jumps && flow.calls.empty() && cuts.empty();
+      const auto words = flow.graph.extent();
+      // A pre-instruction stop occupies a word but executes no instruction.
+      // A taken-only stop still executes the conditional branch.
+      const std::size_t skipped = std::ranges::count_if(cuts, [](const auto& cut) { return !cut.taken_displacement; });
+      const bool fragmented = words != flow.instructions + skipped;
+      if (fragmented && (flow.has_register_jumps || skipped != cuts.size() || limits.resume_outside)) continue;
+      // The host may enter at an observed range end as well as a direct
+      // destination. The isolated root carries no caller provenance.
+      artifact::Function prefix{targets[i], artifact::Evidence::kEntry, {},
+                                bytes.first(words * 4), {}};
+      if (fragmented) prefix.fragmented_instructions = flow.instructions + skipped;
+      // Never insert inferred stops into the address index or publish a
+      // callee contract. The open lowering uses the linked PC, not index 0.
+      CallIndex isolated({&prefix, 1}, model_, selected, solve_, reading_);
+      if (leaf || fragmented || (fallthrough && cuts.empty())) {
+        if (model_ != AddressModel::kRebased) continue;
+        // Only the physical entry is known. A verified machine return does
+        // not prove the calling convention or create a new function range.
+        std::ranges::sort(cuts, {}, &artifact::RecoveryEvidence::InstructionBoundary::offset);
+        std::ranges::sort(flow.calls);
+        auto machine = isolated.RecoverOpenMachine(0, selected, cuts, flow.calls, fallthrough);
+        if (!machine || !machine->binding || machine->paths.supervisor_sites ||
+            machine->paths.reachable != flow.instructions + skipped) continue;
+        const auto& binding = *machine->binding;
+        auto limit = binding.ExtentBiasLimit();
+        if (fallthrough) {
+          bool located = true;
+          for (const auto& call : machine->requests) located &= binding.Include(call, limit);
+          if (!located) continue;
+        }
+        for (auto& call : machine->requests) DescribeFirstHop(call);
+        publish({std::move(machine->body), binding, {}, std::move(machine->requests), machine->paths,
+                 limit, {}, std::move(cuts)});
+        continue;
+      }
+      artifact::RecoveryEvidence evidence;
+      isolated.Recover(0, nullptr, reading_.inputs, {}, &evidence);
+      const auto relation = evidence.VisitCalls([](const auto&) {});
+      const auto& binding = evidence.verification.open_binding;
+      if (!binding || binding->entry != address || binding->bytes != prefix.code.size() ||
+          relation.instruction_prefix != !cuts.empty() || relation.range_prefix != limits.resume_outside ||
+          evidence.summary.incomplete_continuation != limits.resume_outside ||
+          relation.maximum_bias.has_value() != (model_ == AddressModel::kRebased)) continue;
+      // Recheck the isolated lowering against the original physical window.
       std::ranges::sort(cuts, {}, &artifact::RecoveryEvidence::InstructionBoundary::offset);
-      std::ranges::sort(flow.calls);
-      auto machine = isolated.RecoverOpenMachine(0, selected, cuts, flow.calls, fallthrough);
-      if (!machine || !machine->binding || machine->paths.supervisor_sites ||
-          machine->paths.reachable != flow.instructions + skipped) continue;
-      const auto& binding = *machine->binding;
-      auto limit = binding.ExtentBiasLimit();
-      if (fallthrough) {
-        bool located = true;
-        for (const auto& call : machine->requests) located &= binding.Include(call, limit);
-        if (!located) continue;
+      if (!std::ranges::equal(cuts, evidence.reading_stops, [](const auto& a, const auto& b) {
+            return a.offset == b.offset && a.reason == b.reason && a.taken_displacement == b.taken_displacement;
+          })) continue;
+      auto& requests = evidence.summary.calls;
+      // A request must be present at each observed call. An isolated self
+      // binding must never escape as function zero of the enclosing image.
+      if (requests.size() != flow.calls.size() ||
+          std::ranges::any_of(requests, [](const auto& call) {
+            return call.function || (!call.address && !call.target_register);
+          })) continue;
+      std::vector<artifact::EntryStop> stops;
+      std::vector<artifact::TargetLoad> prior_loads;
+      artifact::TargetSources target_sources;
+      if (flow.has_register_jumps) {
+        if (!relation.jump_prefix || evidence.reading_jumps.empty()) continue;
+        if (auto& region = evidence.prepared_entry; region && requests.empty()) {
+          if (region->stops.size() != evidence.reading_jumps.size()) continue;
+          stops = std::move(region->stops);
+          prior_loads = std::move(region->prior_loads);
+          target_sources = std::move(region->target_sources);
+        } else {
+          // VisitCalls checked each physical stop against the lowering.
+          // A reply can replace all incoming values, including the target.
+          for (const auto& jump : evidence.reading_jumps)
+            stops.push_back({jump.offset, artifact::EntryStop::Kind::kJump,
+                             artifact::RegisterDestination{jump.target_register, false}});
+        }
+      } else if (!relation.instruction_prefix && ((!relation.modular && !relation.range_prefix) || requests.empty())) {
+        continue;
       }
-      for (auto& call : machine->requests) DescribeFirstHop(call);
-      publish({std::move(machine->body), binding, {}, std::move(machine->requests), machine->paths,
-               limit, {}, std::move(cuts)});
-      continue;
+      if (evidence.verification.open_paths.fallthrough_exit != fallthrough) continue;
+      if (relation.range_prefix && !fallthrough && (requests.empty() || requests.back().tail ||
+          requests.back().offset != binding->bytes - binding->stride)) continue;
+      for (auto& call : requests) DescribeFirstHop(call);
+      publish({std::move(evidence.open_body), *binding, std::move(stops), std::move(requests),
+               evidence.verification.open_paths, relation.maximum_bias, std::move(prior_loads),
+               std::move(evidence.reading_stops), {}, std::move(target_sources)});
     }
-    artifact::RecoveryEvidence evidence;
-    isolated.Recover(0, nullptr, reading_.inputs, {}, &evidence);
-    const auto relation = evidence.VisitCalls([](const auto&) {});
-    const auto& binding = evidence.verification.open_binding;
-    if (!binding || binding->entry != address || binding->bytes != prefix.code.size() ||
-        relation.instruction_prefix != !cuts.empty() || relation.range_prefix != limits.resume_outside ||
-        evidence.summary.incomplete_continuation != limits.resume_outside ||
-        relation.maximum_bias.has_value() != (model_ == AddressModel::kRebased)) continue;
-    // Recheck the isolated lowering against the original physical window.
-    std::ranges::sort(cuts, {}, &artifact::RecoveryEvidence::InstructionBoundary::offset);
-    if (!std::ranges::equal(cuts, evidence.reading_stops, [](const auto& a, const auto& b) {
-          return a.offset == b.offset && a.reason == b.reason && a.taken_displacement == b.taken_displacement;
-        })) continue;
-    auto& requests = evidence.summary.calls;
-    // A request must be present at each observed call. An isolated self
-    // binding must never escape as function zero of the enclosing image.
-    if (requests.size() != flow.calls.size() ||
-        std::ranges::any_of(requests, [](const auto& call) {
-          return call.function || (!call.address && !call.target_register);
-        })) continue;
-    std::vector<artifact::EntryStop> stops;
-    std::vector<artifact::TargetLoad> prior_loads;
-    artifact::TargetSources target_sources;
-    if (flow.has_register_jumps) {
-      if (!relation.jump_prefix || evidence.reading_jumps.empty()) continue;
-      if (auto& region = evidence.prepared_entry; region && requests.empty()) {
-        if (region->stops.size() != evidence.reading_jumps.size()) continue;
-        stops = std::move(region->stops);
-        prior_loads = std::move(region->prior_loads);
-        target_sources = std::move(region->target_sources);
-      } else {
-        // VisitCalls checked each physical stop against the lowering.
-        // A reply can replace all incoming values, including the target.
-        for (const auto& jump : evidence.reading_jumps)
-          stops.push_back({jump.offset, artifact::EntryStop::Kind::kJump,
-                           artifact::RegisterDestination{jump.target_register, false}});
-      }
-    } else if (!relation.instruction_prefix && ((!relation.modular && !relation.range_prefix) || requests.empty())) {
-      continue;
-    }
-    if (evidence.verification.open_paths.fallthrough_exit != fallthrough) continue;
-    if (relation.range_prefix && !fallthrough && (requests.empty() || requests.back().tail ||
-        requests.back().offset != binding->bytes - binding->stride)) continue;
-    for (auto& call : requests) DescribeFirstHop(call);
-    publish({std::move(evidence.open_body), *binding, std::move(stops), std::move(requests),
-             evidence.verification.open_paths, relation.maximum_bias, std::move(prior_loads),
-             std::move(evidence.reading_stops), {}, std::move(target_sources)});
   }
 }
 
