@@ -242,6 +242,8 @@ artifact::OpenPathEvidence VerifyOpenPaths(std::span<const Point> graph, std::sp
         update(result.data_barriers);
       } else if (op.ExecutionHint()) {
         update(result.execution_hints);
+      } else if (op.SystemHint() && op.op != Op::kBranchTargetIdentification) {
+        update(result.system_hints);
       } else if (op.Barrier()) {
         update(result.other_barriers);
       } else if (op.op == Op::kClearExclusive) {

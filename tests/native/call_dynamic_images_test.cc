@@ -2280,6 +2280,88 @@ int main(){
   RunChecked({"./" + name + "-host"});
 }
 
+void CombinedProfileDestinations(const Tools& tools, bool big, bool broken) {
+  using floating_guest::Function;
+  const string name = string(big ? "combined-be" : "combined-le") + (broken ? "-broken" : "");
+  const auto folder = name + "-out";
+  // BTI and CLRBHB are reachable. The skipped PACIASP must not be requested.
+  floating_guest::Assemble(name, Function("caller", "b .Ltarget") + Function("limit", "blr x4") +
+      ".Ltarget:\nadd x0,x0,#1\n.inst 0xd503245f\nb 1f\n.inst 0xd503233f\n"
+      "1: .inst 0xd50322df\n" + (broken ? ".inst 0xffffffff\n" : "add x0,x0,#3\nret\n"), big);
+  RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", "-s", name + ".o", "-o", name});
+  const auto rows = Export(tools, name, folder, 3);
+  const auto manifest = Json::parse(Read(folder + "/manifest.json"));
+  const auto& edge = rows.at(0).at("call_summary").at("calls").at(0);
+  const auto& profiles = manifest.at("profile_called_prefixes");
+  const auto& first = profiles.at(edge.at("profile_called_prefix").get<string>());
+  Require(edge.at("profile_call_handoff") == "arm64+bti" &&
+          rows.at(1).at("profile_extent_handoff").at("target_profile") == "arm64+bti" &&
+          first.at("instruction_boundaries").at(0).at("byte_offset") == 16 &&
+          first.at("instruction_boundaries").at(0).at("reason") == "requires_clrbhb" &&
+          profiles.size() == (broken ? 1 : 2), profiles.dump());
+  if (broken) {
+    Require(!first.contains("additional_profiles") && !edge.contains("additional_profile_call_handoffs") &&
+            !rows.at(1).contains("additional_profile_extent_handoffs"), rows.dump());
+    return;
+  }
+  const string profile = "arm64+bti+clrbhb";
+  const auto key = first.at("additional_profiles").at(profile).get<string>();
+  const auto& combined = profiles.at(key);
+  Require(edge.at("additional_profile_call_handoffs").at(profile) == key &&
+          rows.at(1).at("additional_profile_extent_handoffs").at(profile).at("prefix") == key &&
+          combined.at("target_profile") == profile && combined.at("path") != first.at("path") &&
+          !combined.contains("instruction_boundaries") && !combined.at("binding_verified") &&
+          !combined.at("global_dispatch") && combined.at("system_hints") == 1 &&
+          combined.at("return_sites") == 1, combined.dump());
+  const auto& calls = manifest.at("loaded_profile_call_handoffs").at(profile);
+  const auto& ends = manifest.at("loaded_profile_extent_handoffs").at(profile);
+  Write(name + ".cc", "#include <string_view>\nusing u64=unsigned long long;\nusing u32=unsigned;\n"
+      "constexpr u64 caller=" + rows.at(0).at("va").dump() + "ull, limit=" + rows.at(1).at("va").dump() +
+      "ull, entry=" + edge.at("target_va").dump() + R"cpp(ull;
+struct RegisterState {
+  u64 x0=5,x30=81,landing=0;
+  unsigned clears=0;
+  void branch_target_identification_at(u64 pc,unsigned kind){
+    if(kind!=1||x0!=6||landing||clears)throw 1;
+    landing=pc;
+  }
+  void clear_branch_history(){if(!landing||x0!=6||clears++)throw 2;}
+};
+struct Host {
+  u64 bias,returned=0;
+  bool enabled=false;
+  explicit Host(u64 base):bias(base){}
+  u64 image_load_bias()const{return bias;}
+  bool supports_target_profile(std::string_view p)const{
+    return p=="arm64+bti"||(enabled&&p=="arm64+bti+clrbhb");
+  }
+  bool confirm_call_handoff(const RegisterState&,u64,u64,bool){return true;}
+  bool confirm_extent_handoff(const RegisterState&,u64,u64){return true;}
+  void return_to(RegisterState&,u64 pc){returned=pc;}
+};
+)cpp" + "#include \"" + folder + "/" + calls.at("path").get<string>() + "\"\n#include \"" +
+      folder + "/" + ends.at("path").get<string>() + "\"\nusing Calls=" + calls.at("type").get<string>() +
+      "<Host>;\nusing Ends=" + ends.at("type").get<string>() + R"cpp(<Host>;
+int main(){
+  for(u64 bias:{0ull,0x20000ull}){
+    Calls call(bias);
+    Ends end(bias);
+    RegisterState s;
+    auto invoke=[&]{return call.try_call_handoff(s,bias+caller,bias+entry,true);};
+    auto resume=[&]{return end.try_handoff(s,bias+limit,bias+entry);};
+    if(invoke()||resume()||s.x0!=5||s.landing||s.clears)return 1;
+    call.enabled=end.enabled=true;
+    if(!invoke()||s.x0!=9||s.landing!=bias+entry+4||s.clears!=1||call.returned!=81)return 2;
+    s={};
+    if(!resume()||s.x0!=9||s.landing!=bias+entry+4||s.clears!=1||end.returned!=81)return 3;
+  }
+}
+)cpp");
+  RunChecked({"ccache", tools.compiler, "-std=c++20", "-c", name + ".cc", "-o", name + "-host.o"});
+  RunChecked({tools.compiler, name + "-host.o", "-o", name + "-host"});
+  RunChecked({"./" + name + "-host"});
+}
+
 void CalledRanges(const Tools& tools, bool big) {
   using floating_guest::Function;
   const string name = big ? "direct-ranges-be" : "direct-ranges-le";
@@ -6065,6 +6147,8 @@ int main(int argc, char** argv) try {
     ProfileDestinations(tools, big, true);
     ProfileDestinations(tools, big, false, true);
     ProfileDestinations(tools, big, true, true);
+    CombinedProfileDestinations(tools, big, false);
+    CombinedProfileDestinations(tools, big, true);
     ExtentHandoffs(tools, big);
     CalledRanges(tools, big);
     SymbolicLookup(tools, big);

@@ -723,6 +723,46 @@ void ProfileTargetWindows() {
     return std::pair{std::string("arm64+bti"), *arm64::SelectDecoder("arm64+bti")};
   });
   CHECK(primary == 1 && alternate == 1 && probes == 1);
+  // A sparse observation sees only reachable words. Changing the exact
+  // decoder must not reuse the exploratory graph as execution evidence.
+  for (unsigned count : {1u, 200u, 201u, 400u, 800u}) {
+    auto program = Code({word, 0x14000000u | (count + 1)});
+    const auto skipped = Code({0xd503233f});  // PACIASP, unreachable
+    for (unsigned i = 0; i < count; ++i) program.insert(program.end(), skipped.begin(), skipped.end());
+    const auto suffix = Code({0xd50322df, kRet});  // CLRBHB
+    program.insert(program.end(), suffix.begin(), suffix.end());
+    const artifact::CodeWindow windows[]{{0x1000, program}};
+    for (bool exact : {true, false, true}) {
+      unsigned attempts = 0, words = 0, published = 0;
+      physical.RecoverCalledPrefixes(windows, start, [&](artifact::CalledPrefix&&) {
+        CHECK(false);
+      }, {}, [&](const std::string& profile, artifact::CalledPrefix&& prefix) {
+        if (!published++) {
+          CHECK(profile == "arm64+bti" && prefix.instruction_stops.size() == 1 &&
+                prefix.instruction_stops.front().offset == (count + 2) * 4);
+        } else {
+          CHECK(profile == "arm64+bti+clrbhb" && prefix.paths.CoversLoadedLeaf() &&
+                prefix.instruction_stops.empty() && prefix.binding.bytes == program.size());
+        }
+      }, [&](artifact::Bytes gate) {
+        CHECK(gate.size() == 4);
+        return std::pair{std::string("arm64+bti"), *arm64::SelectDecoder("arm64+bti")};
+      }, {}, [&](artifact::Bytes bounded) {
+        ++attempts;
+        std::vector<std::string_view> observed;
+        const auto read = arm64::ReadingDecoder(observed);
+        CHECK(native::ObserveEntryWindow(bounded, [&](unsigned bits, std::size_t at) {
+          ++words;
+          return read(bits, at);
+        }));
+        auto result = arm64::ReplayDecoder("arm64", observed);
+        CHECK(result && result->first == "arm64+bti+clrbhb");
+        if (!exact) result->second = *arm64::SelectDecoder("arm64+bti");
+        return result;
+      });
+      CHECK(attempts == 1 && words == 4 && published == (exact ? 2u : 1u));
+    }
+  }
 }
 
 void DirectCalls() {

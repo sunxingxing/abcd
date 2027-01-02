@@ -1591,6 +1591,9 @@ Result Recover(artifact::Bytes code, const Target& target, CodeBase base = {}) {
 // Owned by a single backend with a fixed image, decoder and calling convention.
 enum class AddressModel { kSections, kFixed, kRebased };
 CodeBase FunctionCodeBase(const artifact::Function& fn, std::size_t index, AddressModel model);
+// Visit only the reachable words of a bounded, rebased entry with an
+// observing decoder. The exploratory graph cannot certify a projection.
+bool ObserveEntryWindow(artifact::Bytes window, const Decoder& observe);
 // Recover only closed, disjoint instruction ranges rooted in a known entry.
 std::vector<artifact::Function> DiscoverFunctions(
     std::span<const artifact::CodeWindow> windows, std::uint64_t entry,
@@ -1643,7 +1646,8 @@ class CallIndex {
                              const artifact::VisitInertSpan& inert = {},
                              const artifact::VisitProfilePrefix& conditional = {},
                              const EntryDecoder& replay = {},
-                             const artifact::IsDirectDestination& direct = {}) const;
+                             const artifact::IsDirectDestination& direct = {},
+                             const EntryDecoder& combined = {}) const;
   std::optional<artifact::JumpRegion> RecoverJumpRegion(
       std::size_t index, std::span<const std::size_t> offsets) const;
   std::optional<artifact::OpenTailLeaf> RecoverOpenLeaf(std::size_t index) const {

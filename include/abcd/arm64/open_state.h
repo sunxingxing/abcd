@@ -385,6 +385,16 @@ inline bool MatchesScalableVector(std::uint32_t word, const native::Operation& o
 inline bool MatchesHintOrBarrier(std::uint32_t word, const native::Operation& op) {
   using native::Op;
   if (op.flags || op.register_target || !op.GeneralData() || op.element_bits) return false;
+  if (op.SystemHint()) {
+    if (op.bits != 64 || op.dst != kRegisters.zero || op.immediate || op.identity_write) return false;
+    switch (op.op) {
+      case Op::kClearBranchHistory: return !op.value && word == 0xd50322dfu;
+      case Op::kStorePriorityHint: return !op.value && word == 0xd503269fu;
+      case Op::kSharedUpdateHint: return op.value < 2 && word == (0xd503265fu | (op.value << 5));
+      case Op::kStoreSharedHint: return op.value < 2 && word == (0xd503261fu | (op.value << 5));
+      default: return false;  // BTI requires the landing address.
+    }
+  }
   if (op.ExecutionHint() || op.OrderedHint()) {
     if (op.bits != 64 || op.dst != kRegisters.zero || op.value) return false;
     switch (op.op) {
@@ -426,7 +436,7 @@ inline bool MatchesStateStep(std::uint32_t word, const native::Operation& op,
   if (op.destination_stack && (!op.LogicalStackWrite() || op.dst != kRegisters.zero ||
       op.flags || (word & 0x1f800000u) != 0x12000000u)) return false;
   if (op.Prefetch()) return MatchesPrefetch(word, op, pc);
-  if (op.ExecutionHint() || op.Barrier()) return MatchesHintOrBarrier(word, op);
+  if (op.ExecutionHint() || op.Barrier() || op.SystemHint()) return MatchesHintOrBarrier(word, op);
   if (op.op == Op::kClearExclusive)
     return !op.flags && op.value <= 15 && word == (0xd503305fu | (op.value << 8));
   if (op.PlainReturn())

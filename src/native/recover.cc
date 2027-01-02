@@ -706,13 +706,24 @@ std::vector<artifact::Function> DiscoverCalledFunctions(
   return result;
 }
 
+bool ObserveEntryWindow(artifact::Bytes window, const Decoder& observe) {
+  if (!observe || window.empty() || window.size() % 4) return false;
+  detail::SparseFlow flow;
+  flow.graph.SetLimit(window.size() / 4);
+  ReadingLimits::Stops cuts;
+  ReadingLimits limits{cuts};
+  return !detail::ExtendFlow(window, observe, flow, CodeBase{FunctionBase{0}}, 0, nullptr, &limits) &&
+         !limits.disabled_offset;
+}
+
 void CallIndex::RecoverCalledPrefixes(std::span<const artifact::CodeWindow> windows,
                                       std::span<const artifact::VirtualAddress> targets,
                                       const artifact::VisitCalledPrefix& visit,
                                       const artifact::VisitInertSpan& inert,
                                       const artifact::VisitProfilePrefix& conditional,
                                       const EntryDecoder& replay,
-                                      const artifact::IsDirectDestination& direct) const {
+                                      const artifact::IsDirectDestination& direct,
+                                      const EntryDecoder& combined) const {
   if (model_ == AddressModel::kSections || (windows.empty() && !direct) || !DisjointWindows(windows)) return;
   for (std::size_t i = 0; i < targets.size(); ++i)
     if (targets[i].value % 4 || (i && targets[i - 1].value >= targets[i].value)) return;
@@ -755,19 +766,23 @@ void CallIndex::RecoverCalledPrefixes(std::span<const artifact::CodeWindow> wind
     // Follow only local successors. A register jump has no speculative
     // destination. Do not allocate a dense graph for a whole section.
     const CodeBase base = model_ == AddressModel::kFixed ? CodeBase{targets[i]} : CodeBase{FunctionBase{0}};
-    std::optional<std::size_t> gate;
-    for (bool retry : {false, true}) {
+    enum class Pass { kSelected, kFirstGate, kCombined };
+    std::optional<std::size_t> gate, next_gate;
+    std::string first_profile;
+    for (auto pass : {Pass::kSelected, Pass::kFirstGate, Pass::kCombined}) {
       std::optional<Target> alternative;
       std::string profile;
-      if (retry) {
+      if (pass != Pass::kSelected) {
         if (!gate || *gate % 4 || *gate > bytes.size() - 4) break;
-        auto exact = replay(bytes.subspan(*gate, 4));
+        if (pass == Pass::kCombined && (!next_gate || !combined)) break;
+        auto exact = pass == Pass::kFirstGate ? replay(bytes.subspan(*gate, 4)) : combined(bytes);
         if (!exact || exact->first.empty() || !exact->second) break;
         profile = std::move(exact->first);
+        if (pass == Pass::kCombined && profile == first_profile) break;
         alternative = target_;
         alternative->decode = std::move(exact->second);
       }
-      // Both profiles start at the same physical entry. Never continue
+      // All profiles start at the same physical entry. Never continue
       // from the first graph or borrow its cuts or register facts.
       const auto& selected = alternative ? *alternative : target_;
       detail::SparseFlow flow;
@@ -775,8 +790,14 @@ void CallIndex::RecoverCalledPrefixes(std::span<const artifact::CodeWindow> wind
       ReadingLimits::Stops cuts;
       ReadingLimits limits{cuts};
       const auto failure = detail::ExtendFlow(bytes, selected.decode, flow, base, 0, nullptr, &limits);
-      if (retry) {
+      if (alternative) {
         if (failure || !flow.graph.DecodedInstruction(*gate / 4)) break;
+        if (pass == Pass::kFirstGate && limits.disabled_offset) {
+          next_gate = limits.disabled_offset;
+          first_profile = profile;
+        }
+        if (pass == Pass::kCombined &&
+            (limits.disabled_offset || !flow.graph.DecodedInstruction(*next_gate / 4))) break;
       } else if (conditional && replay && model_ == AddressModel::kRebased) {
         if (!failure) gate = limits.disabled_offset;
         else if (!failure->offset && failure->feature_disabled) gate = 0;

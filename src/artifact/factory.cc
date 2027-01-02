@@ -663,7 +663,7 @@ class NativeBackend final : public Backend {
                              const VisitProfilePrefix& conditional,
                              const IsDirectDestination& direct) const override {
     if (targets.empty() || !unbound_.empty() || inferred_ranges_) return;
-    native::CallIndex::EntryDecoder replay;
+    native::CallIndex::EntryDecoder replay, combined;
     if (conditional && decoder_ && description_.profile_origin != "explicit") {
       replay = [&](Bytes word) -> std::optional<std::pair<std::string, native::Decoder>> {
         // The exploratory decoder borrows the observation list. Release
@@ -673,8 +673,15 @@ class NativeBackend final : public Backend {
         if (!std::holds_alternative<native::Operation>(native::DecodeWord(word, 0, *decoder_))) return {};
         return ReplayDecoder(description_.profile, observed_);
       };
+      combined = [&](Bytes window) -> std::optional<std::pair<std::string, native::Decoder>> {
+        std::lock_guard lock(alternative_mutex_);
+        observed_.clear();
+        if (!native::ObserveEntryWindow(window, *decoder_)) return {};
+        return ReplayDecoder(description_.profile, observed_);
+      };
     }
-    Calls().RecoverCalledPrefixes(linkage_.object.call_windows, targets, visit, inert, conditional, replay, direct);
+    Calls().RecoverCalledPrefixes(linkage_.object.call_windows, targets, visit, inert, conditional,
+                                  replay, direct, combined);
   }
   std::optional<ProcedurePrefix> RecoverProcedurePrefix(VirtualAddress address) const override {
     if (model_ == native::AddressModel::kSections || !unbound_.empty() || inferred_ranges_) return {};

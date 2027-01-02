@@ -3376,7 +3376,7 @@ void TestOpenControlReplay() {
       std::vector<std::uint8_t> bytes;
       std::vector<native::Point> points(words.size());
       std::size_t site = 0;
-      const auto decode = *arm64::SelectDecoder("arm64+pauth+lse+bti+sve");
+      const auto decode = *arm64::SelectDecoder("arm64+pauth+lse+bti+sve+clrbhb");
       for (auto word : words) {
         auto& point = points[site];
         point.operation = std::get<native::Operation>(decode(word, site * 4));
@@ -3561,6 +3561,11 @@ void TestOpenControlReplay() {
           !events.data_barriers && !events.memory_steps);
     const auto lost_events = solve(event_loop, 4);
     CHECK(!lost_events.execution_hints && !lost_events.other_barriers && !lost_events.requests);
+    const auto hint_loop = {0xd2800021u, 0xd63f0060u, 0xd50322dfu, 0x8b0000c6u,
+                            0xb5ffffa2u, 0xd65f03c0u};
+    const auto hint_paths = solve(hint_loop, SIZE_MAX);
+    CHECK(hint_paths.Covers(1) && hint_paths.system_hints == 1 && !hint_paths.execution_hints);
+    CHECK(!solve(hint_loop, 3).system_hints);
     const auto wait_loop = {0xd2800021u, 0xd63f0060u, 0xd50320bfu, 0xd503205fu,
                             0x8b0000c6u, 0xb5ffff82u, 0xd65f03c0u};
     const auto waiting = solve(wait_loop, SIZE_MAX);
@@ -10797,6 +10802,15 @@ void TestSystemExceptions() {
 void TestDecoder() {
   const auto system = *arm64::SelectDecoder(
       "arm64+wfxt+xs+bti+clrbhb+ras+spe+trf+cmh+pcdphint+gcs");
+  for (auto word : {0xd50322dfu, 0xd503269fu, 0xd503265fu, 0xd503267fu,
+                    0xd503261fu, 0xd503263fu}) {
+    auto hint = std::get<native::Operation>(system(word, 0));
+    CHECK(arm64::MatchesStateStep(word, hint));
+    for (unsigned bit = 0; bit < 32; ++bit)
+      CHECK(!arm64::MatchesStateStep(word ^ (1u << bit), hint));
+    hint.value ^= 1;
+    CHECK(!arm64::MatchesStateStep(word, hint));
+  }
   CHECK(!arm64::SelectDecoder("arm64+cmh+wfxt+cmh"));
   CHECK(!arm64::SelectDecoder("arm64+ls64-accdata+ls64"));
   const auto matches_wait = [](std::uint32_t word, native::Operation op) {
@@ -10835,6 +10849,7 @@ void TestDecoder() {
     CHECK(!arm64::MatchesStateStep(0xd503323fu | (option ^ 1) << 10, barrier));
     const auto landing = std::get<native::Operation>(system(0xd503241fu | option << 6, 0));
     CHECK(landing.op == Op::kBranchTargetIdentification && landing.value == option);
+    CHECK(!arm64::MatchesStateStep(0xd503241fu | option << 6, landing));
   }
   const auto barriers = *arm64::SelectDecoder("arm64+sb");
   for (auto word : {0xd503221fu, 0xd503223fu, 0xd503225fu, 0xd503227fu}) {

@@ -74,6 +74,7 @@ void DescribeEventSites(Json& record, const artifact::OpenPathEvidence& paths) {
   if (paths.data_barriers) record["data_barriers"] = paths.data_barriers;
   if (paths.other_barriers) record["other_barriers"] = paths.other_barriers;
   if (paths.execution_hints) record["execution_hints"] = paths.execution_hints;
+  if (paths.system_hints) record["system_hints"] = paths.system_hints;
   if (paths.wait_sites) record["wait_sites"] = paths.wait_sites;
   if (paths.scalable_count_sites) record["scalable_count_sites"] = paths.scalable_count_sites;
   if (paths.scalable_vector_sites) record["scalable_vector_sites"] = paths.scalable_vector_sites;
@@ -87,6 +88,8 @@ void DescribeEventRequirements(Json& relation, const artifact::OpenPathEvidence&
     relation["requires"].push_back("same_barrier_effects_completion_and_interleaving");
   if (paths.execution_hints)
     relation["requires"].push_back("same_scheduling_and_event_delivery_each_visit");
+  if (paths.system_hints)
+    relation["requires"].push_back("same_system_hint_effects_each_visit");
   if (paths.wait_sites)
     relation["requires"].push_back("same_wait_state_deadline_block_wakeup_or_trap_each_visit");
   if (paths.scalable_count_sites || paths.scalable_vector_sites)
@@ -5554,7 +5557,11 @@ class CalledPrefixes {
         const auto* combined = table.Find(from);
         destination["maximum_bias"] = combined->maximum_bias;
         destination["bias_alignment"] = combined->alignment;
-        entries.at(function)[profile.empty() ? "extent_handoff" : "profile_extent_handoff"] = destination;
+        auto& row = entries.at(function);
+        if (!profile.empty() && row.contains("profile_extent_handoff"))
+          row["additional_profile_extent_handoffs"][profile] = destination;
+        else
+          row[profile.empty() ? "extent_handoff" : "profile_extent_handoff"] = destination;
       }
       return true;
     };
@@ -5586,9 +5593,13 @@ class CalledPrefixes {
       const auto& binding = prefix.binding;
       const auto& paths = prefix.paths;
       const auto& sites = sites_.at(binding.entry);
-      const auto name = (sites.calls.empty() ? "extent_" : "called_") + std::to_string(binding.entry);
+      const auto base_name = (sites.calls.empty() ? "extent_" : "called_") + std::to_string(binding.entry);
       const auto group = profile.empty() ? (sites.calls.empty() ? "extent_prefixes" : "called_prefixes") :
                          (sites.calls.empty() ? "profile_extent_prefixes" : "profile_called_prefixes");
+      // A stronger profile is optional. Keep the original references and
+      // dispatch tables usable on hosts that can execute only the first.
+      const bool additional = !profile.empty() && manifest.contains(group) && manifest.at(group).contains(base_name);
+      const auto name = additional ? base_name + "_combined" : base_name;
       const ProviderLinks::Prefix owner{group, name};
       const auto file = name + (profile.empty() ? ".prefix.inc" : ".profile.prefix.inc");
       Json proof{{"path", file}, {"scope", "until_first_abrupt_completion_or_handoff"},
@@ -5688,9 +5699,13 @@ class CalledPrefixes {
       ok = Write(directory / file, header + std::move(notes).str() + prefix.body);
       if (!ok) return;
       manifest[group][name] = std::move(proof);
-      for (const auto& site : sites.calls)
-        entries.at(site.function).at("call_summary").at("calls").at(site.position)
-            [profile.empty() ? "called_prefix" : "profile_called_prefix"] = name;
+      if (additional) {
+        manifest.at(group).at(base_name)["additional_profiles"][profile] = name;
+      } else {
+        for (const auto& site : sites.calls)
+          entries.at(site.function).at("call_summary").at("calls").at(site.position)
+              [profile.empty() ? "called_prefix" : "profile_called_prefix"] = name;
+      }
       if (!prefix.maximum_bias) return;
       const LoadedDispatch::Entry target{*prefix.maximum_bias, binding.stride, file, paths.requests > paths.tails};
       if (!prefix.interior && !sites.ends.empty() &&
@@ -5715,6 +5730,7 @@ class CalledPrefixes {
         }
         auto& edge = entries.at(site.function).at("call_summary").at("calls").at(site.position);
         if (profile.empty()) edge["call_handoff"] = true;
+        else if (additional) edge["additional_profile_call_handoffs"][profile] = name;
         else edge["profile_call_handoff"] = profile;
       }
     };

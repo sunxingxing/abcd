@@ -1040,6 +1040,7 @@ struct OpenPathEvidence {
   std::size_t ordered_accesses = 0;
   std::size_t data_barriers = 0;
   std::size_t execution_hints = 0;
+  std::size_t system_hints = 0;
   std::size_t wait_sites = 0;
   std::size_t scalable_count_sites = 0;
   std::size_t scalable_vector_sites = 0;

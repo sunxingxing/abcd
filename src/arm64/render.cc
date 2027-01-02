@@ -5801,7 +5801,7 @@ native::Result Render(const native::StructuredFunction& function) {
         if (!event) return Failure{point.Word(i) * 4, "unverified_wait", artifact::Stage::kRender};
         observe_site(*event, wait_observer, "wait_site");
       }
-      if (open && o.Barrier()) state_checks.Record(i);
+      if (open && (o.Barrier() || o.SystemHint())) state_checks.Record(i);
       emit("  " + SystemStatement(o) + "\n");
       continue;
     }
