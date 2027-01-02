@@ -4,6 +4,8 @@
 #include "sve_predicate_write_fixture.h"
 
 #include <bit>
+#include <optional>
+#include <set>
 
 namespace {
 using namespace sve_predicate_write;
@@ -191,8 +193,101 @@ Control<Permutation> CheckControl(const Target& target, const Model& model, cons
   return result;
 }
 
+// Sweep a single bit across each source. Distinct registers isolate the
+// paths, then the original five alias partitions test their superposition.
+void CheckRouting(const Target& target, const std::vector<Case>& matrix) {
+  const auto mixed_guest = std::filesystem::absolute("guest").string();
+  cli_fixture::Workspace workspace;
+  std::vector<Case> probes;
+  std::set<Permutation> seen;
+  for (const auto& p : matrix) {
+    const auto [left, right, dst] = p.regs;
+    if (p.operation.kind == Kind::Unzip && left != right && dst != left && dst != right &&
+        seen.insert(p.operation).second) probes.push_back(p);
+  }
+  Require(probes.size() == 8, "missing UZP basis cases");
+  constexpr unsigned capacity = Mask{}.size() * 8;
+  std::array<Input<3>, 2 * capacity> basis{};
+  for (unsigned i = 0; i < basis.size(); ++i)
+    basis[i][i / capacity][i % capacity / 8] = 1u << (i % 8);
+  const auto rows = target.Recover("basis", probes);
+  target.Compile(Host(target, rows, probes, basis), Guest(probes, basis), "basis.o");
+  CompileControl(target, probes);
+  target.ExecuteModels([&](const Model& model, const string& cpu, unsigned bits, string_view guest, string_view host) {
+    const unsigned bytes = bits / 64, stride = bytes + 2;
+    const auto size = probes.size() * basis.size() * stride;
+    Require(guest.size() == size && host.size() == size, cpu + ": basis size");
+    const auto control = CheckControl(target, model, cpu, bits);
+    if (!control.limited.empty()) Require(control.alternate.size() == size, cpu + ": scalar basis size");
+    // This empirical map predicts the emulator only. It must never
+    // supply an expected bit for the decompiler or receive direct credit.
+    std::map<Permutation, std::vector<std::optional<unsigned>>> routes;
+    std::size_t offset = 0;
+    unsigned displaced = 0, collisions = 0;
+    for (const auto& p : probes) {
+      const bool limited = control.limited.contains(p.operation);
+      string reached(bytes, '\0');
+      for (const auto& input : basis) {
+        const auto wanted = Reference(bits, p.operation, {0, 1, 2}, input);
+        const auto actual = guest.substr(offset, stride);
+        const auto oracle = limited ? string_view(control.alternate).substr(offset, stride) : actual;
+        Require(host.substr(offset, stride) == wanted && oracle == wanted && actual.substr(bytes) == oracle.substr(bytes),
+                cpu + ": " + p.instruction + " basis input " + to_string(&input - basis.data()));
+        if (limited) {
+          std::optional<unsigned> destination;
+          for (unsigned i = 0; i < bytes; ++i) {
+            const auto byte = static_cast<unsigned char>(actual[i]);
+            if (!byte) continue;
+            Require(!destination && std::has_single_bit(byte), cpu + ": duplicated UZP bit");
+            destination = i * 8 + std::countr_zero(byte);
+            collisions += (reached[i] & byte) != 0;
+            reached[i] |= byte;
+          }
+          Require(destination.has_value() == (wanted.find_first_not_of('\0') < bytes),
+                  cpu + ": UZP source selection changed");
+          displaced += actual != wanted;
+          routes[p.operation].push_back(destination);
+        }
+        offset += stride;
+      }
+      if (limited) Require(reached == control.control_mask, cpu + ": inconsistent UZP route union");
+    }
+    if (routes.empty()) return;
+    const auto mixed = RunChecked({target.emulator, "-cpu", cpu, mixed_guest});
+    Require(mixed.size() == 8 + matrix.size() * inputs.size() * stride &&
+            sve_predicate_guest::Word(mixed, 0, 8, target.big) == bits / 8, cpu + ": mixed size");
+    offset = 8;
+    unsigned checked = 0;
+    for (const auto& p : matrix) {
+      const auto found = routes.find(p.operation);
+      for (const auto& group : inputs) {
+        if (found != routes.end()) {
+          string predicted(bytes, '\0');
+          for (unsigned side : {0u, 1u}) {
+            const auto& source = group[p.regs[side] == p.regs[0] ? 0 : 1];
+            for (unsigned bit = 0; bit < bytes * 8; ++bit) {
+              if (!(source[bit / 8] & (1u << (bit % 8)))) continue;
+              if (auto dst = found->second[side * capacity + bit])
+                predicted[*dst / 8] |= 1u << (*dst % 8);
+            }
+          }
+          ++checked;
+          Require(mixed.compare(offset, bytes, predicted) == 0,
+                  cpu + ": unexplained mixed UZP result for " + p.instruction);
+        }
+        offset += stride;
+      }
+    }
+    Require(checked && displaced && collisions, cpu + ": empty UZP discrepancy");
+    std::cout << target.order << " UZP " << bits << " displaced " << displaced << " collisions " << collisions
+              << " mixed observations reproduced " << checked << '\n';
+  });
+}
+
 void Check(const Target& target) {
-  CheckWrites(target, "sve_predicate_permute", Probes(), inputs, Reference, Proofs, CompileControl, CheckControl);
+  const auto probes = Probes();
+  CheckWrites(target, "sve_predicate_permute", probes, inputs, Reference, Proofs, CompileControl, CheckControl);
+  CheckRouting(target, probes);
 }
 }  // namespace
 

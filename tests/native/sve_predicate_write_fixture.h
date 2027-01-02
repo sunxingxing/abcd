@@ -169,9 +169,9 @@ int main(int argc, char** argv) {
 }
 )cpp";
 
-template<std::size_t Roles, class Operation>
+template<std::size_t Roles, class Operation, std::size_t Count>
 string Host(const Target& target, const Json& rows, const std::vector<Probe<Roles, Operation>>& probes,
-            const Inputs<Roles>& inputs) {
+            const std::array<Input<Roles>, Count>& inputs) {
   std::ostringstream code;
   code << "constexpr unsigned Roles = " << Roles << ";\n" << host_state;
   for (const auto& row : rows) code << target.Source(row) << '\n';
@@ -196,8 +196,8 @@ string Host(const Target& target, const Json& rows, const std::vector<Probe<Role
   return code.str();
 }
 
-template<std::size_t Roles, class Operation>
-string Guest(const std::vector<Probe<Roles, Operation>>& probes, const Inputs<Roles>& inputs) {
+template<std::size_t Roles, class Operation, std::size_t Count>
+string Guest(const std::vector<Probe<Roles, Operation>>& probes, const std::array<Input<Roles>, Count>& inputs) {
   std::ostringstream code;
   code << ".text\n.global _start\n_start:\nadr x19,results\nrdvl x0,#1\nstr x0,[x19],#8\nmov x23,#0x90000000\n";
   for (const auto& p : probes) {
