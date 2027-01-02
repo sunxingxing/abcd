@@ -565,6 +565,10 @@ Json DescribeEntryAddress(const artifact::EntryAddress& base) {
 // Describe the operands at the original load, without rereading memory
 // or implying the observed index domain covers an array of that length.
 void DescribeLoad(Json& origin, std::string& header, const artifact::TargetLoad& load) {
+  if (load.base_source) {
+    origin["base_source_index"] = *load.base_source;
+    header += ", base from source #" + std::to_string(*load.base_source);
+  }
   if (load.base_read) {
     origin["base_read"] = *load.base_read;
     header += ", base from prior load #" + std::to_string(*load.base_read);

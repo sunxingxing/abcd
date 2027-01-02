@@ -708,6 +708,9 @@ struct TargetLoad : TargetLoadOperand {
   // Index in the owning entry projection's prior_loads. Identifies a
   // historical read of the base, never a reusable value at that address.
   std::optional<std::size_t> base_read{};
+  // Computation or choice of bases at the load. References the owning
+  // region's target_sources, without making any input a destination.
+  std::optional<std::uint32_t> base_source{};
   bool operator==(const TargetLoad&) const = default;
 };
 // Entry-prefix evidence before a register jump, independent of destination

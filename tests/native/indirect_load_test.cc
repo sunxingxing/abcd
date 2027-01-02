@@ -3,6 +3,7 @@
 
 #include "cli_fixture.h"
 
+#include <algorithm>
 #include <fstream>
 #include <iostream>
 #include <optional>
@@ -1509,7 +1510,70 @@ void SharedLoadChain(const string& cli, const string& clang, const string& linke
   Require(text.find("prior load #0") != string::npos, text);
 }
 
+void ComputedLoadChain(const string& cli, const string& clang, const string& linker, unsigned count) {
+  cli_fixture::Workspace workspace;
+  string body = "ldr x6,[x0]\n";
+  for (unsigned i = 0; i < count; ++i) body += "add x6,x6,#8\nldr x6,[x6]\n";
+  const auto row = Export(cli, clang, linker, body + "br x6");
+  const auto& region = row.at("entry_region");
+  const auto& nodes = region.at("target_sources");
+  const auto& loads = region.at("prior_loads");
+  Require(loads.size() == count && nodes.size() == 3 * count, "computed chain size");
+  const Json* load = &region.at("transfers")[0].at("target_load");
+  for (unsigned i = count; i; --i) {
+    const auto& sum = nodes.at(load->at("base_source_index").get<unsigned>());
+    Require(sum.at("operator") == "+" && load->at("byte_offset") == 8 * i &&
+            nodes.at(sum.at("right").get<unsigned>()).at("expression").at("absolute") == 8,
+            sum.dump());
+    load = &loads.at(nodes.at(sum.at("left").get<unsigned>()).at("prior_load").get<unsigned>());
+  }
+  Require(load->at("base_source").at("register") == 0 && !load->contains("base_source_index"), load->dump());
+}
+
 void JoinedLoadChain(const string& cli, const string& clang, const string& linker, bool big) {
+  {
+    cli_fixture::Workspace workspace;
+    const auto row = Export(cli, clang, linker,
+        "ldr x6,[x0]; 1: add x6,x6,#8; ldr x6,[x6]; cbnz x1,1b; br x6", big);
+    const auto& region = row.at("entry_region");
+    const auto& stop = region.at("transfers").at(0);
+    const auto root = stop.at("target_load").at("base_source_index").get<unsigned>();
+    const auto& nodes = region.at("target_sources");
+    const auto& loads = region.at("prior_loads");
+    const auto& sum = nodes.at(root);
+    const auto& choices = nodes.at(sum.at("left").get<unsigned>()).at("alternatives");
+    Require(sum.at("operator") == "+" && choices.size() == 2 && loads.size() == 2 &&
+            !stop.contains("target_va") && !stop.contains("target_source_index"), row.dump());
+    bool initial = false;
+    bool repeated = false;
+    for (const auto& choice : choices) {
+      const auto& read = loads.at(nodes.at(choice.get<unsigned>()).at("prior_load").get<unsigned>());
+      if (read.at("byte_offset") == 0) initial = read.at("base_source").at("register") == 0;
+      if (read.at("byte_offset") == 8) repeated = read.at("base_source_index") == root;
+    }
+    Require(initial && repeated, row.dump());
+  }
+  for (bool unknown : {false, true}) {
+    cli_fixture::Workspace workspace;
+    const auto row = Export(cli, clang, linker,
+        string("ldr x6,[x2]; cbz x1,1f; ") + (unknown ? "adc x6,x3,x4" : "add x6,x3,#8") +
+        "; 1: sub x8,x6,#16; ldr x7,[x8,#32]; blr x7; ret", big);
+    const auto& region = row.at("entry_region");
+    const auto& stop = region.at("transfers").at(0);
+    const auto& load = stop.at("target_load");
+    Require(!stop.contains("target_source_index") && !stop.contains("target_va") &&
+            !load.contains("base_load") && !load.contains("base_source") &&
+            load.contains("base_source_index") == !unknown && region.contains("target_sources") == !unknown &&
+            region.contains("prior_loads") == !unknown && !row.contains("source"), row.dump());
+    if (unknown) continue;
+    const auto& nodes = region.at("target_sources");
+    Require(load.at("base_source_index") == 0 && load.at("displacement") == 32 &&
+            nodes[0].at("operator") == "-" && nodes[1].at("alternatives").size() == 2 &&
+            nodes[2].at("expression").at("absolute") == 16 &&
+            region.at("prior_loads").at(0).at("base_source").at("register") == 2, row.dump());
+    const auto text = Read("out/" + region.at("path").get<string>());
+    Require(text.find("base from source #0") != string::npos, text);
+  }
   for (const string setup : {"mov x6,x5", "mov x6,x4", "ldr x6,[x0,#8]", "mov w6,w5"}) {
     cli_fixture::Workspace workspace;
     const auto row = Export(cli, clang, linker,
@@ -1518,12 +1582,26 @@ void JoinedLoadChain(const string& cli, const string& clang, const string& linke
     const auto& region = row.at("entry_region");
     const auto& base = region.at("transfers").at(0).at("relative_target").at("load").at("base_load");
     const bool shared = setup == "mov x6,x5";
-    Require(region.contains("prior_loads") == shared && base.contains("base_read") == shared &&
-            !base.at("value_known"), row.dump());
+    Require(base.contains("base_read") == shared && base.contains("base_source_index") == !shared &&
+            !base.at("value_known") && !base.contains("table_base"), row.dump());
     if (shared) {
       const auto& read = region.at("prior_loads").at(0);
-      Require(read.at("pair_element") == 1 && read.at("displacement") == 8 &&
+      Require(region.at("prior_loads").size() == 1 && read.at("pair_element") == 1 && read.at("displacement") == 8 &&
               read.at("base_source").at("register") == 0, read.dump());
+    } else {
+      const auto& nodes = region.at("target_sources");
+      const auto& loads = region.at("prior_loads");
+      const bool truncated = setup == "mov w6,w5";
+      Require(nodes.at(base.at("base_source_index").get<unsigned>()).at("alternatives").size() == 2 &&
+              loads.size() == (truncated ? 1 : 2), row.dump());
+      if (truncated) {
+        Require(std::ranges::any_of(nodes, [](const Json& n) { return n.value("bits", 0) == 32; }), row.dump());
+      } else if (setup == "mov x6,x4") {
+        Require(loads[0].at("pair_element") != loads[1].at("pair_element"), row.dump());
+      } else {
+        Require(loads[0].at("byte_offset") != loads[1].at("byte_offset") &&
+                loads[0].at("displacement") == loads[1].at("displacement"), row.dump());
+      }
     }
   }
 }
@@ -3258,6 +3336,7 @@ int main(int argc, char** argv) try {
     Resumption(argv[1], argv[2], argv[3], body, std::nullopt);
   for (unsigned count : {2u, 200u, 201u, 400u, 800u}) {
     SharedLoadChain(argv[1], argv[2], argv[3], count);
+    ComputedLoadChain(argv[1], argv[2], argv[3], count);
     PointerChain(argv[1], argv[2], argv[3], false, count);
     string guards;
     for (unsigned i = 1; i <= count; ++i)

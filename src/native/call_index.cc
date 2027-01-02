@@ -2647,6 +2647,19 @@ std::optional<artifact::EntryRegion> CallIndex::SolveEntry(
       if (!base) return {};
       return address(*base, facts.At(site, Purpose::kEntryAnchor));
     };
+    // Publish only sources reachable from successful stops. Failed
+    // alternatives cannot leave orphan loads in the exported projection.
+    PhaseArena scratch;
+    std::pmr::vector<std::uint32_t> sources(&scratch);
+    std::pmr::vector<std::uint32_t> published(facts.target_sources.size(), UINT32_MAX, &scratch);
+    const auto intern_source = [&](std::uint32_t source) {
+      auto& id = published[source];
+      if (id == UINT32_MAX) {
+        id = static_cast<std::uint32_t>(sources.size());
+        sources.push_back(source);
+      }
+      return id;
+    };
     const auto operand = [&](std::size_t site, artifact::LoadPart part = artifact::LoadPart::kSingle) {
       artifact::TargetLoad load{TargetOperand(flow.graph[site], site, target_.roles, part)};
       if (load.index_width) load.index_upper = facts.At(site, Purpose::kTableIndexUpper);
@@ -2654,13 +2667,14 @@ std::optional<artifact::EntryRegion> CallIndex::SolveEntry(
       if (!load.table_base) {
         if (const auto id = facts.At(site, Purpose::kTableEntryBase))
           load.entry_base = facts.entry_addresses[*id];
+        else if (const auto source = facts.At(site, Purpose::kTableBaseSource))
+          load.base_source = intern_source(static_cast<std::uint32_t>(*source));
       }
       return load;
     };
     // Intern by physical result, not by address. Publish the ID before
     // following its input so shared tails are expanded at most once.
     using Result = std::pair<std::size_t, artifact::LoadPart>;
-    PhaseArena scratch;
     std::pmr::map<Result, std::size_t> ids(&scratch);
     std::pmr::vector<Result> pending(&scratch);
     const auto intern_load = [&](std::size_t site, artifact::LoadPart part) {
@@ -2674,18 +2688,6 @@ std::optional<artifact::EntryRegion> CallIndex::SolveEntry(
       if (const auto* prior = facts.Find(site, Purpose::kTableBaseLoad))
         load.base_read = intern_load(prior->value, prior->part);
       return load;
-    };
-    // Publish only sources reachable from successful stops. Failed
-    // alternatives cannot leave orphan loads in the exported projection.
-    std::pmr::vector<std::uint32_t> sources(&scratch);
-    std::pmr::vector<std::uint32_t> published(facts.target_sources.size(), UINT32_MAX, &scratch);
-    const auto intern_source = [&](std::uint32_t source) {
-      auto& id = published[source];
-      if (id == UINT32_MAX) {
-        id = static_cast<std::uint32_t>(sources.size());
-        sources.push_back(source);
-      }
-      return id;
     };
     for (auto& stop : stops) {
       if (auto* supervisor = std::get_if<artifact::SupervisorDestination>(&stop.destination)) {
@@ -2726,7 +2728,7 @@ std::optional<artifact::EntryRegion> CallIndex::SolveEntry(
             point.Word(operation_site) * 4, memory.bits, operation.distance, sign, operation.op == Op::kSub});
       }
     }
-    for (std::size_t i = 0; i < sources.size(); ++i) {
+    const auto publish_source = [&](std::uint32_t index) {
       std::visit([&](const auto& source) {
         using T = std::decay_t<decltype(source)>;
         if constexpr (std::is_same_v<T, RegisterFacts::SourceLoad>) {
@@ -2751,11 +2753,17 @@ std::optional<artifact::EntryRegion> CallIndex::SolveEntry(
         } else {
           target_sources.nodes.emplace_back(source);
         }
-      }, facts.target_sources[sources[i]]);
-    }
-    for (std::size_t i = 0; i < pending.size(); ++i) {
-      const auto [site, part] = pending[i];
-      prior_loads.push_back(base_operand(site, part));
+      }, facts.target_sources[index]);
+    };
+    // A source may reference an earlier load, whose base can itself be
+    // computed. Both queues intern before expansion, including loop edges.
+    while (target_sources.nodes.size() < sources.size() || prior_loads.size() < pending.size()) {
+      while (target_sources.nodes.size() < sources.size())
+        publish_source(sources[target_sources.nodes.size()]);
+      while (prior_loads.size() < pending.size()) {
+        const auto [site, part] = pending[prior_loads.size()];
+        prior_loads.push_back(base_operand(site, part));
+      }
     }
   }
   auto result = solve_(flow, target_, effects);

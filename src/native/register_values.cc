@@ -1113,8 +1113,11 @@ class RegisterValues {
     std::pmr::vector<unsigned char> demanded(values_.size(), 0, &memory_);
     const ChoiceInputs view{flow_, origins, demanded};
     std::pmr::vector<Id> work(&memory_);
+    const auto is_source = [](const auto& read) {
+      return read.purpose == Purpose::kTargetSource || read.purpose == Purpose::kTableBaseSource;
+    };
     for (const auto& read : result.reads)
-      if (read.purpose == Purpose::kTargetSource) view.Include(static_cast<Id>(read.value), work);
+      if (is_source(read)) view.Include(static_cast<Id>(read.value), work);
     // Components close in dependency order. A back edge is neutral, a
     // closed unknown input poisons the whole choice, and a cycle lacking
     // any concrete source cannot justify itself.
@@ -1236,9 +1239,9 @@ class RegisterValues {
       publish(next);
     });
     for (auto& read : result.reads)
-      if (read.purpose == Purpose::kTargetSource) read.value = resolved[read.value].source;
-    std::erase_if(result.reads, [](const auto& read) {
-      return read.purpose == Purpose::kTargetSource && read.value == absent;
+      if (is_source(read)) read.value = resolved[read.value].source;
+    std::erase_if(result.reads, [&](const auto& read) {
+      return is_source(read) && read.value == absent;
     });
   }
 
@@ -1320,6 +1323,12 @@ class RegisterValues {
       result.reads.reserve(reads_.size());
     bool derived_arguments = false;
     bool target_choices = false;
+    const auto request_source = [&](const Read& read, Id root, Purpose purpose) {
+      if (values_[root].fact.kind == Kind::kUnknown && !NarrowSource(values_[root]) &&
+          ChoiceInputs{flow_, origins, {}}.First(root) == absent) return;
+      result.reads.push_back({read.instruction, root, purpose});
+      target_choices = true;
+    };
     const auto record_address = [&](const Read& read, Fact fact, Purpose purpose) {
       result.reads.push_back({read.instruction, result.entry_addresses.size(), purpose, read.argument});
       result.entry_addresses.push_back(EntryAddressOf(fact));
@@ -1371,6 +1380,10 @@ class RegisterValues {
               if (id != absent && values_[id].pointer_result)
                 result.reads.push_back({read.instruction, values_[id].site, Purpose::kTableBaseLoad,
                                         0, false, *values_[id].pointer_result});
+              else if (fact.kind == Kind::kUnknown)
+                request_source(read, id == absent ? read.value : id, Purpose::kTableBaseSource);
+            } else if (fact.kind == Kind::kIndex) {
+              request_source(read, read.value, Purpose::kTableBaseSource);
             }
           } else {
             const auto& op = *flow_.graph[read.instruction].operation;
@@ -1452,11 +1465,7 @@ class RegisterValues {
         }
         if (read.purpose == Purpose::kEntryTarget) {
           const auto root = definition == absent ? read.value : definition;
-          if (fact.kind == Kind::kUnknown &&
-              (NarrowSource(values_[root]) || ChoiceInputs{flow_, origins, {}}.First(root) != absent)) {
-            result.reads.push_back({read.instruction, root, Purpose::kTargetSource});
-            target_choices = true;
-          }
+          if (fact.kind == Kind::kUnknown) request_source(read, root, Purpose::kTargetSource);
           continue;
         }
         // The unresolved call still participates in frame projection.
@@ -1513,8 +1522,7 @@ class RegisterValues {
           record_address(read, fact, Purpose::kDerivedArgument);
           derived_arguments = true;
         } else if (flow_.entry_targets && read.purpose == Purpose::kEntryTarget) {
-          result.reads.push_back({read.instruction, read.value, Purpose::kTargetSource});
-          target_choices = true;
+          request_source(read, read.value, Purpose::kTargetSource);
         }
         continue;
       }
