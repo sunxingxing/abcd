@@ -1407,11 +1407,28 @@ void PlanReadingElements(const Flow& flow, const RegisterRoles& roles, ControlLa
     if (access.entry_subscript) indices |= observe(op.right);
     if (access.entry_store_data) observe(op.dst);
   };
+  // A local can change on any incoming edge. Keep its evaluation at
+  // the access unless a single loaded value owns the declaration.
+  auto indexed_access = [&](ScalarBinding& access, const Operation& op, unsigned stride) {
+    if (access.right && access.right <= bindings.size()) {
+      auto& source = bindings[access.right - 1];
+      if (source.loaded_address && !source.UsesLocalRecord() && !source.reuse_name &&
+          source.destination == access.right && !source.inline_next) {
+        const auto bytes = op.memory.bits / 8u;
+        if (stride == bytes) source.reading_elements |= bytes;
+        else source.reading_byte_offsets |= bytes;
+        subscript(access, op);
+        return;
+      }
+    }
+    access.dynamic_reading_base = true;
+    subscript(access, op);
+  };
   std::vector<std::uint32_t> reloads;
   for (const auto site : layout.scalars.local_base_sites) {
     auto& access = bindings[site];
+    const auto& op = *flow.graph[site].operation;
     if (access.entry_object) {
-      const auto& op = *flow.graph[site].operation;
       const auto bit = std::uint32_t{1} << (access.entry_object - 1);
       if (op.memory.mode == AddressMode::kRegisterOffset) {
         if (const auto stride = ReadingIndexStride(op, roles)) {
@@ -1431,13 +1448,17 @@ void PlanReadingElements(const Flow& flow, const RegisterRoles& roles, ControlLa
       }
       continue;
     }
+    if (const auto stride = ReadingIndexStride(op, roles)) {
+      if (access.right || layout.scalars.PairOperand(site, op.left))
+        indexed_access(access, op, stride);
+      continue;
+    }
     if (access.right > bindings.size()) {
       // Declaration placement is independent of identity. A loop may
       // refresh one observation, but a joined output has several writers.
       const auto output = access.right - bindings.size() - 1;
       if (output >= layout.scalars.call_outputs.size()) continue;
       const auto& observation = layout.scalars.call_outputs[output];
-      const auto& op = *flow.graph[site].operation;
       if (observation.joined_reply || !observation.repeated_base ||
           observation.definition != access.right || observation.bits != 64 ||
           op.memory.mode != AddressMode::kOffset || !op.ReadingFieldAccess()) continue;
@@ -1450,7 +1471,6 @@ void PlanReadingElements(const Flow& flow, const RegisterRoles& roles, ControlLa
     if (!access.right) continue;
     auto& source = bindings[access.right - 1];
     if (source.reuse_name || source.destination != access.right || source.inline_next) continue;
-    const auto& op = *flow.graph[site].operation;
     const bool fixed = op.memory.mode == AddressMode::kOffset && op.ReadingFieldAccess();
     auto collect = [&] {
       if (!MemoryRange::Project(op.AccessDisplacement(), op.TransferSequence())) return;
@@ -1475,17 +1495,8 @@ void PlanReadingElements(const Flow& flow, const RegisterRoles& roles, ControlLa
       collect();
       continue;
     }
-    if (!source.loaded_address) continue;
-    if (fixed && producer.ScalarOffsetRead() && producer.memory.bits == 64) {
+    if (fixed && source.loaded_address && producer.ScalarOffsetRead() && producer.memory.bits == 64)
       reloads.push_back(site);
-      continue;
-    }
-    const auto stride = ReadingIndexStride(op, roles);
-    if (!stride) continue;
-    const auto bytes = op.memory.bits / 8u;
-    if (stride == bytes) source.reading_elements |= bytes;
-    else source.reading_byte_offsets |= bytes;
-    subscript(access, op);
   }
   // A prepared register may come from a table whose base has no
   // declaration. Borrow its operands at the load, never at the call.
@@ -1495,9 +1506,8 @@ void PlanReadingElements(const Flow& flow, const RegisterRoles& roles, ControlLa
     auto& access = bindings[site];
     if (access.reading_subscript || access.entry_object) continue;
     const auto& op = *flow.graph[site].operation;
-    if (op.op != Op::kLoad || !ReadingIndexStride(op, roles)) continue;
-    access.dynamic_reading_base = true;
-    subscript(access, op);
+    if (op.op != Op::kLoad) continue;
+    if (const auto stride = ReadingIndexStride(op, roles)) indexed_access(access, op, stride);
   }
   reading.entry_indices = indices & repeated;
   for (auto& members : reading.response_fields) {

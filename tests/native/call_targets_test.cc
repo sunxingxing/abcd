@@ -764,6 +764,11 @@ void ShiftedArrays(const Tools& tools, bool big) {
       Function("loaded_widths", "ldr x8,[x6,#8]\nldr w0,[x8,x3,lsl #2]\n"
                "ldr x2,[x8,x4,lsl #3]\nblr x5\nret") +
       Function("killed_pointer", "ldr x8,[x6,#8]\nblr x5\nldr w7,[x8,x4]\nret") +
+      Function("moving_base", "blr x5\nmov x9,x0\n1: ldrsw x10,[x9,w1,sxtw]\n"
+               "str w10,[x9,x2,lsl #2]\nadd x9,x9,#16\nsub x3,x3,#1\ncbnz x3,1b\nret") +
+      Function("reply_index", "blr x5\nldr w9,[x19,#4]\nldr w10,[x19,#8]\n"
+               "str w10,[x19,w2,uxtw #2]\nret") +
+      Function("pair_store", "ldp x8,x9,[x6]\nstr w0,[x9,x8,lsl #2]\nblr x5\nret") +
       Function("byte_offsets", "sub x9,x4,#8\nmov x10,x9\nmov x4,x5\n"
                "str x0,[x10,w1,sxtw]\nldr w2,[x9,w3,uxtw]\nblr x6\nret") +
       Function("byte_conflict", "cbz x2,1f\nadd x9,x4,#8\nb 2f\n1: add x9,x5,#8\n"
@@ -821,6 +826,16 @@ void ShiftedArrays(const Tools& tools, bool big) {
   Require(widths.find("elements1_u32[") != string::npos &&
           widths.find("elements1_u64[") != string::npos, widths);
   Require(body("killed_pointer").find("elements1_byte_offsets") == string::npos, body("killed_pointer"));
+  const auto moving = body("moving_base");
+  Require(moving.find("AddressArray<1, abcd::native::GuestField<32>>{") != string::npos &&
+          moving.find("].load_signed_") != string::npos &&
+          moving.find("GuestArray<32>{") != string::npos && moving.find("].store_") != string::npos &&
+          !rows.at("moving_base").at("reading").contains("entry_bases"), moving);
+  const auto reply = body("reply_index");
+  Require(reply.find("GuestArray<32>{base_x19_after_call1.address}[") != string::npos, reply);
+  const auto pair_store = body("pair_store");
+  Require(pair_store.find("GuestArray<32>{u64(pair_at_1[1])}[u64(pair_at_1[0])].store_") !=
+              string::npos, pair_store);
   floating_guest::Write("arrays.cc", "#define ABCD_TEST_ACCESS_TRACE\n" + cli_fixture::Read(tools.include) + R"(
 #include "abcd/native/guest_field.h"
 struct Trace : RegisterState::AccessObserver {
@@ -834,6 +849,10 @@ struct Trace : RegisterState::AccessObserver {
 };
 constexpr bool big = )" + (big ? "true" : "false") + R"(;
 RegisterState normal_return_of(u64 target, RegisterState s, unsigned at) {
+  if (at == 0 && target == 16 && !s.accesses) {
+    s.x0 = 25; s.x1 = 0xffffffffull; s.x2 = 2; s.x3 = 2;
+    return s;
+  }
   if (at == 16 && target == 16 && s.accesses == 4) {
     s.memory[16 + (big ? 7 : 0)] = 69;
     s.x8 = 0;
@@ -860,6 +879,19 @@ void loaded_access(RegisterState& s) {
   unsigned site;
 )" + loaded + R"(
 }
+void moving_access(RegisterState& s) {
+  unsigned site;
+)" + moving + R"(
+}
+struct MovingTrace : RegisterState::AccessObserver {
+  unsigned events = 0;
+  void Before(const RegisterState&, u64 address, unsigned width, bool write, std::array<u64, 2>) override {
+    const u64 addresses[]{24, 33, 40, 49};
+    if (events >= 4 || address != addresses[events] || width != 4 || write != bool(events % 2))
+      throw 6;
+    ++events;
+  }
+};
 struct PointerTrace : RegisterState::AccessObserver {
   unsigned events = 0;
   void Before(const RegisterState&, u64 address, unsigned width, bool write, std::array<u64, 2>) override {
@@ -879,6 +911,19 @@ struct ByteTrace : RegisterState::AccessObserver {
   }
 };
 int main() {
+  for (int fault = -1; fault < 4; ++fault) {
+    RegisterState s;
+    MovingTrace trace;
+    s.observer = &trace;
+    s.x5 = 16;
+    s.memory[24] = 23; s.memory[40] = 37;
+    s.fault = fault;
+    try { moving_access(s); if (fault >= 0) return 12; }
+    catch (int error) { if (error != 1 || fault < 0) return 13; }
+    if (s.accesses != trace.events || trace.events != unsigned(fault < 0 ? 4 : fault + 1) ||
+        s.memory[33] != (fault < 0 || fault > 1 ? 23 : 0) ||
+        s.memory[49] != (fault < 0 ? 37 : 0)) return 14;
+  }
   for (int fault = -1; fault < 6; ++fault) {
     RegisterState s;
     PointerTrace trace;
