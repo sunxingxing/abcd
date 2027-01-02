@@ -13,6 +13,7 @@
 
 #include "abcd/graph/disjoint_sets.h"
 #include "abcd/graph/dense_components.h"
+#include "abcd/graph/dominator_builder.h"
 #include "abcd/graph/unique_phi_origin.h"
 #include "abcd/graph/value_dependents.h"
 #include "abcd/graph/value_flow.h"
@@ -2760,10 +2761,10 @@ class RegisterValues {
     }
   }
 
-  // A static response definition in a cycle can denote different dynamic
+  // A static definition in a cycle can denote different dynamic
   // observations at a load and at the following transfer. Borrow the sealed
   // predecessor lists; reversing all edges preserves component membership.
-  void MarkSingleResponses(std::pmr::vector<bool>& single) {
+  void MarkSingleDefinitions(std::pmr::vector<bool>& single) {
     struct Predecessors {
       std::span<const Id> first;
       std::span<const Incoming> incoming;
@@ -2782,9 +2783,9 @@ class RegisterValues {
       const auto& point = flow_.graph[i];
       if (!point.operation) continue;
       if (point.leader) block = static_cast<Id>(point.leader);
-      if (point.operation->op == Op::kCall && !cyclic[block]) single[i] = true;
+      single[i] = !cyclic[block];
     }
-    // Only unambiguous physical coordinates can identify a response.
+    // Only unambiguous physical coordinates can identify a definition.
     for (std::size_t i = 0; i < flow_.graph.size(); ++i) {
       const auto word = flow_.graph[i].Word(i);
       if (word == i) continue;
@@ -4606,15 +4607,43 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
         // Sources are stable after both discovery queues have drained.
         // An engaged null pointer caches a failed walk, including cycles.
         std::pmr::vector<std::optional<const Source*>> roots(loads.size(), &memory_);
-        std::pmr::vector<bool> single_responses(&memory_);
+        std::pmr::vector<bool> single_definitions(&memory_);
+        const auto single = [&](std::size_t site) {
+          if (single_definitions.empty()) MarkSingleDefinitions(single_definitions);
+          return site < single_definitions.size() && single_definitions[site];
+        };
+        const auto load_of = [&](const Source& source) -> Id {
+          if (source.kind != Source::Kind::kLoad) return absent;
+          const auto site = source.offset / 4;
+          if (site >= load_index.size() || flow_.graph[site].Word(site) != site) return absent;
+          return index_of(site, source.part);
+        };
+        // Each published load has at most one base load. On this projection
+        // postdominance is membership of the unique chain to a terminal.
+        // Build the reverse index only for a nontrivial ancestry query.
+        struct LoadParents {
+          std::span<const ReadingOrigins::BaseLoad> nodes;
+          const decltype(load_of)& lookup;
+          auto Size() const { return nodes.size(); }
+          bool Valid(Id) const { return true; }
+          std::size_t Count(Id i) const {
+            return nodes[i].source && lookup(*nodes[i].source) != absent;
+          }
+          graph::BlockId Target(Id i, std::size_t) const { return {lookup(*nodes[i].source)}; }
+        };
+        std::optional<graph::DominatorResult> ancestry;
+        const auto on_chain = [&](Id pointer, Id base) {
+          if (pointer == base) return true;
+          if (!ancestry) ancestry = graph::BuildPostdominators(LoadParents{loads, load_of});
+          const auto* tree = std::get_if<graph::DominatorTree>(&*ancestry);
+          return tree && tree->Dominates({pointer}, {base});
+        };
         std::pmr::vector<Id> path(&memory_);
         const auto root_of = [&](const Source* source) {
           path.clear();
           const Source* root = nullptr;
           while (source && source->kind == Source::Kind::kLoad) {
-            const auto site = source->offset / 4;
-            if (site >= load_index.size() || flow_.graph[site].Word(site) != site) break;
-            const auto index = index_of(site, source->part);
+            const auto index = load_of(*source);
             if (index == absent) break;
             if (roots[index]) {
               root = *roots[index];
@@ -4644,14 +4673,34 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
           // A conditional load only supplies history. It cannot establish
           // a connection to the current pre-transfer register snapshot.
           if (!layout->reading_calls[target->call].target_load) continue;
+          if (const auto base = load_of(target->source); base != absent) {
+            for (const auto& slot : group) {
+              const auto bit = std::uint32_t{1} << slot.reg;
+              if (!(bit & convention.inputs)) continue;
+              const auto id = (*search)(bases.Origin(slot.definition));
+              if (id == absent || !info[id].pointer_result) continue;
+              const std::size_t site = info[id].first;
+              const auto part = *info[id].pointer_result;
+              if (site >= load_index.size()) continue;
+              const auto index = index_of(site, part);
+              if (index == absent || !single(site) || !on_chain(index, base)) continue;
+              // At most one observation per input register. Coalesce
+              // copies, but never the two results of a paired read.
+              auto& retained = target->retained;
+              const auto prior = std::ranges::find_if(retained, [&](const auto& record) {
+                return record.offset == site * 4 && record.part == part;
+              });
+              if (prior == retained.end()) retained.push_back({site * 4, part, bit});
+              else prior->slots |= bit;
+            }
+          }
           const auto* root = root_of(&target->source);
           if (!root) continue;
           const auto reg = root->reg;
           artifact::ReadingCall::TargetRoot evidence{reg, 0};
           if (root->kind == Source::Kind::kNormalResponse) {
-            if (single_responses.empty()) MarkSingleResponses(single_responses);
             const auto producer = root->offset / 4;
-            if (producer >= single_responses.size() || !single_responses[producer]) continue;
+            if (!single(producer) || flow_.graph[producer].operation->op != Op::kCall) continue;
             evidence.response_offset = root->offset;
           } else if (reg >= entry.size() || !entry[reg]) continue;
           for (const auto& slot : group) {

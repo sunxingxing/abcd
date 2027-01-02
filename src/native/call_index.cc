@@ -3541,9 +3541,10 @@ void CallIndex::ReadControl(std::size_t index, Flow& flow,
   if (auto* source = std::get_if<Source>(&rendered)) {
     evidence.resume_stop = resume_stop;
     evidence.reading = std::move(source->text);
-    for (const auto& [call, source, root] : origins.target_bases) {
+    for (auto& [call, source, root, retained] : origins.target_bases) {
       evidence.summary.calls[call].target_base_source = source;
       evidence.summary.calls[call].target_root = root;
+      evidence.summary.calls[call].retained_base_loads = std::move(retained);
     }
     evidence.summary.target_base_selections = std::move(origins.base_selections);
     ProveSelectionFlags(flow, target_.roles, evidence.summary.target_base_selections);

@@ -1869,6 +1869,15 @@ void WriteTargetLoad(std::ostream& out, const Json& edge, const Json& load) {
     for (const auto& reg : root->at("pre_transfer_registers")) out << " reg" << reg;
     out << " before transfer";
   }
+  if (const auto retained = edge.find("retained_base_loads"); retained != edge.end()) {
+    for (const auto& pointer : *retained) {
+      out << ", address chain pointer loaded at +" << pointer.at("byte_offset");
+      if (pointer.contains("pair_element")) out << " element " << pointer.at("pair_element");
+      out << " still in";
+      for (const auto& reg : pointer.at("pre_transfer_registers")) out << " reg" << reg;
+      out << " before transfer";
+    }
+  }
   if (const auto slot = edge.find("target_slot_import"); slot != edge.end())
     out << ", " << SlotNote(*slot);
   else if (const auto pointer = load.find("untyped_import"); pointer != load.end())
@@ -4538,6 +4547,13 @@ Json DescribeTransfer(const artifact::Address& start, const artifact::ReadingCal
         }
         for (auto mask = root->slots; mask; mask &= mask - 1)
           record["pre_transfer_registers"].push_back(std::countr_zero(mask));
+      }
+      for (const auto& pointer : call.retained_base_loads) {
+        Json record{{"byte_offset", pointer.offset}};
+        DescribeLoadPart(record, pointer.part);
+        for (auto mask = pointer.slots; mask; mask &= mask - 1)
+          record["pre_transfer_registers"].push_back(std::countr_zero(mask));
+        edge["retained_base_loads"].push_back(std::move(record));
       }
       // Keep loader metadata separate from transfer binding.
       if (base_slots && base->kind == Kind::kLoad && !base->computed_index && call.target_register &&

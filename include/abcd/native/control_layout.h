@@ -654,6 +654,7 @@ struct ReadingOrigins {
     std::size_t call;
     artifact::ReadingCall::BaseSource source;
     std::optional<artifact::ReadingCall::TargetRoot> root{};
+    std::vector<artifact::ReadingCall::RetainedLoad> retained{};
   };
   std::vector<TargetBase> target_bases{};
   struct BaseLoad {

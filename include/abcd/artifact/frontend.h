@@ -895,6 +895,14 @@ struct ReadingCall {
   };
   std::optional<TargetRoot> target_root{};
   const ProcedureResolver* procedure_resolver = nullptr;  // Borrowed from the pinned image.
+  // A particular intermediate address-chain read still held in input
+  // registers. Its contents and its use by the callee remain unknown.
+  struct RetainedLoad {
+    std::size_t offset;
+    LoadPart part;
+    std::uint32_t slots;
+  };
+  std::vector<RetainedLoad> retained_base_loads{};
 
   // The declaration explains why we show caller-side observations. It
   // cannot prove that the runtime provider reads any particular slot.

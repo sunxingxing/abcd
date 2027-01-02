@@ -403,6 +403,51 @@ void ResponseRoot(const string& cli, const string& clang, const string& linker, 
   }
 }
 
+void RetainedPointers(const string& cli, const string& clang, const string& linker, bool big) {
+  const Json first{{"byte_offset", 0}, {"pre_transfer_registers", {1}}};
+  const Json second{{"byte_offset", 4}, {"pre_transfer_registers", {2, 4}}};
+  const Json lane{{"byte_offset", 0}, {"pair_element", 1}, {"pre_transfer_registers", {2}}};
+  struct Case { string setup; Json retained; };
+  const Case cases[]{
+      {"ldr x1,[x0]; ldr x2,[x1]; mov x4,x2; ldr x9,[x2]", {first, second}},
+      {"ldp x1,x2,[x0]; add x8,x2,#16; ldr x9,[x8]", {lane}},
+      {"ldr x1,[x0]; ldr x9,[x1]; cbz x3,1f; mov x1,x1; 1: nop", {first}},
+      {"ldr x1,[x0]; ldr x9,[x1]; mov w1,w1", {}},
+      {"ldr x1,[x0]; ldr x9,[x1]; ldr x1,[x0]", {}},
+      {"ldr x1,[x0]; ldr x9,[x1]; cbz x3,1f; mov x1,x2; 1: nop", {}},
+      {"ldp x1,x2,[x0]; ldr x9,[x2]; mov x2,x1", {}},
+      {"1: ldr x1,[x0]; cbnz x3,1b; ldr x9,[x1]", {}},
+  };
+  for (const auto& test : cases) {
+    cli_fixture::Workspace workspace;
+    const auto row = Export(cli, clang, linker, test.setup + "; blr x9; ret", big);
+    const auto text = Read("out/" + row.at("reading").at("path").get<string>());
+    for (const auto* view : {"call_summary", "reading"}) {
+      const auto& call = row.at(view).at("calls").back();
+      Require(call.contains("target_load") && !call.contains("target_va") &&
+              call.at("implementation") == "unknown" && !row.contains("source"), row.dump());
+      Require(call.contains("retained_base_loads") == !test.retained.empty() &&
+              (test.retained.empty() || call.at("retained_base_loads") == test.retained) &&
+              (text.find("address chain pointer loaded at +") != string::npos) == !test.retained.empty(),
+              test.setup + call.dump() + text);
+    }
+  }
+}
+
+void RetainedChain(const string& cli, const string& clang, const string& linker, unsigned depth) {
+  cli_fixture::Workspace workspace;
+  string body = "ldr x1,[x0]; ldr x8,[x1]\n";
+  for (unsigned i = 1; i < depth; ++i) body += "ldr x8,[x8]\n";
+  const auto row = Export(cli, clang, linker, body +
+      "ldr x2,[x0]; cbz x3,1f; ldr x9,[x8]; blr x9; ret; 1: ldr x9,[x2]; blr x9; ret");
+  const auto& calls = row.at("call_summary").at("calls");
+  Require(calls.size() == 2, row.dump());
+  for (unsigned i = 0; i < 2; ++i) {
+    const Json expected{{"byte_offset", i ? (depth + 1) * 4 : 0}, {"pre_transfer_registers", {i + 1}}};
+    Require(calls[i].at("retained_base_loads") == Json::array({expected}), calls[i].dump());
+  }
+}
+
 void LoadChain(const string& cli, const string& clang, const string& linker, unsigned depth) {
   cli_fixture::Workspace workspace;
   string body = "ldr x8,[x0,w1,sxtw #3]\n";
@@ -2490,6 +2535,7 @@ int main(int argc, char** argv) try {
     InitialBaseTable(argv[1], argv[2], argv[3], big);
     FixedPointerSlot(argv[1], argv[2], argv[3], big);
     ResponseRoot(argv[1], argv[2], argv[3], big);
+    RetainedPointers(argv[1], argv[2], argv[3], big);
     PointerChain(argv[1], argv[2], argv[3], big, 2);
     PointerChain(argv[1], argv[2], argv[3], big, 3, true);
     ComputedTargets(argv[1], argv[2], argv[3], big);
@@ -2930,6 +2976,7 @@ int main(int argc, char** argv) try {
     SharedConditionalBase(argv[1], argv[2], argv[3], count);
     RepeatedBases(argv[1], argv[2], argv[3], count);
     RepeatedRoots(argv[1], argv[2], argv[3], count);
+    RetainedChain(argv[1], argv[2], argv[3], count);
   }
   for (auto setup : {"ldr x9,[x0,#16]", "ldr x8,[x0,#16]; mov x9,x8"})
     Verify(argv[1], argv[2], argv[3], setup, 4, 0, 16);
