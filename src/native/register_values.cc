@@ -4245,6 +4245,13 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
   const ComponentOrigins components{info, uses_};
   graph::PhiOriginSearch unique(components, &memory_);
   graph::PhiOriginSearch responses(ComponentOrigins{info, uses_, true}, &memory_);
+  // Pair lanes have distinct sealed definitions but no scalar destination
+  // in the binding plan. The register selects the lane at that writer.
+  const auto pair_lane = [&](Id site, unsigned reg) {
+    const auto& load = *flow_.graph[site].operation;
+    return load.op == Op::kLoad && load.memory.pair &&
+           (reg == load.dst || reg == load.memory.second);
+  };
   if (!projection.pair_reads.empty()) {
     std::size_t valid = 0;
     for (auto read : projection.pair_reads) {
@@ -4252,8 +4259,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       if (definition == absent) continue;
       const auto site = info[definition].first;
       const auto& load = *flow_.graph[site].operation;
-      if (load.op != Op::kLoad || !load.memory.pair ||
-          (read.reg != load.dst && read.reg != load.memory.second)) continue;
+      if (!pair_lane(site, read.reg)) continue;
       read.producer = site;
       read.component = load.memory.second == read.reg;
       auto& producer = plan[site];
@@ -5591,8 +5597,13 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
         input.definition = writer;
       }
       const auto& value = info[input.definition];
-      if (value.count || value.first >= plan.size() || value.demand == Demand::kDead ||
-          plan[value.first].destination != input.definition) continue;
+      if (value.count || value.first >= plan.size()) continue;
+      if (track_pairs && pair_lane(value.first, input.reg)) {
+        input.definition = value.first + 1;
+        *next++ = input;
+        continue;
+      }
+      if (value.demand == Demand::kDead || plan[value.first].destination != input.definition) continue;
       // Only a surviving full-width copy can publish an entry base.
       // Skip its virtual unary row, but keep the complete incoming Phi
       // when a writer was selected through a join. Storage names below
@@ -6667,8 +6678,11 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
           wide_loads |= 1u << op.dst;
       }
       if ((flow.calls.empty() || ReadingPairs(layout)) && PairLoad(op, effect)) {
-        for (auto reg : {op.dst, unsigned(op.memory.second)})
-          if (reg != roles.zero) written |= 1u << reg;
+        for (auto reg : {op.dst, unsigned(op.memory.second)}) {
+          if (reg == roles.zero) continue;
+          written |= 1u << reg;
+          if (state_reading) slot_loads |= 1u << reg;
+        }
       }
       if (effect.defines) {
         const auto bit = std::uint32_t{1} << op.dst;

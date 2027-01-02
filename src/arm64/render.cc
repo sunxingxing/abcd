@@ -3362,6 +3362,14 @@ void DescribeReadingInputs(const native::StructuredFunction& function, std::size
     using Evaluation = artifact::ReadingInput::Evaluation;
     auto evaluation = Evaluation::kAtDefinition;
     string expression;
+    if (op.op == Op::kLoad && op.memory.pair && !function.jump_operands) {
+      // A pair has no single scalar binding. Describe the original
+      // physical address before writeback, independently for each lane.
+      if (state_only && op.PlainIntegerTransfer())
+        origins.output.push_back({offset, point.Word(index) * 4, it->reg, bits,
+            ReadingLoad(function, index, nullptr, op, it->reg), Evaluation::kMemoryRead});
+      continue;
+    }
     // A target read can consume a previous call's normal-edge state.
     // Keep that site even if the pretty-printer also named the snapshot.
     // It proves neither the value's type nor the implementation invoked.
