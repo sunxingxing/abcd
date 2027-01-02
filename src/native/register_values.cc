@@ -3927,8 +3927,8 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
   auto tail = tails.begin();
   auto memory_call = state_calls.begin();
   auto* origins = layout && mode == JoinMode::kStateRegions ? layout->reading_origins : nullptr;
-  // Only the entry-address projection may follow these state-only
-  // definitions. They never identify a scalar result of the transfer.
+  // Only address projections may follow these state-only definitions.
+  // They never identify a scalar result of the transfer.
   std::pmr::map<Id, Id> cursor_sites(&memory_);
   bool extra_writebacks = false;
   const bool track_pairs = mode == JoinMode::kStateRegions && layout &&
@@ -4499,7 +4499,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     std::span<const ScalarBinding> bindings;
     const RegisterRoles& roles;
     std::span<const LocalRow> locals;
-    bool base_query = false;
+    const decltype(cursor_sites)* address_updates = nullptr;
     // BindInputs put the sole logical source in left, including an
     // insertion's old destination. Effect rows do not have a scalar count.
     bool UnaryStep(Id site) const {
@@ -4522,7 +4522,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       const auto& value = info[source];
       if (!value.count && value.first < bindings.size()) {
         const auto& binding = bindings[value.first];
-        if (base_query) {
+        if (address_updates) {
           if (value.auxiliary_response || value.pointer_result) return {source};
           if (binding.destination == source) {
             const auto& point = flow.graph[value.first];
@@ -4536,6 +4536,8 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
         if (binding.call_result_bits == 64 && binding.destination == source &&
             flow.graph[value.first].operation->op == Op::kCall) return {source};
       }
+      if (address_updates && value.first == absent && address_updates->contains(source))
+        return {source};
       return {absent, source};
     }
     ir::PhiOrigin Input(Id ordinal) const {
@@ -4559,7 +4561,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     // Address producers and auxiliary observations are terminals only
     // for this query. Keep their SCC results separate from call snapshots.
     auto bases = sealed;
-    bases.base_query = true;
+    bases.address_updates = &cursor_sites;
     std::optional<graph::PhiOriginSearch<EntryOrigins>> search;
     using Source = artifact::ReadingCall::BaseSource;
     // Phi/copy search stops at each adjustment. Follow only a unique
@@ -4577,6 +4579,15 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       steps.clear();
       Adjustment result;
       auto& base = result.source;
+      const auto follow = [&](Id input) {
+        auto [it, inserted] = adjusted.try_emplace(id);
+        if (!inserted) {
+          result = it->second;
+          return absent;
+        }
+        steps.push_back(it);
+        return (*search)(bases.Origin(input));
+      };
       while (id != absent) {
         const auto& value = info[id];
         if (value.count) {
@@ -4588,6 +4599,14 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
             }
           }
           break;
+        }
+        if (value.first == absent) {
+          // The successful-edge definition adjusts the pre-transfer
+          // base, even when the same site also produced a data value.
+          const auto cursor = cursor_sites.find(id);
+          if (cursor == cursor_sites.end()) break;
+          id = follow(plan[cursor->second].right);
+          continue;
         }
         if (value.first >= plan.size()) break;
         const auto& point = flow_.graph[value.first];
@@ -4615,19 +4634,19 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
                        base->kind == Source::Kind::kStackPointer)) result.producer = value.first;
           break;
         }
-        auto [it, inserted] = adjusted.try_emplace(id);
-        if (!inserted) {
-          result = it->second;
-          break;
-        }
-        steps.push_back(it);
-        id = (*search)(bases.Origin(plan[value.first].left));
+        id = follow(plan[value.first].left);
       }
       if (base) {
         for (auto it = steps.rbegin(); it != steps.rend(); ++it) {
-          const auto site = info[(*it)->first].first;
+          const auto definition = (*it)->first;
+          const bool cursor = info[definition].first == absent;
+          const auto site = cursor ? cursor_sites.at(definition) : info[definition].first;
           const auto& point = flow_.graph[site];
-          if (auto index = detail::LocalIndex(*point.operation, roles_)) {
+          if (cursor) {
+            base->value += static_cast<std::uint64_t>(point.operation->displacement);
+            if (base->kind == Source::Kind::kConstant)
+              base->offset = point.Word(site) * 4;
+          } else if (auto index = detail::LocalIndex(*point.operation, roles_)) {
             // One evaluation site per term. Never combine two register
             // observations, even if the physical register is the same.
             if (base->computed_index) {
@@ -4670,6 +4689,16 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
         const auto origin = (*search)(bases.Origin(input));
         if (origin == absent) return {};
         const auto [source, producer] = adjusted_base(origin);
+        if (!source) {
+          // The old base may disagree across paths. The unique update
+          // still identifies a register sample before the transfer.
+          const auto cursor = cursor_sites.find(origin);
+          if (cursor == cursor_sites.end() || cursor->second == site) return {};
+          const auto& point = flow_.graph[cursor->second];
+          return Source{point.Word(cursor->second) * 4, Source::Kind::kRegisterAtCalculation,
+                        static_cast<std::uint8_t>(point.operation->left), 0,
+                        static_cast<std::uint64_t>(point.operation->displacement)};
+        }
         if (producer == absent || (source->kind != Source::Kind::kLoad &&
                                    source->kind != Source::Kind::kSelection)) return source;
         if (producer == site) return {};

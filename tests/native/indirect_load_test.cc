@@ -608,13 +608,15 @@ void UpdatingChain(const string& cli, const string& clang, const string& linker,
   const auto& root = nodes[1];
   auto pointer = Field(-8, 64);
   pointer["uses"]["address"] = true;
-  Require(root.at("pointee_accesses") == Json::array({Field(-16, 64), pointer}) &&
-          root.at("pointee_sites").size() == 2 &&
+  Require(root.at("pointee_accesses") == Json::array({Field(-16, 64), pointer, Field(32, 64)}) &&
+          root.at("pointee_sites").size() == 3 &&
           root.at("pointee_sites")[1].at("offset") == 4 &&
+          root.at("pointee_sites")[2].at("offset") == 8 &&
           pair.at("pair_element") == 1 && pair.at("displacement") == -8 &&
-          pair.at("pointee_accesses") == Json::array({Field(0, 64)}) &&
-          pair.at("pointee_sites").size() == 1 &&
+          pair.at("pointee_accesses") == Json::array({Field(0, 64), Field(52, 32)}) &&
+          pair.at("pointee_sites").size() == 2 &&
           pair.at("pointee_sites")[0].at("offset") == 12 &&
+          pair.at("pointee_sites")[1].at("offset") == 16 &&
           summary.at("calls")[0].at("target_base_source") ==
               Json{{"kind", "load"}, {"byte_offset", 4}, {"pair_element", 1}}, summary.dump());
 }
@@ -1628,6 +1630,11 @@ void BaseCalculation(const string& cli, const string& clang, const string& linke
         {{"byte_offset",12},{"register",4},{"computed_index",ComputedIndex(5,12,32,true,8)}},
         "+12 using reg4 + i32(reg5) * 8");
   check(choice + "mov x8,x4; ", {{"byte_offset",12},{"register",4}}, "+12 using reg4");
+  check(choice + "mov x8,x4; ldr x6,[x8],#16; ",
+        {{"byte_offset",16},{"register",8},{"addend",16}}, "+16 using reg8 + 16");
+  check(choice + "mov x8,x4; stp w6,w7,[x8,#-8]!; ",
+        {{"byte_offset",16},{"register",8},{"addend",-8}}, "+16 using reg8 -8");
+  check(choice + "mov x8,x4; cbz x2,2f; ldr x6,[x8],#16; 2: ", nullptr);
   check(choice + "extr x8,x8,x4,#0; ", {{"byte_offset",12},{"register",4}}, "+12 using reg4");
   check(choice + "extr x8,x2,x4,#1; ", nullptr);
   check(choice + "extr w8,w2,w4,#0; ", nullptr);
@@ -2956,6 +2963,22 @@ void RelativeCoordinates(const string& cli, const string& clang, const string& l
 
 int main(int argc, char** argv) try {
   Require(argc == 4, "expected abcd, clang and ld.lld");
+  for (bool big : {false, true}) {
+    BaseSource(argv[1], argv[2], argv[3], "ldp x4,x5,[x0],#16; mov x8,x0; ",
+               {{"kind", "entry"}, {"register", 0}, {"addend", 16}}, "entry reg0 + 16", big);
+    BaseSource(argv[1], argv[2], argv[3], "ldr x4,[x0,#8]!; mov x8,x0; ",
+               {{"kind", "entry"}, {"register", 0}, {"addend", 8}}, "entry reg0 + 8", big);
+    BaseSource(argv[1], argv[2], argv[3], "ldr x8,[x0]; str q8,[x8],#16; sub x8,x8,#24; ",
+               {{"kind", "load"}, {"byte_offset", 0}, {"addend", -8}}, "load at +0 -8", big);
+    BaseSource(argv[1], argv[2], argv[3], "blr x1; str w4,[x0],#4; mov x8,x0; ",
+               {{"kind", "normal_response"}, {"byte_offset", 0}, {"register", 0}, {"addend", 4}},
+               "reg0 after normal response at +0 + 4", big);
+    for (auto setup : {"mov x8,x0; 1: ldr w4,[x8],#4; cbnz x2,1b; ",
+                       "mov x8,x0; cbz x2,1f; str w4,[x8],#4; 1: ",
+                       "mov x8,x0; str w4,[x8],#4; blr x1; ",
+                       "mov x8,x0; ld1 {v1.16b},[x8],x2; "})
+      BaseSource(argv[1], argv[2], argv[3], setup, nullptr, {}, big);
+  }
   SharedSuffix(argv[1], argv[2], argv[3], 201, true, true);
   for (unsigned count : {200, 201, 400, 800})
     for (bool transfer : {false, true}) SharedSuffix(argv[1], argv[2], argv[3], count, transfer);
@@ -3177,12 +3200,13 @@ int main(int argc, char** argv) try {
   for (auto overlap : {"ldr w4,[x8,#16]", "ldr w4,[x8,#20]"})
     Pointee(argv[1], argv[2], argv[3], overlap, nullptr, 2);
   Pointee(argv[1], argv[2], argv[3], "add x5,x8,#12; ldr w4,[x5,#8]", nullptr, 2);
-  // A copy advances independently. The access that updates it still
-  // consumes the old pointer, the next use of the updated copy does not.
+  // A copy advances independently. Subsequent offsets include the
+  // successful update, while the call still uses the original pointer.
   Pointee(argv[1], argv[2], argv[3], "mov x5,x8; ldr w4,[x5,#-4]!; ldr w6,[x5,#32]",
-          Json::array({Field(-4, 32), target}));
+          Json::array({Field(-4, 32), target, Field(28, 32)}));
   Pointee(argv[1], argv[2], argv[3], "mov x5,x8; str w4,[x5],#12; str w6,[x5,#32]",
-          Json::array({Field(0, 32, false, true), target}));
+          Json::array({Field(0, 32, false, true), target, Field(44, 32, false, true)}));
+  Pointee(argv[1], argv[2], argv[3], "mov x5,x8; str w4,[x5],#12; str w6,[x5,#8]", nullptr, 3);
   Pointee(argv[1], argv[2], argv[3], "mov x5,x8; ldp w4,w6,[x5,#-8]!",
           Json::array({Field(-8, 32), Field(-4, 32), target}));
   Pointee(argv[1], argv[2], argv[3], "mov x5,x8; stp w4,w6,[x5],#16",
@@ -3247,6 +3271,7 @@ int main(int argc, char** argv) try {
                  "constant " + std::to_string(value) + " at +" + std::to_string(offset), big);
     };
     constant("mov w8,#-1; ", 0, UINT32_MAX);
+    constant("mov x8,#-8; str w5,[x8],#16; ", 4, 8);
     constant("mov x8,#-1; movk w8,#7,lsl #16; movk x8,#12,lsl #48; ", 8, 0x000c00000007ffffull);
     constant("mov w7,#-1; add w6,w7,#9; lsl x8,x6,#5; ", 8, 256);
     constant("mov w8,#0x1234; movk w8,#0xabcd,lsl #16; and x8,x8,#0xffff0000; ", 8, 0xabcd0000);
@@ -3268,6 +3293,11 @@ int main(int argc, char** argv) try {
     BaseSource(argv[1], argv[2], argv[3], body,
                {{"kind", "pc_relative"}, {"pc_offset", 0}, {"alignment", 1}, {"addend", 32 + count * 8}},
                "pc(+0) + " + std::to_string(32 + count * 8));
+    string cursor = "ldr x8,[x0]; ";
+    for (unsigned i = 0; i < count; ++i) cursor += "str w3,[x8],#4; ";
+    BaseSource(argv[1], argv[2], argv[3], cursor,
+               {{"kind", "load"}, {"byte_offset", 0}, {"addend", 4 * count}},
+               "load at +0 + " + std::to_string(4 * count));
   }
   for (bool big : {false, true}) ComputedPointer(argv[1], argv[2], argv[3], big);
   for (bool big : {false, true}) SelectedPointer(argv[1], argv[2], argv[3], big);
@@ -3367,7 +3397,6 @@ int main(int argc, char** argv) try {
            "blr x1; ldr x2,[x19]; mov w8,w19; "})
     BaseSource(argv[1], argv[2], argv[3], setup, nullptr);
   for (auto setup : {"ldp x4,x5,[x0]; mov x8,x4; cbz x1,1f; mov x8,x5; 1: ",
-                     "ldp x4,x5,[x0],#16; mov x8,x0; ", "ldr x4,[x0,#8]!; mov x8,x0; ",
                      "ldr x4,[x0]; mov w8,w4; ", "ldr x8,[x0]; cbz x2,1f; ldr x8,[x0]; 1: ",
                      "ldr x19,[x0]; blr x1; mov w8,w19; ", "ldr x8,[x0]; add w8,w8,#8; ",
                      "ldr x8,[x0]; add x8,x8,x2; sub x8,x8,x3; ", "ldr x8,[x0]; 1: add x8,x8,#8; cbnz x1,1b; ",
