@@ -14,6 +14,7 @@
 #include "abcd/ir/integer_use.h"
 #include "abcd/native/operation.h"
 #include "abcd/native/product.h"
+#include "abcd/native/register_access.h"
 #include "condition_values.h"
 
 namespace abcd::native::detail {
@@ -562,6 +563,11 @@ struct ScalarTransfer {
                                         const std::array<std::uint64_t, max_inputs>& operands) {
     if (op.bits != 64 || op.immediate) return Translation::kUnknown;
     const bool left_base = bases & 1u, right_base = bases & 2u;
+    // Identical offsets denote the same word at every load bias, even
+    // when signed order would change after relocation.
+    if (!missing && left_base && right_base && operands[0] == operands[1] &&
+        PreservesEqualWords(op))
+      return Translation::kRelative;
     if (op.op == Op::kMultiplyAdd || op.op == Op::kMultiplySub) {
       // A zero factor eliminates the other factor even if unavailable or
       // truncated. Never test the link-time bits of a translated operand.

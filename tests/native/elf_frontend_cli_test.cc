@@ -47,6 +47,44 @@ Json Single(const Tools& tools, const string& object, const string& output, cons
   return row;
 }
 
+void EqualRegisterInputs(const Tools& tools, bool big) {
+  string program;
+  std::vector<string> expected;
+  auto add = [&](const string& name, const string& body, const string& refusal = {}) {
+    program += Function(name, body);
+    expected.push_back(refusal);
+  };
+  for (const string op : {"and", "orr", "smin", "smax", "umin", "umax"}) {
+    add("target_" + op, "adr x9,1f\nadr x10,1f\n" + op + " x9,x9,x10\nbr x9\n1: ret");
+    add("save_" + op, "mov x8,x19\nmov x9,x19\nmov x19,x2\n" + op + " x19,x8,x9\nret");
+    add("different_" + op, "mov x8,x19\nmov x9,x20\n" + op + " x19,x8,x9\nret",
+        "unrestored_register");
+    add("narrow_" + op, "adr x9,1f\nmov x10,x9\n" + op + " w9,w9,w10\nbr x9\n1: ret",
+        "unproven_register_target");
+  }
+  add("shifted", "adr x9,1f\nmov x10,x9\norr x9,x9,x10,lsl #1\nbr x9\n1: ret",
+      "unproven_register_target");
+  add("divergent", "adr x9,1f\nmov x10,x9\ncbz x1,2f\nadd x10,x10,#4\n"
+                   "2: and x9,x9,x10\nbr x9\n1: ret", "unproven_register_target");
+  add("convergent", "adr x9,1f\nmov x10,x9\ncbz x1,2f\nadr x10,1f\n"
+                    "2: ands x9,x9,x10\nbr x9\n1: cset x0,eq\nret");
+  add("invoke", "str x30,[sp,#-16]!\nadr x9,local_target\nmov x10,x9\n"
+                "orr x11,x9,x10\nblr x11\nldr x30,[sp],#16\nret");
+  program += ".hidden local_target\n";
+  add("local_target", "add x0,x0,#1\nret");
+  Assemble("equal", program, big, "armv8-a+cssc");
+  RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", "-o", "equal.so", "equal.o"});
+  const auto rows = Export(tools, "equal.so", "equal-out", 3, "arm64+cssc");
+  Require(rows.size() == expected.size(), rows.dump());
+  for (unsigned i = 0; i < rows.size(); ++i) {
+    const auto& row = rows.at(i);
+    if (expected[i].empty())
+      Require(row.contains("source"), row.dump());
+    else
+      Require(row.value("refused", "") == expected[i], row.dump());
+  }
+}
+
 void PreservedRegisters(const Tools& tools, bool big) {
   // A full-width identity preserves the incoming value but cannot repair an earlier clobber.
   Assemble("preserve", Function("self", "mov x19,x19\nsub x30,x30,#0\nmov w0,#9\nret") +
@@ -350,6 +388,7 @@ void InvalidHeaders(const Tools& tools, bool big) {
 void Check(const Tools& tools, bool big) {
   cli_fixture::Workspace workspace;
   PreservedRegisters(tools, big);
+  EqualRegisterInputs(tools, big);
   const auto reference = Profiles(tools, big);
   LinkedExecution(tools, big, reference);
   Refusals(tools, big);

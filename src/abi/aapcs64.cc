@@ -220,7 +220,7 @@ auto CopiedOrigin(const native::Operation& op, const native::RegisterRoles& role
   if (op.op == Op::kExtractPair && !op.value) return lookup(op.right);
   if (op.left == roles.zero && (op.op == Op::kOr || op.op == Op::kAdd || op.op == Op::kXor))
     return lookup(op.right);
-  if (op.op == Op::kSelect || op.op == Op::kAnd || op.op == Op::kOr) {
+  if (op.op == Op::kSelect || native::PreservesEqualWords(op)) {
     const auto left = lookup(op.left);
     if (left && left == lookup(op.right)) return left;
   }

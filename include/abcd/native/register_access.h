@@ -20,6 +20,18 @@ std::optional<ScalarReads> DescribeScalarReads(const Operation& op,
 // This classifies a writer, not the lifetime of any of its inputs.
 bool PureScalarWriter(const Operation& op, const RegisterRoles& roles);
 
+// The result retains every bit when both unmodified input words are
+// equal. The caller proves equality and handles any flag write separately.
+inline bool PreservesEqualWords(const Operation& op) {
+  if (op.bits != 64 || !op.GeneralData() || op.element_bits || op.immediate ||
+      op.left_view != RegisterView::kGeneral || op.left_stack || op.right_stack ||
+      op.destination_stack || op.distance || op.left_extension.width || op.right_extension.width)
+    return false;
+  return op.op == Op::kAnd || op.op == Op::kOr ||
+         op.op == Op::kMinSigned || op.op == Op::kMaxSigned ||
+         op.op == Op::kMinUnsigned || op.op == Op::kMaxUnsigned;
+}
+
 // Synthetic graphs can bypass decoding. Check the lane count before
 // projecting either register dependencies or preserved word origins.
 inline bool ValidFixedPermutation(const Operation& op) {

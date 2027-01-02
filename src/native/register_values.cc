@@ -24,6 +24,7 @@
 #include "abcd/native/address_projection.h"
 #include "abcd/native/call_view.h"
 #include "abcd/native/recover.h"
+#include "abcd/native/register_access.h"
 #include "../phase_arena.h"
 #include "condition_values.h"
 #include "frame_definitions.h"
@@ -3170,10 +3171,19 @@ class RegisterValues {
     // Distinct registers can carry the same symbolic address through a
     // join. Unknown or pending facts never establish operand identity.
     bool cancel = false;
-    if (!node.vector && node.input_count == 2 && ScalarTransfer::CancelsEqualInputs(op)) {
+    const bool identity = !node.flag_set && PreservesEqualWords(op);
+    if (!node.vector && node.input_count == 2 && (identity || ScalarTransfer::CancelsEqualInputs(op))) {
       const auto& a = values_[uses_[node.first_use].definition].fact;
       const auto& b = values_[uses_[node.first_use + 1].definition].fact;
-      cancel = op.left == op.right || (a.SymbolicAddress() && a.SamePayload(b, terms_));
+      const bool equal_address = a.SymbolicAddress() && a.SamePayload(b, terms_);
+      if (identity) {
+        if (equal_address) return a;
+        // Wait for the other operand before dropping the address proof.
+        if ((a.SymbolicAddress() && b.kind == Kind::kPending) ||
+            (b.SymbolicAddress() && a.kind == Kind::kPending)) return {};
+      } else {
+        cancel = op.left == op.right || equal_address;
+      }
     }
     if (!cancel && !node.vector && !node.flag_set && node.input_count >= 2 &&
         (op.op == Op::kAdd || op.op == Op::kSub || op.op == Op::kMultiplyAdd ||
