@@ -1001,12 +1001,21 @@ class RegisterValues {
   struct FrameBounds {
     std::int64_t low = INT64_MAX, high = INT64_MIN;
     bool complete = true, solved = false;
+    bool endpoints_only = true;
+
+    void Include(std::int64_t offset) {
+      // A third distinct value invalidates the proof even if it becomes
+      // a new extreme. The previous extreme is now an interior value.
+      if (low < high && offset != low && offset != high) endpoints_only = false;
+      low = std::min(low, offset);
+      high = std::max(high, offset);
+    }
 
     void Publish(const Read& read, RegisterFacts& result) const {
       if (low > high) return;
-      result.reads.push_back({read.instruction, static_cast<std::uint64_t>(low),
-                              complete ? Purpose::kFrameMinimum : Purpose::kPossibleFrameMinimum,
-                              read.argument});
+      result.reads.push_back({.instruction = read.instruction, .value = static_cast<std::uint64_t>(low),
+                              .purpose = complete ? Purpose::kFrameMinimum : Purpose::kPossibleFrameMinimum,
+                              .argument = read.argument, .frame_endpoints_only = complete && endpoints_only && low < high});
       result.reads.push_back({read.instruction, static_cast<std::uint64_t>(high),
                               complete ? Purpose::kFrameMaximum : Purpose::kPossibleFrameMaximum,
                               read.argument});
@@ -1031,7 +1040,7 @@ class RegisterValues {
         const auto first = view.First(id);
         if (first == absent) {
           if (node.fact.kind == Kind::kFrame)
-            range.low = range.high = std::bit_cast<std::int64_t>(node.fact.bits);
+            range.Include(std::bit_cast<std::int64_t>(node.fact.bits));
           else
             range.complete = false;
           continue;
@@ -1056,8 +1065,9 @@ class RegisterValues {
             range = {INT64_MIN, INT64_MAX, false};
             continue;
           }
-          range.low = std::min(range.low, *low);
-          range.high = std::max(range.high, *high);
+          range.endpoints_only &= input.endpoints_only;
+          range.Include(*low);
+          range.Include(*high);
         }
       }
       if (range.low > range.high) range.complete = false;

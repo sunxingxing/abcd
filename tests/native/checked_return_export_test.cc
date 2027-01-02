@@ -119,6 +119,15 @@ Examples Mixed() {
       {"write_call", save_link + "bl writer\n" + restore_link, unproven, {30}, "writer", 4},
       {"choice", gap + "add x3,sp,#12\ncbz x2,1f\nadd x3,sp,#20\n1: bl single\n" + restore_gap},
       {"single", "str w1,[x3,#4]\nret"},
+      {"separated_choice", gap + "mov x3,sp\nadd x8,sp,#12\ncmp x2,#0\ncsel x3,x3,x8,eq\n"
+                                  "adr x9,single\nblr x9\n" + restore_gap},
+      {"separated_shift", gap + "add x3,sp,#4\ncbz x2,1f\nadd x3,sp,#16\n1: sub x3,x3,#4\n"
+                                 "bl single\n" + restore_gap},
+      {"separated_hit", gap + "add x3,sp,#1\ncbz x2,1f\nadd x3,sp,#12\n1: bl single\n" + restore_gap,
+       unproven, {}, "single", 20},
+      {"interior_hit", gap + "mov x3,sp\ncbz x2,1f\nadd x3,sp,#12\n1: cbz x0,2f\n"
+                              "add x3,sp,#4\n2: bl single\n" + restore_gap,
+       unproven, {}, "single", 28},
       {"single_call", save_link + "bl single\n" + restore_link, unproven, {30}, "single", 4},
       {"choice_select", gap + "add x3,sp,#12\nadd x8,sp,#20\ncmp x2,#0\ncsel x3,x3,x8,eq\n"
                               "bl single\n" + restore_gap},
@@ -252,6 +261,10 @@ Examples Mixed() {
       {"raw_partial", save_link + "ldr x4,[x5]\nbl raw_split\n" + restore_link,
        unproven, {30}, "raw_split", 8},
       {"raw_split", "stp w1,w2,[x3],#8\nstrb w1,[x4,#2]\nret"},
+      {"raw_separated", gap + "mov x3,sp\ncbz x0,1f\nadd x3,sp,#16\n1: bl raw_split\n" + restore_gap,
+       unproven, {30}, "raw_split", 20},
+      {"raw_separated_hit", gap + "add x3,sp,#1\ncbz x0,1f\nadd x3,sp,#16\n1: bl raw_split\n" + restore_gap,
+       unproven, {}, "raw_split", 20},
       {"raw_local", save_link + "add x3,sp,#8\nbl raw_split\n" + restore_link,
        unproven, {30}, "raw_split", 8},
       {"raw_mixed", save_link + "cbz x0,1f\nadd x3,sp,#8\n1: bl raw_split\n" + restore_link,

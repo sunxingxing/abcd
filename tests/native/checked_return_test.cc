@@ -188,6 +188,22 @@ begin joined_writer
   ret
 finish joined_writer
 
+begin separated_writer
+  sub sp,sp,#32
+  str x30,[sp,#8]
+  strb w2,[sp,#7]
+  strb w2,[sp,#16]
+  add x0,sp,#7
+  cbz x3,1f
+  add x0,sp,#16
+1:
+  bl writer
+  ldrb w0,[sp,#7]
+  ldr x30,[sp,#8]
+  add sp,sp,#32
+  ret
+finish separated_writer
+
 .macro call_save name, child, indirect
 begin \name
   sub sp,sp,#16
@@ -428,25 +444,30 @@ int main() {
   }
   for (auto [run, branch] : {std::pair{run_translated, 0}, std::pair{run_local, 0},
                              std::pair{run_register, 0}, std::pair{run_joined, 0},
-                             std::pair{run_joined, 1}}) {
-    for (int fault = -1; fault < (run == run_joined ? 7 : 6); ++fault) {
+                             std::pair{run_joined, 1}, std::pair{run_separated, 0},
+                             std::pair{run_separated, 1}}) {
+    const bool choice = run == run_joined || run == run_separated;
+    for (int fault = -1; fault < (choice ? 7 : 6); ++fault) {
       RegisterState initial;
       initial.x3 = branch;
       initial.fault = fault;
       initial.x2 = 245;
       auto expected = initial, actual = initial;
-      const auto want = outcome(expected, [run](RegisterState& s) {
-        s.sp -= 16;
+      const auto want = outcome(expected, [run, choice](RegisterState& s) {
+        const auto frame = run == run_separated ? 32 : 16;
+        const auto alternative = run == run_separated ? 16 : 6;
+        s.sp -= frame;
         s.store_le<64>(s.sp + 8, s.x30, true, false);
         s.store_le<8>(s.sp + 7, s.x2, true, false);
-        if (run == run_joined) s.store_le<8>(s.sp + 6, s.x2, true, false);
-        s.x0 = s.sp + (run == run_joined && s.x3 ? 6 : 7);
-        reference_writer(s, run == run_joined ? joined_return_pc :
+        if (choice) s.store_le<8>(s.sp + alternative, s.x2, true, false);
+        s.x0 = s.sp + (choice && s.x3 ? alternative : 7);
+        reference_writer(s, run == run_separated ? separated_return_pc :
+                            run == run_joined ? joined_return_pc :
                             run == run_register ? register_return_pc :
                             run == run_translated ? translated_return_pc : local_return_pc);
         s.x0 = s.load_le<8>(s.sp + 7, true, false);
         s.x30 = s.load_le<64>(s.sp + 8, true, false);
-        s.sp += 16;
+        s.sp += frame;
         return true;
       });
       const auto got = outcome(actual, [run](RegisterState& s) {
@@ -780,6 +801,9 @@ void Recover(const string& image, std::ostream& out, Bodies& bodies, bool strict
     const auto joined = slots.at("joined_writer");
     const auto joined_result = backend.Recover(joined);
     Require(std::holds_alternative<artifact::Source>(joined_result), "safe joined writer rejected");
+    const auto separated = slots.at("separated_writer");
+    const auto separated_result = backend.Recover(separated);
+    Require(std::holds_alternative<artifact::Source>(separated_result), "save between disjoint writes rejected");
     const auto via = slots.at("register_writer");
     const auto via_result = backend.Recover(via);
     Require(std::holds_alternative<artifact::Source>(via_result), "safe indirect frame writer rejected");
@@ -806,6 +830,9 @@ void Recover(const string& image, std::ostream& out, Bodies& bodies, bool strict
           << translated_text << "\nconstexpr auto run_translated = function_" << translated
           << ";\nconstexpr u64 translated_return_pc = " << translated_start + 20 << "ull;\n";
       const auto joined_start = std::get<artifact::VirtualAddress>(backend.Functions()[joined].start).value;
+      const auto separated_start = std::get<artifact::VirtualAddress>(backend.Functions()[separated].start).value;
+      out << std::get<artifact::Source>(separated_result).text << "\nconstexpr auto run_separated = function_" << separated
+          << ";\nconstexpr u64 separated_return_pc = " << separated_start + 32 << "ull;\n";
       out << std::get<artifact::Source>(joined_result).text << "\nconstexpr auto run_joined = function_" << joined
           << ";\nconstexpr u64 joined_return_pc = " << joined_start + 36 << "ull;\n";
       const auto via_start = std::get<artifact::VirtualAddress>(backend.Functions()[via].start).value;

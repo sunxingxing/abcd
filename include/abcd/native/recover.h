@@ -120,6 +120,7 @@ struct RegisterFacts {
     // of normal-return register preservation on every incoming path.
     bool independent_target = false;
     artifact::LoadPart part = artifact::LoadPart::kSingle;  // Target load observations only.
+    bool frame_endpoints_only = false;  // Closed kFrameMinimum with two distinct alternatives.
   };
   std::vector<Read> reads;
   // kPartialIndex owns only integer bits, never a frame or pointer proof.
@@ -143,6 +144,23 @@ struct RegisterFacts {
     std::uint32_t local = 0;
     std::uint32_t possible = 0;
   };
+  // Visit inclusive base offsets. Separate endpoints may exclude an
+  // untouched save, but neither alternative is a definite write.
+  template<class Accept>
+  bool VisitFrameOffsets(const Read& base, Accept accept) const {
+    const auto first = std::bit_cast<std::int64_t>(base.value);
+    if (base.purpose == Purpose::kFrameArgument) return accept(first, first);
+    const bool open = base.purpose == Purpose::kPossibleFrameMinimum;
+    if (!open && base.purpose != Purpose::kFrameMinimum) return false;
+    const auto upper = At(base.instruction, open ? Purpose::kPossibleFrameMaximum : Purpose::kFrameMaximum,
+                          base.argument);
+    if (!upper) return false;
+    const auto last = std::bit_cast<std::int64_t>(*upper);
+    if (first > last) return false;
+    if (!open && base.frame_endpoints_only && first != last)
+      return accept(first, first) && accept(last, last);
+    return accept(first, last);
+  }
   // Open joins contribute only their known frame leaves. The caller must
   // explicitly accept unknown addresses as well as the reported interval.
   template<class Accept>
@@ -156,15 +174,9 @@ struct RegisterFacts {
       const bool open = it->purpose == Purpose::kPossibleFrameMinimum;
       if (!open && it->purpose != Purpose::kFrameArgument && it->purpose != Purpose::kFrameMinimum)
         continue;
-      const auto first = std::bit_cast<std::int64_t>(it->value);
-      auto last = first;
-      if (open || it->purpose == Purpose::kFrameMinimum) {
-        const auto upper = At(site, open ? Purpose::kPossibleFrameMaximum : Purpose::kFrameMaximum,
-                              it->argument);
-        if (!upper) return {};
-        last = std::bit_cast<std::int64_t>(*upper);
-      }
-      if (first > last || last >= 0 || !accept(it->argument, {first, last + 1}, open)) return {};
+      if (!VisitFrameOffsets(*it, [&](auto first, auto last) {
+            return last < 0 && accept(it->argument, {first, last + 1}, open);
+          })) return {};
       (open ? found.possible : found.local) |= 1u << it->argument;
     }
     return found;
@@ -873,27 +885,24 @@ Result Solve(const Flow& flow, const Target& target, CallEffects& effects) {
       const bool single_store = writer->parameter_writes.empty();
       bool definite = false;
       auto check = [&](unsigned slot, std::span<const ir::MemoryRange> ranges, bool exact_index = true) {
-        auto origin = reads.At(i, Purpose::kFrameArgument, slot);
-        auto last = origin;
+        auto origin = reads.Find(i, Purpose::kFrameArgument, slot);
         // A single instruction can still select different frame addresses.
         // Its envelope excludes live saves but cannot initialize a slot or
         // authorize the exact-store adapter. Keep the runtime address.
-        definite = single_store && exact_index && origin.has_value();
-        if (!origin) {
-          origin = reads.At(i, Purpose::kFrameMinimum, slot);
-          last = reads.At(i, Purpose::kFrameMaximum, slot);
-        }
-        if (!origin || !last || ranges.empty()) return false;
-        for (const auto relative : ranges) {
-          const auto written = relative.Translated(std::bit_cast<std::int64_t>(*origin),
-                                                   std::bit_cast<std::int64_t>(*last));
-          if (!written) return false;
-          if (!(definite ? Policy::ApplyFrameStore(state, *written)
-                         : Policy::AllowsFrameWrites(state, *written)))
-            return false;
-          if (first_writer_visit) frame_accesses.push_back({i, *written});
-        }
-        return true;
+        definite = single_store && exact_index && origin;
+        if (!origin) origin = reads.Find(i, Purpose::kFrameMinimum, slot);
+        if (!origin || ranges.empty()) return false;
+        return reads.VisitFrameOffsets(*origin, [&](auto first, auto last) {
+          for (const auto relative : ranges) {
+            const auto written = relative.Translated(first, last);
+            if (!written) return false;
+            if (!(definite ? Policy::ApplyFrameStore(state, *written)
+                           : Policy::AllowsFrameWrites(state, *written)))
+              return false;
+            if (first_writer_visit) frame_accesses.push_back({i, *written});
+          }
+          return true;
+        });
       };
       if (single_store) {
         const auto slot = std::countr_zero(writer->inputs.writes);
