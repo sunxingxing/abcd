@@ -4213,6 +4213,27 @@ void DescribeInertSpan(Json& edge, const artifact::OpenImageBinding& span) {
 // configuration. Discovery may reorder ranges, so join on physical entries.
 class ProfileEntries {
  public:
+  // One independently replayed machine projection per original function.
+  // Copy only its dispatch metadata. The replay tables die before the
+  // selected image publishes its range ends.
+  struct Destination {
+    std::size_t function;
+    std::string profile;
+    const char* table;
+    LoadedDispatch::Entry entry;
+  };
+
+  bool Record(std::uint64_t address, std::size_t index, const std::string& profile,
+              const char* table, const LoadedDispatch& dispatch) {
+    const auto* entry = dispatch.Find(address);
+    return entry && destinations_.try_emplace(address, index, profile, table, *entry).second;
+  }
+
+  const Destination* Find(std::uint64_t address) const {
+    const auto found = destinations_.find(address);
+    return found == destinations_.end() ? nullptr : &found->second;
+  }
+
   void Observe(const artifact::Backend& primary, const artifact::Failure& failure,
                const artifact::RecoveryEvidence::OpenRelation& open,
                const artifact::RecoveryEvidence::ConditionalBody& view,
@@ -4232,7 +4253,7 @@ class ProfileEntries {
 
   const char* Publish(const artifact::FrontendFactory& factory, artifact::Bytes bytes,
                       const artifact::Backend& primary, const std::filesystem::path& directory,
-                      Json& entries, Json& manifest, std::span<LoadedEntry> loaded) const {
+                      Json& entries, Json& manifest, std::span<LoadedEntry> loaded) {
     const auto original = primary.Functions();
     std::size_t ordinal = 0;
     for (const auto& [profile, candidates] : candidates_) {
@@ -4285,6 +4306,12 @@ class ProfileEntries {
             result["global_dispatch"] = false;
             result[open.state_leaf ? "state_leaf" : "open_adapter"]["requires"].push_back("supports_target_profile");
           } else continue;
+          if (!Record(binding.entry, index, profile,
+                      open.HasPrefix() ? "loaded_profile_prefixes" : "loaded_profile_bodies",
+                      open.HasPrefix() ? prefixes : table)) {
+            error = "invalid_profile_destination";
+            return 1;
+          }
           if (loaded[index] == LoadedEntry::kNone) loaded[index] = LoadedEntry::kProfileOnly;
         }
         std::vector<artifact::VirtualAddress> gaps;
@@ -4369,6 +4396,7 @@ class ProfileEntries {
 
  private:
   std::map<std::string, std::map<std::uint64_t, std::size_t>> candidates_;
+  std::map<std::uint64_t, Destination> destinations_;
 };
 
 // One fixed image per export. A hit executes a single adapter, never a
@@ -5523,7 +5551,8 @@ class CalledPrefixes {
                Json& manifest, Json& entries, artifact::ProcedureEntries& procedures,
                ProcedurePrefixes& stubs, ProviderLinks& links, std::span<const LoadedEntry> loaded,
                const LoadedDispatch& bodies,
-               const LoadedDispatch& prefixes, const LoadedDispatch& leaves) const {
+               const LoadedDispatch& prefixes, const LoadedDispatch& leaves,
+               const ProfileEntries& alternatives) const {
     if (sites_.empty()) return true;
     std::vector<artifact::VirtualAddress> targets;
     targets.reserve(sites_.size());
@@ -5578,9 +5607,21 @@ class CalledPrefixes {
         return false;
       }
       const auto* target = body ? body : prefix ? prefix : leaf;
-      if (!target) return false;
-      const auto table = body ? "loaded_dispatch" : prefix ? "loaded_prefixes" : "loaded_leaves";
-      ok = describe_end(address, sites, *target, {{"table", table}}, span);
+      if (target) {
+        const auto table = body ? "loaded_dispatch" : prefix ? "loaded_prefixes" : "loaded_leaves";
+        ok = describe_end(address, sites, *target, {{"table", table}}, span);
+        if (!ok) return false;
+      }
+      // The selected prefix (including any confirmed inert span) ends
+      // exactly at the alternate entry. Never infer a binding from an
+      // interior address, a profile name or an ABI-only definition.
+      const auto* alternate = alternatives.Find(to);
+      if (!alternate) return target != nullptr;
+      const auto location = backend.LocateCode({to});
+      if (!location || location->offset || location->function != alternate->function) return target != nullptr;
+      ok = describe_end(address, sites, alternate->entry,
+                        {{"table", alternate->table}, {"function", alternate->function}},
+                        span, alternate->profile);
       return ok;
     };
     for (const auto& [address, sites] : sites_) {
@@ -6386,6 +6427,9 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                   const bool shared = open.state_leaf && machine.body == facts.open_body;
                   const auto file = id + (shared ? StateFile(open).suffix : ".profile-machine.inc");
                   if (!table.IncludeLeaf(machine, file)) return fail("invalid_profile_machine_leaf");
+                  if (!profile_entries.Record(machine.binding->entry, entries.size(), profile,
+                                              "loaded_profile_leaves", table))
+                    return fail("invalid_profile_destination");
                   if (loaded_entry == LoadedEntry::kNone) loaded_entry = LoadedEntry::kProfileOnly;
                   if (!shared && !Write(*output / file, machine.body)) return fail("write_profile_machine_leaf");
                   auto& state = proof["machine_state"];
@@ -7323,7 +7367,8 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
         for (auto& sources : provider_sources)
           manifest["provider_sources"].push_back(std::move(sources.manifest));
         if (!called_prefixes.Publish(backend, *output, manifest, entries, procedure_entries, procedure_prefixes,
-                                     links, loaded_entries, loaded_dispatch, loaded_prefixes, loaded_leaves))
+                                     links, loaded_entries, loaded_dispatch, loaded_prefixes, loaded_leaves,
+                                     profile_entries))
           return fail("write_called_prefixes");
         if (!provider_sources.empty()) manifest["provider_links"] = std::move(links).Release();
         if (!procedure_prefixes.Publish(*output, manifest)) return fail("write_procedure_prefixes");

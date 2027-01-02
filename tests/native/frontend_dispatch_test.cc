@@ -2234,6 +2234,90 @@ int main(){
   RunChecked({"./" + name + "-host"});
 }
 
+void IndexedProfileEnds(const string& cli, const string& compiler, bool big) {
+  const string name = big ? "indexed_end_be" : "indexed_end_le";
+  const string dir = name + "-out", profile = "arm64+bti";
+  Assemble(name, Function("first", "blr x4") + Function("adjacent", "bti c\nadd x0,x0,#1\nret") +
+                 Function("second", "blr x4") + ".rept 201\nnop\n.endr\n" +
+                 Function("distant", "bti c\nadd x0,x0,#7\nret") +
+                 Function("blocked", "blr x4") + "nop\nadd x0,x0,#1\n" +
+                 Function("unreachable_leaf", "bti c\nret"), big, "armv8.5-a");
+  RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", name + ".o", "-o", name + ".so"});
+  const auto rows = Export(cli, name + ".so", dir, 3);
+  const auto manifest = Json::parse(Read(dir + "/manifest.json"));
+  Require(rows.size() == 6 && rows[0].contains("profile_extent_handoff") &&
+          rows[2].contains("profile_extent_handoff") && !rows[4].contains("profile_extent_handoff") &&
+          !manifest.contains("loaded_extent_handoffs"), rows.dump());
+  const auto& table = manifest.at("loaded_profile_extent_handoffs").at(profile);
+  Require(table.at("entries") == 2 && table.at("inert_spans") == 1 && !table.at("automatic") &&
+          !table.at("binding_verified") && !table.at("global_dispatch"), table.dump());
+  for (unsigned i : {0u, 2u}) {
+    const auto& edge = rows[i].at("profile_extent_handoff");
+    Require(edge.at("table") == "loaded_profile_leaves" && edge.at("target_profile") == profile &&
+            edge.at("function") == i + 1 && edge.contains("inert_span") == bool(i) &&
+            edge.at("linked_destination") == rows[i].at("va").get<uint64_t>() + 4 &&
+            (!i || edge.at("inert_span").at("instructions") == 201), edge.dump());
+  }
+  const auto base = Export(cli, name + ".so", name + "-base", 3, "arm64");
+  Require(!base[0].contains("profile_extent_handoff") && !base[2].contains("profile_extent_handoff"), base.dump());
+  const auto mixed = name + "-mixed";
+  Assemble(mixed, Function("before_body", "blr x4") + Function("body", "bti c\nblr x3\nret") +
+                  Function("before_prefix", "blr x4") + Function("prefix", "bti c\nblr x3") +
+                  Function("before_both", "blr x4") + Function("both", "add x0,x0,#1\nbti c\nblr x3\nret"),
+           big, "armv8.5-a");
+  RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", mixed + ".o", "-o", mixed + ".so"});
+  const auto other = Export(cli, mixed + ".so", mixed + "-out", 3);
+  Require(other[0].at("profile_extent_handoff").at("table") == "loaded_profile_bodies" &&
+          other[2].at("profile_extent_handoff").at("table") == "loaded_profile_prefixes" &&
+          other[4].at("profile_extent_handoff").at("table") == "loaded_profile_bodies" &&
+          other[4].at("extent_handoff").at("table") == "loaded_prefixes", other.dump());
+  Write(name + ".cc", "#include <string_view>\nusing u64=unsigned long long;\n"
+      "constexpr u64 first=" + rows[0].at("va").dump() + "ull,second=" + rows[2].at("va").dump() +
+      "ull,last=" + rows[3].at("va").dump() + R"cpp(ull;
+struct RegisterState {
+  u64 x0=5,x30=71,landing=0;
+  void branch_target_identification_at(u64 pc,unsigned kind){
+    if(kind!=1||landing)throw 1;
+    landing=pc;
+  }
+};
+struct Host {
+  u64 bias,returned=0;
+  bool enabled=false,confirmed=false,skip=false;
+  explicit Host(u64 base):bias(base){}
+  u64 image_load_bias()const{return bias;}
+  bool supports_target_profile(std::string_view p)const{return enabled&&p=="arm64+bti";}
+  bool confirm_extent_handoff(const RegisterState&,u64 pc,u64 to){return confirmed&&to==pc+4;}
+  bool confirm_inert_span(const RegisterState&,u64 from,u64 to){
+    return skip&&from==bias+second+4&&to==bias+last;
+  }
+  void return_to(RegisterState&,u64 pc){returned=pc;}
+};
+)cpp" + "#include \"" + dir + "/" + table.at("path").get<string>() +
+      "\"\nusing Ends=" + table.at("type").get<string>() + R"cpp(<Host>;
+int main(){
+  for(u64 bias:{0ull,0x20000ull}){
+    Ends env(bias);
+    RegisterState s;
+    auto go=[&](u64 pc){return env.try_handoff(s,bias+pc,bias+pc+4);};
+    if(go(first)||go(second))return 1;
+    env.enabled=true;
+    if(go(first)||go(second))return 2;
+    env.confirmed=true;
+    if(go(second)||env.try_handoff(s,bias+second,bias+last)||s.landing||s.x0!=5||env.returned)return 3;
+    if(!go(first)||s.x0!=6||s.landing!=bias+first+4||env.returned!=71)return 4;
+    s={};
+    env.returned=0;
+    env.skip=true;
+    if(!go(second)||s.x0!=12||s.landing!=bias+last||env.returned!=71)return 5;
+  }
+}
+)cpp");
+  RunChecked({"ccache", compiler, "-std=c++20", "-c", name + ".cc", "-o", name + "-host.o"});
+  RunChecked({compiler, name + "-host.o", "-o", name + "-host"});
+  RunChecked({"./" + name + "-host"});
+}
+
 void ProfileMachinePrefixes(const string& cli, const string& compiler, bool big, unsigned count) {
   const string name = (big ? "prefix_be" : "prefix_le") + std::to_string(count);
   Assemble(name, Function("invoke", "add x0,x0,#1\nbti c\ncbz x1,1f\nbr x3\n1: blr x4") +
@@ -8905,6 +8989,7 @@ int main(int argc, char** argv) try {
   for (bool big : {false, true}) ProfileRegisterEffects(cli, argv[2], big);
   for (bool big : {false, true}) PlatformMachineLeaves(cli, argv[2], big);
   for (bool big : {false, true}) EffectfulGaps(cli, big);
+  for (bool big : {false, true}) IndexedProfileEnds(cli, argv[2], big);
   for (bool big : {false, true})
     for (unsigned count : {0, 1, 200, 201, 402}) ProfileMachinePrefixes(cli, argv[2], big, count);
   LandingPolicy(cli, argv[2]);
