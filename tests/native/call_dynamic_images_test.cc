@@ -3379,28 +3379,37 @@ void BodyRelays(const Tools& tools, bool big) {
   const string name = big ? "relay-bodies-be" : "relay-bodies-le";
   const auto dir = name + "-out";
   floating_guest::Assemble(name, Function("caller", "bl service\nb service") +
-      Function("service", "add x0,x0,#1\nblr x3\nadd x0,x0,#2\nret") +
-      Function("forward", "b service") + Function("unresolved", "br x3"), big);
+      Function("service", ".Lservice: add x0,x0,#1\nblr x3\nadd x0,x0,#2\nret") +
+      Function("forward", "b service") + Function("unresolved", "br x3") +
+      Function("hop", "b .Lservice"), big);
   RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", name + ".o", "-o", name});
   const auto rows = Export(tools, name, dir, 3);
   const auto manifest = Json::parse(Read(dir + "/manifest.json"));
   Require(manifest.contains("loaded_body_relay") && manifest.contains("procedure_body_relay") &&
           !manifest.contains("loaded_leaves") && !manifest.contains("loaded_state_leaves"), name);
   const auto& module = manifest.at("procedure_body_relay");
+  Require(module.contains("tail_chain") && module.at("tail_chain").at("type") == "ProcedureBodyChain" &&
+          manifest.at("loaded_body_relay").at("tail_chain").at("type") == "LoadedBodyChain", module.dump());
   Require(module.at("lookup") == "loaded_dispatch" && module.at("nested_requests") == "host" &&
           !module.at("binding_verified") && !module.at("global_dispatch") &&
           manifest.at("loaded_body_relay").at("type") == "LoadedBodyRelay", module.dump());
   const auto& edge = rows.at(0).at("call_summary").at("calls").at(0);
   Write("body.cc", "#include <initializer_list>\nusing u64=unsigned long long;\nconstexpr u64 caller=" + rows.at(0).at("va").dump() +
       "ull, service=" + rows.at(1).at("va").dump() + "ull, forward=" + rows.at(2).at("va").dump() +
-      "ull, unresolved=" + rows.at(3).at("va").dump() + "ull, stub=" + edge.at("target_va").dump() + "ull, slot=" +
+      "ull, unresolved=" + rows.at(3).at("va").dump() + "ull, hop=" + rows.at(4).at("va").dump() +
+      "ull, stub=" + edge.at("target_va").dump() + "ull, slot=" +
       edge.at("procedure_definition").at("slot_va").dump() + R"cpp(ull;
 struct Fault {};
 struct RegisterState {
   u64 bias,mode,x0=1,x3=bias+service,x16=0,x17=0,x30=77;
-  unsigned loads=0;
+  unsigned loads=0,limit=0;
   template<unsigned Bits> u64 load_)cpp" + (big ? "be" : "le") + R"cpp((u64 address,bool,bool) {
-    if(Bits!=64 || address!=bias+slot || ++loads!=1)throw 1;
+    if(Bits!=64 || address!=bias+slot || ++loads>limit+1)throw 1;
+    if(limit){
+      if(loads<=limit)return bias+forward;
+      if(mode==7)throw Fault{};
+      return bias+(mode==4?unresolved:hop);
+    }
     if(mode==7)throw Fault{};
     return bias+(mode==4?service+4:mode==5?forward:mode==8?unresolved:service);
   }
@@ -3469,9 +3478,67 @@ template<class Relay> int check(bool procedure) {
   }
   return 0;
 }
+struct ChainHost : Host {
+  using Host::Host;
+  unsigned requests=0,stubs=0;
+  void observe_procedure_request(const RegisterState& s,u64 pc,u64 target,bool tail){
+    if(target!=bias+stub && target!=bias+service)throw 12;
+    if(s.loads!=requests || (requests && !tail) ||
+       pc!=bias+(requests==0?caller:target==bias+stub?forward:hop))throw 13;
+    ++requests;
+  }
+  bool enter_procedure_body(RegisterState& s,u64 pc,u64 entry,u64 branch,u64 target,bool tail){
+    if(entry!=bias+stub || branch!=entry+12 || s.x16!=bias+slot || s.x17!=target ||
+       pc!=bias+(stubs?forward:caller) || (stubs && !tail) || ++stubs!=s.loads)throw 14;
+    return !(s.mode==3 && stubs>s.limit);
+  }
+  bool enter_loaded_body(RegisterState& s,u64 pc,u64 target,bool tail){
+    if(++enters>2 || (target==bias+hop ? pc!=bias+caller : target!=bias+service || !tail || pc!=bias+hop))
+      throw 15;
+    return target!=bias+service || s.mode!=8;
+  }
+  void procedure_tail(RegisterState& s,u64 pc,u64 entry,u64 branch,u64 target){
+    if(pc!=bias+forward || entry!=bias+stub || branch!=entry+12 || s.x17!=target ||
+       target!=bias+(s.mode==4?unresolved:hop) || ++misses!=1)throw 16;
+  }
+  void tail(RegisterState&,u64 pc,u64 target){
+    if(pc!=bias+hop || target!=bias+service || ++misses!=1)throw 17;
+  }
+};
+template<class Chain> int chain(unsigned limit){
+  constexpr u64 bias=0x180000000;
+  for(unsigned mode=0;mode<=8;++mode)for(bool tail:{false,true}){
+    if(!limit && (mode==3 || mode==4 || mode==7))continue;
+    Chain env{bias};
+    RegisterState s{bias,mode};
+    s.limit=limit;
+    const u64 pc=bias+caller, target=bias+(limit?stub:hop);
+    bool fault=false;
+    const bool success=mode==0 || mode==5;
+    try{
+      if(tail)env.tail(s,pc,target);
+      else{
+        s.x30=pc+4;
+        const auto reply=env.call_with_resume(s,pc,target);
+        if(reply.resumed!=success || reply.destination!=(success?456:0))return 1;
+      }
+    }catch(Fault&){fault=true;}
+    const bool reached=mode!=3 && mode!=4 && mode!=7;
+    if(fault!=(mode==6 || mode==7) || env.queries!=1 || env.nested!=(reached && mode!=8) ||
+       env.resumes!=(success && !tail) || env.returns!=(success && tail) ||
+       env.misses!=(mode==3 || mode==4 || mode==8) || env.redirects!=(mode==2) ||
+       env.enters!=(limit?unsigned(reached):2u))return 2;
+    if(limit && (s.loads!=limit+1 || env.requests!=s.loads+reached ||
+                 env.stubs!=s.loads-(mode==4 || mode==7)))return 3;
+  }
+  return 0;
+}
 int main(){
   if(auto error=check<LoadedBodyRelay<Host>>(false))return error;
   if(auto error=check<ProcedureBodyRelay<Host>>(true))return 10+error;
+  if(auto error=chain<LoadedBodyChain<ChainHost>>(0))return 20+error;
+  for(unsigned limit:{1u,200u,201u,402u,804u,100000u})
+    if(auto error=chain<ProcedureBodyChain<ChainHost>>(limit))return 30+error;
 }
 )cpp");
   RunChecked({"ccache", tools.compiler, "-std=c++20", "-c", "body.cc", "-o", "body.o"});

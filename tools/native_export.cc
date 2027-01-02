@@ -3529,6 +3529,59 @@ struct ProcedureHostImpl : LoadedRelayContext<Host> {
 #include "loaded-dispatch.inc"
 template<class Host>
 using LoadedBodyRelay = LoadedRelayImpl<Host, LoadedInstance, true>;
+
+// Only a terminal tail can schedule the next entry. Ordinary calls keep
+// their own continuation and still delegate to the original host.
+template<class Frame>
+struct LoadedTailFrame : Frame {
+  using Frame::Frame;
+  struct Transfer {
+    u64 pc, target;
+    bool procedure = false;
+    u64 entry = 0, branch = 0;
+  } next{};
+  bool pending = false;
+  void tail(RegisterState&, u64 pc, u64 target) {
+    next = {pc, target};
+    pending = true;
+  }
+};
+
+template<class Frame, bool Procedures>
+struct LoadedTailTable : LoadedInstance<Frame> {
+  using Base = LoadedInstance<Frame>;
+  using Base::Base;
+  template<class Enter>
+  bool try_entry_if(RegisterState& s, u64 target, Enter enter) {
+    if (!Base::try_entry_if(s, target, enter)) return false;
+    while (this->pending) {
+      // Capture the old request before the next body can replace it.
+      const auto step = this->next;
+      this->pending = false;
+      auto& host = this->owner;
+      if constexpr (Procedures) {
+        if (step.procedure) {
+          if (!Base::try_entry_if(s, step.target, [&] {
+                return host.enter_procedure_body(s, step.pc, step.entry, step.branch, step.target, true);
+              }))
+            host.procedure_tail(s, step.pc, step.entry, step.branch, step.target);
+          continue;
+        }
+      }
+      if (!Base::try_entry_if(s, step.target, [&] {
+            return host.enter_loaded_body(s, step.pc, step.target, true);
+          }))
+        host.tail(s, step.pc, step.target);
+    }
+    // A later miss has already transferred control to the host. Never
+    // replay the original request or resume it without a captured return.
+    return true;
+  }
+};
+template<class Frame>
+using LoadedBodySteps = LoadedTailTable<LoadedTailFrame<Frame>, false>;
+template<class Host>
+using LoadedBodyChain = LoadedRelayImpl<Host, LoadedBodySteps, true>;
 )cpp")) return false;
     auto& relay = manifest["loaded_body_relay"];
     relay = {{"path", file}, {"type", "LoadedBodyRelay"}, {"scope", "one_loaded_image"},
@@ -3537,17 +3590,45 @@ using LoadedBodyRelay = LoadedRelayImpl<Host, LoadedInstance, true>;
              {"miss", "original_call_or_tail_callback"},
              {"requires", {"enter_loaded_body", "resume_loaded_body", "same_loaded_instance",
                            "unchanged_state_on_decline", "explicit_resume_after_return"}}};
+    relay["tail_chain"] = {{"type", "LoadedBodyChain"}, {"ordinary_requests", "host"},
+                           {"tail_requests", "confirm_each_entry"}, {"recursive_dispatch", false}};
     if (procedures) {
       constexpr auto stub = "procedure-body-relay.inc";
       if (!Write(directory / stub, R"cpp(#include "procedure-prefixes.inc"
 #include "loaded-body-relay.inc"
 template<class Host>
 using ProcedureBodyRelay = ProcedureRelay<ProcedureHostImpl<Host, LoadedInstance, true>>;
+
+template<class Frame>
+struct ProcedureTailCapture : LoadedTailFrame<Frame> {
+  using LoadedTailFrame<Frame>::LoadedTailFrame;
+  void observe_procedure_request(const RegisterState& s, u64 pc, u64 entry, bool tail) {
+    if constexpr (requires { this->owner.observe_procedure_request(s, pc, entry, tail); })
+      this->owner.observe_procedure_request(s, pc, entry, tail);
+  }
+  void procedure_tail(RegisterState&, u64 pc, u64 entry, u64 branch, u64 target) {
+    this->next = {pc, target, true, entry, branch};
+    this->pending = true;
+  }
+};
+template<class Frame>
+struct ProcedureTailFrame : ProcedureRelay<ProcedureTailCapture<Frame>> {
+  using ProcedureRelay<ProcedureTailCapture<Frame>>::ProcedureRelay;
+  // Only tails consult the procedure prefix table after the first entry.
+  using Frame::call_with_resume;
+};
+template<class Frame>
+using ProcedureBodySteps = LoadedTailTable<ProcedureTailFrame<Frame>, true>;
+template<class Host>
+using ProcedureBodyChain = ProcedureRelay<ProcedureHostImpl<Host, ProcedureBodySteps, true>>;
 )cpp")) return false;
       auto& procedure = manifest["procedure_body_relay"];
       procedure = relay;
       procedure["path"] = stub;
       procedure["type"] = "ProcedureBodyRelay";
+      procedure["tail_chain"]["type"] = "ProcedureBodyChain";
+      procedure["tail_chain"]["requires"] = {"enter_loaded_body", "enter_procedure_body",
+                                              "fresh_procedure_slot_read", "host_owns_unmatched_tail"};
       procedure["target"] = "runtime_branch_destination";
       procedure["miss"] = "original_procedure_callback";
       procedure["requires"] = {"enter_procedure_body", "resume_procedure_body", "same_loaded_instance",
