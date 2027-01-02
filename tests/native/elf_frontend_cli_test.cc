@@ -62,6 +62,15 @@ void EqualRegisterInputs(const Tools& tools, bool big) {
     add("narrow_" + op, "adr x9,1f\nmov x10,x9\n" + op + " w9,w9,w10\nbr x9\n1: ret",
         "unproven_register_target");
   }
+  for (const string op : {"madd", "msub", "smaddl", "smsubl", "umaddl", "umsubl"}) {
+    const string reg = op.back() == 'l' ? "w" : "x";
+    const string restore = "mov x8,x19\nmov x19,x2\n" + op + " x19," + reg;
+    add("left_zero_" + op, restore + "zr," + reg + "19,x8\nret");
+    add("right_zero_" + op, restore + "8," + reg + "zr,x8\nret");
+    add("product_" + op, restore + "1," + reg + "2,x8\nret", "unrestored_register");
+  }
+  add("narrow_sum", "mov x8,x19\nmadd w19,wzr,w2,w8\nret", "unrestored_register");
+  add("old_sum", "msub x19,x0,xzr,x19\nret");
   add("shifted", "adr x9,1f\nmov x10,x9\norr x9,x9,x10,lsl #1\nbr x9\n1: ret",
       "unproven_register_target");
   add("divergent", "adr x9,1f\nmov x10,x9\ncbz x1,2f\nadd x10,x10,#4\n"
