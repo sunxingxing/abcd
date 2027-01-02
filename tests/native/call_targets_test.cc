@@ -1084,6 +1084,7 @@ void LocalText(const Tools& tools, bool big) {
       Function("tail_code", "adrp x9,.Lservice+4\nadd x2,x9,:lo12:.Lservice+4\nb observer") +
       Function("unaligned", "adr x2,.Lservice+1\nbl observer\nret") +
       Function("replaced", "adr x2,.Lservice\nmov w2,w1\nbl observer\nret") +
+      Function("product_input", "madd x2,x8,x9,x10\nmov x10,x11\nbl number\nret") +
       ".hidden reader,number\n" +
       Function("reader", "ldr w8,[x2]\nldr w9,[x2,#4]\nadd w0,w8,w9\nret") +
       Function("number", "eor x0,x2,#3\nret") +
@@ -1092,6 +1093,11 @@ void LocalText(const Tools& tools, bool big) {
   cli_fixture::RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", "--no-relax",
               "-o", name, name + ".o"});
   const auto rows = Entries(tools, name, output);
+  const auto& product = rows.at("product_input").at("reading").at("calls").back();
+  const auto& value = product.at("input_origins").front();
+  Require(value.at("register") == 2 && value.at("definition_offset") == 0 &&
+          value.at("evaluation") == "definition" &&
+          value.at("expression") == "s.x10 + s.x8 * s.x9", product.dump());
   for (const string symbol : {"inside_call", "inside_tail", "inside_data"}) {
     const auto& row = rows.at(symbol);
     const auto& view = row.at("reading");
@@ -1288,6 +1294,7 @@ void ReadingControl(const Tools& tools, bool big) {
       Function("old_register", "mov w0,w8\nsub x1,x9,#16\nmov x8,#9\nmov x9,#4\nblr x10\nret") +
       Function("joined_register", "cbz w3,1f\nmov w0,w8\nb 2f\n1: mov w0,w9\n2: mov w2,#7\nblr x10\nret") +
       Function("mutable_offset", "cbz w1,1f\nblr x3\nb 2f\n1: blr x4\n2: add x0,x19,#24\nmov w2,#7\nbl opaque\nret") +
+      Function("mutable_flags", "cbz w1,1f\nblr x3\nb 2f\n1: blr x4\n2: subs x0,x19,x20\nmov w2,#7\nbl opaque\nret") +
       Function("expired", "mov x0,#9\nmov w2,#7\nblr x3\nbl opaque\nret") +
       Function("ambiguous", "cbz w1,1f\nmov w2,#7\nb 2f\n1: mov w2,#9\n2: mov x0,#8\nbl opaque\nret") +
       Function("wrapper", "b caller") +
@@ -1942,6 +1949,12 @@ void ReadingControl(const Tools& tools, bool big) {
   Require(old.find("reg[0]:32=at(+0, u32(s.x8)), reg[1]:64=at(+4, s.x9 - 16ull)") != string::npos, old);
   const auto after_join = body("mutable_offset");
   Require(after_join.find("reg[0]:64=at(+16, s.x19 + 24ull), reg[2]:32=7u") != string::npos, after_join);
+  const auto flags_join = body("mutable_flags");
+  const auto subtraction = flags_join.find("sub_flags(");
+  const auto snapshot = flags_join.find("const u64 value5 = s.x19 - s.x20;");
+  const auto use = flags_join.find("reg[0]:64=value5, reg[2]:32=7u");
+  Require(subtraction < snapshot && snapshot < use && use != string::npos &&
+          flags_join.find("sub_flags(", subtraction + 1) == string::npos, flags_join);
   for (const auto* name : {"ambiguous", "mixed_offset", "joined_register"})
     Require(body(name).find("pre-transfer state") == string::npos, body(name));
   Require(forwarded.find("const u64 x19_after_call1 = s.x19;") != string::npos &&

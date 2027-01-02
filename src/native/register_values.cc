@@ -7867,10 +7867,14 @@ bool FlagDependentScalarWriter(const Operation& op, const RegisterRoles& roles) 
          op.left < roles.size && op.right < roles.size && op.dst < roles.size && op.dst != roles.zero;
 }
 
-bool PureScalarWriter(const Operation& op, const RegisterRoles& roles) {
-  return op.dst < roles.size && op.dst != roles.zero && !op.flags &&
+bool ScalarIntegerResult(const Operation& op, const RegisterRoles& roles) {
+  return op.dst < roles.size && op.dst != roles.zero &&
          !op.destination_stack && !op.element_bits &&
          detail::ScalarTransfer::Describe(op, roles).has_value();
+}
+
+bool PureScalarWriter(const Operation& op, const RegisterRoles& roles) {
+  return !op.flags && ScalarIntegerResult(op, roles);
 }
 
 std::optional<ScalarReads> DescribeScalarReads(const Operation& op,

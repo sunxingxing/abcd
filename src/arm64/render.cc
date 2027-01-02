@@ -3468,6 +3468,9 @@ void DescribeReadingInputs(const native::StructuredFunction& function, std::size
     // Jump regions have no ordinary-entry predicate bindings. Sample
     // flags and both operands together at the original writer.
     const bool reads_flags = function.jump_operands && native::FlagDependentScalarWriter(op, kRegisters);
+    // A declaration or a folded predecessor cannot stand alone at this site.
+    const bool standalone = !binding || ((!index || !bindings[index - 1].inline_next) &&
+                                        !binding->member_address && !binding->element_field_bits);
     if (binding && binding->initialize && binding->destination == it->definition) {
       expression = LocalRead(function, it->definition, bits);
       evaluation = Evaluation::kImmutable;
@@ -3509,11 +3512,7 @@ void DescribeReadingInputs(const native::StructuredFunction& function, std::size
       // proven subscript. Never substitute the updated address.
       evaluation = Evaluation::kMemoryRead;
       expression = ReadingLoad(function, index, nullptr, op, it->reg);
-    } else if (reads_flags || ((!index || bindings.empty() || !bindings[index - 1].inline_next) &&
-               (state_only ? native::PureScalarWriter(op, kRegisters)
-                           : native::ScalarBinding::PlainBinary(op, kRegisters) || op.op == Op::kUnsignedField))) {
-      // These bindings emit declarations even in the expression renderer.
-      if (state_only && binding && (binding->member_address || binding->element_field_bits)) continue;
+    } else if (standalone && (reads_flags || native::ScalarIntegerResult(op, kRegisters))) {
       // Reuse the scalar renderer without disturbing the main traversal's
       // flag cursor. Only the physical snapshots above read flags.
       // A pure operation on captured values can describe a prepared

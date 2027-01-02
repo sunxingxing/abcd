@@ -16,8 +16,11 @@ struct ScalarReads {
 std::optional<ScalarReads> DescribeScalarReads(const Operation& op,
                                                const RegisterRoles& roles);
 
-// One general register result computed solely from integer operands.
-// This classifies a writer, not the lifetime of any of its inputs.
+// The integer result depends only on register operands and immediates.
+// A simultaneous flag write still belongs to the original instruction.
+bool ScalarIntegerResult(const Operation& op, const RegisterRoles& roles);
+
+// A single result without a flag write.
 bool PureScalarWriter(const Operation& op, const RegisterRoles& roles);
 
 // Both register operands and the condition flags belong to the same

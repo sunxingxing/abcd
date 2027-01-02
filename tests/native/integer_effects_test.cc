@@ -399,14 +399,17 @@ int main() {
   CheckIndexOffsets();
   // Shifted add, signed extraction and insertion read only integer
   // operands. ADC, CSEL and MRS NZCV also need a specific flag version.
-  const auto check_writer = [](unsigned word, bool pure) {
+  const auto check_writer = [](unsigned word, bool pure, bool writes_flags = false) {
     const auto decoded = arm64::Baseline(word, 0);
     CHECK(std::holds_alternative<native::Operation>(decoded));
     const auto& op = std::get<native::Operation>(decoded);
     CHECK(native::PureScalarWriter(op, arm64::kRegisters) == pure);
+    CHECK(native::ScalarIntegerResult(op, arm64::kRegisters) == (pure || writes_flags));
   };
   for (auto word : {0x8b0a0d24u, 0x93455505u, 0xf2a00022u}) check_writer(word, true);
   for (auto word : {0x9a090102u, 0x9a890102u, 0xd53b4202u}) check_writer(word, false);
+  check_writer(0xab0a0d24u, false, true);  // ADDS with a shifted input.
+  check_writer(0xab0a0d3fu, false);       // CMN has no register result.
   for (unsigned word : {0x72a00022u, 0xf2e00022u}) {
     auto insert = std::get<native::Operation>(arm64::Baseline(word, 0));
     CHECK(insert.op == Op::kInsert && native::PureScalarWriter(insert, arm64::kRegisters));
