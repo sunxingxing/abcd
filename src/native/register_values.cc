@@ -54,6 +54,7 @@ bool ReadsFlags(Op op) {
 
 using detail::PredicateInputs;
 using detail::ScalarTransfer;
+using detail::ImmediateAddressStep;
 
 std::optional<ScalarTransfer> Describe(const Operation& op,
                                        const RegisterRoles& roles) {
@@ -897,12 +898,6 @@ MemoryLeaf EntryReads(std::span<const Point> graph, const RegisterRoles& roles,
     result.reads |= bit;
   }
   return result;
-}
-
-bool ImmediateAddressStep(const Operation& op) {
-  return (op.op == Op::kAdd || op.op == Op::kSub) && op.bits == 64 &&
-         op.immediate && !op.flags && !op.left_stack && !op.destination_stack &&
-         op.GeneralData();
 }
 
 // Slice all requested reads together once local edges are sealed. A call

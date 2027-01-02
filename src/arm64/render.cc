@@ -3395,8 +3395,8 @@ void DescribeReadingInputs(const native::StructuredFunction& function, std::size
         origins.output.back().reply_source = function.layout.reading_register + 1;
       continue;
     }
-    if (!function.jump_operands && function.layout.reading_origins) {
-      const auto& values = function.layout.reading_origins->prepared_values;
+    {
+      const auto& values = origins.prepared_values;
       if (const auto found = values.find(index); found != values.end()) {
         const auto& value = found->second;
         if (value.anchor_site && function.graph[*value.anchor_site].operation->DerivesFrameAddress()) {
@@ -3407,7 +3407,7 @@ void DescribeReadingInputs(const native::StructuredFunction& function, std::size
           if (*value.anchor_site != index) input.stack_pointer_offset = *value.anchor_site * 4;
           continue;
         }
-        const bool relative = value.anchor_site && bits == 64 && function.layout.reading_origins->image_relative;
+        const bool relative = value.anchor_site && bits == 64 && call.image_relative;
         if (state_only || relative) {
           expression = !state_only && binding && binding->initialize && binding->destination == it->definition
                            ? LocalRead(function, it->definition, bits)
@@ -3497,8 +3497,7 @@ void DescribeReadingInputs(const native::StructuredFunction& function, std::size
     if (bits == 64 && op.RegisterMove(kRegisters.zero))
       origins.output.back().caller_base = it->caller_base;
     auto& input = origins.output.back();
-    if (function.layout.reading_origins && function.layout.reading_origins->image_relative &&
-        bits == 64 && op.op == Op::kRelativeAddress &&
+    if (call.image_relative && bits == 64 && op.op == Op::kRelativeAddress &&
         op.symbolic_pc && evaluation == Evaluation::kImmutable)
       input.pc_address = artifact::TargetLoad::TableBase{
           static_cast<std::uint64_t>(op.displacement), input.definition_offset, op.distance};
@@ -5117,7 +5116,7 @@ native::Result Render(const native::StructuredFunction& function) {
         auto& origins = *plan.reading_origins;
         const auto first_input = origins.output.size();
         if (!origins.producers.empty())
-          DescribeReadingInputs(function, i, *call, {origins.producers, origins.output});
+          DescribeReadingInputs(function, i, *call, {origins.producers, origins.output, origins.prepared_values});
         // Only a local entry can supply a verified stack record layout.
         if (!call->function) stack_candidates.clear();
         if (!stack_candidates.empty()) {

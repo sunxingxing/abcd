@@ -6,6 +6,7 @@
 #include <bit>
 #include <limits>
 #include <map>
+#include <ranges>
 #include <unordered_map>
 #include <utility>
 
@@ -1838,7 +1839,8 @@ static artifact::TargetLoadOperand TargetOperand(const Point&, std::size_t, cons
 static std::vector<LocalArgument> JumpProducers(std::span<const Point> points,
                                                std::span<const std::size_t> entries,
                                                const RegisterRoles& roles,
-                                               artifact::JumpRegion& region) {
+                                               artifact::JumpRegion& region,
+                                               ReadingOrigins::PreparedValues& prepared) {
   auto& calls = region.requests;
   using Writers = std::array<std::uint32_t, 32>;
   if (calls.empty() || points.size() > UINT32_MAX || roles.size > Writers{}.size())
@@ -1846,6 +1848,7 @@ static std::vector<LocalArgument> JumpProducers(std::span<const Point> points,
   struct State {
     Writers before{};
     bool reached = false, queued = false;
+    bool address_visited = false;
     std::array<bool, 2> base_load{};
   };
   PhaseArena scratch;
@@ -1985,6 +1988,37 @@ static std::vector<LocalArgument> JumpProducers(std::span<const Point> points,
     }
     return Source{offset, Source::Kind::kLoad, 0, 0, 0, *part};
   };
+  // Follow only the region's converged single writers. Each landing and
+  // normal response starts without writers. Memoize failures as well as
+  // successes so shared suffixes and cycles never require another walk.
+  std::pmr::vector<std::uint32_t> steps(&scratch);
+  const auto prepare_address = [&](std::uint32_t site) {
+    steps.clear();
+    while (!states[site].address_visited) {
+      states[site].address_visited = true;
+      const auto& op = *points[site].operation;
+      if (auto base = detail::DirectBaseSource(op, points[site].Word(site) * 4);
+          base && base->kind == Source::Kind::kPcRelative) {
+        prepared.try_emplace(site, base->value, site);
+        break;
+      }
+      const bool copy = detail::ScalarTransfer::Copy(op, roles);
+      if (!copy && !detail::ImmediateAddressStep(op)) return;
+      const auto reg = copy ? op.right : op.left;
+      if (reg >= roles.size || !states[site].before[reg]) return;
+      steps.push_back(site);
+      site = states[site].before[reg] - 1;
+    }
+    const auto found = prepared.find(site);
+    if (found == prepared.end()) return;
+    auto address = found->second;
+    for (auto step : std::views::reverse(steps)) {
+      const auto& op = *points[step].operation;
+      if (detail::ImmediateAddressStep(op))
+        address.value = detail::ScalarTransfer::Evaluate(op, address.value, 0);
+      prepared.emplace(step, address);
+    }
+  };
   std::vector<LocalArgument> result;
   for (auto& call : calls) {
     const auto site = static_cast<std::uint32_t>(call.offset / 4);
@@ -2004,7 +2038,9 @@ static std::vector<LocalArgument> JumpProducers(std::span<const Point> points,
     }
     for (unsigned reg = 0; reg < roles.size; ++reg) {
       const auto writer = states[site].before[reg];
-      if (writer && (call.tail || reg != roles.link)) result.emplace_back(site, reg, writer);
+      if (!writer || (!call.tail && reg == roles.link)) continue;
+      if (call.image_relative) prepare_address(writer - 1);
+      result.emplace_back(site, reg, writer);
     }
   }
   for (std::size_t i = 0; i < demand.size(); ++i) {
@@ -2124,8 +2160,9 @@ std::optional<artifact::JumpRegion> CallIndex::RecoverJumpRegion(
   artifact::JumpRegion region{{}, flow.instructions - stops.size(), std::move(stops),
                               std::move(requests), limits.resume_outside, std::move(jumps)};
   layout.reading_calls = region.requests;
-  const auto producers = JumpProducers(flow.graph, offsets, target_.roles, region);
-  const ReadingOperands operands{producers, region.inputs};
+  ReadingOrigins::PreparedValues prepared;
+  const auto producers = JumpProducers(flow.graph, offsets, target_.roles, region, prepared);
+  const ReadingOperands operands{producers, region.inputs, prepared};
   StructuredFunction projection{flow.graph, layout, flow.instructions, target_.data_order};
   projection.jump_operands = &operands;
   auto result = target_.render(projection);

@@ -2124,6 +2124,7 @@ void JumpInputs(const string& cli, const string& clang, const string& linker, bo
   std::ofstream("inputs.s") << R"(
 .section .rodata
 offsets: .byte 0,1
+.Lmessage: .asciz "region data"
 .text
 .global dispatch
 .type dispatch,%function
@@ -2182,6 +2183,23 @@ spin:
   bl sum
   ldr x0,[x2,#8]
   str x0,[x2,#8]
+  adr x4,.Lmessage
+  bl reader
+  adrp x8,.Lmessage
+  add x9,x8,:lo12:.Lmessage
+  mov x4,x9
+  mov x9,x5
+  bl reader
+  mov x4,x8
+  bl reader
+  adr x8,.Lmessage
+  cbz w3,other
+  mov x8,x1
+other:
+  add x4,x8,#1
+  bl reader
+  ldr x0,[x2,#8]
+  str x0,[x2,#8]
   b scalar
 .size dispatch,.-dispatch
 .type reader,%function
@@ -2199,7 +2217,7 @@ sum: add x0,x0,x1
 )";
   RunChecked({"ccache", clang, big ? "--target=aarch64_be-linux-gnu" : "--target=aarch64-linux-gnu",
               "-c", "inputs.s"});
-  RunChecked({linker, "-shared", "inputs.o", "-o", "inputs.so"});
+  RunChecked({linker, "-shared", "--no-relax", "inputs.o", "-o", "inputs.so"});
   RunChecked({cli, "d", "inputs.so", "-o", "out", "--json"});
   const auto rows = Json::parse(Read("out/manifest.json")).at("entries");
   const auto& region = rows.at(0).at("relative_continuation");
@@ -2207,13 +2225,13 @@ sum: add x0,x0,x1
   const auto& first = calls.at(0).at("projection").at("input_origins");
   const auto& wide = calls.at(3).at("projection").at("input_origins");
   const auto& loaded = region.at("jumps").at(0).at("projection").at("input_origins");
-  Require(region.at("offsets") == Json::array({32, 36}) && calls.size() == 12 &&
+  Require(region.at("offsets") == Json::array({32, 36}) && calls.size() == 16 &&
           first.size() == 1 && first[0].at("register") == 4 && first[0].at("definition_offset") == 36 &&
           !calls[1].at("projection").contains("input_origins") &&
           !calls[2].at("projection").contains("input_origins") &&
           wide.size() == 1 && wide[0].at("definition_offset") == 76 &&
           wide[0].at("conversion") == "zero_extend64" && wide[0].at("evaluation") == "immutable" &&
-          loaded.size() == 1 && loaded[0].at("definition_offset") == 188 &&
+          loaded.size() == 1 && loaded[0].at("definition_offset") == 252 &&
           loaded[0].at("evaluation") == "definition", region.dump());
   const auto& declared = calls[4].at("pre_transfer_values");
   const auto& indirect = calls[5].at("pre_transfer_values");
@@ -2223,6 +2241,14 @@ sum: add x0,x0,x1
           indirect.size() == 2 && indirect[0].at("register") == 2 && indirect[1].at("register") == 6 &&
           !calls[6].at("projection").contains("input_origins"), region.dump());
   const auto inputs = [&](unsigned i) -> const Json& { return calls.at(i).at("projection").at("input_origins"); };
+  for (unsigned i = 12; i < 16; ++i) {
+    const auto& address = inputs(i).back();
+    Require(address.at("register") == 4 && address.contains("initial_ascii") == (i < 14), address.dump());
+    if (i >= 14) continue;
+    const auto& note = address.at("initial_ascii");
+    Require(note.at("text") == "region data" && note.at("requires_bias_multiple_of") == (i == 12 ? 1 : 4096) &&
+            address.at("definition_offset") == (i == 12 ? 196 : 212), address.dump());
+  }
   const auto& signed_pair = inputs(7);
   const auto& stack_pair = inputs(8);
   const auto& indexed = inputs(9);
@@ -2245,7 +2271,8 @@ sum: add x0,x0,x1
           text.find("+104 pre-transfer state only: reg[2]:32=17u, reg[6]:64=at(+100, s.x9)") != string::npos &&
           text.find("\"sum\"(at(+120, read_s32(s.x3 + 12ull)), at(+120, read_s32(s.x3 + 8ull)))") != string::npos &&
           text.find("\"sum\"(reg[0]:64, zero_extend64(4u))") != string::npos &&
-          text.find("\"scalar\"(at(+188, read_u64(s.x2 + 8ull)))") != string::npos, text);
+          text.find("reg[4] [initial ASCII \"region data\"") != string::npos &&
+          text.find("\"scalar\"(at(+252, read_u64(s.x2 + 8ull)))") != string::npos, text);
 }
 
 void JumpTargets(const string& cli, const string& clang, const string& linker, bool big, unsigned depth) {
@@ -2253,6 +2280,7 @@ void JumpTargets(const string& cli, const string& clang, const string& linker, b
   std::ofstream("targets.s") << R"(
 .section .rodata
 offsets: .byte 0,1
+.Llabel: .asciz "shared address"
 .text
 .type callback,%function
 .global dispatch
@@ -2312,6 +2340,13 @@ first:
   blr x30
   ret
 7: ldr x9,[x8,#16]
+  adr x0,.Llabel-)" << depth << R"(
+  .rept )" << depth << R"(
+  add x0,x0,#1
+  .endr
+  add x1,x0,#7
+  mov x2,x0
+  sub x0,x1,#7
   blr x9
   ret
 .size dispatch,.-dispatch
@@ -2343,6 +2378,12 @@ first:
           calls[9].at("target_load").at("byte_offset") == 156, calls.dump());
   const auto& indexed = calls.at(10);
   const auto& other = calls.back();
+  const auto& prepared = other.at("pre_transfer_values");
+  Require(prepared.size() >= 3, other.dump());
+  for (unsigned reg = 0; reg < 3; ++reg)
+    Require(prepared[reg].at("register") == reg &&
+            prepared[reg].at("initial_ascii").at("text") == (reg == 1 ? "address" : "shared address"),
+            prepared.dump());
   const auto& chain = region.at("target_base_loads");
   Require(indexed.at("target_register") == 30 && indexed.at("target_load").at("byte_offset") == 172 + depth * 4 &&
           indexed.at("target_load").at("index") == Json{{"register", 2}, {"width", 32}, {"scale", 8}, {"signed", true}} &&

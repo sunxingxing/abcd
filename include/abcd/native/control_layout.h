@@ -649,7 +649,8 @@ struct ReadingOrigins {
     std::uint64_t value;
     std::optional<std::uint32_t> anchor_site;
   };
-  std::map<std::uint32_t, PreparedValue> prepared_values{};
+  using PreparedValues = std::map<std::uint32_t, PreparedValue>;
+  PreparedValues prepared_values{};
   struct TargetBase {
     std::size_t call;
     artifact::ReadingCall::BaseSource source;
@@ -944,6 +945,7 @@ struct OpenLowering {
 struct ReadingOperands {
   std::span<const LocalArgument> producers;
   std::vector<artifact::ReadingInput>& output;
+  const ReadingOrigins::PreparedValues& prepared_values;
 };
 
 struct StructuredFunction {

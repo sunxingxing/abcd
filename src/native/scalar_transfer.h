@@ -83,6 +83,12 @@ inline std::optional<artifact::ReadingCall::BaseSource> DirectBaseSource(
   return {};
 }
 
+inline bool ImmediateAddressStep(const Operation& op) {
+  return (op.op == Op::kAdd || op.op == Op::kSub) && op.bits == 64 &&
+         op.immediate && !op.flags && !op.left_stack && !op.destination_stack &&
+         op.GeneralData();
+}
+
 // General-register writes on the successful edge of an ordinary transfer.
 // The data bank selects the load destinations, never the address bank.
 // A writeback replaces the base but does not supply a loaded value.
