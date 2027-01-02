@@ -4311,6 +4311,8 @@ void RepeatedStores(const string& cli, const string& compiler, bool big) {
   };
   append("fields", "str q9,[x19,#16]\nstr q9,[x19,#32]\nstr q9,[x19,#48]\nstr q9,[x19,#64]");
   append("overlap", "stur x5,[x4,#-3]\nstur x5,[x4,#-1]\nstur x5,[x4,#1]\nstur x5,[x4,#3]");
+  append("reuse", "ldp x5,x6,[x7]\nstp x6,x5,[x4]\nstp x6,x5,[x4,#16]\n"
+                  "stp x6,x5,[x4,#32]\nstp x6,x5,[x4,#48]");
   append("descending", "stp x5,x6,[x4,#48]\nstp x5,x6,[x4,#24]\nstp x5,x6,[x4]\nstp x5,x6,[x4,#-24]");
   append("scattered", "strh w5,[x4,#2]\nstrh w5,[x4,#8]\nstrh w5,[x4,#14]\nstrh w5,[x4,#20]");
   append("join", "cbz x0,1f\nstr x5,[x4]\n1: str x5,[x4,#8]\nstr x5,[x4,#16]\nstr x5,[x4,#24]");
@@ -4324,8 +4326,8 @@ void RepeatedStores(const string& cli, const string& compiler, bool big) {
   Assemble(name, code, big);
   RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", name + ".o", "-o", name + ".so"});
   const auto rows = Export(cli, name + ".so", dir, 3);
-  Require(rows.size() == 13, name);
-  string pair, single, overlap;
+  Require(rows.size() == 14, name);
+  string pair, single, overlap, reuse;
   for (const auto& row : rows) {
     const auto symbol = row.at("symbol").get<string>();
     const auto text = Read(fs::path(dir) / row.at("reading").at("path").get<string>());
@@ -4334,6 +4336,10 @@ void RepeatedStores(const string& cli, const string& compiler, bool big) {
       Require(loop == string::npos, text);
       for (unsigned offset : {16u, 32u, 48u, 64u})
         Require(text.find(".field_" + std::to_string(offset) + ".store_") != string::npos, text);
+    } else if (symbol == "reuse") {
+      Require(loop != string::npos && text.find("byte_offset < 64ull; byte_offset += 16ull") != string::npos &&
+              text.find("u64(pair_at_2[1]), u64(pair_at_2[0])", loop) != string::npos, text);
+      reuse = text;
     } else if (symbol == "overlap") {
       Require(text.find("byte_offset < 8ull; byte_offset += 2ull") != string::npos, text);
       overlap = text;
@@ -4358,10 +4364,18 @@ using u32=unsigned;
 unsigned done,stop,returns,total;
 void step(){if(done==stop)throw 1; ++done;}
 struct State {
-  u64 x3=7,x4=1,x5=2,x6=3,x30=9;
+  u64 x3=7,x4=1,x5=2,x6=3,x7=12,x30=9;
+  struct Pair {u64 lanes[2];u64 operator[](unsigned i)const{return lanes[i];}};
+  template<unsigned bits> Pair load_pair_)cpp" + order + R"cpp((u64 address,bool stack,bool tagged){
+    static_assert(bits==64);
+    if(stack||!tagged||address!=12||done)throw 6;
+    step();step();return {{91,73}};
+  }
   template<unsigned bits> void store_pair_)cpp" + order + R"cpp((u64 address,u64 a,u64 b,bool stack,bool tagged){
     static_assert(bits==64);
-    if(stack||!tagged||address!=64ull-24*(done/2)||a!=31||b!=42)throw 2;
+    if(stack||!tagged)throw 2;
+    if(total==10){if(address!=16*(done/2)||a!=73||b!=91)throw 7;}
+    else if(address!=64ull-24*(done/2)||a!=31||b!=42)throw 2;
     step();step();
   }
   template<unsigned bits> void store_)cpp" + order + R"cpp((u64 address,u64 a,bool stack,bool tagged){
@@ -4377,12 +4391,13 @@ State normal_return_of(u64 target, State s, unsigned pc){
 void return_to(u64 target, State){if(target!=9||done!=total)throw 5;++returns;}
 void pairs(State s){unsigned site;
 )cpp" + pair + "\n}\nvoid singles(State s){unsigned site;\n" + single +
-      "\n}\nvoid overlaps(State s){unsigned site;\n" + overlap + R"cpp(
+      "\n}\nvoid overlaps(State s){unsigned site;\n" + overlap +
+      "\n}\nvoid reuse(State s){unsigned site;\n" + reuse + R"cpp(
 }
 int main(){
-  void (*runs[])(State)={pairs,singles,overlaps};
+  void (*runs[])(State)={pairs,singles,overlaps,reuse};
   for(auto run:runs){
-    total=run==pairs?8:4;
+    total=run==pairs?8:run==reuse?10:4;
     for(stop=0;stop<=total;++stop){
       done=returns=0;
       try{run({});if(stop!=total||returns!=1)return 1;}

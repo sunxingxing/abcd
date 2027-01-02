@@ -39,6 +39,12 @@ std::optional<StructuredFunction::StoreRun> StructuredFunction::RepeatedStores(
   const auto stride = descending ? 0 - delta : delta;
   const auto maximum_count = UINT64_MAX / stride;
   const auto& bindings = layout.scalars.bindings;
+  auto same_source = [&](std::size_t site, unsigned reg) {
+    const auto* initial = layout.scalars.PairOperand(first, reg);
+    const auto* current = layout.scalars.PairOperand(site, reg);
+    if (!initial || !current) return initial == current;
+    return initial->producer == current->producer && initial->component == current->component;
+  };
   auto site = first;
   for (; site < end && site - first < maximum_count; ++site) {
     const auto& point = graph[site];
@@ -67,8 +73,9 @@ std::optional<StructuredFunction::StoreRun> StructuredFunction::RepeatedStores(
           b.relative_frame_field || b.reloaded_field || b.response_field ||
           b.reading_subscript || b.HasReadingArrays()) break;
     }
-    if (layout.scalars.PairOperand(site, op.left) ||
-        (op.GeneralData() && layout.scalars.PairOperand(site, op.dst))) break;
+    if (!same_source(site, op.left) ||
+        (op.GeneralData() && (!same_source(site, op.dst) ||
+                              (op.memory.pair && !same_source(site, op.memory.second))))) break;
     displacement += delta;
   }
   if (site - first <= 3) return {};

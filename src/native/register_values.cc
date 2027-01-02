@@ -476,10 +476,13 @@ struct EffectOperands {
   // supplies multiple roles in the same request. Observe before writeback.
   template<class Observe>
   void ObservePairInputs(const Operation& op, const ScalarBinding& binding, Observe observe) const {
-    if (!op.flags && !plain_memory) return;
+    // A pair request is outside the single-memory helper contract, but
+    // its base and both store operands still consume register versions.
+    const bool pair = op.PlainFieldPair();
+    if (!op.flags && !plain_memory && !pair) return;
     if (left < 32) observe(left, binding.left);
     if (right < 32 && right != left) observe(right, binding.right);
-    if (plain_memory && op.memory.Indexed() && accumulator < 32 &&
+    if (((plain_memory && op.memory.Indexed()) || pair) && accumulator < 32 &&
         accumulator != left && accumulator != right)
       observe(accumulator, binding.accumulator);
   }

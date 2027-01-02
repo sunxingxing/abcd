@@ -2736,6 +2736,9 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
       if (reading_pair) call += second_field() + " ";
       if (binding && binding->accumulator)
         call += LocalRead(function, binding->accumulator, op.bits);
+      else if (const auto* pair = !parameter && op.GeneralData()
+                                      ? plan.scalars.PairOperand(site, access.second) : nullptr)
+        call += PairValue(function, *pair, op.bits);
       else if (plan.stateful.Reads(site, access.second))
         call += EntryValue(plan, access.second, op.bits);
       else {

@@ -13513,6 +13513,29 @@ void TestPairComponentIdentity() {
   // Two loads from the same address are still distinct events.
   const auto reload = recover({pair, 0xb4000042u, pair, sum, ret});
   CHECK(reload.find("pair_at_") == std::string::npos);
+  // STP X9,X8,[X8] uses the first lane twice, including the address.
+  constexpr auto reverse = 0xa9002109u;
+  constexpr auto duplicate = 0xa90024a9u;  // STP X9,X9,[X5]
+  constexpr auto second_only = 0xa90024a4u;  // STP X4,X9,[X5]
+  const auto copy = recover({pair, reverse, ret});
+  CHECK(copy.find("store_pair_le<64>(u64(pair_at_1[0]),u64(pair_at_1[1]),u64(pair_at_1[0]),") !=
+        std::string::npos);
+  CHECK(copy.find("load_pair_") == copy.rfind("load_pair_"));
+  // STP X5,X9,[X8],#16 consumes the original base before publishing X8.
+  const auto post = recover({pair, 0xa8812505u, ret});
+  CHECK(post.find("store_pair_le<64>(u64(pair_at_1[0]),s.x5,u64(pair_at_1[1]),false,true);"
+                  "s.x8=u64(pair_at_1[0])+16ull;") != std::string::npos);
+  // LDP X9,X10,[X8] consumes the old X8 and replaces the other lane.
+  const auto next = recover({pair, 0xa9402909u, ret});
+  CHECK(next.find("load_pair_le<64>(u64(pair_at_1[0]),false,true)") != std::string::npos);
+  const auto twice = recover({signed_words, duplicate, ret});
+  CHECK(twice.find(",u64(int(pair_at_1[1])),u64(int(pair_at_1[1])),") != std::string::npos);
+  const auto second = recover({words, 0xb4000042u, second_only, ret});
+  CHECK(second.find(",s.x4,u64(u32(pair_at_1[1])),") != std::string::npos);
+  // A conflicting W9 write on one path invalidates the second datum.
+  CHECK(recover({pair, 0xb4000042u, 0x52800009u, second_only, ret}).find("pair_at_") ==
+        std::string::npos);
+  CHECK(recover({pair, 0xb4000042u, pair, reverse, ret}).find("pair_at_") == std::string::npos);
 }
 
 void TestPairStoreIdentity() {
