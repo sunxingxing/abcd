@@ -916,8 +916,40 @@ inline std::optional<std::uint64_t> ExactScalarValue(
   return ScalarTransfer::Evaluate(op, values[0], values[1], values[2]);
 }
 
-// A transformed unknown may occupy only a subset of the word. Widen
-// that operand to the full word, keeping the other operand exact.
+// Extension and shifting map a free word to consecutive multiples of
+// 2^scale on the unsigned ring. Signed ranges start below zero. For
+// subtraction, complementing the right operand reverses this progression.
+enum class VariableAddend { kLeft, kRight, kInvertedRight };
+inline FlagSet TransformedSumFlags(const Operation& op, std::uint64_t known,
+                                  VariableAddend addend, bool carry) {
+  const bool variable_right = addend != VariableAddend::kLeft;
+  const auto ext = variable_right ? op.right_extension : op.left_extension;
+  const unsigned distance = variable_right ? op.distance : 0;
+  if ((!ext.width && (!distance || op.shift == Shift::kRotate)) || op.immediate || distance >= op.bits)
+    return VariableSumFlags(op.bits, known, carry);
+  const unsigned scale = ext.width || op.shift == Shift::kLeft ? distance : 0;
+  unsigned bits = op.bits - distance;
+  if (ext.width && ext.width < bits) bits = ext.width;
+  const bool sign = ext.width ? ext.sign : op.shift == Shift::kArithmetic;
+  const auto mask = UINT64_MAX >> (64 - op.bits);
+  const auto span = (UINT64_MAX >> (64 - bits)) << scale;
+  const auto low = (std::uint64_t{1} << scale) - 1;
+  std::uint64_t first = sign ? 0 - (std::uint64_t{1} << (bits - 1 + scale)) : 0;
+  if (addend == VariableAddend::kInvertedRight) first = ~(first + span);
+
+  // Within a flag interval all tuples agree. Sample the first reachable
+  // word at or after each boundary, plus the start of the progression.
+  auto result = AddWithFlags(op.bits, first, known, carry).flags;
+  for (auto boundary : VariableSumStarts(op.bits, known, carry)) {
+    const auto delta = (boundary - first) & mask;
+    if (delta <= span) {
+      const auto aligned = (delta + low) & ~low;
+      result |= AddWithFlags(op.bits, first + aligned, known, carry).flags;
+    }
+  }
+  return result;
+}
+
 inline std::optional<FlagSet> ArithmeticFlagSet(const Operation& op,
                                                 std::optional<std::uint64_t> left,
                                                 std::optional<std::uint64_t> right,
@@ -952,7 +984,9 @@ inline std::optional<FlagSet> ArithmeticFlagSet(const Operation& op,
     }
     if (lhs_known && rhs_known)
       return AddWithFlags(op.bits, lhs, rhs, carry).flags;
-    return VariableSumFlags(op.bits, lhs_known ? lhs : rhs, carry);
+    const auto variable = !lhs_known ? VariableAddend::kLeft
+                          : sub ? VariableAddend::kInvertedRight : VariableAddend::kRight;
+    return TransformedSumFlags(op, lhs_known ? lhs : rhs, variable, carry);
   };
   auto result = flags(uses_carry ? yes : sub);
   if (uses_carry && yes && no) result |= flags(false);

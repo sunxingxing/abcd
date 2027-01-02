@@ -2189,6 +2189,18 @@ void SealedReads(const Tools& tools, bool big) {
       {"carry_negative_bias", "adr x8,.Lleaf\ncmp xzr,xzr\nsbc x9,xzr,x8\nneg x9,x9\nblr x9",
                               nullptr, unknown_target},
       {"compare_zero", "adr x8,.Lleaf\ncmp x0,#0\ncsel x8,x8,x1,cs\nblr x8"},
+      {"bounded_byte", "adr x8,.Lleaf\nmov x10,#1020\ncmp x10,w0,uxtb #2\ncsel x9,x8,x1,cs\nblr x9"},
+      {"bounded_byte_short", "adr x8,.Lleaf\nmov x10,#1019\ncmp x10,w0,uxtb #2\n"
+                             "csel x9,x8,x1,cs\nblr x9", unknown_target},
+      {"bounded_signed", "adr x8,.Lleaf\nmov x10,#127\ncmp x10,w0,sxtb\ncsel x9,x8,x1,ge\nblr x9"},
+      {"bounded_negative", "adr x8,.Lleaf\nmov x10,#255\ncmp x10,w0,sxtb\n"
+                           "csel x9,x8,x1,cs\nblr x9", unknown_target},
+      {"bounded_stride", "adr x8,.Lleaf\nmov x10,#3\ncmp x10,x0,lsl #2\ncsel x9,x8,x1,ne\nblr x9"},
+      {"bounded_stride_hit", "adr x8,.Lleaf\nmov x10,#4\ncmp x10,x0,lsl #2\n"
+                             "csel x9,x8,x1,ne\nblr x9", unknown_target},
+      {"bounded_right", "adr x8,.Lleaf\nmov x10,#8\ncmp x10,x0,lsr #61\ncsel x9,x8,x1,hi\nblr x9"},
+      {"bounded_loop", "adr x8,.Lleaf\nmov x10,#255\n1: cmp x10,w0,uxtb\ncsel x9,x8,x1,cs\n"
+                       "mov x10,#254\ncbnz x2,1b\nblr x9", unknown_target},
       {"edge_taken", "adr x8,.Lleaf\ncmp x0,x1\nb.eq 1f\nb 2f\n1: csel x8,x8,x1,eq\n2: blr x8"},
       {"edge_fallthrough", "adr x8,.Lleaf\ncmp x0,x1\nb.hi 1f\ncsel x8,x1,x8,hi\n1: blr x8"},
       {"edge_parallel", "adr x8,.Lleaf\ncmp x0,x1\nb.eq 1f\n1: csel x8,x8,x1,eq\nblr x8", unknown_target},
@@ -2285,7 +2297,7 @@ void logical_flags(RegisterState& s, u64 value) {
               << Source(shared, linked.at("leaf"));
   for (const auto& test : cases) {
     if (!test.name.starts_with("vector") && !test.name.starts_with("neutral") &&
-        !test.name.starts_with("carry_")) continue;
+        !test.name.starts_with("carry_") && !test.name.starts_with("bounded_")) continue;
     const auto& row = linked.at(test.name);
     Check(row, test.movable, shared);
     if (test.movable) continue;
@@ -2299,7 +2311,8 @@ void logical_flags(RegisterState& s, u64 value) {
   // must survive even when the link-time address fits in a narrow lane.
   floating_guest::Write("vector_targets.cc", definitions.str() + R"cpp(
 int main() {
-  for (u64 bias : {0ull, 0x123456780000ull}) for (u64 input : {0ull, 1ull}) {
+  for (u64 bias : {0ull, 0x123456780000ull})
+    for (u64 input : {0ull, 1ull, 127ull, 128ull, 255ull, ~0ull}) {
     auto run = [&](auto function, u64 address) {
       RegisterState s;
       s.literal_pc = bias + address;

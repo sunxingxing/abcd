@@ -492,6 +492,67 @@ void CheckProductTranslation() {
   }
 }
 
+void CheckTransformedFlags() {
+  using namespace abcd::native::detail;
+  using abcd::native::Shift;
+  using Word = std::uint64_t;
+  for (unsigned width : {32u, 64u}) {
+    const Word sign = Word{1} << (width - 1);
+    const Word mask = sign + (sign - 1);
+    for (bool subtract : {false, true}) {
+      Operation op{};
+      op.bits = width;
+      op.op = subtract ? Op::kSub : Op::kAdd;
+      auto compare = [&](Word known, unsigned count, auto transform) {
+        auto reference = [&](bool swap) {
+          FlagSet expected = 0;
+          for (unsigned i = 0; i < count; ++i) {
+            const Word other = transform(i) & mask;
+            const Word a = swap ? other : known, b = swap ? known : other;
+            const Word result = (subtract ? a - b : a + b) & mask;
+            const bool carry = subtract ? a >= b : result < a;
+            const bool overflow = (a ^ result) & (subtract ? a ^ b : ~(a ^ b)) & sign;
+            expected |= Tuple((result & sign ? 8 : 0) | (!result ? 4 : 0) | (carry ? 2 : 0) | overflow);
+          }
+          return expected;
+        };
+        Check(ArithmeticFlagSet(op, known, {}, true, false) == reference(false));
+        if (op.right_extension.width && !op.distance && subtract) {
+          Operation reversed = op;
+          reversed.left_extension = op.right_extension;
+          reversed.right_extension = {};
+          Check(ArithmeticFlagSet(reversed, {}, known, true, false) == reference(true));
+        }
+      };
+      for (Word base : {Word{0}, sign, mask, Word{127}, Word{255}, Word{1020}}) {
+        for (Word known : {(base - 1) & mask, base, (base + 1) & mask}) {
+          for (bool extend_sign : {false, true}) {
+            op.right_extension = {8, extend_sign};
+            for (unsigned shift = 0; shift <= 4; ++shift) {
+              op.distance = shift;
+              compare(known, 256, [&](Word n) {
+                return (extend_sign && n >= 128 ? n - 256 : n) << shift;
+              });
+            }
+          }
+          op.right_extension = {};
+          for (auto shift : {Shift::kLeft, Shift::kRight, Shift::kArithmetic}) {
+            op.shift = shift;
+            for (unsigned bits = 1; bits <= 8; ++bits) {
+              op.distance = width - bits;
+              const unsigned count = 1u << bits;
+              compare(known, count, [&](Word n) {
+                if (shift == Shift::kLeft) return n << (width - bits);
+                return shift == Shift::kArithmetic && n >= count / 2 ? n - count : n;
+              });
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
 void CheckTranslatedFlags() {
   // Sweep all high bytes. For differences on this grid or one unit
   // either side, the low part can stay in range, wrap, or borrow.
@@ -602,6 +663,7 @@ int main() {
   CheckArithmetic();
   CheckNeutralOperands();
   CheckProductTranslation();
+  CheckTransformedFlags();
   CheckTranslatedFlags();
   CheckPredicates();
   CheckExtendedPredicates();

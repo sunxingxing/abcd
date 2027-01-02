@@ -2535,6 +2535,12 @@ int main(){
   computed("edge-bypass", "adr x10,.Ltarget\ncmp x0,#1\nb.eq 1f\nb 2f\n1: nop\n"
                           "2: csel x9,x10,x0,ne", false);
   computed("select-proved", "cmp x0,x0\nadr x9,.Ltarget\ncsel x9,x9,x1,eq", true);
+  computed("shifted-local", "mov w11,#7\ncmp w11,w0,lsr #29\nadr x9,1f\ncsel x9,x9,x1,cs\n"
+                            "br x9\n1: adr x9,.Ltarget", true);
+  computed("shifted-ambiguous", "mov w11,#6\ncmp w11,w0,lsr #29\nadr x9,1f\ncsel x9,x9,x1,cs\n"
+                                "br x9\n1: adr x9,.Ltarget", false);
+  computed("extended-signed", "mov x11,#-128\ncmp x11,w0,sxtb\nadr x9,.Ltarget\ncsel x9,x9,x1,le", true);
+  computed("extended-unsigned", "mov x11,#128\ncmp x11,w0,uxtb\nadr x9,.Ltarget\ncsel x9,x9,x1,le", false);
   computed("select-inactive", "tst x0,x1\nadr x9,.Ltarget-1\ncsinc x9,x2,x9,vs", true);
   computed("select-biased", "adr x9,.Ltarget\ncmp x9,#0\ncsel x9,x9,x1,ne", false);
   const string pair = "adr x10,.Ltarget\nadr x11,.Ltarget+4\n";
