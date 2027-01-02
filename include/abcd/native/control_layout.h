@@ -643,11 +643,11 @@ struct ReadingOrigins {
   bool MatchesCall(std::span<const Point> graph, std::size_t site,
                    const artifact::ReadingCall& call, const RegisterRoles& roles) const;
   std::vector<LocalArgument> producers{};
-  // Indexed by the final writer in this projection. A PC-relative
-  // value retains the original instruction for alignment and rebasing.
+  // Indexed by the final writer in this projection. Retain the original
+  // PC or stack address instruction for rebasing or sampling SP.
   struct PreparedValue {
     std::uint64_t value;
-    std::optional<std::uint32_t> pc_site;
+    std::optional<std::uint32_t> anchor_site;
   };
   std::map<std::uint32_t, PreparedValue> prepared_values{};
   struct TargetBase {

@@ -1171,7 +1171,7 @@ struct SemanticVerification {
 };
 // A pre-transfer value observed at its producer, not a signature fact.
 // A joined local is read at call_offset and has no single writer.
-// Other expressions refer to state at definition_offset, never a second read.
+// Other expressions refer to state at EvaluationOffset(), never a second read.
 struct ReadingInput {
   std::size_t call_offset, definition_offset;
   unsigned reg, bits;
@@ -1186,13 +1186,18 @@ struct ReadingInput {
   // reg remains the physical slot read by this transfer.
   std::uint8_t reply_source = 0;
   union Detail {
-    // kStackAddress only. Relative to SP at definition_offset.
+    // kStackAddress only. Relative to SP at EvaluationOffset().
     std::int32_t stack_displacement;
     // kImmutable with reply_source only. Never a callee signature fact.
     std::uint32_t reply_offset;
   } detail{};
   // Immutable address in this projection. The anchor may precede the writer.
   std::optional<TargetLoad::TableBase> pc_address{};
+  // A derived stack address can sample SP before the final register write.
+  std::optional<std::uint32_t> stack_pointer_offset{};
+  std::size_t EvaluationOffset() const {
+    return stack_pointer_offset ? *stack_pointer_offset : definition_offset;
+  }
 };
 // A complete direct SP-derived register assignment in the same straight-line
 // region as its consuming transfer. Half-open offsets include indentation

@@ -340,6 +340,13 @@ void ReadingControl(const Tools& tools, bool big) {
       Function("below_stack", "sub x0,sp,#16\nbl open_base\nret") +
       Function("stack_pair", "blr x5\nadd x1,sp,#32\nadd x2,sp,#48\nbl copy_fields\nret") +
       Function("stack_reader", "blr x6\nadd x2,sp,#32\nbl address_reader\nret") +
+      Function("stack_copy", "add x8,sp,#24\nsub sp,sp,#32\nmov x0,x8\nmov x8,x3\nbl open_base\nadd sp,sp,#32\nret") +
+      Function("stack_adjust", "blr x6\nadd x8,sp,#16\nsub sp,sp,#32\nsub x2,x8,#24\nbl address_reader\nadd sp,sp,#32\nret") +
+      Function("stack_truncate", "add x8,sp,#24\nmov w0,w8\nbl open_base\nret") +
+      Function("stack_dynamic", "add x8,sp,#24\nadd x0,x8,x3\nbl open_base\nret") +
+      Function("stack_conflict", "add x8,sp,#24\ncbz x1,1f\nadd x8,sp,#24\n1: mov x0,x8\nbl open_base\nret") +
+      Function("stack_loop", "1: add x8,sp,#24\ncbnz x1,1b\nmov x0,x8\nbl open_base\nret") +
+      Function("stack_saved", "add x19,sp,#24\nsub x19,x19,#8\nblr x3\nadd x0,x19,x2\nret") +
       Function("loaded_target", "ldr x9,[x0,#8]\nblr x9\nret") +
       Function("loaded_data", "ldr x9,[x0,#8]\nmov x1,x9\nblr x3\nret") +
       Function("loaded_replaced", "ldr x9,[x0,#8]\nmov x9,x1\nblr x9\nret") +
@@ -729,7 +736,20 @@ void ReadingControl(const Tools& tools, bool big) {
   const auto& stack_reader = rows.at("stack_reader").at("reading").at("calls").back();
   Require(stack_reader.at("input_origins").front().at("stack_displacement") == 32 &&
           stack_reader.at("input_origins").front().at("definition_offset") == 4, stack_reader.dump());
-  for (auto name : {"stack_word", "dynamic_base", "offset_base", "expired_base"})
+  const auto& stack_copy = rows.at("stack_copy").at("reading").at("calls").back().at("pre_transfer_values").front();
+  Require(stack_copy.at("evaluation") == "stack_pointer" &&
+          stack_copy.at("definition_offset") == 8 && stack_copy.at("stack_pointer_offset") == 0 &&
+          stack_copy.at("stack_displacement") == 24 && stack_copy.at("expression") == "at(+0, s.sp + 24ull)" &&
+          body("stack_copy").find("2 fields at SP(+0) {+24:32R, +28:32W}") != string::npos, body("stack_copy"));
+  const auto& adjusted = rows.at("stack_adjust").at("reading").at("calls").back().at("input_origins").front();
+  Require(adjusted.at("evaluation") == "stack_pointer" &&
+          adjusted.at("definition_offset") == 12 && adjusted.at("stack_pointer_offset") == 4 &&
+          adjusted.at("stack_displacement") == -8 && adjusted.at("expression") == "s.sp - 8ull" &&
+          body("stack_adjust").find("at(+4, s.sp - 8ull)") != string::npos, body("stack_adjust"));
+  Require(body("stack_saved").find("if x19 preserved across all calls from +8: at(+0, s.sp + 16ull)") !=
+          string::npos, body("stack_saved"));
+  for (auto name : {"stack_word", "dynamic_base", "offset_base", "expired_base", "stack_truncate",
+                    "stack_dynamic", "stack_conflict", "stack_loop"})
     Require(body(name).find("fields at SP(") == string::npos, body(name));
   for (auto name : {"narrow_base", "expired_base", "after_base", "dynamic_base"}) {
     const auto& call = rows.at(name).at("reading").at("calls").back();

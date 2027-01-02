@@ -1317,7 +1317,7 @@ struct TransferOrigins {
 
 void WriteObservedFields(std::ostream& out, const Json& members, const artifact::ReadingInput* stack,
                          bool single) {
-  if (stack) out << " at SP(+" << stack->definition_offset << ')';
+  if (stack) out << " at SP(+" << stack->EvaluationOffset() << ')';
   out << " {";
   auto write = [&](const Json& member) {
     auto offset = member.at("displacement").get<std::int64_t>();
@@ -1471,6 +1471,7 @@ std::string ReadingArguments(const Json& edge, Json& notes, const Json& callee,
     Json source{{"register", reg}, {"definition_bits", origin->bits}};
     const bool joined = origin->evaluation == artifact::ReadingInput::Evaluation::kJoined;
     if (!joined) source["definition_offset"] = origin->definition_offset;
+    if (origin->stack_pointer_offset) source["stack_pointer_offset"] = *origin->stack_pointer_offset;
     if (width != origin->bits) {
       const auto conversion = width < origin->bits ? "low32" : "zero_extend64";
       source["conversion"] = conversion;
@@ -1486,9 +1487,10 @@ std::string ReadingArguments(const Json& edge, Json& notes, const Json& callee,
     else if (!immutable) {
       const bool reply = origin->evaluation == Evaluation::kAfterReturn;
       args += reply ? "after_return(+" : "at(+";
-      args += std::to_string(origin->definition_offset);
+      args += std::to_string(origin->EvaluationOffset());
       if (!origin->expression.empty()) args += ", ";
-      source["evaluation"] = reply ? "normal_return" : "definition";
+      source["evaluation"] = reply ? "normal_return" :
+                             origin->stack_pointer_offset ? "stack_pointer" : "definition";
     } else source["evaluation"] = "immutable";
     if (!origin->expression.empty()) {
       source["expression"] = origin->expression;
@@ -1712,7 +1714,7 @@ std::string ReadingState(ReadingImage image, const Json& edge, Json& notes, std:
     if (caller_base(input))
       text += "entry_base(x" + std::to_string(input.caller_base - 1) + ")";
     else if (at_definition)
-      text += "at(+" + std::to_string(input.definition_offset) + ", " + input.expression + ")";
+      text += "at(+" + std::to_string(input.EvaluationOffset()) + ", " + input.expression + ")";
     else text += input.expression;
     notes["pre_transfer_values"].push_back({{"register", input.reg},
         {"definition_bits", input.bits},
@@ -1746,7 +1748,8 @@ std::string ReadingState(ReadingImage image, const Json& edge, Json& notes, std:
     }
     if (joined) value["evaluation"] = "joined";
     else value["definition_offset"] = input.definition_offset;
-    if (at_definition) value["evaluation"] = "definition";
+    if (input.stack_pointer_offset) value["stack_pointer_offset"] = *input.stack_pointer_offset;
+    if (at_definition) value["evaluation"] = input.stack_pointer_offset ? "stack_pointer" : "definition";
     if (const auto initial = image.texts.Observe(image.start, input)) {
       const auto alignment = initial->coordinate.bias_alignment;
       const Json literal = std::string(initial->text);

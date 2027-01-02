@@ -676,6 +676,8 @@ void BaseSource(const string& cli, const string& clang, const string& linker,
   } else {
     Require(call.contains("target_base_source") && call.at("target_base_source") == expected &&
             text.find("base from " + note) != string::npos, call.dump() + text);
+    if (expected.at("kind") == "stack_pointer")
+      Require(!row.at("call_summary").contains("target_base_loads"), row.dump());
   }
 }
 

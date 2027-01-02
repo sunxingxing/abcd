@@ -1610,9 +1610,11 @@ string ProgramAddress(const Operation& op, std::size_t offset,
 
 string PreparedExpression(const native::StructuredFunction& function,
                           const native::ReadingOrigins::PreparedValue& value, unsigned bits) {
-  if (!value.pc_site) return Constant(value.value, bits);
-  const auto& anchor = function.graph[*value.pc_site];
-  return ProgramAddress(*anchor.operation, anchor.Word(*value.pc_site) * 4, {},
+  if (!value.anchor_site) return Constant(value.value, bits);
+  const auto& anchor = function.graph[*value.anchor_site];
+  if (anchor.operation->DerivesFrameAddress())
+    return Adjusted("s.sp", std::bit_cast<std::int64_t>(value.value));
+  return ProgramAddress(*anchor.operation, anchor.Word(*value.anchor_site) * 4, {},
                         std::bit_cast<std::int64_t>(value.value));
 }
 
@@ -3393,19 +3395,29 @@ void DescribeReadingInputs(const native::StructuredFunction& function, std::size
         origins.output.back().reply_source = function.layout.reading_register + 1;
       continue;
     }
-    if (state_only && !function.jump_operands && function.layout.reading_origins) {
+    if (!function.jump_operands && function.layout.reading_origins) {
       const auto& values = function.layout.reading_origins->prepared_values;
       if (const auto found = values.find(index); found != values.end()) {
         const auto& value = found->second;
-        expression = PreparedExpression(function, value, bits);
-        origins.output.push_back({offset, point.Word(index) * 4, it->reg, bits,
-                                  std::move(expression), Evaluation::kImmutable});
-        if (value.pc_site && bits == 64 && function.layout.reading_origins->image_relative) {
-          const auto& anchor = function.graph[*value.pc_site];
-          origins.output.back().pc_address = artifact::TargetLoad::TableBase{
-              value.value, anchor.Word(*value.pc_site) * 4, anchor.operation->distance};
+        if (value.anchor_site && function.graph[*value.anchor_site].operation->DerivesFrameAddress()) {
+          origins.output.push_back({offset, point.Word(index) * 4, it->reg, bits,
+                                    PreparedExpression(function, value, bits), Evaluation::kStackAddress});
+          auto& input = origins.output.back();
+          input.detail.stack_displacement = static_cast<std::int32_t>(value.value);
+          if (*value.anchor_site != index) input.stack_pointer_offset = *value.anchor_site * 4;
+          continue;
         }
-        continue;
+        if (state_only) {
+          expression = PreparedExpression(function, value, bits);
+          origins.output.push_back({offset, point.Word(index) * 4, it->reg, bits,
+                                    std::move(expression), Evaluation::kImmutable});
+          if (value.anchor_site && bits == 64 && function.layout.reading_origins->image_relative) {
+            const auto& anchor = function.graph[*value.anchor_site];
+            origins.output.back().pc_address = artifact::TargetLoad::TableBase{
+                value.value, anchor.Word(*value.anchor_site) * 4, anchor.operation->distance};
+          }
+          continue;
+        }
       }
     }
     if (binding && binding->initialize && binding->destination == it->definition) {
@@ -5222,7 +5234,12 @@ native::Result Render(const native::StructuredFunction& function) {
                 if (exact ? output.bits == 32 && writer.bits == 64
                           : output.bits == 32 || writer.bits == 32)
                   body += "low 32 bits of ";
-                if (writer.op == Op::kLoad) {
+                if (exact && prepared->second.anchor_site &&
+                    graph[*prepared->second.anchor_site].operation->DerivesFrameAddress()) {
+                  body += "at(+";
+                  append_number(*prepared->second.anchor_site * 4);
+                  body += ", " + PreparedExpression(function, prepared->second, writer.bits) + ")";
+                } else if (writer.op == Op::kLoad) {
                   body += "at(+";
                   append_number(graph[site].Word(site) * 4);
                   body += ", " + ReadingLoad(function, site, nullptr, writer, output.reg) + ")";

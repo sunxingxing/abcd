@@ -4474,7 +4474,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       // Resolving a field use must not enqueue a new historical load.
       struct Adjustment {
         std::optional<Source> source;
-        Id producer = absent;  // load, selection or PC anchor in this projection
+        Id producer = absent;  // load, selection, PC or SP anchor in this projection
       };
       std::pmr::map<Id, Adjustment> adjusted(&memory_);
       std::pmr::vector<decltype(adjusted)::iterator> steps(&memory_);
@@ -4516,7 +4516,8 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
           }
           if (!bases.UnaryStep(value.first) && !detail::LocalIndex(op, roles_)) {
             base = detail::DirectBaseSource(op, point.Word(value.first) * 4);
-            if (base && base->kind == Source::Kind::kPcRelative) result.producer = value.first;
+            if (base && (base->kind == Source::Kind::kPcRelative ||
+                         base->kind == Source::Kind::kStackPointer)) result.producer = value.first;
             break;
           }
           auto [it, inserted] = adjusted.try_emplace(id);
@@ -4565,7 +4566,8 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
         const auto origin = (*search)(bases.Origin(input));
         if (origin == absent) return {};
         const auto [source, producer] = adjusted_base(origin);
-        if (producer == absent || source->kind == Source::Kind::kPcRelative) return source;
+        if (producer == absent || (source->kind != Source::Kind::kLoad &&
+                                   source->kind != Source::Kind::kSelection)) return source;
         if (producer == site) return {};
         if (source->kind == Source::Kind::kSelection) {
           if (queued.empty()) queued.resize(plan.size());
@@ -4636,6 +4638,11 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
         // A flag writer may be identifiable even if neither data input is.
         origins->base_selections.push_back({flow_.graph[site].Word(site) * 4, left, right});
       }
+      std::pmr::vector<bool> single_definitions(&memory_);
+      const auto single = [&](std::size_t site) {
+        if (single_definitions.empty()) MarkSingleDefinitions(single_definitions);
+        return site < single_definitions.size() && single_definitions[site];
+      };
       // A prepared slot can be a complete constant or rebased address
       // even when the writer reads mutable state. Resolve the physical
       // writer separately from its value. Do not enqueue historical
@@ -4648,11 +4655,18 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
         // Direct literals already have a renderer at argument sites.
         // History also needs them to nominate a normal-edge observation.
         if (!bases.UnaryStep(site) && !ScalarTransfer::Copy(op, roles_) &&
-            !(history && (op.op == Op::kConstant || op.op == Op::kRelativeAddress))) return;
+            !(history && (op.op == Op::kConstant || op.op == Op::kRelativeAddress ||
+                          op.DerivesFrameAddress()))) return;
         if (!search) search.emplace(bases, &memory_);
         const auto [source, producer] = adjusted_base((*search)(bases.Origin(writer)));
         if (!source || source->computed_index) return;
         if (source->kind == Source::Kind::kPcRelative)
+          origins->prepared_values.try_emplace(site, source->value, producer);
+        // SP can differ between visits to the same instruction. Require
+        // a single physical sample before attributing a later write to it.
+        else if (source->kind == Source::Kind::kStackPointer && producer <= UINT32_MAX / 4 &&
+                 std::in_range<std::int32_t>(std::bit_cast<std::int64_t>(source->value)) &&
+                 single(producer))
           origins->prepared_values.try_emplace(site, source->value, producer);
         else if (source->kind == Source::Kind::kConstant)
           origins->prepared_values.try_emplace(site, source->value, std::nullopt);
@@ -4678,11 +4692,6 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
         // Sources are stable after both discovery queues have drained.
         // An engaged null pointer caches a failed walk, including cycles.
         std::pmr::vector<std::optional<const Source*>> roots(loads.size(), &memory_);
-        std::pmr::vector<bool> single_definitions(&memory_);
-        const auto single = [&](std::size_t site) {
-          if (single_definitions.empty()) MarkSingleDefinitions(single_definitions);
-          return site < single_definitions.size() && single_definitions[site];
-        };
         const auto load_of = [&](const Source& source) -> Id {
           if (source.kind != Source::Kind::kLoad) return absent;
           const auto site = source.offset / 4;
@@ -6765,7 +6774,7 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
     // Reuse the validated operand mask. Only a reaching SSA definition
     // can later nominate an observation for a particular call slot.
     if (layout && layout->reading_origins) {
-      if (op.op == Op::kConstant ||
+      if (op.op == Op::kConstant || op.DerivesFrameAddress() ||
           ((inputs->count == 1 || ScalarTransfer::Copy(op, roles)) && (prepared_candidates & operands)))
         prepared_candidates |= bit;
       if (UpdatesLeftOperand(op)) updates |= bit & operands;
