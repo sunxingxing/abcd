@@ -1293,6 +1293,8 @@ static void PlanLoadedFields(const Flow& flow, const RegisterRoles& roles, Contr
           layout.scalars.bindings[uses[i].site].loaded_field = true;
           if (i == first || displacement(uses[i]) != displacement(uses[kept - 1]))
             uses[kept++] = uses[i];
+          else
+            uses[kept - 1].address |= uses[i].address;
         }
       }
       first = next;
@@ -1301,7 +1303,7 @@ static void PlanLoadedFields(const Flow& flow, const RegisterRoles& roles, Contr
     const auto& op = operation(uses[first]);
     const auto offset = displacement(uses[first]);
     auto end = offset + op.memory.bits / 8;
-    bool conflict = false, read = false, reread = false, write = false;
+    bool conflict = false, read = false, reread = false, write = false, address = false;
     auto first_store = UINT32_MAX;
     std::uint32_t last_load = 0;
     auto next = first;
@@ -1311,6 +1313,7 @@ static void PlanLoadedFields(const Flow& flow, const RegisterRoles& roles, Contr
       const auto begin = displacement(uses[next]);
       if (begin >= end) break;
       conflict |= begin != offset || other.memory.bits != op.memory.bits;
+      address |= uses[next].address;
       end = std::max(end, begin + other.memory.bits / 8);
       // Both lanes constrain the layout. Only the first can supply
       // the address expression of the original pair operation.
@@ -1352,6 +1355,7 @@ static void PlanLoadedFields(const Flow& flow, const RegisterRoles& roles, Contr
         assigned = true;
       }
       if (assigned) {
+        uses[kept].address = address;
         frame_fields += uses[first].current_frame;
         ++kept;
       }
@@ -1388,6 +1392,15 @@ void PlanReadingElements(const Flow& flow, const RegisterRoles& roles, ControlLa
   };
   // A record here is a set of observations relative to a specific
   // address, not a claim that the address starts an allocation.
+  auto addresses = [](const Operation& op, const ScalarBinding& access) {
+    return std::array{op.memory.pair ? access.first_address : access.loaded_address,
+                      access.second_address};
+  };
+  auto append = [&](AddressMembers& members, std::size_t site, std::int64_t delta = 0) {
+    const auto& op = *flow.graph[site].operation;
+    return VisitReadingMembers(op, addresses(op, bindings[site]),
+                               [&](const auto& field) { members.push_back(field); }, delta);
+  };
   auto element_bytes = [&](const Operation& op) { return ReadingElementBytes(op, roles); };
   auto subscript = [&](ScalarBinding& access, const Operation& op) {
     access.reading_subscript = true;
@@ -1411,10 +1424,7 @@ void PlanReadingElements(const Flow& flow, const RegisterRoles& roles, ControlLa
       }
       if (!(bases & bit)) continue;
       auto& members = reading.records[std::popcount(bases & (bit - 1))].members;
-      const std::array addresses{op.memory.pair ? access.first_address : access.loaded_address,
-                                 access.second_address};
-      if (!VisitReadingMembers(op, addresses, [&](const auto& field) { members.push_back(field); },
-                               reading.EntryDelta(site))) {
+      if (!append(members, site, reading.EntryDelta(site))) {
         invalid_bases |= bit;
         access.entry_object = 0;
       }
@@ -1433,7 +1443,7 @@ void PlanReadingElements(const Flow& flow, const RegisterRoles& roles, ControlLa
       if (reading.response_fields.empty()) reading.response_fields.resize(layout.scalars.call_outputs.size());
       auto& members = reading.response_fields[output];
       if (members.empty()) members.reserve(2);
-      access.response_field = AppendReadingMembers(members, op, access.loaded_address);
+      access.response_field = append(members, site);
       continue;
     }
     if (!access.right) continue;
@@ -1443,8 +1453,11 @@ void PlanReadingElements(const Flow& flow, const RegisterRoles& roles, ControlLa
     const bool fixed = op.memory.mode == AddressMode::kOffset && op.ReadingFieldAccess();
     auto collect = [&] {
       if (!MemoryRange::Project(op.AccessDisplacement(), op.TransferSequence())) return;
-      reading.loaded_fields.push_back({access.right, site});
-      if (op.memory.pair) reading.loaded_fields.push_back({access.right, site, true});
+      const auto uses = addresses(op, access);
+      reading.loaded_fields.push_back({.definition = access.right, .site = site, .address = uses[0]});
+      if (op.memory.pair)
+        reading.loaded_fields.push_back({.definition = access.right, .site = site,
+                                         .second = true, .address = uses[1]});
     };
     if (source.UsesLocalRecord()) {
       if (fixed) collect();
@@ -1518,7 +1531,7 @@ void PlanReadingElements(const Flow& flow, const RegisterRoles& roles, ControlLa
     bool valid = true;
     for (auto j = first; j < i; ++j) {
       const auto site = reloads[j];
-      if (!AppendReadingMembers(members, *flow.graph[site].operation, bindings[site].loaded_address)) {
+      if (!append(members, site)) {
         valid = false;
         break;
       }

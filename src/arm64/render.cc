@@ -4200,7 +4200,7 @@ native::Result Render(const native::StructuredFunction& function) {
       auto it = std::ranges::lower_bound(fields, site + 1, {}, &native::ReadingOrigins::LoadedField::definition);
       for (; it != fields.end() && it->definition == site + 1; ++it) {
         const auto& op = *graph[it->site].operation;
-        emit("  const " + FieldType(op.memory.bits, false) + " " + LoadedFieldName(site + 1, op) +
+        emit("  const " + FieldType(op.memory.bits, it->address) + " " + LoadedFieldName(site + 1, op) +
              "{" + Adjusted(LocalName(function, site + 1, slot), op.AccessDisplacement()) + "};\n");
       }
     }
@@ -4446,7 +4446,7 @@ native::Result Render(const native::StructuredFunction& function) {
           const auto& member = fields[i++];
           const auto& op = *graph[member.site].operation;
           record += "    ";
-          AppendField(record, op.memory.bits, member.Offset(op), true);
+          AppendField(record, op.memory.bits, member.Offset(op), true, member.address);
         } while (i < fields.size() && fields[i].definition == definition);
         emit(record + "  };\n");
       }

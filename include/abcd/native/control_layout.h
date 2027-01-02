@@ -739,6 +739,8 @@ struct ReadingOrigins {
     // Definition zero samples a live base. Keep SP and the frame
     // register in separate coordinate systems even at equal offsets.
     bool current_frame = false;
+    // Union of proven address reads of this exact local interval.
+    bool address = false;
     std::int64_t Offset(const Operation& op) const {
       return op.AccessDisplacement(second ? op.memory.bits / 8 : 0);
     }

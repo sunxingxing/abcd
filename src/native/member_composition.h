@@ -85,12 +85,6 @@ bool VisitReadingMembers(const Operation& op, std::array<bool, 2> addresses, Vis
   return true;
 }
 
-inline bool AppendReadingMembers(artifact::AddressMembers& members, const Operation& op, bool address,
-                                 std::int64_t base_delta = 0) {
-  return VisitReadingMembers(op, {address && !op.memory.pair, false},
-                             [&](const auto& field) { members.push_back(field); }, base_delta);
-}
-
 inline std::optional<ir::MemoryRange> MemberRange(const artifact::AddressMember& member,
                                                   std::int64_t anchor, artifact::AddressIndex index) {
   if (!ValidUses(member) || member.bits % 8) return {};

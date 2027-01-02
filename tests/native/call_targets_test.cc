@@ -792,6 +792,14 @@ void ReadingControl(const Tools& tools, bool big) {
       Function("one_pair", "stp x6,x7,[x1,#-8]\nblr x3\nret") +
       Function("read_pair", "ldp w6,w7,[x1,#8]\nblr x3\nret") +
       Function("reply_fields", "mov x19,x1\nblr x3\nstp w6,w7,[x19,#8]\nret") +
+      Function("pair_reply_target", "blr x3\nldp x6,x7,[x0,#8]\nblr x7\nret") +
+      Function("pair_reply_use", "mov x19,x1\nblr x3\nldp x6,x7,[x19,#8]\nldr w9,[x6]\nret") +
+      Function("pair_reply_killed", "blr x3\nldp x6,x7,[x0,#8]\nmov x7,x2\nblr x7\nret") +
+      Function("pair_reply_overlap", "blr x3\nldp x6,x7,[x0,#8]\nldr w9,[x0,#20]\nblr x7\nret") +
+      Function("slot_target", "str x0,[sp,#8]\nldr x8,[sp,#8]\nldp x6,x7,[x8,#8]\nblr x7\n"
+                              "ldr x9,[sp,#8]\nldr w0,[x9,#24]\nret") +
+      Function("local_target", "ldr x8,[x2]\nstr x1,[x8,#8]\nldr x6,[x8,#8]\nblr x6\nret") +
+      Function("local_data", "ldr x8,[x2]\nstr x1,[x8,#8]\nldr x6,[x8,#8]\nblr x3\nret") +
       Function("pair_conflict", "stp x6,x7,[x1]\nldr w4,[x1,#12]\nblr x3\nret") +
       Function("pair_writeback", "stp x6,x7,[x1],#16\nblr x3\nret") +
       Function("replaced_base", "blr x3\nldr w7,[x0]\nstr w7,[x0,#4]\nret") +
@@ -1017,6 +1025,28 @@ void ReadingControl(const Tools& tools, bool big) {
              {"members", Json::array({
                  {{"displacement", 0}, {"bits", 32}, {"read", true}, {"write", false}},
                  {{"displacement", 4}, {"bits", 32}, {"read", false}, {"write", true}}})}}}), base.dump());
+  for (const string name : {"pair_reply_target", "pair_reply_use", "pair_reply_killed", "slot_target"}) {
+    const auto text = body(name.c_str());
+    const auto transfer = string("s.load_pair_") + (big ? "be" : "le") + "<64>(";
+    const auto view = name == "slot_target" ? "View_sp_slot_8" :
+                      name == "pair_reply_use" ? "ResponseRecord" : "LocalRecord1{x0_after_call1}";
+    Require(text.find(transfer) != string::npos && text.find(transfer) == text.rfind(transfer) &&
+            text.find(view) != string::npos &&
+            !rows.at(name).at("reading").contains("entry_bases") &&
+            (text.find("GuestAddressField field_8{") != string::npos) == (name == "pair_reply_use") &&
+            (text.find("GuestAddressField field_16{") != string::npos) ==
+                (name == "pair_reply_target" || name == "slot_target"), name + text);
+  }
+  const auto conflict = body("pair_reply_overlap");
+  Require(conflict.find("ResponseRecord") == string::npos &&
+          conflict.find("LocalRecord") == string::npos && conflict.find("s.load_pair_") != string::npos, conflict);
+  for (const string name : {"local_target", "local_data"}) {
+    const auto text = body(name.c_str());
+    Require(text.find("read1_field_8.store_") < text.find("read1_field_8.load_") &&
+            text.find("read1_field_8.load_") != string::npos &&
+            (text.find("GuestAddressField read1_field_8{") != string::npos) ==
+                (name == "local_target"), name + text);
+  }
   for (auto name : {"one_pair", "read_pair", "reply_fields"}) {
     const auto text = body(name);
     const bool load = string(name) == "read_pair", reply = string(name) == "reply_fields";
