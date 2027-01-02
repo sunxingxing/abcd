@@ -239,11 +239,14 @@ void RepeatedResponses(const string& cli, const string& clang, const string& lin
   for (unsigned i = 0; i < count; ++i) {
     const auto& fresh = calls.at(1 + 2 * i);
     const auto& stale = calls.at(2 + 2 * i);
+    const Json base{{"kind", "normal_response"}, {"register", 3}, {"byte_offset", 20 * i}};
     Require(fresh.at("target_load").at("byte_offset") == 4 + 20 * i &&
             !fresh.contains("conditional_target_load") &&
             stale.at("conditional_target_load").at("byte_offset") == 4 + 20 * i &&
             stale.at("conditional_target_load").at("requires") == "preceding_normal_returns_preserve_abi_state" &&
-            !fresh.contains("target_base_source") && !stale.contains("target_base_source") &&
+            fresh.at("target_base_source") == base &&
+            stale.at("conditional_target_load").at("base_source") == base &&
+            !stale.contains("target_base_source") && !stale.contains("target_root") &&
             !stale.contains("target_load") && !fresh.contains("entry_transfer") &&
             !stale.contains("entry_transfer"), fresh.dump() + stale.dump());
   }
@@ -425,6 +428,10 @@ void ResponseRoot(const string& cli, const string& clang, const string& linker, 
   struct Case { string setup; unsigned reg; Json slots; };
   const Case cases[]{
       {"blr x1; ldr x9,[x0]", 0, {0}},
+      {"blr x11; ldr x9,[x2]", 2, {2}},
+      {"blr x1; ldr x9,[x3]", 3, {3}},
+      {"blr x1; ldr x9,[x3]; mov w3,w3", 3, {}},
+      {"blr x1; ldr x9,[x12]; mov x5,x12", 12, {5}},
       {"blr x1; mov x3,x0; ldp x6,x7,[x0]; ldr x9,[x7,#8]", 0, {0,3}},
       {"blr x1; add x8,x0,#16; mov x4,x0; mov w0,w0; ldr x9,[x8]", 0, {4}},
       {"blr x1; ldr x2,[x19]; mov x4,x19; ldr x9,[x19]", 19, {4}},
@@ -450,7 +457,8 @@ void ResponseRoot(const string& cli, const string& clang, const string& linker, 
         const Json expected{{"response_register", test.reg}, {"response_offset", 0},
                             {"pre_transfer_registers", test.slots}};
         Require(call.contains("target_root") && call.at("target_root") == expected &&
-                text.find(note) != string::npos, test.setup + call.dump() + text);
+                text.find(note) != string::npos && text.find("address chain from entry") == string::npos,
+                test.setup + call.dump() + text);
       }
     }
   }
@@ -708,6 +716,9 @@ void BaseSource(const string& cli, const string& clang, const string& linker,
   } else {
     Require(call.contains("target_base_source") && call.at("target_base_source") == expected &&
             text.find("base from " + note) != string::npos, call.dump() + text);
+    if (expected.at("kind") == "normal_response" && expected.at("register") == 8)
+      Require(!call.contains("target_base_calculation") && !call.contains("target_slot_import") &&
+              !call.contains("target_va") && !call.contains("target_root"), call.dump());
     if (expected.at("kind") == "stack_pointer")
       Require(!row.at("call_summary").contains("target_base_loads"), row.dump());
   }
@@ -1771,7 +1782,9 @@ void BaseCalculation(const string& cli, const string& clang, const string& linke
   check(choice + "extr w8,w2,w4,#0; ", nullptr);
   check(choice + "add x8,x4,#8; cbz x1,2f; add x8,x4,#8; 2: ", nullptr);
   check(choice + "add w8,w4,#8; ", nullptr);
-  check(choice + "add x8,x4,#8; blr x1; ", nullptr);
+  BaseSource(cli, clang, linker, choice + "add x8,x4,#8; blr x1; ",
+             {{"kind","normal_response"},{"byte_offset",16},{"register",8}},
+             "reg8 after normal response at +16", big);
   for (bool conflict : {false, true}) {
     cli_fixture::Workspace workspace;
     const auto row = Export(cli, clang, linker, choice + "sub x8,x4,#24; " +
@@ -3321,9 +3334,11 @@ int main(int argc, char** argv) try {
                "reg0 after normal response at +0 + 4", big);
     for (auto setup : {"mov x8,x0; 1: ldr w4,[x8],#4; cbnz x2,1b; ",
                        "mov x8,x0; cbz x2,1f; str w4,[x8],#4; 1: ",
-                       "mov x8,x0; str w4,[x8],#4; blr x1; ",
                        "mov x8,x0; ld1 {v1.16b},[x8],x2; "})
       BaseSource(argv[1], argv[2], argv[3], setup, nullptr, {}, big);
+    BaseSource(argv[1], argv[2], argv[3], "mov x8,x0; str w4,[x8],#4; blr x1; ",
+               {{"kind","normal_response"},{"byte_offset",8},{"register",8}},
+               "reg8 after normal response at +8", big);
   }
   SharedSuffix(argv[1], argv[2], argv[3], 201, true, true);
   for (unsigned count : {200, 201, 400, 800})
@@ -3521,7 +3536,7 @@ int main(int argc, char** argv) try {
   TransferRoot(argv[1], argv[2], argv[3], "mov x8,x2; cbz x1,1f; mov x8,x0; 1: ldr x9,[x8]", {});
   TransferRoot(argv[1], argv[2], argv[3], "ldr x9,[x2]; cbz x1,1f; mov x2,x0; 1: nop", {});
   TransferRoot(argv[1], argv[2], argv[3], "ldr x9,[x2]; cbz x1,1f; mov x2,x2; 1: nop", {2});
-  TransferRoot(argv[1], argv[2], argv[3], "blr x11; ldr x9,[x2]", {});
+  TransferRoot(argv[1], argv[2], argv[3], "cbz x0,1f; blr x11; 1: ldr x9,[x2]", {});
   SingleSlot(argv[1], argv[2], argv[3], "mov w3,#37; ldr x9,[x0]; blr x9", 32);
   SingleSlot(argv[1], argv[2], argv[3], "eor w3,w4,w5; ldr x9,[x0]; blr x9", 32);
   SingleSlot(argv[1], argv[2], argv[3], "eor w3,w4,w5; blr x9", 0);
@@ -3612,9 +3627,11 @@ int main(int argc, char** argv) try {
                 {"computed_index", ComputedIndex(3, 4, 32, true, 8, true)}},
                "sp at +0 + 32 - i32(reg3) * 8 (index at +4)", big);
     for (auto setup : {"mov w8,wsp; ", "mov x8,sp; mov w8,w8; ",
-                       "mov x8,sp; cbz x1,1f; mov x8,sp; 1: ",
-                       "mov x8,sp; blr x1; "})
+                       "mov x8,sp; cbz x1,1f; mov x8,sp; 1: "})
       BaseSource(argv[1], argv[2], argv[3], setup, nullptr, {}, big);
+    BaseSource(argv[1], argv[2], argv[3], "mov x8,sp; blr x1; ",
+               {{"kind","normal_response"},{"byte_offset",4},{"register",8}},
+               "reg8 after normal response at +4", big);
     const auto constant = [&](const string& setup, unsigned offset, std::uint64_t value) {
       BaseSource(argv[1], argv[2], argv[3], setup,
                  {{"kind", "constant"}, {"byte_offset", offset}, {"absolute", value}},
@@ -3676,7 +3693,7 @@ int main(int argc, char** argv) try {
   LoadBoundary(argv[1], argv[2], argv[3], "csneg x4,x1,x5,eq; ",
                {{"kind","selection"},{"byte_offset",0},{"nzcv_mask",0xf0f0},{"true_register",1},
                 {"false_register",5},{"false_action","negate"}});
-  for (auto setup : {"csel w8,w1,w2,eq; ", "csel x8,x1,x2,eq; blr x4; ",
+  for (auto setup : {"csel w8,w1,w2,eq; ",
                      "csel x8,x1,x2,eq; cbz x3,1f; csel x8,x1,x2,eq; 1: "})
     BaseSource(argv[1], argv[2], argv[3], setup, nullptr);
   for (bool first : {false, true}) SharedIndex(argv[1], argv[2], argv[3], first);
@@ -3698,11 +3715,17 @@ int main(int argc, char** argv) try {
              "load at +0 + u64(reg2) * 1 (index at +4)");
   for (auto setup : {"adr x8,.+32; add w8,w8,#4; ", "adr x8,.+32; add x8,x8,x2,lsr #3; ",
                      "adr x8,.+32; 1: add x8,x8,#8; cbnz x2,1b; ",
-                     "adr x8,.+32; cbz x2,1f; sub x8,x8,#8; 1: add x8,x8,#8; ",
-                     "adr x8,.+32; blr x1; add x8,x8,#8; "})
+                     "adr x8,.+32; cbz x2,1f; sub x8,x8,#8; 1: add x8,x8,#8; "})
     BaseSource(argv[1], argv[2], argv[3], setup, nullptr);
+  for (auto setup : {"adr x8, .+32; blr x1; ", "csel x8,x1,x2,eq; blr x4; "})
+    BaseSource(argv[1], argv[2], argv[3], setup,
+               {{"kind","normal_response"},{"byte_offset",4},{"register",8}},
+               "reg8 after normal response at +4");
+  BaseSource(argv[1], argv[2], argv[3], "adr x8,.+32; blr x1; add x8,x8,#8; ",
+             {{"kind","normal_response"},{"byte_offset",4},{"register",8},{"addend",8}},
+             "reg8 after normal response at +4 + 8");
   for (auto setup : {"adr x8, .+32; cbz x2,1f; adr x8, .+32; 1: ",
-                     "adr x8, .+32; blr x1; ", "adr x3, .+32; mov w8,w3; ",
+                     "adr x3, .+32; mov w8,w3; ",
                      "mov x8,#0x4000; cbz x2,1f; mov x8,#0x4000; 1: "})
     BaseSource(argv[1], argv[2], argv[3], setup, nullptr);
   for (auto setup : {"ldr x8,[x0]; ", "ldr x8,[sp,#16]; ", "ldr x8,[x0],#8; ",

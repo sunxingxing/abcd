@@ -38,6 +38,12 @@ void Check(const string& cli, const string& clang, const string& linker, bool bi
   function("loaded_end", "ldr x8,[x3,#16]; mov x30,x8; blr x30");
   function("loaded_again", "blr x1; ldp x8,x9,[x3]; blr x9");
   function("single_base", "blr x1; ldr x9,[x19,#16]; blr x9");
+  function("volatile_base", "blr x1; ldr x9,[x3,#16]; blr x9");
+  function("volatile_replaced", "ldr x3,[x4]; blr x1; ldr x9,[x3,#16]; blr x9");
+  function("volatile_bypass", "cbz w0,1f; blr x1; 1: ldr x9,[x3]; blr x9");
+  function("volatile_mixed", "blr x1; cbz x0,1f; mov x3,x5; 1: ldr x9,[x3]; blr x9");
+  function("volatile_loop", "blr x1; 1: ldr x9,[x12]; blr x9; cbnz w0,1b; ret");
+  function("primary_loop", "blr x1; 1: ldr x9,[x0]; blr x9; cbnz w0,1b; ret");
   function("stack_entry", "sub sp,sp,#32; ldr x9,[sp,#16]; blr x9");
   function("stack_reply", "sub sp,sp,#32; blr x1; ldr x9,[sp,#16]; blr x9");
   function("stack_join", "cbz x0,1f; blr x2; sub sp,sp,#16; b 2f; 1: blr x3; stp x4,x5,[sp,#-16]!; 2: ldr x9,[sp,#8]; blr x9");
@@ -124,6 +130,26 @@ void Check(const string& cli, const string& clang, const string& linker, bool bi
             resume < stop && stop != string::npos, row.dump() + text);
   }
   const auto service = body("service");
+  for (const string name : {"volatile_base", "volatile_replaced", "volatile_bypass", "volatile_mixed",
+                            "volatile_loop", "primary_loop"}) {
+    const auto& row = rows.at(name);
+    Json expected;
+    const bool exact = name == "volatile_base" || name == "volatile_replaced";
+    if (exact) {
+      expected = {{"kind", "normal_response"}, {"register", 3}, {"byte_offset", name == "volatile_base" ? 0 : 4}};
+      const auto text = Read("out/" + row.at("reading").at("path").get<string>());
+      Require(text.find("if x3 preserved") == string::npos &&
+              text.find("base from reg3 after normal response") != string::npos, text);
+    }
+    if (name == "volatile_loop" || name == "primary_loop")
+      expected = {{"kind", "latest_normal_return"}, {"register", name == "primary_loop" ? 0 : 12}};
+    for (const auto* view : {"reading", "call_summary"}) {
+      const auto& call = row.at(view).at("calls").back();
+      Require(call.value("target_base_source", Json()) == expected && !call.contains("target_va") &&
+              !call.contains("function") && !call.at("target_load").at("value_known") &&
+              (exact || !call.contains("target_root")), name + call.dump());
+    }
+  }
   for (int count : lengths) {
     const auto& row = rows.at("stack_steps_" + std::to_string(count));
     const auto& call = row.at("call_summary").at("calls").back();

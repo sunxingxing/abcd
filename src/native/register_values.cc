@@ -4204,7 +4204,10 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
         for (auto mask = observations; mask; mask &= mask - 1) {
           const unsigned reg = std::countr_zero(mask);
           const auto id = Slot(block, reg) = fresh();
-          if (origins && before_call[reg] != absent && before_call[reg] > zero)
+          // Only a saved register can carry the optional ABI history.
+          // The observation itself is fresh for either register class.
+          if (origins && (roles_.PreservedMask() & (1u << reg)) &&
+              before_call[reg] != absent && before_call[reg] > zero)
             response_inputs.emplace_back(id, before_call[reg]);
           results.push_back({static_cast<Id>(i), reg, id});
           define(reg);
@@ -4372,6 +4375,10 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       if (origins) {
         const auto& op = *flow_.graph[i].operation;
         info[plan[i].destination].pointer_result = detail::PointerResult(op, op.dst, roles_);
+        // The primary result already has a definition on the normal
+        // edge. It can meet another reply just like an auxiliary sample.
+        if (op.op == Op::kCall && plan[i].call_result_bits == 64)
+          info[plan[i].destination].join_candidate = true;
       }
       // PC writers emit directly to state. Pin their entire storage web,
       // but retain each SSA identity for unique-origin queries at calls.
@@ -7363,13 +7370,13 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
       std::uint32_t target_bases = 0;
       for (const auto& call : layout->reading_calls) {
         const auto& load = call.HistoricalTargetLoad();
-        if (load && !load->stack && load->base < 32)
+        if (load && !load->stack && load->base < roles.size && load->base != roles.zero)
           target_bases |= std::uint32_t{1} << load->base;
       }
-      // A single base read can feed a transfer. Nominate the same
-      // post-call definitions as for repeated dereferences. Only the
-      // sealed origin query can select a particular normal response.
-      observations |= target_bases & roles.PreservedMask() & ~primary;
+      // Every normal reply supplies a fresh machine state. A volatile
+      // base can be read there without claiming it survived the call.
+      // The primary register already has its own normal-edge definition.
+      observations |= target_bases & ~primary;
       const auto address_bases = observed_bases | fixed_bases | indexed_bases | target_bases;
       written |= address_bases & convention.inputs;
       // The only read of an entry register may be the first adjustment
@@ -7401,6 +7408,9 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
                                       (std::uint32_t{1} << convention.result)
                                 : trace_tails ? written
                                 : repeated | (written & (replaced | (pure ? 0u : consumed)));
+  // A nominated base may have no scalar read in this projection. Only
+  // tracked registers own a slot for their normal-edge observation.
+  observations &= candidates;
   auto* origins = state_reading ? layout->reading_origins : nullptr;
   const bool vector_uses = origins && (origins->low_words.registers || origins->full_vectors.registers);
   if (candidates || vector_uses) {
