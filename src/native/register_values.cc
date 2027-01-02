@@ -5508,13 +5508,15 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       if (chain.response != prior) {
         chain.prior = {};
         const auto& value = info[prior];
-        if (!value.count && value.first < result.site && !value.auxiliary_response &&
-            plan[value.first].destination == prior) {
+        if (!value.count && value.first < result.site && !value.auxiliary_response) {
           const auto& writer = *flow_.graph[value.first].operation;
-          // The original base and index need not survive the read.
-          if (writer.dst == result.reg &&
+          // Pairs have separate reaching definitions, neither of which
+          // occupies the scalar destination. Only the matching lane can
+          // explain this reply, conditional on register preservation.
+          const bool scalar = plan[value.first].destination == prior && writer.dst == result.reg &&
               (writer.PlainScalarRead() || (writer.RegisterMove(roles_.zero) &&
-               writer.right != roles_.zero && writer.right != result.reg)))
+               writer.right != roles_.zero && writer.right != result.reg));
+          if (scalar || (track_pairs && pair_lane(value.first, result.reg)))
             chain.prior = {value.first + 1, result.site + 1};
         }
       }

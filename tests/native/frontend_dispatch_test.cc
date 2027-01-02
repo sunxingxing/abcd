@@ -4160,6 +4160,11 @@ void ReadingLocals(const string& cli, const string& compiler, const string& incl
       Function("pair_before", "ldp w8,w9,[x1]\nadd x0,x8,x9\nblr x3\nret") +
       Function("pair_after", "blr x3\nldp x8,x9,[x1]\nadd x0,x8,x9\nret") +
       Function("pair_kill", "ldp x19,x20,[x1]\nblr x3\nadd x0,x19,x20\nret") +
+      Function("pair_history", "ldpsw x20,x19,[x1]\nblr x3\nadd x0,x0,x19\nadd x0,x0,x20\neor x0,x0,x20\nret") +
+      Function("pair_history_post", "ldp w19,w20,[sp],#16\nblr x3\nblr x4\nadd x0,x0,x19\nadd x0,x0,x20\neor x0,x0,x20\nret") +
+      Function("pair_history_kill", "ldp x19,x20,[x1,#8]!\nmov w19,#5\nblr x3\nadd x0,x0,x19\nadd x0,x0,x20\neor x0,x0,x20\nret") +
+      Function("pair_history_merge", "ldp x19,x20,[x1]\ncbz x5,1f\nldp x19,x20,[x1]\n1: blr x3\n"
+                                     "add x0,x0,x19\nadd x0,x0,x20\neor x0,x0,x20\nret") +
       Function("pair_join", "ldp x8,x9,[x1]\ncbz x2,1f\nblr x3\n1: add x0,x8,x9\nret") +
       Function("pair_replace", "blr x3\nldp x8,x9,[x1]\nmov w8,w4\nadd x0,x8,x9\nret") +
       Function("pair_local", "1: ldp x8,x9,[x1]\nadd x0,x8,x9\nblr x3\ncbnz x2,1b\nret") +
@@ -5900,6 +5905,20 @@ int main() {
   Require(before_pair.find("u64(u32(pair_at_1[0])) + u64(u32(pair_at_1[1]))") != string::npos,
           before_pair);
   const auto after_pair = read_view("pair_after");
+  const auto history = read_view("pair_history");
+  Require(history.find("if x19 preserved across all calls from +4: at(+0, read_s32(s.x1 + 4ull))") != string::npos &&
+          history.find("if x20 preserved across all calls from +4: at(+0, read_s32(s.x1))") != string::npos &&
+          history.find("pair_at_") == string::npos, history);
+  const auto post_history = read_view("pair_history_post");
+  Require(post_history.find("if x19 preserved across all calls from +4: low 32 bits of at(+0, read_u32(s.sp))") != string::npos &&
+          post_history.find("if x20 preserved across all calls from +4: low 32 bits of at(+0, read_u32(s.sp + 4ull))") != string::npos,
+          post_history);
+  const auto overwritten = read_view("pair_history_kill");
+  Require(overwritten.find("if x19 preserved") == string::npos &&
+          overwritten.find("if x20 preserved across all calls from +8: at(+0, read_u64(s.x1 + 16ull))") != string::npos,
+          overwritten);
+  const auto merged_history = read_view("pair_history_merge");
+  Require(merged_history.find("preserved across all calls") == string::npos, merged_history);
   Require(after_pair.find("u64(pair_at_2[0]) + u64(pair_at_2[1])") != string::npos, after_pair);
   for (auto name : {"pair_kill", "pair_join"}) {
     const auto killed = read_view(name);
@@ -5998,7 +6017,7 @@ using u64 = unsigned long long;
 static unsigned calls, loads;
 static bool fail_load;
 struct State {
-  u64 x0=0, x1=13, x2=0, x3=7, x4=1, x5=23, x8=8, x9=9, x30=17;
+  u64 x0=0, x1=13, x2=0, x3=7, x4=1, x5=23, x8=8, x9=9, x19=0, x20=0, x30=17;
   template<unsigned bits> auto load_pair_le(u64 base, bool, bool) {
     if (++loads != 1 || base != (bits == 32 ? 13 : 19)) throw 1;
     if (fail_load) throw 2;
@@ -6007,7 +6026,11 @@ struct State {
 };
 State normal_return_of(u64 target, State s, unsigned at) {
   if (++calls != 1 || target != 7) throw 3;
-  if (at == 8) {
+  if (at == 4) {
+    if (loads != 1 || s.x19 != 2 || s.x20 != ~0ull) throw 8;
+    s.x19 = 31;
+    s.x20 = 41;
+  } else if (at == 8) {
     if (loads != 1 || s.x0 != 0x100000001ull || s.x8 != 0xffffffffull || s.x9 != 2) throw 4;
     s.x0 = 11;
   } else if (at == 16) {
@@ -6032,6 +6055,10 @@ void after(State s) {
   unsigned site;
 )" + after_pair + R"(
 }
+void changed_pair(State s) {
+  unsigned site;
+)" + history + R"(
+}
 void guarded(State s) {
   unsigned site;
 )" + outer_jump + R"(
@@ -6052,14 +6079,14 @@ int main() {
     if (result != (path == 0 ? 29 : path == 1 ? 0x300000001ull : 23) ||
         loads != unsigned(path != 0) || calls != unsigned(path == 1)) return 4;
   }
-  for (auto run : {before, after}) for (bool fault : {false, true}) {
+  for (auto run : {before, after, changed_pair}) for (bool fault : {false, true}) {
     result = calls = loads = 0;
     fail_load = fault;
     try {
       run({});
       return 6;
     } catch (Returned) {
-      if (fault || result != (run == before ? 11 : 0x300000001ull)) return 1;
+      if (fault || result != (run == before ? 11 : run == changed_pair ? (72 ^ 41) : 0x300000001ull)) return 1;
     } catch (int code) {
       if (code != 2 || !fault || result) return 2;
     }
