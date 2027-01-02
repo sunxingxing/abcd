@@ -2505,6 +2505,23 @@ adjust:
   add x9,x9,x1
   ldr x10,[x9]
   blr x10
+  ldr x4,[x5]
+  ccmp x4,x6,#0,ne
+  csel x3,x1,x2,eq
+  fmov d4,x1
+  fadd d4,d4,d5
+  fcmp d4,d6
+  blr x4
+  ldr x4,[x5]
+  cset w4,ne
+  blr x4
+  ldr x4,[x5]
+  fmov x4,d4
+  blr x4
+  ldr x4,[x5]
+  cbz w0,2f
+  csel x4,x2,x3,ne
+2: blr x4
   ret
 .type external_slot,%function
 .size dispatch,.-dispatch
@@ -2516,7 +2533,7 @@ adjust:
   const auto rows = Json::parse(Read("out/manifest.json")).at("entries");
   const auto& region = rows.at(0).at("relative_continuation");
   const auto& calls = region.at("calls");
-  Require(calls.size() == 20 && calls[0].at("target_observation") ==
+  Require(calls.size() == 24 && calls[0].at("target_observation") ==
               Json{{"evaluation", "landing"}, {"register", 9}, {"source_register", 20}} &&
           calls[1].at("target_observation") == Json{{"evaluation", "normal_return"}, {"register", 10},
               {"source_register", 21}, {"definition_offset", 40}} &&
@@ -2556,6 +2573,10 @@ adjust:
                    {"addend", 24}, {"computed_index", ComputedIndex(5, after_slot + 4, 32, true, 8, true)}} &&
           calls[18].at("target_base_source").at("computed_index") == ComputedIndex(0, after_slot + 28) &&
           !calls[18].contains("target_slot_import") && !calls[19].contains("target_base_source"), calls.dump());
+  Require(calls[20].at("target_load").at("base_register") == 5 &&
+          calls[20].at("target_base_source").at("byte_offset") == calls[19].at("byte_offset"), calls[20].dump());
+  for (auto i : {21, 22, 23})
+    Require(!calls[i].contains("target_load") && !calls[i].contains("target_observation"), calls[i].dump());
   Require(chain.size() == 3 && chain[2].at("byte_offset") == calls[13].at("target_base_source").at("byte_offset") &&
           chain[2].at("pair_element") == 1 && chain[2].at("base_source") ==
               Json{{"kind", "normal_response"}, {"register", 21}, {"addend", 12},

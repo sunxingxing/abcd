@@ -970,6 +970,10 @@ void GuardedRegisterStops(const Tools& tools, bool big) {
   add("guard_before_copy", "cmp x9,#0\nmov x8,x9\nmov x9,x1\nb.eq 1f\nbr x8\n1: ret", {true});
   add("guard_reflag", "cmp x9,#0\ncmp x1,#0\nb.eq 1f\nbr x9\n1: ret", {false});
   add("guard_after", "cmp x9,#0\nb.eq 1f\ncmp x1,#0\nbr x9\n1: ret", {true});
+  add("guard_select", "cmp x9,#0\ncsel x0,x1,x2,eq\nb.eq 1f\nbr x9\n1: ret", {true});
+  add("guard_selected", "cbz x9,1f\ncsel x9,x1,x2,eq\nbr x9\n1: ret", {false});
+  add("guard_compare", "cbz x9,1f\nccmp x1,x2,#0,ne\nbr x9\n1: ret", {true});
+  add("guard_compare_flags", "cmp x9,#0\nccmp x1,x2,#0,ne\nb.eq 1f\nbr x9\n1: ret", {false});
   add("guard_phi", "cbz x2,1f\ncmp x9,#0\nb 2f\n1: tst w9,#4\n2: b.eq 3f\nbr x9\n3: ret", {true});
   add("guard_phi_loss", "cbz x2,1f\ncmp x9,#0\nb 2f\n1: cmp x9,#1\n2: b.eq 3f\nbr x9\n3: ret", {false});
   add("guard_flag_loop", "cmp x9,#0\n1: cbz x2,2f\ncmp x1,#0\nb 1b\n2: b.eq 3f\nbr x9\n3: ret", {false});

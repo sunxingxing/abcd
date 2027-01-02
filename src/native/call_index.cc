@@ -1833,6 +1833,21 @@ void CallIndex::ReadWindow(std::size_t index, artifact::RecoveryEvidence& eviden
 static artifact::TargetLoadOperand TargetOperand(const Point&, std::size_t, const RegisterRoles&,
                                                  artifact::LoadPart = artifact::LoadPart::kSingle);
 
+// On normal completion these operations can change at most one GPR
+// and NZCV. A vector destination never aliases a general register.
+// This describes clobbers only, not the value or purity of the result.
+static bool LocalRegisterEffect(const Operation& op) {
+  if (op.AccessesMemory() || op.memory.Writeback() || op.UnknownStorageEffect() ||
+      op.TransformsLink() || op.AdjustsStack() || op.HasPairedResult()) return false;
+  const auto vector = [](RegisterView view) {
+    return view == RegisterView::kVectorLow || view == RegisterView::kVectorHigh ||
+           view == RegisterView::kVectorFull;
+  };
+  return detail::Selects(op.op) || detail::UsesCarry(op.op) || detail::ConditionalCompare(op.op) ||
+         detail::UpdatesFlags(op.op) || op.op == Op::kReadFlags || op.op == Op::kWriteFlags ||
+         vector(op.data_view) || vector(op.left_view);
+}
+
 // A landing can receive arbitrary live state, including from a redispatch.
 // Track the last physical writer, not its value. The same load in a loop
 // still denotes the last execution of that load, never an immutable read.
@@ -1945,6 +1960,11 @@ static std::vector<LocalArgument> JumpProducers(std::span<const Point> points,
           const bool copy = op.bits == 64 && op.RegisterMove(roles.zero) && op.right < roles.size;
           after.sources[op.dst] = copy ? after.sources[op.right]
                                        : Origin{writer, static_cast<std::uint8_t>(op.dst)};
+        }
+      } else if (LocalRegisterEffect(op)) {
+        if (op.GeneralData() && op.dst < roles.size && op.dst != roles.zero) {
+          after.writes[op.dst] = 0;
+          after.sources[op.dst].reset();
         }
       } else {
         // An opaque effect supplies no register identity.
@@ -2359,6 +2379,13 @@ static void ProveNonzeroTargets(const Flow& flow, const RegisterRoles& roles,
           zero[op.dst] = copy ? zero[op.right] : any;
           if (op.flags) zero[op.dst] &= detail::conditions[0];  // A zero result sets Z.
         }
+      } else if (LocalRegisterEffect(op)) {
+        // A new flag tuple invalidates correlations, but a register
+        // already known nonzero cannot become zero through NZCV alone.
+        if (op.flags)
+          for (auto& flags : zero)
+            if (flags) flags = any;
+        if (op.GeneralData() && valid(op.dst)) zero[op.dst] = any;
       } else {
         zero = initial;
       }
