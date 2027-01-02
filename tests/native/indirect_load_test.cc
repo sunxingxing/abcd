@@ -1144,6 +1144,7 @@ void EntryChoices(const string& cli, const string& clang, const string& linker, 
       {"ldr x9,[x0]; ldr x8,[x1]; csel x11,x9,x8,eq; cbz x2,1f; br x11; 1: br x11", 2, 2},
       {"ldr x9,[x0]; ldr w8,[x1]; csel x11,x9,x8,eq; br x11", 1, 1,
        {{"scalar_read", {{"byte_offset", 4}, {"bits", 32}, {"result_bits", 32}, {"base_register", 1},
+                         {"base_source", {{"kind", "entry"}, {"register", 1}}},
                          {"displacement", 0}, {"sign_extend", false}, {"value_known", false}}}}},
       {"ldr x9,[x0]; ldar w8,[x1]; csel x11,x9,x8,eq; br x11", 0},
       {"ldr x9,[x0]; ldr x8,[x1]; csel w11,w9,w8,eq; br x11", 0},
@@ -1658,6 +1659,66 @@ void BaseCalculation(const string& cli, const string& clang, const string& linke
     Require((text.find("base calculated at +12 using reg4 -24") != string::npos) == !conflict &&
             text.find("true input calculated at +" + std::to_string(add) + " using reg4 + i32(reg5) * 8") != string::npos &&
             text.find("false input calculated at +" + std::to_string(add+4) + " using reg4") != string::npos, text);
+  }
+}
+
+void AccessBase(const string& cli, const string& clang, const string& linker, bool big) {
+  struct Case { string access; int displacement; bool narrow, pair = false; };
+  const Case cases[] = {
+      {"ldr x7,[x6,#-8]!", -8, false}, {"ldr x7,[x6],#16", 0, false},
+      {"ldr x7,[x6,w3,sxtw]", 0, false},
+      {"ldp x5,x7,[x6,#16]!", 24, false, true}, {"ldp x5,x7,[x6],#16", 8, false, true},
+      {"ldrsw x7,[x6],#4", 0, true}, {"ldrh w7,[x6,#-2]!", -2, true},
+      {"ldrb w7,[x6,#5]", 5, true}, {"ldr w7,[x6,w3,uxtw #2]", 0, true}};
+  for (const auto& [access, displacement, narrow, pair] : cases) {
+    cli_fixture::Workspace workspace;
+    const auto row = Export(cli, clang, linker,
+        "ldr x4,[x0]; add x6,x4,#32; " + access + "; mov x6,xzr; br x7", big);
+    const auto& region = row.at("entry_region");
+    const auto& stop = region.at("transfers").at(0);
+    Require(region.contains("target_sources") && region.contains("prior_loads") &&
+            !stop.contains("target_va") && stop.contains("target_load") == !narrow, row.dump());
+    const auto& nodes = region.at("target_sources");
+    const auto& read = narrow ? nodes.at(stop.at("target_source_index").get<unsigned>()).at("scalar_read")
+                              : stop.at("target_load");
+    const auto& sum = nodes.at(read.at("base_source_index").get<unsigned>());
+    Require(read.at("displacement") == displacement && read.at("base_register") == 6 &&
+            read.at("byte_offset") == 8 && (!pair || read.at("pair_element") == 1) &&
+            !read.contains("address_base") && !read.contains("slot_candidate") &&
+            !read.contains("table_base") && !read.contains("dispatch_table") &&
+            sum.at("operator") == "+" && nodes.at(sum.at("right").get<unsigned>()).at("expression").at("absolute") == 32 &&
+            nodes.at(sum.at("left").get<unsigned>()).at("prior_load") == 0 &&
+            region.at("prior_loads").at(0).at("base_source").at("register") == 0, row.dump());
+  }
+  {
+    cli_fixture::Workspace workspace;
+    const auto row = Export(cli, clang, linker, "ldr x6,[x1]; ldr x7,[x6],#8; br x7", big);
+    const auto& region = row.at("entry_region");
+    const auto& read = region.at("transfers").at(0).at("target_load");
+    const auto& node = region.at("target_sources").at(read.at("base_source_index").get<unsigned>());
+    Require(node.at("prior_load") == 0 && !read.contains("base_load") && !read.contains("slot_candidate") &&
+            region.at("prior_loads").at(0).at("base_source").at("register") == 1, row.dump());
+  }
+  for (bool unknown : {false, true}) {
+    for (bool indexed : {false, true}) {
+      cli_fixture::Workspace workspace;
+      const auto row = Export(cli, clang, linker,
+          string(unknown ? "adc x6,x2,x4" : "adr x6,.") + "; cmp w3,#3; b.hi 1f; " +
+          (indexed ? "ldr x7,[x6,w3,uxtw]" : "ldr x7,[x6],#8") + "; br x7; 1: ret", big);
+      const auto& region = row.at("entry_region");
+      const auto& stop = region.at("transfers").at(0);
+      const auto& read = stop.at("target_load");
+      Require(!stop.contains("target_va") && !read.contains("address_base") &&
+              !read.contains("table_base") && !read.contains("slot_candidate") &&
+              !read.contains("linked_address") && !read.contains("dispatch_table") &&
+              read.contains("base_source_index") == !unknown && region.contains("target_sources") == !unknown &&
+              (!indexed || (read.at("index").at("scale") == 1 && !read.at("index").contains("upper_inclusive"))),
+              row.dump());
+      if (!unknown) {
+        const auto& node = region.at("target_sources").at(read.at("base_source_index").get<unsigned>());
+        Require(node.at("expression").at("pc_offset") == 0 && !node.contains("target_va"), node.dump());
+      }
+    }
   }
 }
 
@@ -2908,6 +2969,7 @@ int main(int argc, char** argv) try {
     JumpState(argv[1], argv[2], argv[3], big);
     JoinedLoadChain(argv[1], argv[2], argv[3], big);
     BaseCalculation(argv[1], argv[2], argv[3], big);
+    AccessBase(argv[1], argv[2], argv[3], big);
     EntryLoadBase(argv[1], argv[2], argv[3], big);
     SpilledTable(argv[1], argv[2], argv[3], big);
     LoadedIndexTable(argv[1], argv[2], argv[3], big);

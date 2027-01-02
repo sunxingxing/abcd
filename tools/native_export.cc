@@ -4953,6 +4953,7 @@ void DescribeEntrySources(Json& view, std::string& header, const artifact::Targe
           header += "u" + std::to_string(source.result_bits) + "(" + (source.sign ? "i" : "u") +
                     std::to_string(source.bits) + " read at +" + std::to_string(source.operand.offset) +
                     " from " + LoadAddressText(read) + ")";
+          DescribeLoad(read, header, source.operand);
           nodes.push_back({{"scalar_read", std::move(read)}});
         } else if constexpr (std::is_same_v<T, artifact::TargetSources::Input>) {
           nodes.push_back({{"entry_register", source.reg}});

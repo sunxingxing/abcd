@@ -739,7 +739,7 @@ struct TargetSources {
   // A narrow integer result never denotes a pointer slot. Extend the
   // memory value to result_bits, then zero the high word of a W write.
   struct ScalarRead {
-    TargetLoadOperand operand;
+    TargetLoad operand;
     unsigned bits, result_bits;
     bool sign;
   };

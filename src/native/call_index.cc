@@ -2736,7 +2736,7 @@ std::optional<artifact::EntryRegion> CallIndex::SolveEntry(
           const auto& op = *point.operation;
           if (op.memory.bits < 64) {
             target_sources.nodes.emplace_back(artifact::TargetSources::ScalarRead{
-                TargetOperand(point, source.site, target_.roles, source.part),
+                base_operand(source.site, source.part),
                 op.memory.bits, op.bits, op.memory.sign});
           } else {
             target_sources.nodes.emplace_back(artifact::TargetSources::Read{intern_load(source.site, source.part)});

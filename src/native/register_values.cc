@@ -1324,7 +1324,9 @@ class RegisterValues {
     bool derived_arguments = false;
     bool target_choices = false;
     const auto request_source = [&](const Read& read, Id root, Purpose purpose) {
-      if (values_[root].fact.kind == Kind::kUnknown && !NarrowSource(values_[root]) &&
+      const auto& node = values_[root];
+      if (node.fact.kind == Kind::kUnknown && !NarrowSource(node) &&
+          !(purpose == Purpose::kTableBaseSource && node.pointer_result) &&
           ChoiceInputs{flow_, origins, {}}.First(root) == absent) return;
       result.reads.push_back({read.instruction, root, purpose});
       target_choices = true;
@@ -1355,6 +1357,11 @@ class RegisterValues {
           (read.purpose == Purpose::kTableEntryBase || read.purpose == Purpose::kPointerSlot)) {
         if (fact.kind == Kind::kInput && fact.origin < roles_.size)
           record_address(read, fact, Purpose::kTableEntryBase);
+        else if (read.purpose == Purpose::kTableEntryBase) {
+          // Access-only bases can describe even a known address without
+          // publishing a pointer slot, a table or a dispatch candidate.
+          request_source(read, read.value, Purpose::kTableBaseSource);
+        }
         if (read.purpose == Purpose::kTableEntryBase) continue;
       }
       if (flow_.entry_targets && read.purpose == Purpose::kEntryTarget) {
@@ -2129,6 +2136,10 @@ class RegisterValues {
 
   template<class Visit>
   void VisitLoadResults(const Operation& op, Visit visit) const {
+    if (flow_.entry_targets && NarrowSource(op)) {
+      visit(op.dst);
+      return;
+    }
     // Writeback changes the base after the read. Its entry expression
     // is useful at the access, but is not a stable table candidate.
     if (op.memory.pair || op.memory.Writeback()) {
@@ -2142,9 +2153,9 @@ class RegisterValues {
     }
     // Byte offsets can select overlapping pointers. Keep their definition
     // identity without publishing slot, table or index-bound candidates.
-    if ((flow_.entry_targets && OffsetElement(op)) ||
-        (((calls_ && calls_->collect_arguments) || flow_.entry_targets) &&
-         PlainPointerRead(op) && (!op.memory.Indexed() || op.distance == 3))) visit(op.dst);
+    if ((flow_.entry_targets && (OffsetElement(op) || PlainPointerRead(op))) ||
+        (calls_ && calls_->collect_arguments && PlainPointerRead(op) &&
+         (!op.memory.Indexed() || op.distance == 3))) visit(op.dst);
   }
 
   bool OffsetElement(const Operation& op) const {
@@ -2789,12 +2800,17 @@ class RegisterValues {
         // A base register can denote a frame address at another site. Record
         // the pre-load operands independently of speculative slot lifting,
         // especially when the destination overwrites the base itself.
-        bool pointer = false;
-        VisitLoadResults(op, [&](unsigned reg) { pointer |= tracked_.Has(reg); });
-        if (pointer) {
-          const auto purpose = op.memory.Writeback() ? Purpose::kTableEntryBase : Purpose::kPointerSlot;
+        bool tracked_load = false;
+        VisitLoadResults(op, [&](unsigned reg) { tracked_load |= tracked_.Has(reg); });
+        if (tracked_load) {
+          // Indexed offset elements also feed relative jump tables. Keep
+          // that existing projection separate from access-only evidence.
+          const bool byte_indexed_pointer = op.memory.bits == 64 && op.memory.Indexed() && !op.distance;
+          const bool access_only = op.memory.Writeback() || byte_indexed_pointer ||
+                                   (op.memory.bits < 64 && !op.memory.Indexed());
+          const auto purpose = access_only ? Purpose::kTableEntryBase : Purpose::kPointerSlot;
           reads_.push_back({i, ReadValue(block, op.left), purpose});
-          if (!op.memory.Writeback() && op.memory.Indexed())
+          if (!access_only && op.memory.Indexed())
             reads_.push_back({i, ReadValue(block, op.right), Purpose::kPointerIndex});
         }
         if ((flow_.TrackExpressions() || target_spills_) &&
