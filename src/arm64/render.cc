@@ -2401,7 +2401,8 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
                        std::size_t offset, const native::FrameAccess* slot,
                        const native::StructuredFunction& function,
                        const native::AddressUse* use, std::size_t site, PairLoads& pairs,
-                       OpenMemoryOrder* witness = nullptr, bool repeated_store = false,
+                       OpenMemoryOrder* witness = nullptr,
+                       const native::StructuredFunction::StoreRun* repeated_store = nullptr,
                        const native::PackedWord* packed = nullptr, bool* local_array = nullptr,
                        StatementBuffer* buffer = nullptr) {
   const auto& plan = function.layout;
@@ -2480,7 +2481,7 @@ string MemoryStatement(const Operation& op, artifact::ByteOrder order,
           ? Adjusted(origin,
                      std::bit_cast<std::int64_t>(displacement + op.displacement))
           : Adjusted(base, op.displacement);
-  if (repeated_store) adjusted += " + byte_offset";
+  if (repeated_store) adjusted += repeated_store->descending ? " - byte_offset" : " + byte_offset";
   const artifact::JoinedPointee* joined = nullptr;
   bool copied_element = false;
   if (!named && !slot && !plan.joined_fields.empty()) {
@@ -5984,16 +5985,14 @@ native::Result Render(const native::StructuredFunction& function) {
       continue;
     }
     if (o.AccessesMemory() || o.Prefetch()) {
-      if (plan.reading_origins && o.op == Op::kStore && !o.GeneralData()) {
-        const auto stop = function.RepeatedStoreEnd(i, end);
-        // A braced loop takes three lines. Keep shorter straight-line runs.
-        if (stop - i > 3) {
-          const auto stride = o.TransferBytes();
-          emit("  for (u64 byte_offset = 0; byte_offset < " + to_string((stop - i) * stride) +
-               "ull; byte_offset += " + to_string(stride) + "ull) {\n");
+      if (plan.reading_origins && o.op == Op::kStore) {
+        const auto limit = join_reads.empty() ? end : std::min<std::size_t>(end, join_reads.front().site);
+        if (const auto run = function.RepeatedStores(i, limit)) {
+          emit("  for (u64 byte_offset = 0; byte_offset < " + to_string((run->end - i) * run->stride) +
+               "ull; byte_offset += " + to_string(run->stride) + "ull) {\n");
           emit("    " + MemoryStatement(o, order, point.Word(i) * 4, nullptr, function, nullptr,
-                                        i, pairs, nullptr, true) + "\n  }\n");
-          i = stop - 1;
+                                        i, pairs, nullptr, &*run) + "\n  }\n");
+          i = run->end - 1;
           continue;
         }
       }
@@ -6025,7 +6024,7 @@ native::Result Render(const native::StructuredFunction& function) {
         body += ");\n";
       }
       auto statement = MemoryStatement(o, order, point.Word(i) * 4, slot, function, use, i, pairs,
-                                       open ? &memory : nullptr, false, packed, &argument_arrays.local, &buffer);
+                                       open ? &memory : nullptr, nullptr, packed, &argument_arrays.local, &buffer);
       if (o.op == Op::kStore && !plan.scalars.bindings.empty() && plan.scalars.bindings[i].frame_write_anchor)
         statement += " /* store" + to_string(i + 1) + " */";
       emit_statement(statement);

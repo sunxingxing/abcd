@@ -17,29 +17,38 @@
 #include "scalar_transfer.h"
 
 namespace abcd::native {
-std::size_t StructuredFunction::RepeatedStoreEnd(std::size_t first, std::size_t end) const {
-  const auto next = first + 1;
+std::optional<StructuredFunction::StoreRun> StructuredFunction::RepeatedStores(
+    std::size_t first, std::size_t end) const {
+  // A braced loop takes three lines. Keep shorter straight-line runs.
   if (open || !layout.reading_origins || layout.open_call_base || cleanups || cleanup_body ||
       !layout.address_uses.empty() || !layout.frame.accesses.empty() ||
       !layout.stateful.entry_reads.empty() || !layout.joined_fields.empty() ||
-      !layout.local_dereferences.empty() || layout.store_operand || end > graph.size() ||
-      next >= end || !graph[first].operation) return next;
+      !layout.local_dereferences.empty() || !layout.packed_words.empty() || layout.store_operand ||
+      end > graph.size() || first >= end || end - first <= 3 ||
+      !graph[first].operation || !graph[first + 1].operation) return {};
   const auto& store = *graph[first].operation;
-  if (store.op != Op::kStore || store.GeneralData() || !store.PlainDataTransfer() ||
-      store.memory.stack || store.memory.mode != AddressMode::kOffset) return next;
-  const auto stride = store.TransferBytes();
-  if (!stride) return next;
+  if (store.op != Op::kStore || !store.PlainDataTransfer() || !store.TransferBytes() ||
+      store.memory.stack || store.memory.mode != AddressMode::kOffset ||
+      layout.NamedBase(store, nullptr)) return {};
+  // Displacements and runtime addresses add modulo the machine word.
+  // Only the generated loop counter must be unable to wrap.
+  auto displacement = static_cast<std::uint64_t>(store.displacement);
+  const auto delta = static_cast<std::uint64_t>(graph[first + 1].operation->displacement) - displacement;
+  if (!delta) return {};
+  const bool descending = delta > INT64_MAX;
+  const auto stride = descending ? 0 - delta : delta;
+  const auto maximum_count = UINT64_MAX / stride;
   const auto& bindings = layout.scalars.bindings;
-  auto displacement = store.displacement;
-  for (auto site = first; site < end; ++site) {
+  auto site = first;
+  for (; site < end && site - first < maximum_count; ++site) {
     const auto& point = graph[site];
-    if (!point.operation || point.Word(site) != graph[first].Word(first) + (site - first))
-      return std::max(next, site);
+    if (!point.operation || (site != first && point.leader) ||
+        point.Word(site) != graph[first].Word(first) + (site - first)) break;
     if (!layout.points.empty()) {
       const auto& step = layout.points[site];
       if (step.transfer != Transfer::kOriginal ||
           (site != first && (step.closes || step.label || step.loop != LoopKind::kNone)))
-        return std::max(next, site);
+        break;
     }
     const auto& op = *point.operation;
     if (op.op != Op::kStore || !op.PlainDataTransfer() || op.memory.stack ||
@@ -47,17 +56,23 @@ std::size_t StructuredFunction::RepeatedStoreEnd(std::size_t first, std::size_t 
         op.data_view != store.data_view || op.bits != store.bits || op.dst != store.dst ||
         op.memory.bits != store.memory.bits || op.memory.pair != store.memory.pair ||
         (op.memory.pair && op.memory.second != store.memory.second) ||
-        op.displacement != displacement) return site;
+        static_cast<std::uint64_t>(op.displacement) != displacement) break;
     if (!bindings.empty()) {
       const auto& b = bindings[site];
-      if (b.right != bindings[first].right || b.left || b.accumulator || b.entry_object ||
-          b.loaded_address || b.HasReadingArrays()) return std::max(next, site);
+      const auto& initial = bindings[first];
+      // A named field consumes its displacement internally. It cannot be
+      // advanced by adding a byte offset to the physical address.
+      if (b.right != initial.right || b.left != initial.left || b.accumulator != initial.accumulator ||
+          b.entry_object || b.loaded_address || b.frame_write_anchor || b.loaded_field ||
+          b.relative_frame_field || b.reloaded_field || b.response_field ||
+          b.reading_subscript || b.HasReadingArrays()) break;
     }
-    if (layout.scalars.PairOperand(site, op.left)) return std::max(next, site);
-    if (displacement > INT64_MAX - static_cast<std::int64_t>(stride)) return site + 1;
-    displacement += stride;
+    if (layout.scalars.PairOperand(site, op.left) ||
+        (op.GeneralData() && layout.scalars.PairOperand(site, op.dst))) break;
+    displacement += delta;
   }
-  return end;
+  if (site - first <= 3) return {};
+  return StoreRun{site, stride, descending};
 }
 
 static auto SelectionKey(unsigned base, artifact::AddressIndex index) {

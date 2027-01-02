@@ -1021,8 +1021,14 @@ struct StructuredFunction {
   // the caller requires a single stop across the entire emission.
   std::optional<std::size_t> stop_point{};
   const ReadingOperands* jump_operands = nullptr;
-  // Exclusive end of a contiguous store run in one reading block.
-  std::size_t RepeatedStoreEnd(std::size_t first, std::size_t end) const;
+  // Consecutive requests in one reading block. The address step can
+  // differ from the transfer width, including overlapping stores.
+  struct StoreRun {
+    std::size_t end;
+    std::uint64_t stride;
+    bool descending;
+  };
+  std::optional<StoreRun> RepeatedStores(std::size_t first, std::size_t end) const;
 };
 
 // Bound to one finalized function and one traversal. Concurrent renders

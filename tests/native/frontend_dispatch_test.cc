@@ -4302,6 +4302,100 @@ int main(int argc, char**) {
           "callback fault changed visible memory, registers or resume address");
 }
 
+void RepeatedStores(const string& cli, const string& compiler, bool big) {
+  const string name = big ? "stores_be" : "stores_le";
+  const auto dir = name + "-out";
+  string code;
+  auto append = [&](const string& symbol, const string& body) {
+    code += Function(symbol, "blr x3\n" + body + "\nret");
+  };
+  append("fields", "str q9,[x19,#16]\nstr q9,[x19,#32]\nstr q9,[x19,#48]\nstr q9,[x19,#64]");
+  append("overlap", "stur x5,[x4,#-3]\nstur x5,[x4,#-1]\nstur x5,[x4,#1]\nstur x5,[x4,#3]");
+  append("descending", "stp x5,x6,[x4,#48]\nstp x5,x6,[x4,#24]\nstp x5,x6,[x4]\nstp x5,x6,[x4,#-24]");
+  append("scattered", "strh w5,[x4,#2]\nstrh w5,[x4,#8]\nstrh w5,[x4,#14]\nstrh w5,[x4,#20]");
+  append("join", "cbz x0,1f\nstr x5,[x4]\n1: str x5,[x4,#8]\nstr x5,[x4,#16]\nstr x5,[x4,#24]");
+  append("changed", "stp x5,x6,[x4]\nstp x5,x7,[x4,#16]\nstp x5,x6,[x4,#32]\nstp x5,x6,[x4,#48]");
+  append("width", "str x5,[x4]\nstr w5,[x4,#8]\nstr x5,[x4,#16]\nstr x5,[x4,#24]");
+  append("update", "str x5,[x4]\nstr x5,[x4,#8]!\nstr x5,[x4,#16]\nstr x5,[x4,#24]");
+  append("irregular", "str x5,[x4]\nstr x5,[x4,#8]\nstr x5,[x4,#24]\nstr x5,[x4,#32]");
+  for (unsigned count : {200u, 201u, 400u, 800u})
+    append("zero" + std::to_string(count), ".set displacement,0\n.rept " + std::to_string(count) +
+           "\nstr xzr,[x4,#displacement]\n.set displacement,displacement+8\n.endr");
+  Assemble(name, code, big);
+  RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", name + ".o", "-o", name + ".so"});
+  const auto rows = Export(cli, name + ".so", dir, 3);
+  Require(rows.size() == 13, name);
+  string pair, single, overlap;
+  for (const auto& row : rows) {
+    const auto symbol = row.at("symbol").get<string>();
+    const auto text = Read(fs::path(dir) / row.at("reading").at("path").get<string>());
+    const auto loop = text.find("for (u64 byte_offset");
+    if (symbol == "fields") {
+      Require(loop == string::npos, text);
+      for (unsigned offset : {16u, 32u, 48u, 64u})
+        Require(text.find(".field_" + std::to_string(offset) + ".store_") != string::npos, text);
+    } else if (symbol == "overlap") {
+      Require(text.find("byte_offset < 8ull; byte_offset += 2ull") != string::npos, text);
+      overlap = text;
+    } else if (symbol == "descending" || symbol == "scattered" || symbol.starts_with("zero")) {
+      const auto count = symbol.starts_with("zero") ? std::stoul(symbol.substr(4)) : 4;
+      const auto stride = symbol == "descending" ? 24 : symbol == "scattered" ? 6 : 8;
+      Require(loop != string::npos && loop == text.rfind("for (u64 byte_offset") &&
+              text.find("byte_offset < " + std::to_string(count * stride) + "ull; byte_offset += " +
+                        std::to_string(stride) + "ull") != string::npos, symbol + text);
+      if (symbol == "descending") pair = text;
+      if (symbol == "scattered") single = text;
+      const auto executable = Read(fs::path(dir) / row.at("open_adapter").at("path").get<string>());
+      Require(executable.find("byte_offset") == string::npos &&
+              row.at("semantic_verification").at("call_boundary").at("normal_paths").at("memory_steps") ==
+                  count * (symbol == "descending" ? 2 : 1), symbol);
+    } else Require(loop == string::npos, symbol + text);
+  }
+  const string order = big ? "be" : "le";
+  Write(name + ".cc", R"cpp(
+using u64=unsigned long long;
+using u32=unsigned;
+unsigned done,stop,returns,total;
+void step(){if(done==stop)throw 1; ++done;}
+struct State {
+  u64 x3=7,x4=1,x5=2,x6=3,x30=9;
+  template<unsigned bits> void store_pair_)cpp" + order + R"cpp((u64 address,u64 a,u64 b,bool stack,bool tagged){
+    static_assert(bits==64);
+    if(stack||!tagged||address!=64ull-24*(done/2)||a!=31||b!=42)throw 2;
+    step();step();
+  }
+  template<unsigned bits> void store_)cpp" + order + R"cpp((u64 address,u64 a,bool stack,bool tagged){
+    static_assert(bits==16||bits==64);
+    if(stack||!tagged||address!=(bits==16?18+done*6:13+done*2)||a!=31)throw 3;
+    step();
+  }
+};
+State normal_return_of(u64 target, State s, unsigned pc){
+  if(target!=7||pc)throw 4;
+  s.x4=16;s.x5=31;s.x6=42;return s;
+}
+void return_to(u64 target, State){if(target!=9||done!=total)throw 5;++returns;}
+void pairs(State s){unsigned site;
+)cpp" + pair + "\n}\nvoid singles(State s){unsigned site;\n" + single +
+      "\n}\nvoid overlaps(State s){unsigned site;\n" + overlap + R"cpp(
+}
+int main(){
+  void (*runs[])(State)={pairs,singles,overlaps};
+  for(auto run:runs){
+    total=run==pairs?8:4;
+    for(stop=0;stop<=total;++stop){
+      done=returns=0;
+      try{run({});if(stop!=total||returns!=1)return 1;}
+      catch(int e){if(e!=1||stop==total||done!=stop||returns)return 2;}
+    }
+  }
+}
+)cpp");
+  RunChecked({"ccache", compiler, "-std=c++20", "-c", name + ".cc", "-o", name + ".o"});
+  RunChecked({compiler, name + ".o", "-o", name + "-host"});
+  RunChecked({"./" + name + "-host"});
+}
+
 void ReadingLocals(const string& cli, const string& compiler, const string& include) {
   Assemble("locals", Function("observer",
       "add w9,w0,#3\nadd w10,w9,w1\nadd w9,w10,#5\nmov w10,wzr\n"
@@ -9121,6 +9215,7 @@ int main(int argc, char** argv) try {
   ForwardedMappings(cli, argv[2]);
   TruncatedFormat(cli);
   IndirectCalls(cli);
+  for (bool big : {false, true}) RepeatedStores(cli, argv[2], big);
   ReadingLocals(cli, argv[2], argv[3]);
   OpenCalls(cli, argv[2]);
   RedirectedCalls(cli, argv[2]);
