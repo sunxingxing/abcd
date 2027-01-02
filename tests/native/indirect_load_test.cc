@@ -1135,6 +1135,50 @@ void GuardedIndex(const string& cli, const string& clang, const string& linker,
           (!expected || index.at("upper_inclusive") == *expected), row.dump());
 }
 
+void FixedPointerSlot(const string& cli, const string& clang, const string& linker, bool big) {
+  struct Case { string declaration, value, address, key; bool adjusted = false; };
+  const string object = ".global table\n.type table,%object\n.size table,16\n";
+  const string external = ".type callback,%function\n";
+  const Case cases[]{
+      {"", "here", "ldr x7,[x9,#8]", "initial_code_slot"},
+      {object + external, "callback", "ldr x7,[x9,#8]", "slot_import"},
+      {object, "action", "ldr x7,[x9,#8]", "slot_definition"},
+      {external, "callback", "add x9,x9,#16; ldur x7,[x9,#-8]", "slot_import", true},
+      {object + ".size table,15\n", "here", "ldr x7,[x9,#8]", ""},
+      {object + ".size table,0\n", "here", "ldr x7,[x9,#8]", ""},
+      {object, "here", "ldr x7,[x9,x2,lsl #3]", ""},
+      {object, "here", "add x9,x9,x2; ldr x7,[x9,#8]", ""},
+      {object, "here", "ldur x7,[x9,#7]", ""},
+      {object, "0", "ldr x7,[x9,#8]", ""},
+  };
+  for (const auto& test : cases) {
+    cli_fixture::Workspace workspace;
+    const auto row = Export(cli, clang, linker,
+        "here: .pushsection .data\n.balign 8\n" + test.declaration +
+        "slots: .quad 0,table\ntable: .quad 0," + test.value +
+        "\n.popsection\nadr x5,slots; ldp x8,x9,[x5]; " + test.address + "; blr x7; ret", big);
+    const auto& call = row.at("call_summary").at("calls").at(0);
+    const auto& load = call.at("target_load");
+    Require(!row.contains("source") && call.at("implementation") == "unknown" &&
+            !call.contains("target_slot_import") && !call.contains("target_va") &&
+            !load.contains("initial_code_slot") && !load.contains("slot_definition") &&
+            load.contains("slot_candidate") == !test.key.empty(), row.dump());
+    if (test.key.empty()) continue;
+    const auto& candidate = load.at("slot_candidate");
+    const auto& slot = candidate.at(test.key);
+    const bool local = test.declaration.starts_with(object);
+    Require(candidate.at("requires_base") == (local ? "object_definition" : "initial_data") &&
+            slot.at("slot_va") == candidate.at("base_va").get<std::uint64_t>() + 8 &&
+            !slot.at("value_known") && !load.at("value_known") &&
+            call.at("target_base_source").at("pair_element") == 1, row.dump());
+    if (!test.adjusted)
+      Require(row.at("entry_region").at("transfers").at(0).at("target_load").at("slot_candidate") ==
+              candidate, row.dump());
+    const auto text = Read("out/" + row.at("reading").at("path").get<string>());
+    Require(text.find("candidate if loaded base") != string::npos, text);
+  }
+}
+
 void InitialBaseTable(const string& cli, const string& clang, const string& linker, bool big) {
   enum class Slot { kData, kIndexed, kCode, kImport, kObject, kUnguarded, kShort };
   for (auto kind : {Slot::kData, Slot::kIndexed, Slot::kCode, Slot::kImport, Slot::kObject,
@@ -2354,6 +2398,7 @@ int main(int argc, char** argv) try {
     LoadedIndexTable(argv[1], argv[2], argv[3], big);
     LoadedBase(argv[1], argv[2], argv[3], big);
     InitialBaseTable(argv[1], argv[2], argv[3], big);
+    FixedPointerSlot(argv[1], argv[2], argv[3], big);
     ComputedTargets(argv[1], argv[2], argv[3], big);
     EntryChoices(argv[1], argv[2], argv[3], big);
     EntryLocations(argv[1], argv[2], argv[3], big);

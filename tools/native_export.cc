@@ -1836,6 +1836,15 @@ std::string SlotNote(const Json& slot) {
          " (runtime value unknown)";
 }
 
+std::string SlotCandidateNote(const Json& candidate) {
+  const auto origin = candidate.at("requires_base") == "object_definition" ? "object definition" : "initial data";
+  for (const auto key : {"slot_import", "untyped_import", "slot_definition", "initial_code_slot"})
+    if (const auto slot = candidate.find(key); slot != candidate.end())
+      return std::string("candidate if loaded base equals ") + origin + " at " + candidate.at("base_va").dump() +
+             ", " + SlotNote(*slot);
+  return {};
+}
+
 void WriteTargetLoad(std::ostream& out, const Json& edge, const Json& load) {
   out << "target loaded at +" << load.at("byte_offset")
       << " from " << LoadAddressText(load) << " (registers at load)";
@@ -1856,6 +1865,8 @@ void WriteTargetLoad(std::ostream& out, const Json& edge, const Json& load) {
     out << ", " << SlotNote(*definition);
   else if (const auto initial = load.find("initial_code_slot"); initial != load.end())
     out << ", " << SlotNote(*initial);
+  if (const auto candidate = load.find("slot_candidate"); candidate != load.end())
+    out << ", " << SlotCandidateNote(*candidate);
 }
 
 enum class DeclarationKind { kNone, kUnnamedImport, kImport, kDefinition, kResolver, kPreemptible };
@@ -2350,11 +2361,7 @@ Json DescribeObjectSlot(const artifact::ObjectDefinition& object) {
           {"definition_va", object.definition.value}, {"bytes", object.bytes}, {"value_known", false}};
 }
 
-struct BaseSlotObservation {
-  artifact::LoadCoordinate coordinate;
-  // Present only for a named object, including zero-sized declarations.
-  std::optional<std::uint64_t> object_bytes{};
-};
+using artifact::BaseSlotObservation;
 
 enum class DataSlotRole { kLoadBase, kExceptionType };
 
@@ -2390,10 +2397,14 @@ std::optional<BaseSlotObservation> DescribeBaseSlot(
   return DescribeLinkedData(node, *base, backend, module, DataSlotRole::kLoadBase);
 }
 
-void DescribeBaseLoads(Json& view, std::span<const artifact::TargetBaseLoad> loads,
-                       const artifact::Address& start, const artifact::Backend& backend,
-                       const artifact::ModuleInfo* module,
-                       std::span<const artifact::TargetBaseSelection> selections = {}) {
+// Owned by one reading projection. Paired loads at the same offset have distinct values.
+using BaseSlotIndex = std::map<std::pair<std::size_t, artifact::LoadPart>, BaseSlotObservation>;
+
+BaseSlotIndex DescribeBaseLoads(Json& view, std::span<const artifact::TargetBaseLoad> loads,
+                                const artifact::Address& start, const artifact::Backend& backend,
+                                const artifact::ModuleInfo* module,
+                                std::span<const artifact::TargetBaseSelection> selections = {}) {
+  BaseSlotIndex result;
   for (const auto& selection : selections) {
     Json node{{"byte_offset", selection.offset}};
     if (selection.flags_offset) node["flags_offset"] = *selection.flags_offset;
@@ -2402,7 +2413,7 @@ void DescribeBaseLoads(Json& view, std::span<const artifact::TargetBaseLoad> loa
     if (selection.when_false) DescribeBaseObservation(node, *selection.when_false, "false_source", "false_calculation");
     view["target_base_selections"].push_back(std::move(node));
   }
-  if (loads.empty()) return;
+  if (loads.empty()) return result;
   auto& table = view["target_base_loads"] = Json::array();
   for (const auto& load : loads) {
     auto node = DescribeTargetLoad(load.operand);
@@ -2415,11 +2426,13 @@ void DescribeBaseLoads(Json& view, std::span<const artifact::TargetBaseLoad> loa
       if (!load.selection_input_only && source->kind == artifact::ReadingCall::BaseSource::Kind::kPcRelative &&
           !source->computed_index) {
         const artifact::TargetLoad::TableBase address{source->value, source->offset, source->alignment_shift};
-        DescribeBaseSlot(node, start, load.operand, address, backend, module);
+        if (auto base = DescribeBaseSlot(node, start, load.operand, address, backend, module))
+          result.emplace(std::pair{load.operand.offset, load.operand.part}, *base);
       }
     }
     table.push_back(std::move(node));
   }
+  return result;
 }
 
 // Keep the two sides of a many-to-many relation separate. Reference
@@ -2598,6 +2611,20 @@ std::optional<TargetSlot> DescribeLinkedSlot(const artifact::ModuleInfo* module,
   auto slot = DescribeSlotImport(*declaration, base);
   return TargetSlot{declaration->kind == kUntyped ? TargetSlot::Kind::kUntyped : TargetSlot::Kind::kImport,
                     std::move(slot)};
+}
+
+void DescribeSlotCandidate(Json& node, const artifact::TargetLoadOperand& load, const BaseSlotObservation& base,
+                           std::uint64_t addend, const artifact::ModuleInfo* module, artifact::ProcedureEntries& entries) {
+  if (!module) return;
+  const auto coordinate = base.FixedSlot(load, addend);
+  if (!coordinate) return;
+  // Neither a provider use nor an image reference follows from a hypothetical base.
+  if (auto slot = DescribeLinkedSlot(module, *coordinate, entries, ProviderLinks::Site{})) {
+    auto& candidate = node["slot_candidate"];
+    candidate = {{"requires_base", base.object_bytes ? "object_definition" : "initial_data"},
+                 {"base_va", base.coordinate.address}};
+    candidate[slot->Key()] = std::move(slot->declaration);
+  }
 }
 
 std::optional<TargetSlot> DescribeTargetSlot(const artifact::ModuleInfo& module, const artifact::Address& start,
@@ -4420,7 +4447,7 @@ struct ProcedureRelay : Host {
 Json DescribeTransfer(const artifact::Address& start, const artifact::ReadingCall& call,
                       const artifact::Description& description, artifact::ProcedureEntries& procedure_entries,
                       ProcedurePrefixes* prefixes = nullptr, ProviderLinks::Site site = {},
-                      ImageSite image = {}) {
+                      ImageSite image = {}, const BaseSlotIndex* base_slots = nullptr) {
   const auto describe_definition = [&](const artifact::ProcedureDefinition& definition) {
     auto declaration = DescribeSlotDefinition(definition, procedure_entries, image);
     declaration["evidence"] = "procedure_linkage_table";
@@ -4487,6 +4514,12 @@ Json DescribeTransfer(const artifact::Address& start, const artifact::ReadingCal
           record["pre_transfer_registers"].push_back(std::countr_zero(mask));
       }
       // Keep loader metadata separate from transfer binding.
+      if (base_slots && base->kind == Kind::kLoad && !base->computed_index && call.target_register &&
+          !call.requires_preservation && !call.address && !call.section_target && !call.function) {
+        const auto it = base_slots->find({base->offset, base->part});
+        if (it != base_slots->end())
+          DescribeSlotCandidate(load, *call.target_load, it->second, base->value, description.module, procedure_entries);
+      }
       if (base->kind == Kind::kPcRelative && !base->computed_index && description.module) {
         const artifact::TargetLoad::TableBase address{base->value, base->offset, base->alignment_shift};
         // An exact or conditional address already describes the transfer.
@@ -4926,6 +4959,11 @@ std::optional<BaseSlotObservation> DescribeRegisterStop(
               " from " + LoadAddressText(origin);
     describe(origin, load);
     DescribeEntrySlot(origin, header, start, load, description.module, entries, site);
+    if (observation && !load.table_base && !reg.authenticated && !window) {
+      DescribeSlotCandidate(origin, load, *observation, 0, description.module, entries);
+      if (const auto candidate = origin.find("slot_candidate"); candidate != origin.end())
+        header += ", " + SlotCandidateNote(*candidate);
+    }
   }
   return observation;
 }
@@ -5222,9 +5260,13 @@ bool ProviderSources::Recover(const artifact::Backend& provider, const std::set<
               {"refused", failure.reason}, {"byte_offset", failure.offset},
               {"stage", static_cast<unsigned>(failure.stage)},
               {"continuation", summary.calls.empty() ? "machine_return" : "normal_return_only"}};
+    BaseSlotIndex slots;
+    if (reading)
+      slots = DescribeBaseLoads(view, summary.target_base_loads, f.start, provider, description.module,
+                                summary.target_base_selections);
     auto& calls = view["calls"] = Json::array();
     const auto open = facts.VisitCalls([&](const artifact::ReadingCall& call) {
-      if (reading) calls.push_back(DescribeTransfer(f.start, call, description, entries));
+      if (reading) calls.push_back(DescribeTransfer(f.start, call, description, entries, nullptr, {}, {}, &slots));
     });
     // Only a directly refused root can contribute its own open proof. Never
     // bind a consumer call to it or expose a dependency as a provider entry.
@@ -5246,8 +5288,7 @@ bool ProviderSources::Recover(const artifact::Backend& provider, const std::set<
     if (const auto* address = std::get_if<artifact::VirtualAddress>(&f.start))
       view["va"] = address->value;
     DescribeAddressInputs(view, "entry_bases", facts.reading_addresses.bases, &facts.reading_addresses);
-    DescribeBaseLoads(view, summary.target_base_loads, f.start, provider, description.module,
-                      summary.target_base_selections);
+
     std::ostringstream out;
     out << "// Reading only. Effects unknown. Strict recovery refused at +" << failure.offset
         << " (" << failure.reason << ").\n";
@@ -5509,8 +5550,9 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
         std::set<std::size_t> tail_destinations;
         CalledPrefixes called_prefixes;
         ProcedurePrefixes procedure_prefixes(backend);
-        const auto describe_call = [&](const artifact::Function& f, const artifact::ReadingCall& call) {
-          return DescribeTransfer(f.start, call, description, procedure_entries, &procedure_prefixes);
+        const auto describe_call = [&](const artifact::Function& f, const artifact::ReadingCall& call,
+                                       const BaseSlotIndex& slots) {
+          return DescribeTransfer(f.start, call, description, procedure_entries, &procedure_prefixes, {}, {}, &slots);
         };
         for (const auto& f : functions) {
           const auto id = "function_" + std::to_string(entries.size());
@@ -5556,15 +5598,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
           artifact::RecoveryEvidence::OpenRelation open;
           ImageReferences definitions, handler_definitions;
           if (summary.decoded) {
-            Json calls = Json::array();
-            open = facts.VisitCalls([&](const artifact::ReadingCall& call) {
-              using enum ProviderLinks::Transfer;
-              const ProviderLinks::Site site{&links, entries.size(), call.offset, call.tail ? kTail : kCall};
-              called_prefixes.Observe(call, entries.size(), calls.size());
-              calls.push_back(DescribeTransfer(f.start, call, description, procedure_entries, &procedure_prefixes,
-                                               site, {facts.HasReading() ? &definitions : nullptr, calls.size()}));
-            });
-            row["call_summary"] = {{"entry_guarantees", DescribeGuarantees(summary.entry_guarantees)},
+            auto& view = row["call_summary"] = {{"entry_guarantees", DescribeGuarantees(summary.entry_guarantees)},
                                    {"local_read", summary.reads_memory},
                                    {"local_write", summary.writes_memory},
                                    {"abrupt_possible", summary.abrupt_possible},
@@ -5574,9 +5608,17 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                                    {"write_before_abrupt", bool(summary.write_before_abrupt)},
                                    {"has_return_site", summary.has_return_site},
                                    {"open_control", summary.open_control},
-                                   {"calls", std::move(calls)}};
-            DescribeBaseLoads(row["call_summary"], summary.target_base_loads, f.start, backend, description.module,
-                              summary.target_base_selections);
+                                   {"calls", Json::array()}};
+            const auto slots = DescribeBaseLoads(view, summary.target_base_loads, f.start, backend,
+                                                  description.module, summary.target_base_selections);
+            auto& calls = view["calls"];
+            open = facts.VisitCalls([&](const artifact::ReadingCall& call) {
+              using enum ProviderLinks::Transfer;
+              const ProviderLinks::Site site{&links, entries.size(), call.offset, call.tail ? kTail : kCall};
+              called_prefixes.Observe(call, entries.size(), calls.size());
+              calls.push_back(DescribeTransfer(f.start, call, description, procedure_entries, &procedure_prefixes,
+                                               site, {facts.HasReading() ? &definitions : nullptr, calls.size()}, &slots));
+            });
             if (summary.incomplete_continuation)
               row["call_summary"]["incomplete_continuation"] = true;
             if (summary.open_control && summary.reading_control_available)
@@ -5916,13 +5958,13 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
               if (body->calls.empty()) {
                 if (!Write(*output / path, header + body->text)) return fail("write_conditional_body");
               } else {
+                const auto slots = DescribeBaseLoads(view, body->target_base_loads, f.start, backend,
+                                                     body->unverified_linkage ? nullptr : description.module,
+                                                     body->target_base_selections);
                 auto& calls = view["calls"] = Json::array();
-                for (const auto& call : body->calls) calls.push_back(describe_call(f, call));
+                for (const auto& call : body->calls) calls.push_back(describe_call(f, call, slots));
                 std::ofstream out(*output / path, std::ios::binary);
                 out << header;
-                DescribeBaseLoads(view, body->target_base_loads, f.start, backend,
-                                  body->unverified_linkage ? nullptr : description.module,
-                                  body->target_base_selections);
                 WriteBaseLoads(out, view);
                 if (!WriteProjection({texts, f.start}, out, nullptr, view, {}, calls, body->text, body->inputs,
                                      body->positions, {})) return fail("conditional_call_projection");
@@ -6321,7 +6363,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
           }
           if (!region->requests.empty()) {
             auto& continuation = entries.at(function)["relative_continuation"];
-            DescribeBaseLoads(continuation, region->target_base_loads, functions[function].start, backend,
+            const auto slots = DescribeBaseLoads(continuation, region->target_base_loads, functions[function].start, backend,
                               description.module);
             WriteBaseLoads(notes, continuation);
             auto remaining = std::span<const artifact::ReadingInput>(region->inputs);
@@ -6331,7 +6373,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
               while (count < remaining.size() && remaining[count].call_offset == call.offset) ++count;
               const auto inputs = remaining.first(count);
               remaining = remaining.subspan(count);
-              auto request = describe_call(functions[function], call);
+              auto request = describe_call(functions[function], call, slots);
               request["image_relative"] = call.image_relative;
               if (call.address) DescribeLanding(request, "target_location", backend, *call.address);
               // Preserve the actual call operand in the body. Even an exact

@@ -68,6 +68,26 @@ struct LoadCoordinate {
   }
 };
 
+// Conditional on the first load still holding the observed pointer.
+struct BaseSlotObservation {
+  LoadCoordinate coordinate;
+  // Present only for a named object, including zero-sized declarations.
+  std::optional<std::uint64_t> object_bytes{};
+
+  std::optional<LoadCoordinate> FixedSlot(const TargetLoadOperand& load, std::uint64_t addend) const {
+    constexpr std::uint64_t pointer_bytes = 8;
+    if (!coordinate.bias_alignment || load.index_width || load.stack) return {};
+    const auto adjusted = RelativeTarget(coordinate.address, std::bit_cast<std::int64_t>(addend));
+    if (!adjusted) return {};
+    const auto slot = RelativeTarget(*adjusted, load.displacement);
+    if (!slot || *slot % pointer_bytes || *slot > UINT64_MAX - (pointer_bytes - 1)) return {};
+    if (object_bytes && (*object_bytes < pointer_bytes || *object_bytes - 1 > UINT64_MAX - coordinate.address ||
+                         *slot < coordinate.address || *slot - coordinate.address > *object_bytes - pointer_bytes))
+      return {};
+    return LoadCoordinate{*slot, coordinate.bias_alignment};
+  }
+};
+
 // An operand of a computation is not itself a destination. Follow only
 // identity alternatives, once per region even when many stops share them.
 inline bool RestoredJump(const EntryStop& stop, const RegisterDestination& reg) {
