@@ -759,6 +759,11 @@ void ShiftedArrays(const Tools& tools, bool big) {
       Function("unnatural", "add x9,x4,#16\nldr w0,[x9,x1]\nblr x3\nret") +
       Function("mixed_steps", "ldr w0,[x4,x1]\nldr w2,[x4,x1,lsl #2]\n"
                "str w0,[x4,x2]\nblr x3\nret") +
+      Function("loaded_steps", "ldr x8,[x6,#8]\nldrsw x0,[x8,w1,sxtw]\nldr w2,[x8,x3,lsl #2]\n"
+               "strh w2,[x8,x4]\nblr x5\nldr x8,[x6,#8]\nldr w7,[x8,x4]\nret") +
+      Function("loaded_widths", "ldr x8,[x6,#8]\nldr w0,[x8,x3,lsl #2]\n"
+               "ldr x2,[x8,x4,lsl #3]\nblr x5\nret") +
+      Function("killed_pointer", "ldr x8,[x6,#8]\nblr x5\nldr w7,[x8,x4]\nret") +
       Function("byte_offsets", "sub x9,x4,#8\nmov x10,x9\nmov x4,x5\n"
                "str x0,[x10,w1,sxtw]\nldr w2,[x9,w3,uxtw]\nblr x6\nret") +
       Function("byte_conflict", "cbz x2,1f\nadd x9,x4,#8\nb 2f\n1: add x9,x5,#8\n"
@@ -807,6 +812,15 @@ void ShiftedArrays(const Tools& tools, bool big) {
           bytes.find("entry4_minus_8_byte_offsets32[u32(s.x3)].load_") != string::npos, bytes);
   const auto shifted = body("unnatural");
   Require(shifted.find("at(+4, read_u32(entry4_plus_16_byte_offsets32[") != string::npos, shifted);
+  const auto loaded = body("loaded_steps");
+  Require(loaded.find("elements1_byte_offsets32[") != string::npos &&
+          loaded.find("elements1_byte_offsets16[") != string::npos &&
+          loaded.find("elements1[") != string::npos &&
+          loaded.find("elements6_byte_offsets32[") != string::npos, loaded);
+  const auto widths = body("loaded_widths");
+  Require(widths.find("elements1_u32[") != string::npos &&
+          widths.find("elements1_u64[") != string::npos, widths);
+  Require(body("killed_pointer").find("elements1_byte_offsets") == string::npos, body("killed_pointer"));
   floating_guest::Write("arrays.cc", "#define ABCD_TEST_ACCESS_TRACE\n" + cli_fixture::Read(tools.include) + R"(
 #include "abcd/native/guest_field.h"
 struct Trace : RegisterState::AccessObserver {
@@ -818,7 +832,13 @@ struct Trace : RegisterState::AccessObserver {
     ++events;
   }
 };
+constexpr bool big = )" + (big ? "true" : "false") + R"(;
 RegisterState normal_return_of(u64 target, RegisterState s, unsigned at) {
+  if (at == 16 && target == 16 && s.accesses == 4) {
+    s.memory[16 + (big ? 7 : 0)] = 69;
+    s.x8 = 0;
+    return s;
+  }
   if (at == 20 && target == 16 && s.accesses == 2) {
     s.x6 = 99;
     return s;
@@ -836,6 +856,20 @@ void byte_access(RegisterState& s) {
   unsigned site;
 )" + bytes + R"(
 }
+void loaded_access(RegisterState& s) {
+  unsigned site;
+)" + loaded + R"(
+}
+struct PointerTrace : RegisterState::AccessObserver {
+  unsigned events = 0;
+  void Before(const RegisterState&, u64 address, unsigned width, bool write, std::array<u64, 2>) override {
+    const u64 addresses[]{16, 40, 45, 52, 16, 80};
+    const unsigned widths[]{8, 4, 4, 2, 8, 4};
+    if (events >= 6 || address != addresses[events] || width != widths[events] ||
+        write != (events == 3)) throw 5;
+    ++events;
+  }
+};
 struct ByteTrace : RegisterState::AccessObserver {
   unsigned events = 0;
   void Before(const RegisterState& s, u64 address, unsigned width, bool write, std::array<u64, 2>) override {
@@ -845,6 +879,22 @@ struct ByteTrace : RegisterState::AccessObserver {
   }
 };
 int main() {
+  for (int fault = -1; fault < 6; ++fault) {
+    RegisterState s;
+    PointerTrace trace;
+    s.observer = &trace;
+    s.x6 = 8; s.x1 = 0xffffffffull; s.x3 = 1; s.x4 = 11; s.x5 = 16; s.x7 = 0;
+    s.memory[16 + (big ? 7 : 0)] = 41;
+    s.memory[40 + (big ? 0 : 3)] = 128;
+    s.memory[45 + (big ? 3 : 0)] = 23;
+    s.memory[80 + (big ? 3 : 0)] = 37;
+    s.fault = fault;
+    try { loaded_access(s); if (fault >= 0) return 9; }
+    catch (int error) { if (error != 1 || fault < 0) return 10; }
+    if (s.accesses != trace.events || trace.events != unsigned(fault < 0 ? 6 : fault + 1) ||
+        s.x7 != (fault < 0 ? 37 : 0) || s.memory[52 + big] != (fault < 0 || fault > 3 ? 23 : 0) ||
+        ((fault < 0 || fault > 1) && s.x0 != 0xffffffff80000000ull)) return 11;
+  }
   for (bool wrap : {false, true}) for (int fault : {-1, 0, 1}) {
     RegisterState s;
     ByteTrace trace;

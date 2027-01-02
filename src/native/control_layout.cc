@@ -51,7 +51,7 @@ std::size_t StructuredFunction::RepeatedStoreEnd(std::size_t first, std::size_t 
     if (!bindings.empty()) {
       const auto& b = bindings[site];
       if (b.right != bindings[first].right || b.left || b.accumulator || b.entry_object ||
-          b.loaded_address || b.reading_element_bytes) return std::max(next, site);
+          b.loaded_address || b.HasReadingArrays()) return std::max(next, site);
     }
     if (layout.scalars.PairOperand(site, op.left)) return std::max(next, site);
     if (displacement > INT64_MAX - static_cast<std::int64_t>(stride)) return site + 1;

@@ -135,8 +135,11 @@ struct ScalarBinding {
   bool loaded_field : 1 = false;
   bool relative_frame_field : 1 = false;
   bool reloaded_field : 1 = false;
-  // Reading-only array view on a unique load and its proven subscripts.
-  std::uint8_t reading_element_bytes : 5 = 0;
+  // Views belong to the loaded value. Each mask is indexed by log2
+  // access bytes, from one byte through a 128-bit vector.
+  std::uint8_t reading_elements : 5 = 0;
+  std::uint8_t reading_byte_offsets : 5 = 0;
+  bool HasReadingArrays() const { return reading_elements || reading_byte_offsets; }
   bool reading_subscript : 1 = false;
   bool dynamic_reading_base : 1 = false;
   bool entry_subscript : 1 = false;

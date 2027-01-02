@@ -2324,10 +2324,15 @@ string EntryArrayName(unsigned reg, unsigned bits, std::int64_t delta, unsigned 
   return name + (stride == bits / 8 ? "_elements" : "_byte_offsets") + to_string(bits);
 }
 
-string ReadingArrayName(const native::StructuredFunction& function, std::size_t source) {
+string ReadingArrayName(const native::StructuredFunction& function, std::size_t source,
+                        unsigned bits, unsigned stride) {
   const auto& point = function.graph[source];
   auto name = ElementArrayName(point.Word(source) * 4);
   const auto& binding = function.layout.scalars.bindings[source];
+  if (stride != bits / 8)
+    name += "_byte_offsets" + to_string(bits);
+  else if (!std::has_single_bit(unsigned(binding.reading_elements)))
+    name += "_u" + to_string(bits);
   if (binding.reloaded_field) {
     const auto& slot = *function.graph[binding.right - 1].operation;
     if (slot.memory.stack)
@@ -2354,9 +2359,11 @@ string ReadingElement(const native::StructuredFunction& function, std::size_t si
   else
     index = Reg(op.right, bits);
   if (!narrow) index = MemoryIndex(op, std::move(index));
+  // ReadingIndexStride admits only byte offsets and natural strides.
+  const auto stride = op.distance ? op.memory.bits / 8u : 1u;
   if (binding.entry_object)
     return EntryArrayName(binding.entry_object - 1, op.memory.bits,
-                          plan.reading_origins->EntryDelta(site), 1u << op.distance) +
+                          plan.reading_origins->EntryDelta(site), stride) +
            "[" + index + "]";
   if (binding.dynamic_reading_base) {
     const auto* pair = binding.right ? nullptr : plan.scalars.PairOperand(site, op.left);
@@ -2364,9 +2371,9 @@ string ReadingElement(const native::StructuredFunction& function, std::size_t si
               : pair ? PairValue(function, *pair, 64)
               : plan.stateful.Reads(site, op.left) ? EntryValue(plan, op.left, 64)
                                                   : Reg(op.left, 64);
-    return FieldArrayType(op.memory.bits / 8, op.memory.bits, false) + "{" + base + "}[" + index + "]";
+    return FieldArrayType(stride, op.memory.bits, false) + "{" + base + "}[" + index + "]";
   }
-  return ReadingArrayName(function, binding.right - 1) + "[" + index + "]";
+  return ReadingArrayName(function, binding.right - 1, op.memory.bits, stride) + "[" + index + "]";
 }
 
 // A completed statement may lend its allocation to the next one in the
@@ -4211,10 +4218,19 @@ native::Result Render(const native::StructuredFunction& function) {
              "{" + Adjusted(LocalName(function, site + 1, slot), op.AccessDisplacement()) + "};\n");
       }
     }
-    const auto bytes = plan.scalars.bindings[site].reading_element_bytes;
-    if (bytes) {
-      emit(DeclareFieldArray(bytes, bytes * 8, ReadingArrayName(function, site),
-                             LocalName(function, site + 1, slot)));
+    const auto& binding = plan.scalars.bindings[site];
+    if (binding.HasReadingArrays()) {
+      const auto origin = LocalName(function, site + 1, slot);
+      const auto arrays = [&](unsigned widths, bool byte_offsets) {
+        for (; widths; widths &= widths - 1) {
+          const auto bytes = 1u << std::countr_zero(widths);
+          const auto stride = byte_offsets ? 1u : bytes;
+          emit(DeclareFieldArray(stride, bytes * 8, ReadingArrayName(function, site, bytes * 8, stride),
+                                 origin));
+        }
+      };
+      arrays(binding.reading_elements, false);
+      arrays(binding.reading_byte_offsets, true);
       return;
     }
     if (const auto* view = CallViewAt(plan, definition)) {

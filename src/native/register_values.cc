@@ -6014,7 +6014,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       if (std::ranges::none_of(origins->producers, [&](const LocalArgument& input) {
             if (input.joined_input) return false;
             const auto& op = *flow_.graph[input.definition - 1].operation;
-            return op.op == Op::kLoad && detail::ReadingElementBytes(op, roles_);
+            return op.op == Op::kLoad && detail::ReadingIndexStride(op, roles_);
           })) return {};
     }
   }

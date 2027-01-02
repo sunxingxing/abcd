@@ -1231,8 +1231,8 @@ std::optional<AddressIndex> PhysicalIndex(const Operation& op, const RegisterRol
                       op.right_extension.sign, op.subtract_offset ? 0 - step : step};
 }
 
-// A byte offset can select overlapping fields. Only a natural stride
-// justifies an element view for a local or a loaded pointer.
+// Byte offsets can select overlapping fields. Keep the access width
+// independent of the physical stride in reading views.
 static unsigned IndexedFieldStride(const Operation& op, const AddressIndex& index) {
   if (op.memory.mode != AddressMode::kRegisterOffset || !op.ReadingFieldAccess() ||
       op.displacement || op.subtract_offset || !index.width) return 0;
@@ -1248,11 +1248,6 @@ static unsigned NaturalElementBytes(const Operation& op, const AddressIndex& ind
 unsigned ReadingIndexStride(const Operation& op, const RegisterRoles& roles) {
   const auto index = PhysicalIndex(op, roles);
   return index ? IndexedFieldStride(op, *index) : 0;
-}
-
-unsigned ReadingElementBytes(const Operation& op, const RegisterRoles& roles) {
-  const auto index = PhysicalIndex(op, roles);
-  return index ? NaturalElementBytes(op, *index) : 0;
 }
 
 // Associate matching reads and writes with the same address recipe.
@@ -1407,7 +1402,6 @@ void PlanReadingElements(const Flow& flow, const RegisterRoles& roles, ControlLa
     return VisitReadingMembers(op, bindings[site].FieldAddresses(op.memory.pair),
                                [&](const auto& field) { members.push_back(field); }, delta);
   };
-  auto element_bytes = [&](const Operation& op) { return ReadingElementBytes(op, roles); };
   auto subscript = [&](ScalarBinding& access, const Operation& op) {
     access.reading_subscript = true;
     if (access.entry_subscript) indices |= observe(op.right);
@@ -1486,9 +1480,11 @@ void PlanReadingElements(const Flow& flow, const RegisterRoles& roles, ControlLa
       reloads.push_back(site);
       continue;
     }
-    const auto bytes = element_bytes(op);
-    if (!bytes || (source.reading_element_bytes && source.reading_element_bytes != bytes)) continue;
-    source.reading_element_bytes = bytes;
+    const auto stride = ReadingIndexStride(op, roles);
+    if (!stride) continue;
+    const auto bytes = op.memory.bits / 8u;
+    if (stride == bytes) source.reading_elements |= bytes;
+    else source.reading_byte_offsets |= bytes;
     subscript(access, op);
   }
   // A prepared register may come from a table whose base has no
@@ -1499,7 +1495,7 @@ void PlanReadingElements(const Flow& flow, const RegisterRoles& roles, ControlLa
     auto& access = bindings[site];
     if (access.reading_subscript || access.entry_object) continue;
     const auto& op = *flow.graph[site].operation;
-    if (op.op != Op::kLoad || !element_bytes(op)) continue;
+    if (op.op != Op::kLoad || !ReadingIndexStride(op, roles)) continue;
     access.dynamic_reading_base = true;
     subscript(access, op);
   }

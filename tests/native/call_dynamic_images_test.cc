@@ -3275,7 +3275,14 @@ void DeclaredRequestValues(const Tools& tools, bool big) {
         const string expression = symbol == "scalar_pre" ? "at(+4, read_s32(s.x9 + 12ull))" :
                                   symbol == "scalar_post" ? "at(+4, read_u8(s.x1))" :
                                   symbol == "scalar_stack" ? "at(+4, read_u64(s.sp))" :
-                                                             "at(+4, read_u64(s.x9 + s.x10))";
+                                  "at(+4, read_u64(abcd::native::AddressArray<1, "
+                                  "abcd::native::GuestField<64>>{s.x9}[s.x10]))";
+        if (symbol == "scalar_index") {
+          const auto load = body.find("GuestField<64>>{s.x9}[s.x10].load_");
+          const auto overwrite = body.find("s.x10 = s.x8;");
+          Require(load < overwrite && overwrite < body.find(expression) &&
+                  body.find(".load_", load) == body.rfind(".load_"), body);
+        }
         Require(inputs.size() == 1 && inputs[0].at("register") == 2 &&
                 inputs[0].at("definition_bits") == (symbol == "scalar_post" ? 32 : 64) &&
                 inputs[0].at("definition_offset") == 4 && inputs[0].at("expression") == expression &&

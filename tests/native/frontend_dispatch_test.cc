@@ -5748,11 +5748,15 @@ int main() {
   Require(table.find("at(+4, read_u64(abcd::native::GuestArray<64>{s.x8}[u32(s.x1)]))") != string::npos,
           table);
   const auto unscaled = read_view("table_stride");
-  Require(unscaled.find("GuestArray<64>") == string::npos, unscaled);
+  Require(unscaled.find("GuestArray<64>") == string::npos &&
+          unscaled.find("at(+4, read_u64(abcd::native::AddressArray<1, abcd::native::GuestField<64>>"
+                        "{s.x8}[u32(s.x1)]))") != string::npos, unscaled);
   const auto element_input = read_view("element_input");
   Require(element_input.find("at(+4, read_u32(elements1[u32(s.x1)]))") != string::npos, element_input);
   const auto element_stride = read_view("element_stride");
-  Require(element_stride.find("elements1[") == string::npos, element_stride);
+  Require(element_stride.find("elements1[") == string::npos &&
+          element_stride.find("at(+4, read_u32(elements1_byte_offsets32[u32(s.x1)]))") != string::npos,
+          element_stride);
   const auto objects = read_view("reply_objects");
   const auto mixed = read_view("reply_mixed");
   Require(mixed.find("base_x19_after_call1.field_0.load_signed_le<64>") != string::npos &&

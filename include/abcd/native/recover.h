@@ -541,7 +541,6 @@ std::vector<artifact::AddressStep> PlanAddressSteps(
     std::span<const artifact::AddressArgument> arguments);
 std::optional<artifact::AddressIndex> LocalIndex(const Operation& op, const RegisterRoles& roles);
 std::optional<artifact::AddressIndex> PhysicalIndex(const Operation& op, const RegisterRoles& roles);
-unsigned ReadingElementBytes(const Operation& op, const RegisterRoles& roles);
 unsigned ReadingIndexStride(const Operation& op, const RegisterRoles& roles);
 void PlanReadingElements(const Flow& flow, const RegisterRoles& roles, ControlLayout& layout);
 void ProjectLocalAddressUses(
