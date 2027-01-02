@@ -1020,6 +1020,10 @@ void ReadingControl(const Tools& tools, bool big) {
   for (auto name : {"pair_conflict", "pair_writeback"})
     Require(body(name).find("EntryRecord") == string::npos, body(name));
   for (auto name : {"loaded_target", "loaded_data", "loaded_replaced"}) {
+    const auto code = body(name);
+    const bool address = string(name) == "loaded_target";
+    Require((code.find("GuestAddressField entry0_field_8{s.x0 + 8ull}") != string::npos) == address &&
+            (code.find("entry0_field_8.load_") != string::npos) == address, code);
     const auto& access = rows.at(name).at("reading").at("entry_bases").front().at("fixed_access");
     Require(access.at("bits") == 64 && access.at("displacement") == 8 &&
             access.at("read") && !access.at("write") &&

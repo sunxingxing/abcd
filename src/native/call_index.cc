@@ -3872,6 +3872,7 @@ void CallIndex::ReadControl(std::size_t index, Flow& flow,
   ReadingOrigins origins{evidence.reading_inputs, evidence.reading_positions,
                          std::get<artifact::VirtualAddress>(functions_[index].start).value, functions_};
   origins.image_relative = model_ == AddressModel::kRebased;
+  if (evidence.prepared_entry) origins.entry_stops = evidence.prepared_entry->stops;
   layout.reading_origins = &origins;
   layout.reading_register = reading_.result;
   // The ABI solve may preserve stack and nonvolatile register names across
@@ -3884,10 +3885,10 @@ void CallIndex::ReadControl(std::size_t index, Flow& flow,
   // Keep the executable stop projection separate. A computed prefix can
   // additionally expose local definitions, even when every jump stays
   // unresolved. Avoid duplicating a plain state-only entry.
-  // Repeated cells have their own declarations. Adjusted bases still
+  // Named fields have their own declarations. Adjusted bases still
   // carry entry evidence when an overlap withdraws the record layout.
   const bool entry_layout = !origins.records.empty() || !origins.entry_deltas.empty() ||
-      std::ranges::any_of(origins.fixed_accesses, [](const auto& field) { return field.sites > 1; }) ||
+      std::ranges::any_of(origins.fixed_accesses, &artifact::ReadingAccess::NamedField) ||
       !origins.entry_arrays.empty();
   if (evidence.prepared_entry && !entry_layout &&
       std::ranges::none_of(layout.scalars.bindings, [](const auto& binding) {

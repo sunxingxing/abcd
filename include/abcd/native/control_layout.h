@@ -642,6 +642,8 @@ struct ReadingOrigins {
   std::uint64_t base;
   std::span<const artifact::Function> functions;
   bool image_relative = false;
+  // Borrowed from the call-free entry proof for this reading only.
+  std::span<const artifact::EntryStop> entry_stops{};
   bool MatchesCall(std::span<const Point> graph, std::size_t site,
                    const artifact::ReadingCall& call, const RegisterRoles& roles) const;
   std::vector<LocalArgument> producers{};

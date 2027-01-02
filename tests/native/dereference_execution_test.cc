@@ -98,7 +98,7 @@ struct Probe {
 
 std::vector<Probe> Probes(bool big) {
   const string order = big ? "be" : "le";
-  const string reload = " = s.load_" + order + "<64>(";
+  const string reload = " = stack_16.load_" + order + "(s);";
   const Step spill{"str x6,[sp]", "", true};
   const Step first{"ldr x7,[sp]", "", true};
   const Step second{"ldr x8,[sp]", "", true};
@@ -320,8 +320,8 @@ std::vector<Probe> Probes(bool big) {
        {{"ldr x6,[x3,#8]"}, spill, first, {"ldr x0,[x7]"}, {"str x5,[x4]"}, second,
         {"ldr x1,[x8,#8]"}},
        {"const u64 loaded_address4" + reload, "s.load_" + order + "<64>(loaded_address4,",
-        "s.store_" + order + "<64>(", "const u64 loaded_address7" + reload,
-        "s.load_" + order + "<64>(loaded_address7 + 8ull,"},
+        "s.store_" + order + "<64>(", "const u64 stack_16_after_store6_read7" + reload,
+        "s.load_" + order + "<64>(stack_16_after_store6_read7 + 8ull,"},
        {"StoredRecord"}, true, Json::array(), {spill_slot, base + 32}},
       // Even a store through the first pointer can alias the spill.
       // The completed write must survive faults at either later load.
@@ -329,8 +329,8 @@ std::vector<Probe> Probes(bool big) {
        {{"ldr x6,[x3,#8]"}, spill, first, {"ldr x0,[x7]"}, {"str x1,[x7]"}, second,
         {"ldr x1,[x8,#8]"}},
        {"const u64 loaded_address4" + reload, "GuestField<64> cell4{loaded_address4};",
-        "cell4.load_" + order + "(s)", "cell4.store_" + order + "(s,", "const u64 loaded_address7" + reload,
-        "s.load_" + order + "<64>(loaded_address7 + 8ull,"},
+        "cell4.load_" + order + "(s)", "cell4.store_" + order + "(s,", "const u64 stack_16_after_store6_read7" + reload,
+        "s.load_" + order + "<64>(stack_16_after_store6_read7 + 8ull,"},
        {"StoredRecord"}, true},
   };
 }
@@ -608,7 +608,7 @@ void CheckRecordArray(const Json& row, const Json& layout, const string& text) {
   Require(position == string::npos, text);
 }
 
-// A pointer can come from a raw slot, an argument field or a nested field.
+// A pointer can come from a raw or named frame slot, an argument field or a nested field.
 // In each case its definition must perform the actual load before the view.
 std::size_t PointerLoad(const string& code, const string& id, const string& order, std::size_t pos = 0) {
   const auto lhs = "constu64loaded_address" + id + "=";
@@ -621,6 +621,7 @@ std::size_t PointerLoad(const string& code, const string& id, const string& orde
   const auto suffix = ".load_" + order + "(s)";
   if (!rhs.ends_with(suffix)) return string::npos;
   const auto name = rhs.substr(0, rhs.size() - suffix.size());
+  if (code.find("GuestFrameSlot<64>" + name + "{") < at) return at;
   return code.find("GuestAddressField" + name + "{") < at ? at : string::npos;
 }
 
@@ -924,7 +925,8 @@ std::vector<string> Export(const string& cli, const std::vector<Probe>& probes, 
           CheckRecordArray(row, layout, text);
     }
     // The batch must not mask a missing dependency with a previous source.
-    if (text.find("GuestField<") != string::npos || text.find("GuestArray<") != string::npos)
+    if (text.find("GuestField<") != string::npos || text.find("GuestArray<") != string::npos ||
+        text.find("GuestFrameSlot<") != string::npos)
       Require(text.find("#include \"abcd/native/guest_field.h\"") != string::npos, text);
     if (text.find("AddressArray<") != string::npos)
       Require(text.find("#include \"abcd/native/address_array.h\"") != string::npos, text);

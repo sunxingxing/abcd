@@ -2309,7 +2309,7 @@ string ReadingField(const native::StructuredFunction& function, const native::Sc
       return "object" + to_string(reg) + "." + FieldIdentifier(offset);
     const auto& fields = plan.reading_origins->fixed_accesses;
     const auto field = std::ranges::lower_bound(fields, reg, {}, &artifact::ReadingAccess::reg);
-    if (field != fields.end() && field->reg == reg && field->sites > 1 &&
+    if (field != fields.end() && field->reg == reg && field->NamedField() &&
         !op.memory.pair && field->member.bits == op.memory.bits &&
         field->member.displacement == offset)
       return EntryFieldName(*field);
@@ -4457,7 +4457,7 @@ native::Result Render(const native::StructuredFunction& function) {
     // Capture the entry address once. Each original load or store still
     // performs its own memory request, including on mutually exclusive paths.
     for (const auto& access : plan.reading_origins->fixed_accesses) {
-      if (access.sites < 2) continue;
+      if (!access.NamedField()) continue;
       const auto& field = access.member;
       emit("  const " + FieldType(field.bits, field.uses.address) + " " + EntryFieldName(access) +
            "{" + Adjusted(Reg(access.reg, 64), field.displacement) + "};\n");

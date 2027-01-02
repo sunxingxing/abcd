@@ -5773,6 +5773,20 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     }
     origins->producers.assign(snapshots.begin(), next);
   }
+  // A cut jump has no SSA consumer. Only the entry proof can identify
+  // its full-width reaching read, including through register copies.
+  if (origins && seen_fields) {
+    for (const auto& stop : origins->entry_stops) {
+      const auto* target = std::get_if<artifact::RegisterDestination>(&stop.destination);
+      if (!target || !target->load || target->load->offset % 4) continue;
+      const auto site = target->load->offset / 4;
+      if (site >= plan.size() || !plan[site].entry_object) continue;
+      const auto& point = flow_.graph[site];
+      if (point.Word(site) == site && point.operation->ScalarOffsetRead() &&
+          point.operation->memory.bits == 64)
+        plan[site].loaded_address = true;
+    }
+  }
   for (auto& binding : plan) {
     binding.left = resolve(binding.left);
     binding.right = resolve(binding.right);
@@ -5801,6 +5815,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       auto member = detail::ReadingMember(op);
       member.displacement = op.AccessDisplacement(origins->EntryDelta(site));
       member.uses.address = plan[site].loaded_address;
+      changed |= member.uses.address;
       origins->fixed_accesses.push_back({reg, member});
     }
   }

@@ -280,6 +280,7 @@ struct ReadingAccess {
   unsigned reg;
   AddressMember member;
   std::size_t sites = 1;
+  bool NamedField() const { return sites > 1 || member.uses.address; }
 };
 struct ReadingRecord {
   unsigned reg;

@@ -7487,6 +7487,9 @@ int main() {
   RunChecked({compiler, "array_reply.o", "-o", "array_reply"});
   RunChecked({"./array_reply"});
   const auto field = read_view("field_base");
+  Require(field.find("GuestAddressField entry6_field_minus_8{s.x6 - 8ull}") != string::npos &&
+          field.find("x6_minus_8_read1 = entry6_field_minus_8.load_le(s)") != string::npos &&
+          field.find("x6_minus_8_read4 = s.load_le<64>(s.x6 - 8ull") != string::npos, field);
   Require(field.find("s.load_le<32>(x6_minus_8_read1 + 4ull") != string::npos &&
           field.find("s.store_le<32>(x6_minus_8_read4 + 4ull") != string::npos, field);
   const auto field_target = read_view("field_target");
@@ -7569,6 +7572,7 @@ int main() {
           reload.find("const u64 sp_plus_8_read4 = s.load_le<64>") != string::npos &&
           reload.find("s.store_le<32>(sp_plus_8_read4 + 4ull") != string::npos, reload);
   Write("reload.cc", R"(
+#include "abcd/native/guest_field.h"
 using u32 = unsigned;
 using u64 = unsigned long long;
 static unsigned step, mode;
@@ -7622,7 +7626,7 @@ int main() {
   return 0;
 }
 )");
-  RunChecked({"ccache", compiler, "-std=c++20", "-c", "reload.cc", "-o", "reload.o"});
+  RunChecked({"ccache", compiler, "-std=c++20", "-I", include, "-c", "reload.cc", "-o", "reload.o"});
   RunChecked({compiler, "reload.o", "-o", "reload"});
   RunChecked({"./reload"});
   for (const auto* name : {"lost_base", "narrow_base"}) {

@@ -1306,6 +1306,27 @@ void DirectCalls() {
   };
   // An unresolved jump ends the prefix. Its source register is not a
   // call, but ordinary memory reads can still have proven entry bases.
+  constexpr unsigned load_pointer = 0xf9400447;  // LDR X7,[X2,#8]
+  for (const auto& target : {inspect({load_pointer, jump7}),
+                             inspect({load_pointer, 0xaa0703e8, jump8})}) {
+    CHECK(target.prepared_entry && target.summary.calls.empty());
+    CHECK(target.reading_addresses.accesses.size() == 1);
+    const auto& field = target.reading_addresses.accesses.front();
+    CHECK(field.reg == 2 && field.sites == 1 && field.member.uses.address);
+    CHECK(target.reading.find("GuestAddressField entry2_field_8{s.x2 + 8ull}") != std::string::npos);
+    CHECK(target.reading.find("entry2_field_8.load_le(s)") != std::string::npos);
+    CHECK(target.verification.open_paths.ordered_fault_steps == 1);
+  }
+  for (const auto& other : {inspect({load_pointer, jump8}),
+                            inspect({0xb9400447, jump7}),  // W7, no full-width identity
+                            inspect({load_pointer, 0xb4000040, 0xaa0103e7, jump7}),
+                            inspect({load_pointer, 0xaa0103e7, jump7})})
+    CHECK(other.reading.find("entry2_field_8") == std::string::npos);
+  // X7 also supplies an address when the transfer uses an unrelated register.
+  const auto dereference = inspect({load_pointer, 0xb94000e3, jump8});  // LDR W3,[X7]
+  CHECK(dereference.reading.find("GuestAddressField entry2_field_8{") != std::string::npos);
+  CHECK(dereference.reading.find("entry2_field_8.load_le(s)") != std::string::npos);
+  CHECK(dereference.verification.open_paths.ordered_fault_steps == 2);
   constexpr unsigned indexed = 0xf8617807;  // LDR X7,[X0,X1,LSL #3]
   const auto array = inspect({indexed, jump7});
   CHECK(array.prepared_entry && array.reading_jumps.size() == 1);
