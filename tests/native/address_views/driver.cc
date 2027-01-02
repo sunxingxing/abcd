@@ -354,6 +354,10 @@ int main(int argc, char** argv) try {
        .result_bits = 64, .pair_writeback = -16},
       {.body = "ldpsw x0,x1,[x3,#4]!", .faults = FaultOrder::PairLoad, .field_bits = 32,
        .result_bits = 64, .transfer_offset = 4, .pair_writeback = 4},
+      {.body = "ldpsw x0,x1,[x3,#4]!\nadd x0,x0,x1", .faults = FaultOrder::PairSum, .field_bits = 32,
+       .result_bits = 64, .transfer_offset = 4, .pair_writeback = 4},
+      {.body = "ldpsw x0,x1,[x3],#8\nadd x0,x0,x1", .faults = FaultOrder::PairSum, .field_bits = 32,
+       .result_bits = 64, .pair_writeback = 8},
       {.body = "stp w0,w1,[x3],#8", .faults = FaultOrder::PairStore, .field_bits = 32, .pair_writeback = 8},
       {.body = "stp x0,x1,[x3,#8]!", .faults = FaultOrder::PairStore, .field_bits = 64,
        .transfer_offset = 8, .pair_writeback = 8},
@@ -548,7 +552,11 @@ int main(int argc, char** argv) try {
       } else {
         Require(!row.contains("field_extensions"), row.dump());
       }
-      string operation = live || probe.faults == FaultOrder::PairLoad ? "s.load_pair_" : "s.store_pair_";
+      const bool sum = probe.faults == FaultOrder::PairSum;
+      if (sum)
+        Require(text.find("u64(int(pair_at_1[0]))") != string::npos &&
+                text.find("u64(int(pair_at_1[1]))") != string::npos, text);
+      string operation = live || sum || probe.faults == FaultOrder::PairLoad ? "s.load_pair_" : "s.store_pair_";
       if (live)
         Require(text.find("s.x2 = value1;") < text.find(operation) &&
                     text.find(" ^ value1") != string::npos, text);

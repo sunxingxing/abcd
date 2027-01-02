@@ -13388,7 +13388,24 @@ void TestPairComponentIdentity() {
   const auto changed = recover({pair, update, sum, ret});
   CHECK(changed.find("u64(pair_at_1[0])") != std::string::npos);
   CHECK(changed.find("u64(pair_at_1[0])") == changed.rfind("u64(pair_at_1[0])"));
-  CHECK(recover({signed_words, sum, ret}).find("pair_at_") == std::string::npos);
+  // A raw memory word must never serve as the full-width register.
+  const auto extended = recover({signed_words, sum, ret});
+  CHECK(extended.find("u64(pair_at_") == std::string::npos);
+  CHECK(extended.find("u64(int(pair_at_1[0]))+u64(int(pair_at_1[1]))") != std::string::npos);
+  const auto low_words = recover({signed_words, 0x0b090100u, ret});  // ADD W0,W8,W9
+  CHECK(low_words.find("u32(pair_at_1[0])+u32(pair_at_1[1])") != std::string::npos);
+  const auto signed_scoped = recover({0xb4000062u, signed_words, sum, ret});
+  CHECK(signed_scoped.find("u64pair_at_2[2];") != std::string::npos);
+  CHECK(signed_scoped.find("u64(int(pair_at_2[0]))+u64(int(pair_at_2[1]))") != std::string::npos);
+  const auto signed_kill = recover({signed_words, clear, sum, ret});
+  // Both register publications extend the word, but only X9's
+  // component may still supply the sum after W8 is overwritten.
+  const auto published = signed_kill.find("s.x9=u64(int(pair_at_1[1]));");
+  CHECK(signed_kill.find("s.x8=u64(int(pair_at_1[0]));") < published);
+  CHECK(published != std::string::npos);
+  CHECK(signed_kill.find("pair_at_1[0]", published) == std::string::npos);
+  CHECK(signed_kill.find("s.x8=0u;returnu64(int(pair_at_1[1]));", published) != std::string::npos);
+  CHECK(recover({signed_words, 0xb4000042u, words, sum, ret}).find("pair_at_") == std::string::npos);
   CHECK(recover({0xb4000042u, pair, sum, ret}).find("pair_at_") == std::string::npos);
   // A single fallthrough carries both halves, but a write kills just its lane.
   const auto guarded = recover({pair, 0xb4000042u, sum, ret});

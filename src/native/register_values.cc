@@ -483,9 +483,12 @@ struct EffectOperands {
 };
 
 bool PairLoad(const Operation& op, const EffectOperands& effect) {
+  // Each lane is a distinct register definition. A signed word pair
+  // retains the raw memory width until a consumer requests its value.
+  const bool supported = op.memory.sign ? op.memory.bits == 32 && op.bits == 64
+                                        : op.memory.bits == op.bits;
   return op.op == Op::kLoad && op.memory.pair && effect.preserved &&
-         op.PlainIntegerTransfer() && !op.memory.sign && op.memory.bits == op.bits &&
-         op.dst != op.memory.second;
+         op.PlainIntegerTransfer() && supported && op.dst != op.memory.second;
 }
 
 // A reading projection has physical calls but no trusted call summaries.

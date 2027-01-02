@@ -230,13 +230,18 @@ void transfer(Procedure run, unsigned store_bits, unsigned bits, unsigned displa
   }
 }
 void paired(Procedure run, bool load, unsigned bits, unsigned result_bits,
-            unsigned offset, int writeback, bool big, bool computed) {
+            unsigned offset, int writeback, bool big, bool computed, bool sum) {
   const unsigned width = bits / 8;
+  // Vary each lane's sign independently in both byte orders.
+  const unsigned patterns = sum ? 4 : 1;
+  for (unsigned pattern = 0; pattern < patterns; ++pattern)
   for (int fault : {-1, 0, 1}) {
     RegisterState state;
     const auto start = state.x3 + offset;
-    for (unsigned i = 0; i < 2 * width; ++i)
-      state.memory.at(start + i) = (i < width ? 0x80 : 0x40) + i;
+    for (unsigned i = 0; i < 2 * width; ++i) {
+      const bool negative = sum ? (pattern & (1u << (i / width))) != 0 : i < width;
+      state.memory.at(start + i) = (negative ? 0x80 : 0x40) + i;
+    }
     auto expected = state;
     if (computed && load) {
       ++expected.x2;
@@ -267,6 +272,7 @@ void paired(Procedure run, bool load, unsigned bits, unsigned result_bits,
     if (fault < 0) {
       expected.x3 += writeback;
       if (computed && load) expected.x0 ^= expected.x2;
+      if (sum) expected.x0 += expected.x1;
     }
     state.fault = fault;
     try {
@@ -297,12 +303,13 @@ int main() {
     const auto& probe = cases[i];
     const auto order = probe.faults;
     const bool computed = order == FaultOrder::ComputedPairStore || order == FaultOrder::LiveAcrossPairLoad;
-    const bool load = order == FaultOrder::PairLoad || order == FaultOrder::LiveAcrossPairLoad;
+    const bool sum = order == FaultOrder::PairSum;
+    const bool load = order == FaultOrder::PairLoad || order == FaultOrder::LiveAcrossPairLoad || sum;
     const bool pair = load || order == FaultOrder::PairStore || order == FaultOrder::ComputedPairStore;
     if (pair)
       out << "  paired(" << id << ", " << load << ", "
           << probe.field_bits << ", " << probe.result_bits << ", " << probe.transfer_offset
-          << ", " << probe.pair_writeback << ", " << big << ", " << computed << ");\n";
+          << ", " << probe.pair_writeback << ", " << big << ", " << computed << ", " << sum << ");\n";
     else if (order == FaultOrder::AliasedReload)
       out << "  aliased_reload(" << id << ");\n";
     else if (order == FaultOrder::RepeatedLoad || order == FaultOrder::RepeatedStore)

@@ -1224,8 +1224,11 @@ string PairName(std::size_t site) { return "pair_at_" + to_string(site + 1); }
 string PairValue(const native::StructuredFunction& function,
                  const native::ScalarPlan::PairRead& pair, unsigned bits) {
   auto value = PairName(pair.producer) + "[" + to_string(pair.component) + "]";
-  if (bits == 64 && function.graph[pair.producer].operation->bits == 32)
-    value = "u32(" + value + ")";
+  const auto& load = *function.graph[pair.producer].operation;
+  // Both the local pair and the outer-scope snapshot hold memory
+  // elements. Reconstruct the register before any wide use.
+  if (bits == 64 && load.memory.bits == 32)
+    value = load.memory.sign ? SignedView(load.memory.bits, value) : "u32(" + value + ")";
   return "u" + to_string(bits) + "(" + value + ")";
 }
 

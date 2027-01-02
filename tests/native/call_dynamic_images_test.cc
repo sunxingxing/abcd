@@ -3010,6 +3010,7 @@ void DeclaredRequestValues(const Tools& tools, bool big) {
            Function("pair_replace", "ldp w3,w4,[sp,#8]\nmov w3,#9\nb " + target) +
            Function("pair_partial", "cbz x8,1f\nldp x4,x5,[x9]\n1: b " + target) +
            Function("pair_one", "ldp x10,x2,[x9]\nb " + target) +
+           Function("pair_signed", "nop\nldpsw x4,x2,[x9,#8]!\nb " + target) +
            Function("pair_pre", "ldp xzr,x2,[x9,#16]!\nb " + target) +
            Function("pair_post", "ldp xzr,x2,[x9],#16\nb " + target) +
            Function("pair_merge", "ldp x10,x2,[x9]\ncbz x8,1f\nnop\n1: b " + target) +
@@ -3055,7 +3056,7 @@ void DeclaredRequestValues(const Tools& tools, bool big) {
     if (link == Link::kEntry) args.push_back("-Bsymbolic-functions");
     RunChecked(args);
     const auto rows = Export(tools, path, path + "-out", 3);
-    Require(rows.size() == (imported ? 30 : 31) && (imported || rows.back().contains("scalar_projection")), rows.dump());
+    Require(rows.size() == (imported ? 31 : 32) && (imported || rows.back().contains("scalar_projection")), rows.dump());
     unsigned function_index = 0;
     for (const auto& row : rows) {
       const auto index = function_index++;
@@ -3082,6 +3083,15 @@ void DeclaredRequestValues(const Tools& tools, bool big) {
       if (symbol == "prepared_kill") {
         Require(sites.size() == 2 && !first.contains("pre_transfer_values") &&
                 sites.back().at("pre_transfer_values").front().at("expression") == "at(+8, s.x9 + 4ull)", body);
+        continue;
+      }
+      if (symbol == "pair_signed") {
+        Require(first.contains("pre_transfer_values"), body);
+        const auto& inputs = first.at("pre_transfer_values");
+        Require(inputs.size() == 2 && inputs[0].at("register") == 2 && inputs[1].at("register") == 4 &&
+                inputs[0].at("definition_bits") == 64 && inputs[1].at("definition_bits") == 64 &&
+                inputs[0].at("expression") == "at(+4, read_s32(s.x9 + 12ull))" &&
+                inputs[1].at("expression") == "at(+4, read_s32(s.x9 + 8ull))", body);
         continue;
       }
       if (symbol == "pair_values" || symbol == "pair_replace" || symbol == "pair_one" ||
