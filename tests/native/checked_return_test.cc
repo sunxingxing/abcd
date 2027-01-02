@@ -204,6 +204,24 @@ begin separated_writer
   ret
 finish separated_writer
 
+begin multiple_writer
+  sub sp,sp,#32
+  str x30,[sp,#8]
+  strb w2,[sp,#7]
+  strb w2,[sp,#16]
+  add x0,sp,#7
+  cbz x3,1f
+  add x0,sp,#16
+  tbz x3,#1,1f
+  add x0,sp,#23
+1:
+  bl writer
+  ldrb w0,[sp,#7]
+  ldr x30,[sp,#8]
+  add sp,sp,#32
+  ret
+finish multiple_writer
+
 .macro call_save name, child, indirect
 begin \name
   sub sp,sp,#16
@@ -445,8 +463,9 @@ int main() {
   for (auto [run, branch] : {std::pair{run_translated, 0}, std::pair{run_local, 0},
                              std::pair{run_register, 0}, std::pair{run_joined, 0},
                              std::pair{run_joined, 1}, std::pair{run_separated, 0},
-                             std::pair{run_separated, 1}}) {
-    const bool choice = run == run_joined || run == run_separated;
+                             std::pair{run_separated, 1}, std::pair{run_multiple, 0},
+                             std::pair{run_multiple, 1}, std::pair{run_multiple, 2}}) {
+    const bool choice = run == run_joined || run == run_separated || run == run_multiple;
     for (int fault = -1; fault < (choice ? 7 : 6); ++fault) {
       RegisterState initial;
       initial.x3 = branch;
@@ -454,14 +473,16 @@ int main() {
       initial.x2 = 245;
       auto expected = initial, actual = initial;
       const auto want = outcome(expected, [run, choice](RegisterState& s) {
-        const auto frame = run == run_separated ? 32 : 16;
-        const auto alternative = run == run_separated ? 16 : 6;
+        const auto frame = run == run_separated || run == run_multiple ? 32 : 16;
+        const auto alternative = frame == 32 ? 16 : 6;
         s.sp -= frame;
         s.store_le<64>(s.sp + 8, s.x30, true, false);
         s.store_le<8>(s.sp + 7, s.x2, true, false);
         if (choice) s.store_le<8>(s.sp + alternative, s.x2, true, false);
         s.x0 = s.sp + (choice && s.x3 ? alternative : 7);
-        reference_writer(s, run == run_separated ? separated_return_pc :
+        if (run == run_multiple && (s.x3 & 2)) s.x0 = s.sp + 23;
+        reference_writer(s, run == run_multiple ? multiple_return_pc :
+                            run == run_separated ? separated_return_pc :
                             run == run_joined ? joined_return_pc :
                             run == run_register ? register_return_pc :
                             run == run_translated ? translated_return_pc : local_return_pc);
@@ -804,6 +825,9 @@ void Recover(const string& image, std::ostream& out, Bodies& bodies, bool strict
     const auto separated = slots.at("separated_writer");
     const auto separated_result = backend.Recover(separated);
     Require(std::holds_alternative<artifact::Source>(separated_result), "save between disjoint writes rejected");
+    const auto multiple = slots.at("multiple_writer");
+    const auto multiple_result = backend.Recover(multiple);
+    Require(std::holds_alternative<artifact::Source>(multiple_result), "save below interior writes rejected");
     const auto via = slots.at("register_writer");
     const auto via_result = backend.Recover(via);
     Require(std::holds_alternative<artifact::Source>(via_result), "safe indirect frame writer rejected");
@@ -831,6 +855,9 @@ void Recover(const string& image, std::ostream& out, Bodies& bodies, bool strict
           << ";\nconstexpr u64 translated_return_pc = " << translated_start + 20 << "ull;\n";
       const auto joined_start = std::get<artifact::VirtualAddress>(backend.Functions()[joined].start).value;
       const auto separated_start = std::get<artifact::VirtualAddress>(backend.Functions()[separated].start).value;
+      const auto multiple_start = std::get<artifact::VirtualAddress>(backend.Functions()[multiple].start).value;
+      out << std::get<artifact::Source>(multiple_result).text << "\nconstexpr auto run_multiple = function_" << multiple
+          << ";\nconstexpr u64 multiple_return_pc = " << multiple_start + 40 << "ull;\n";
       out << std::get<artifact::Source>(separated_result).text << "\nconstexpr auto run_separated = function_" << separated
           << ";\nconstexpr u64 separated_return_pc = " << separated_start + 32 << "ull;\n";
       out << std::get<artifact::Source>(joined_result).text << "\nconstexpr auto run_joined = function_" << joined

@@ -1001,24 +1001,37 @@ class RegisterValues {
   struct FrameBounds {
     std::int64_t low = INT64_MAX, high = INT64_MIN;
     bool complete = true, solved = false;
-    bool endpoints_only = true;
+    std::int64_t inner_low = INT64_MAX, inner_high = INT64_MIN;
 
     void Include(std::int64_t offset) {
-      // A third distinct value invalidates the proof even if it becomes
-      // a new extreme. The previous extreme is now an interior value.
-      if (low < high && offset != low && offset != high) endpoints_only = false;
+      // Retain the two smallest and two largest distinct values. When
+      // an extreme moves, its old value becomes an interior candidate.
+      if (low < high && offset != low && offset != high) {
+        const auto interior = std::clamp(offset, low, high);
+        inner_low = std::min(inner_low, interior);
+        inner_high = std::max(inner_high, interior);
+      }
       low = std::min(low, offset);
       high = std::max(high, offset);
     }
 
     void Publish(const Read& read, RegisterFacts& result) const {
       if (low > high) return;
+      using Extent = RegisterFacts::FrameExtent;
+      const auto extent = !complete || low == high ? Extent::kContinuous :
+                          inner_low > inner_high ? Extent::kEndpoints : Extent::kWithInterior;
       result.reads.push_back({.instruction = read.instruction, .value = static_cast<std::uint64_t>(low),
                               .purpose = complete ? Purpose::kFrameMinimum : Purpose::kPossibleFrameMinimum,
-                              .argument = read.argument, .frame_endpoints_only = complete && endpoints_only && low < high});
+                              .argument = read.argument, .frame_extent = extent});
       result.reads.push_back({read.instruction, static_cast<std::uint64_t>(high),
                               complete ? Purpose::kFrameMaximum : Purpose::kPossibleFrameMaximum,
                               read.argument});
+      if (extent == Extent::kWithInterior) {
+        result.reads.push_back({read.instruction, static_cast<std::uint64_t>(inner_low),
+                                Purpose::kFrameInteriorMinimum, read.argument});
+        result.reads.push_back({read.instruction, static_cast<std::uint64_t>(inner_high),
+                                Purpose::kFrameInteriorMaximum, read.argument});
+      }
     }
   };
 
@@ -1065,9 +1078,14 @@ class RegisterValues {
             range = {INT64_MIN, INT64_MAX, false};
             continue;
           }
-          range.endpoints_only &= input.endpoints_only;
           range.Include(*low);
           range.Include(*high);
+          // Ordered translation of both extremes proves the interior
+          // cannot overflow. Interior points stay interior in a union.
+          if (input.inner_low <= input.inner_high) {
+            range.Include(input.inner_low + delta);
+            range.Include(input.inner_high + delta);
+          }
         }
       }
       if (range.low > range.high) range.complete = false;
@@ -7547,6 +7565,7 @@ const RegisterFacts::Read* RegisterFacts::Find(std::size_t instruction,
         ((purpose != Purpose::kFrameArgument && purpose != Purpose::kPossibleFrameMinimum &&
           purpose != Purpose::kPossibleFrameMaximum &&
           purpose != Purpose::kFrameMinimum && purpose != Purpose::kFrameMaximum &&
+          purpose != Purpose::kFrameInteriorMinimum && purpose != Purpose::kFrameInteriorMaximum &&
           purpose != Purpose::kForwardedAddress &&
           purpose != Purpose::kDerivedArgument && purpose != Purpose::kForwardedWord &&
           purpose != Purpose::kAddressUpdate && purpose != Purpose::kEnvironmentConstant &&

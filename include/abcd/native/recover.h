@@ -104,6 +104,7 @@ struct RegisterFacts {
   enum class Purpose {
     kStackIndex, kCallTarget, kFrameBase, kUnwindFrame, kAddressIndex, kLinkSite, kForwardedAddress,
     kFrameArgument, kPossibleFrameMinimum, kPossibleFrameMaximum, kFrameMinimum, kFrameMaximum,
+    kFrameInteriorMinimum, kFrameInteriorMaximum,
     kStoredInput, kDerivedArgument, kForwardedWord, kAddressUpdate, kEntryTarget,
     kCodeArgument, kPointerSlot, kPointerIndex, kPointerTable, kCallbackInput, kTargetLoad,
     kEntryAddress, kEntryAnchor, kTargetSource, kTableIndexUpper, kTableBaseLoad, kTableEntryBase,
@@ -111,6 +112,7 @@ struct RegisterFacts {
     kEnvironmentConstant, kEnvironmentInput, kStopConstant, kForwardedConstant, kFrameCallbackInput,
     kIsolatedFrameCallbackInput, kPreservedTargetLoad, kPartialIndex
   };
+  enum class FrameExtent : std::uint8_t { kContinuous, kEndpoints, kWithInterior };
   struct Read {
     std::size_t instruction;
     std::uint64_t value;
@@ -120,7 +122,7 @@ struct RegisterFacts {
     // of normal-return register preservation on every incoming path.
     bool independent_target = false;
     artifact::LoadPart part = artifact::LoadPart::kSingle;  // Target load observations only.
-    bool frame_endpoints_only = false;  // Closed kFrameMinimum with two distinct alternatives.
+    FrameExtent frame_extent = FrameExtent::kContinuous;  // Closed kFrameMinimum only.
   };
   std::vector<Read> reads;
   // kPartialIndex owns only integer bits, never a frame or pointer proof.
@@ -145,7 +147,7 @@ struct RegisterFacts {
     std::uint32_t possible = 0;
   };
   // Visit inclusive base offsets. Separate endpoints may exclude an
-  // untouched save, but neither alternative is a definite write.
+  // untouched save. No part of a split range is a definite write.
   template<class Accept>
   bool VisitFrameOffsets(const Read& base, Accept accept) const {
     const auto first = std::bit_cast<std::int64_t>(base.value);
@@ -157,9 +159,17 @@ struct RegisterFacts {
     if (!upper) return false;
     const auto last = std::bit_cast<std::int64_t>(*upper);
     if (first > last) return false;
-    if (!open && base.frame_endpoints_only && first != last)
-      return accept(first, first) && accept(last, last);
-    return accept(first, last);
+    if (open || base.frame_extent == FrameExtent::kContinuous) return accept(first, last);
+    if (first == last || !accept(first, first)) return false;
+    if (base.frame_extent == FrameExtent::kWithInterior) {
+      const auto low = At(base.instruction, Purpose::kFrameInteriorMinimum, base.argument);
+      const auto high = At(base.instruction, Purpose::kFrameInteriorMaximum, base.argument);
+      if (!low || !high) return false;
+      const auto begin = std::bit_cast<std::int64_t>(*low);
+      const auto end = std::bit_cast<std::int64_t>(*high);
+      if (begin <= first || begin > end || end >= last || !accept(begin, end)) return false;
+    }
+    return accept(last, last);
   }
   // Open joins contribute only their known frame leaves. The caller must
   // explicitly accept unknown addresses as well as the reported interval.

@@ -60,6 +60,13 @@ Examples Mixed() {
       {"two_origins", "strb w1,[x4,#1]\nstrb w2,[x3,#7]\nadd x0,x1,x2\nret"},
       {"different_slots", gap + "mov x3,sp\nadd x4,sp,#15\nbl two_origins\n" + restore_gap},
       {"equal_slots", gap + "mov x3,sp\nadd x4,sp,#6\nbl two_origins\n" + restore_gap},
+      // Both arguments share the same extremes. The second interior
+      // address must not borrow the first argument's disjointness.
+      {"two_interiors", gap + "mov x3,sp\nmov x4,sp\ncbz x2,1f\nadd x3,sp,#16\nadd x4,sp,#15\n"
+                              "1: cbz x0,2f\nadd x3,sp,#24\nadd x4,sp,#24\n2: bl two_origins\n" + restore_gap},
+      {"second_interior_hit", gap + "mov x3,sp\nmov x4,sp\ncbz x2,1f\nadd x3,sp,#16\nadd x4,sp,#14\n"
+                                   "1: cbz x0,2f\nadd x3,sp,#24\nadd x4,sp,#24\n2: bl two_origins\n" + restore_gap,
+       unproven, {}, "two_origins", 40},
       {"first_slot_alias", gap + "add x3,sp,#1\nadd x4,sp,#15\nbl two_origins\n" + restore_gap,
        unproven, {}, "two_origins", 16},
       {"second_slot_alias", gap + "mov x3,sp\nadd x4,sp,#14\nbl two_origins\n" + restore_gap,
@@ -128,6 +135,18 @@ Examples Mixed() {
       {"interior_hit", gap + "mov x3,sp\ncbz x2,1f\nadd x3,sp,#12\n1: cbz x0,2f\n"
                               "add x3,sp,#4\n2: bl single\n" + restore_gap,
        unproven, {}, "single", 28},
+      {"interior_shift", gap + "add x3,sp,#24\ncbz x2,1f\nadd x3,sp,#4\n1: cbz x0,2f\n"
+                                "add x3,sp,#16\n2: cbz x5,3f\nadd x3,sp,#20\n3: sub x3,x3,#4\n"
+                                "adr x9,single\nblr x9\n" + restore_gap},
+      {"interior_shift_hit", gap + "add x3,sp,#24\ncbz x2,1f\nadd x3,sp,#4\n1: cbz x0,2f\n"
+                                    "add x3,sp,#15\n2: cbz x5,3f\nadd x3,sp,#20\n3: sub x3,x3,#4\n"
+                                    "bl single\n" + restore_gap, unproven, {}, "single", 40},
+      {"byte_writer", "strb w1,[x3]\nret"},
+      {"upper_gap", gap + "add x3,sp,#7\ncbz x2,1f\nmov x3,sp\n1: cbz x0,2f\n"
+                           "add x3,sp,#16\n2: bl byte_writer\n" + restore_gap},
+      {"upper_gap_hit", gap + "add x3,sp,#8\ncbz x2,1f\nmov x3,sp\n1: cbz x0,2f\n"
+                               "add x3,sp,#16\n2: bl byte_writer\n" + restore_gap,
+       unproven, {}, "byte_writer", 28},
       {"single_call", save_link + "bl single\n" + restore_link, unproven, {30}, "single", 4},
       {"choice_select", gap + "add x3,sp,#12\nadd x8,sp,#20\ncmp x2,#0\ncsel x3,x3,x8,eq\n"
                               "bl single\n" + restore_gap},
@@ -263,6 +282,9 @@ Examples Mixed() {
       {"raw_split", "stp w1,w2,[x3],#8\nstrb w1,[x4,#2]\nret"},
       {"raw_separated", gap + "mov x3,sp\ncbz x0,1f\nadd x3,sp,#16\n1: bl raw_split\n" + restore_gap,
        unproven, {30}, "raw_split", 20},
+      {"raw_interior", gap + "mov x3,sp\ncbz x0,1f\nadd x3,sp,#16\n1: cbz x2,2f\n"
+                             "add x3,sp,#24\n2: bl raw_split\n" + restore_gap,
+       unproven, {30}, "raw_split", 28},
       {"raw_separated_hit", gap + "add x3,sp,#1\ncbz x0,1f\nadd x3,sp,#16\n1: bl raw_split\n" + restore_gap,
        unproven, {}, "raw_split", 20},
       {"raw_local", save_link + "add x3,sp,#8\nbl raw_split\n" + restore_link,
@@ -2143,6 +2165,14 @@ int main(int argc, char** argv) try {
     for (unsigned i = 0; i < count; ++i) body += "add x3,x3,#1\n";
     body += "sub x3,x3,#" + std::to_string(count - 8) + "\nbl writer\n" + restore_link;
     chains.push_back({"chain" + std::to_string(count), body});
+    // Every new maximum moves the old maximum into the interior.
+    // The first candidate is below the save, the others above it.
+    string choices = "sub sp,sp,#1024\nstr x30,[sp,#8]\nmov x3,sp\n";
+    for (unsigned i = 1; i < count; ++i)
+      choices += "cmp x2,#" + std::to_string(i) + "\nadd x8,sp,#" +
+                 std::to_string(15 + i) + "\ncsel x3,x8,x3,eq\n";
+    choices += "bl writer\nldr x30,[sp,#8]\nadd sp,sp,#1024\nret";
+    chains.push_back({"choices" + std::to_string(count), choices});
   }
   Check(cli, "chains", chains);
   // Conditional bodies alone do not satisfy even the non-strict export.
