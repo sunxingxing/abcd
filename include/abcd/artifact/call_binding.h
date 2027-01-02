@@ -250,6 +250,13 @@ struct BindingDescription {
   bool conflicting = false;
 };
 BindingDescription DescribeBinding(const ReadingCall& call);
+// Index in this summary only. The static label describes the missing
+// implementation proof, never a runtime binding.
+struct UnboundCallSite {
+  std::size_t call_index;
+  std::string_view binding;
+};
+std::optional<UnboundCallSite> DescribeUnboundCall(const Failure&, const CallSummary&);
 
 // Borrow one image's immutable route and action arrays together. A table
 // proves metadata only, not the post-unwind state or executable handler.

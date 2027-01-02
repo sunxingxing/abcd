@@ -40,13 +40,29 @@ int main(int argc, char** argv) try {
       ".inst 0xd503233f; blr x9; ret",
       "str x30,[sp,#-16]!; bl f7; ldr x30,[sp],#16; ret",
       "b f18", "str x1,[x0]; dmb ish; ret",
-      "str x30,[sp,#-16]!; bl f18; ldr x30,[sp],#16; ret"});
+      "str x30,[sp,#-16]!; bl f18; ldr x30,[sp],#16; ret",
+      "str x30,[sp,#-16]!; bl f9; bl missing; bl other; ldr x30,[sp],#16; ret",
+      "b missing", "b f20"});
+  const auto imported = [](unsigned site) {
+    return Json{{"call_index", site}, {"binding", "import"}};
+  };
+  for (unsigned i : {2, 20, 21}) {
+    const auto& row = rows.at(i);
+    const unsigned site = i == 20 ? 1 : 0;
+    Require(row.contains("call_blocker") && row.at("call_blocker") == imported(site), row.dump());
+    const auto& call = row.at("call_summary").at("calls").at(site);
+    Require(call.at("link_symbol").at("name") == "missing" && call.at("tail") == (i == 21) &&
+            call.at("byte_offset") == row.at("byte_offset") && !row.contains("source"), row.dump());
+  }
+  for (unsigned i : {0, 4, 7, 9, 12, 13, 22})
+    Require(!rows.at(i).contains("call_blocker"), rows.at(i).dump());
   for (const auto& row : rows)
     Require(row.contains("callee_dependency") == (row.value("refused", "") == "unproven_callee"), row.dump());
   const auto edge = [&](unsigned i) -> const Json& { return rows.at(i).at("callee_dependency"); };
   for (unsigned i : {0, 1, 3})
     Require(edge(i) == Json{{"function", i ? 2 : 1}, {"endpoint", 2}, {"status", "refused"},
-                            {"reason", "unresolved_call_target"}}, edge(i).dump());
+                            {"reason", "unresolved_call_target"}, {"endpoint_call", imported(0)}}, edge(i).dump());
+  Require(edge(22).at("endpoint") == 20 && edge(22).at("endpoint_call") == imported(1), edge(22).dump());
   for (unsigned i : {4, 5, 14})
     Require(edge(i) == Json{{"function", i == 5 ? 4 : 5}, {"status", "dependency_cycle"}}, edge(i).dump());
   // Ordinary callers still have a live link save across the write.
@@ -73,7 +89,8 @@ int main(int argc, char** argv) try {
         calls[i] = i == stop ? "bl missing; ret" : "b f" + std::to_string(reverse ? i - 1 : i + 1);
       const auto chain = recover(calls);
       for (unsigned i = 0; i <= size; ++i)
-        if (i != stop) Require(chain.at(i).at("callee_dependency").at("endpoint") == stop,
+        if (i != stop) Require(chain.at(i).at("callee_dependency").at("endpoint") == stop &&
+                               chain.at(i).at("callee_dependency").at("endpoint_call") == imported(0),
                                "wrong endpoint at " + std::to_string(i));
     }
   }

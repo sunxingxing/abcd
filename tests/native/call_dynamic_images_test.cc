@@ -4092,6 +4092,8 @@ void DefinedProcedures(const Tools& tools, bool big) {
     const auto rows = Export(tools, path, path + "-out", 3);
     Require(rows.size() == 2 && rows[0].at("symbol") == "caller" &&
             rows[0].at("refused") == "unresolved_call_target", rows.dump());
+    Require(rows[0].at("call_blocker") == Json{{"call_index", 0},
+            {"binding", valid ? "image_definition" : "transfer_only"}}, rows[0].dump());
     const auto& calls = rows[0].at("call_summary").at("calls");
     Require(calls.size() == 2, calls.dump());
     for (const auto& edge : calls) {
@@ -4154,6 +4156,8 @@ void DefinedProcedures(const Tools& tools, bool big) {
       const auto path = name + "-resolver-" + variant;
       Write(path, input.bytes);
       const auto rows = Export(tools, path, path + "-out", 3);
+      Require(rows.at(0).at("call_blocker") == Json{{"call_index", 0},
+              {"binding", valid ? "resolver_result" : "transfer_only"}}, rows.at(0).dump());
       const auto& calls = rows.at(0).at("call_summary").at("calls");
       Require(calls.size() == 2 && !rows.at(0).contains("source"), rows.dump());
       for (const auto& edge : calls) {
@@ -5279,6 +5283,8 @@ void DynamicImages(const Tools& tools, bool register_call) {
   Require(results.at(0).at("refused") == "preemptible_call_target" && results.at(1).contains("source"),
           "public: " + results.dump());
   const auto& public_edge = results.at(0).at("call_summary").at("calls").at(0);
+  Require(results.at(0).at("call_blocker") == Json{{"call_index", 0}, {"binding", "preemptible"}},
+          results.at(0).dump());
   const auto local_reading = [](const string& folder, const Json& row) {
     Require(row.contains("conditional_reading") && !row.contains("source") &&
             !row.contains("checked_return"), row.dump());

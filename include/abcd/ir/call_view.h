@@ -80,6 +80,10 @@ enum class TargetOwner : std::uint8_t { kUnknown, kInternal, kExternal };
 // A local veneer can forward to a symbol whose implementation is unknown.
 enum class Implementation : std::uint8_t { kUnknown, kLocalEntry, kPreemptible };
 
+// A proven first hop may defer implementation selection to another stage.
+// A definition names a candidate, a resolver produces a value at runtime.
+enum class CallIndirection : std::uint8_t { kNone, kImport, kDefinition, kResolver };
+
 // A resolved first hop is not an exhaustive set of implementations.
 // These facts carry no effect, termination or calling-convention guarantees.
 enum class AddressProof : std::uint8_t { kUnknown, kEncoded, kRelocation, kDataFlow, kConditionalDataFlow };
@@ -89,6 +93,7 @@ struct CallBinding {
   TargetOwner first_hop = TargetOwner::kUnknown;
   TargetOwner linkage = TargetOwner::kUnknown;
   Implementation implementation = Implementation::kUnknown;
+  CallIndirection indirection = CallIndirection::kNone;
 
   constexpr bool ExactTransfer() const {
     return address == AddressProof::kEncoded || address == AddressProof::kRelocation ||
@@ -96,7 +101,8 @@ struct CallBinding {
   }
   constexpr bool ExactLocalEntry() const {
     return ExactTransfer() && first_hop == TargetOwner::kInternal &&
-           linkage != TargetOwner::kExternal && implementation == Implementation::kLocalEntry;
+           linkage != TargetOwner::kExternal && indirection == CallIndirection::kNone &&
+           implementation == Implementation::kLocalEntry;
   }
   constexpr bool ReadsTarget() const { return source == TargetSource::kIndirect; }
 };

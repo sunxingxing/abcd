@@ -4282,11 +4282,15 @@ struct CallBlocker {
   std::string_view reason;
   std::size_t next = SIZE_MAX;
   std::size_t endpoint = SIZE_MAX;
+  std::optional<artifact::UnboundCallSite> site;
   State state = State::kNew;
 
   void Observe(const artifact::Failure& failure, const artifact::CallSummary& summary) {
     reason = failure.reason;
-    if (reason != "unproven_callee") return;
+    if (reason != "unproven_callee") {
+      site = artifact::DescribeUnboundCall(failure, summary);
+      return;
+    }
     for (const auto& call : summary.calls) {
       if (call.offset != failure.offset) continue;
       if (!call.function || call.preemptible || call.requires_preservation || next != SIZE_MAX) {
@@ -4321,6 +4325,10 @@ void ResolveBlockers(std::span<CallBlocker> blockers) {
 
 void DescribeBlocker(Json& entry, std::span<const CallBlocker> blockers, std::size_t id) {
   const auto& edge = blockers[id];
+  const auto describe = [](const artifact::UnboundCallSite& site) {
+    return Json{{"call_index", site.call_index}, {"binding", site.binding}};
+  };
+  if (edge.site) entry["call_blocker"] = describe(*edge.site);
   if (edge.next >= blockers.size()) return;
   auto& out = entry["callee_dependency"];
   out["function"] = edge.next;
@@ -4335,6 +4343,7 @@ void DescribeBlocker(Json& entry, std::span<const CallBlocker> blockers, std::si
   } else {
     out["status"] = "refused";
     out["reason"] = reason;
+    if (const auto& site = blockers[edge.endpoint].site) out["endpoint_call"] = describe(*site);
   }
 }
 

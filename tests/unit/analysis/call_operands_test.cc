@@ -105,6 +105,7 @@ void FixedCalls() {
   const auto view = plan.View(instruction);
   Check(view.Unresolved().ReadsTarget() && !view.Unresolved().ExactTransfer());
   Check(view.Unresolved().linkage == ir::TargetOwner::kUnknown);
+  Check(view.Unresolved().indirection == ir::CallIndirection::kNone);
   Check(view.Unresolved().implementation == ir::Implementation::kUnknown &&
         !view.Unresolved().ExactLocalEntry());
   Check(view.site.position == 16 && view.MatchesTransfer(8, ir::TargetSource::kIndirect, false));

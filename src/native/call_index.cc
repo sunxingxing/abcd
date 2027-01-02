@@ -434,6 +434,29 @@ BindingDescription DescribeBinding(const ReadingCall& call) {
           facts->linkage == ir::TargetOwner::kExternal ? "external" : "unknown"};
 }
 
+std::optional<UnboundCallSite> DescribeUnboundCall(const Failure& failure, const CallSummary& summary) {
+  if (!summary.decoded || failure.stage != Stage::kControl) return {};
+  const bool preemptible = failure.reason == "preemptible_call_target";
+  const bool tail = failure.reason == "external_target";
+  if (!preemptible && !tail && failure.reason != "unresolved_call_target") return {};
+  std::optional<UnboundCallSite> site;
+  for (std::size_t i = 0; i < summary.calls.size(); ++i) {
+    const auto& call = summary.calls[i];
+    if (call.offset != failure.offset) continue;
+    if (site || call.preemptible != preemptible || (!preemptible && call.tail != tail)) return {};
+    const auto facts = native::ProjectBinding(call);
+    if (!facts || !facts->ExactTransfer() || facts->ExactLocalEntry()) return {};
+    using enum ir::CallIndirection;
+    switch (facts->indirection) {
+      case kImport: site = UnboundCallSite{i, "import"}; break;
+      case kDefinition: site = UnboundCallSite{i, "image_definition"}; break;
+      case kResolver: site = UnboundCallSite{i, "resolver_result"}; break;
+      case kNone: site = UnboundCallSite{i, preemptible ? "preemptible" : "transfer_only"}; break;
+    }
+  }
+  return site;
+}
+
 bool IsOpenTableCall(const CallSummary& summary, const EntryStop& stop) {
   const auto* reg = std::get_if<RegisterDestination>(&stop.destination);
   if (!summary.decoded || stop.kind != EntryStop::Kind::kCall || !reg ||
@@ -676,7 +699,11 @@ std::optional<ir::CallBinding> ProjectBinding(const artifact::ReadingCall& call)
     facts.address = call.target_register ? ir::AddressProof::kDataFlow : ir::AddressProof::kEncoded;
   }
   if (local || procedure) facts.first_hop = ir::TargetOwner::kInternal;
-  if (call.imported) facts.linkage = ir::TargetOwner::kExternal;
+  if (call.imported) {
+    facts.linkage = ir::TargetOwner::kExternal;
+    facts.indirection = ir::CallIndirection::kImport;
+  } else if (call.procedure_definition) facts.indirection = ir::CallIndirection::kDefinition;
+  else if (call.procedure_resolver) facts.indirection = ir::CallIndirection::kResolver;
   else if (call.preemptible) facts.implementation = ir::Implementation::kPreemptible;
   else if (call.function) facts.implementation = ir::Implementation::kLocalEntry;
   return facts;

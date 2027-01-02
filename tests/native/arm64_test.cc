@@ -787,6 +787,7 @@ void CallViews() {
   edge.imported = &imported;
   const auto binding = native::ProjectBinding(edge);
   CHECK(binding && binding->ReadsTarget() && binding->ExactTransfer());
+  CHECK(binding->indirection == ir::CallIndirection::kImport);
   CHECK(binding->first_hop == ir::TargetOwner::kInternal &&
         binding->linkage == ir::TargetOwner::kExternal);
   CHECK(artifact::DescribeBinding(edge).implementation == "unknown");
@@ -801,6 +802,10 @@ void CallViews() {
   via_stub.imported = nullptr;
   const auto stub = native::ProjectBinding(via_stub);
   CHECK(stub && stub->ReadsTarget() && stub->ExactTransfer() && !stub->ExactLocalEntry());
+  CHECK(stub->indirection == ir::CallIndirection::kDefinition);
+  inconsistent = *stub;
+  inconsistent.implementation = ir::Implementation::kLocalEntry;
+  CHECK(!inconsistent.ExactLocalEntry());
   CHECK(stub->first_hop == ir::TargetOwner::kInternal && stub->linkage == ir::TargetOwner::kUnknown &&
         stub->implementation == ir::Implementation::kUnknown);
   via_stub.requires_preservation = true;
@@ -817,6 +822,38 @@ void CallViews() {
   CHECK(!native::ProjectBinding(selected));
   selected.procedure_definition = nullptr;
   const auto indirect_result = native::ProjectBinding(selected);
+  CHECK(indirect_result && indirect_result->indirection == ir::CallIndirection::kResolver);
+  inconsistent = *indirect_result;
+  inconsistent.implementation = ir::Implementation::kLocalEntry;
+  CHECK(!inconsistent.ExactLocalEntry());
+  {
+    artifact::CallSummary report;
+    report.calls = {edge, selected};
+    report.calls.front().offset = 4;
+    const artifact::Failure failure{68, "unresolved_call_target", artifact::Stage::kControl};
+    const auto explain = [&] { return artifact::DescribeUnboundCall(failure, report); };
+    CHECK(!explain());
+    report.decoded = true;
+    CHECK(explain() && explain()->call_index == 1 && explain()->binding == "resolver_result");
+    report.calls.push_back(selected);
+    CHECK(!explain());
+    report.calls.pop_back();
+    report.calls.back().tail = true;
+    CHECK(!explain());
+    report.calls.back() = edge;
+    report.calls.back().procedure_resolver = &resolver;
+    CHECK(!explain());
+    report.calls.back().procedure_resolver = nullptr;
+    report.calls.back().imported = nullptr;
+    report.calls.back().requires_preservation = true;
+    CHECK(!explain());
+    report.calls.back().requires_preservation = false;
+    CHECK(explain() && explain()->binding == "transfer_only");
+    report.calls.back().function = 0;
+    CHECK(!explain());
+    report.calls.pop_back();
+    CHECK(!explain());
+  }
   CHECK(indirect_result && indirect_result->ExactTransfer() && !indirect_result->ExactLocalEntry() &&
         indirect_result->first_hop == ir::TargetOwner::kInternal &&
         indirect_result->implementation == ir::Implementation::kUnknown);
