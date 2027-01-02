@@ -1945,9 +1945,11 @@ static std::vector<LocalArgument> JumpProducers(std::span<const Point> points,
     }
     return changed;
   };
+  std::pmr::vector<std::uint32_t> discovery(&scratch);
   const auto merge = [&](std::size_t site, const Contribution& incoming) {
     auto& state = states[site];
     if (!state.reached) {
+      discovery.push_back(static_cast<std::uint32_t>(site));
       state.reached = true;
       state.before = incoming.writes;
       if (!sources.empty()) sources[site] = incoming.sources;
@@ -2012,6 +2014,35 @@ static std::vector<LocalArgument> JumpProducers(std::span<const Point> points,
     successors(site, [&](unsigned, ir::FlowEdgeKind, std::size_t next) { offer(next, after); });
   }, [&](std::size_t site) -> bool& { return states[site].queued; });
   using Source = artifact::ReadingCall::BaseSource;
+  // A surviving local writer was already present on the first path to
+  // its use: intersection can withdraw a writer but cannot add one.
+  // Discovery therefore orders dependencies even across backward jumps.
+  // Wait for convergence so a later landing can still revoke the proof.
+  std::pmr::vector<std::optional<std::uint64_t>> integers(points.size(), &scratch);
+  for (const auto site : discovery) {
+    const auto& op = *points[site].operation;
+    const auto rule = detail::ScalarTransfer::Describe(op, roles);
+    if (!rule || op.NoDataResult() || op.destination_stack) continue;
+    std::array<std::uint64_t, detail::ScalarTransfer::max_inputs> values{};
+    unsigned missing = 0;
+    for (unsigned i = 0; i < rule->count; ++i) {
+      const auto reg = rule->inputs[i];
+      if (reg == roles.zero) continue;
+      auto writer = states[site].before[reg];
+      if (!writer && !sources.empty()) {
+        const auto& source = sources[site][reg];
+        if (source && source->sample == Sample::kLocal) writer = source->writer;
+      }
+      if (writer && integers[writer - 1]) values[i] = *integers[writer - 1];
+      else missing |= 1u << i;
+    }
+    integers[site] = detail::ExactScalarValue(op, *rule, values, missing);
+  }
+  const auto direct = [&](std::uint32_t site) -> std::optional<Source> {
+    const auto offset = points[site].Word(site) * 4;
+    if (integers[site]) return Source{offset, Source::Kind::kConstant, 0, 0, *integers[site]};
+    return detail::DirectBaseSource(*points[site].operation, offset);
+  };
   const auto state_source = [&](Origin origin) -> std::optional<Source> {
     if (origin.sample == Sample::kLocal) return {};
     if (origin.sample == Sample::kLanding) return Source{0, Source::Kind::kLanding, origin.reg};
@@ -2025,10 +2056,8 @@ static std::vector<LocalArgument> JumpProducers(std::span<const Point> points,
   // ends the walk, and never supplies an ordinary entry value.
   struct Address {
     Origin origin;
-    // Include the direct root's constant or displacement in the additive term.
     std::uint64_t addend = 0;
     std::optional<artifact::EvaluatedIndex> index{};
-    bool constant_root = false;
   };
   std::pmr::map<std::uint32_t, Address> adjusted(&scratch);
   std::pmr::vector<std::uint32_t> steps(&scratch);
@@ -2039,16 +2068,7 @@ static std::vector<LocalArgument> JumpProducers(std::span<const Point> points,
       const auto site = address.origin.writer - 1;
       const auto& op = *points[site].operation;
       const bool copy = detail::ScalarTransfer::Copy(op, roles);
-      const auto transfer = detail::ScalarTransfer::Describe(op, roles);
-      const bool unary = transfer && transfer->count == 1;
-      if (!copy && !unary && !detail::LocalIndex(op, roles)) {
-        const auto root = detail::DirectBaseSource(op, points[site].Word(site) * 4);
-        if (root) {
-          address.constant_root = root->kind == Source::Kind::kConstant;
-          address.addend = root->value;
-        }
-        break;
-      }
+      if (integers[site] || (!copy && !detail::ImmediateAddressStep(op) && !detail::LocalIndex(op, roles))) break;
       // Only single-result steps use a site key. Terminal loads retain
       // their original destination, including the selected pair element.
       if (states[site].address_visited) {
@@ -2058,7 +2078,7 @@ static std::vector<LocalArgument> JumpProducers(std::span<const Point> points,
         break;
       }
       states[site].address_visited = true;
-      const auto reg = copy ? op.right : unary ? transfer->inputs[0] : op.left;
+      const auto reg = copy ? op.right : op.left;
       if (reg >= roles.size || reg == roles.zero) return {};
       steps.push_back(site);
       if (!sources.empty()) {
@@ -2077,10 +2097,8 @@ static std::vector<LocalArgument> JumpProducers(std::span<const Point> points,
         // second site cannot be represented by the same observation.
         if (address.index) return {};
         address.index = artifact::EvaluatedIndex{*index, points[step].Word(step) * 4};
-      } else if (!detail::ScalarTransfer::Copy(op, roles) &&
-                 !detail::ScalarTransfer::ApplyUnaryStep(op, address.addend,
-                                                        address.constant_root && !address.index)) {
-        return {};
+      } else if (detail::ImmediateAddressStep(op)) {
+        address.addend = detail::ScalarTransfer::Evaluate(op, address.addend, 0);
       }
       adjusted.emplace(step, address);
     }
@@ -2101,13 +2119,13 @@ static std::vector<LocalArgument> JumpProducers(std::span<const Point> points,
       return Source{offset, Source::Kind::kRegisterAtCalculation, address.origin.reg, 0,
                     static_cast<std::uint64_t>(op.displacement) + address.addend,
                     artifact::LoadPart::kSingle, address.index};
-    if (auto source = detail::DirectBaseSource(op, offset)) {
+    if (auto source = direct(prior)) {
       source->computed_index = address.index;
-      if (address.constant_root && source->value != address.addend) {
+      source->value += address.addend;
+      if (source->kind == Source::Kind::kConstant && address.addend) {
         const auto calculation = origin.writer - 1;
         source->offset = points[calculation].Word(calculation) * 4;
       }
-      source->value = address.addend;
       return source;
     }
     return {};
@@ -2169,10 +2187,10 @@ static std::vector<LocalArgument> JumpProducers(std::span<const Point> points,
     const auto address = resolve_address({writer, static_cast<std::uint8_t>(reg)});
     if (!address || address->index || address->origin.sample != Sample::kLocal) return;
     const auto site = address->origin.writer - 1;
-    const auto& point = points[site];
-    auto base = detail::DirectBaseSource(*point.operation, point.Word(site) * 4);
-    if (!base || (site == writer - 1 && base->kind != Source::Kind::kPcRelative)) return;
-    base->value = address->addend;
+    auto base = direct(site);
+    if (!base || (site == writer - 1 && (base->kind == Source::Kind::kStackPointer ||
+                                         points[site].operation->op == Op::kConstant))) return;
+    base->value += address->addend;
     ReadingOrigins::PrepareValue(prepared, writer - 1, *base, site, single);
   };
   std::vector<LocalArgument> result;
