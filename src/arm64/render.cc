@@ -3439,6 +3439,11 @@ void DescribeReadingInputs(const native::StructuredFunction& function, std::size
       // register nor the addressed bytes need remain unchanged.
       evaluation = Evaluation::kMemoryRead;
       expression = ReadingLoad(function, index, binding, op, it->reg);
+    } else if (state_only && op.PlainScalarRead()) {
+      // Use physical operands for base updates and indices without a
+      // proven subscript. Never substitute the updated address.
+      evaluation = Evaluation::kMemoryRead;
+      expression = ReadingLoad(function, index, nullptr, op, it->reg);
     } else if ((!index || bindings.empty() || !bindings[index - 1].inline_next) &&
                (state_only ? native::PureScalarWriter(op, kRegisters)
                            : native::ScalarBinding::PlainBinary(op, kRegisters) || op.op == Op::kUnsignedField)) {

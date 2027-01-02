@@ -5508,12 +5508,9 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
         if (!value.count && value.first < result.site && !value.auxiliary_response &&
             plan[value.first].destination == prior) {
           const auto& writer = *flow_.graph[value.first].operation;
-          // A plain indexed read also has one identifiable result.
-          // Neither its base nor its index must survive the call.
-          const bool indexed_read = writer.op == Op::kLoad && writer.PlainScalarTransfer() &&
-              writer.memory.mode == AddressMode::kRegisterOffset && !writer.memory.discard_result;
+          // The original base and index need not survive the read.
           if (writer.dst == result.reg &&
-              (writer.ScalarOffsetRead() || indexed_read || (writer.RegisterMove(roles_.zero) &&
+              (writer.PlainScalarRead() || (writer.RegisterMove(roles_.zero) &&
                writer.right != roles_.zero && writer.right != result.reg)))
             chain.prior = {value.first + 1, result.site + 1};
         }
@@ -6687,8 +6684,7 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
       if (effect.defines) {
         const auto bit = std::uint32_t{1} << op.dst;
         if (layout && layout->reading_origins) {
-          if (op.ScalarOffsetRead() || (op.op == Op::kLoad && op.memory.Indexed() &&
-              detail::ReadingElementBytes(op, roles))) slot_loads |= bit;
+          if (op.PlainScalarRead()) slot_loads |= bit;
           // Flag-setting arithmetic travels through the effect view, but
           // reads the same old counter as its non-flag-setting counterpart.
           if (op.flags && UpdatesLeftOperand(op)) updates |= bit & reads;

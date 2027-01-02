@@ -3014,6 +3014,12 @@ void DeclaredRequestValues(const Tools& tools, bool big) {
            Function("pair_post", "ldp xzr,x2,[x9],#16\nb " + target) +
            Function("pair_merge", "ldp x10,x2,[x9]\ncbz x8,1f\nnop\n1: b " + target) +
            Function("pair_conflict", "ldp x10,x2,[x9]\ncbz x8,1f\nldp x10,x2,[x9]\n1: b " + target) +
+           Function("scalar_pre", "nop\nldrsw x2,[x9,#12]!\nstr w8,[x9]\nmov x9,x8\nbl " + target + "\nb " + target) +
+           Function("scalar_post", "mov x1,x9\nldrb w2,[x1],#5\nb " + target) +
+           Function("scalar_stack", "nop\nldr x2,[sp],#16\nb " + target) +
+           Function("scalar_index", "nop\nldr x2,[x9,x10]\nmov x10,x8\nb " + target) +
+           Function("scalar_partial", "cbz x8,1f\nldr x2,[x9],#8\n1: b " + target) +
+           Function("scalar_acquire", "ldar x2,[x9]\nb " + target) +
            Function("prepared_page", "nop\nadrp x9,0\nadd x9,x9,#72\nsub x4,x9,#8\nmov x9,#1\nb " + target) +
            Function("prepared_copy", "nop\nadr x9,.-16\nadd x10,x9,#4\nmov x3,x10\nb " + target) +
            Function("prepared_literal", "mov w9,#-1\nadd w2,w9,#5\nb " + target) +
@@ -3049,7 +3055,7 @@ void DeclaredRequestValues(const Tools& tools, bool big) {
     if (link == Link::kEntry) args.push_back("-Bsymbolic-functions");
     RunChecked(args);
     const auto rows = Export(tools, path, path + "-out", 3);
-    Require(rows.size() == (imported ? 24 : 25) && (imported || rows.back().contains("scalar_projection")), rows.dump());
+    Require(rows.size() == (imported ? 30 : 31) && (imported || rows.back().contains("scalar_projection")), rows.dump());
     unsigned function_index = 0;
     for (const auto& row : rows) {
       const auto index = function_index++;
@@ -3099,7 +3105,23 @@ void DeclaredRequestValues(const Tools& tools, bool big) {
         }
         continue;
       }
-      if (symbol == "partial" || symbol == "outside" || symbol == "bypass" ||
+      if (symbol == "scalar_pre" || symbol == "scalar_post" || symbol == "scalar_stack" || symbol == "scalar_index") {
+        Require(first.contains("pre_transfer_values"), symbol + ": " + body);
+        const auto& inputs = first.at("pre_transfer_values");
+        const string expression = symbol == "scalar_pre" ? "at(+4, read_s32(s.x9 + 12ull))" :
+                                  symbol == "scalar_post" ? "at(+4, read_u8(s.x1))" :
+                                  symbol == "scalar_stack" ? "at(+4, read_u64(s.sp))" :
+                                                             "at(+4, read_u64(s.x9 + s.x10))";
+        Require(inputs.size() == 1 && inputs[0].at("register") == 2 &&
+                inputs[0].at("definition_bits") == (symbol == "scalar_post" ? 32 : 64) &&
+                inputs[0].at("definition_offset") == 4 && inputs[0].at("expression") == expression &&
+                body.find(expression) != string::npos, body);
+        if (symbol == "scalar_pre")
+          Require(sites.size() == 2 && !sites.back().contains("pre_transfer_values"), body);
+        continue;
+      }
+      if (symbol == "scalar_partial" || symbol == "scalar_acquire" ||
+          symbol == "partial" || symbol == "outside" || symbol == "bypass" ||
           symbol == "pair_partial" || symbol == "pair_conflict") {
         Require(!first.contains("pre_transfer_values") && body.find("pre-transfer state only") == string::npos, body);
         continue;

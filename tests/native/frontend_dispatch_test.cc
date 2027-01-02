@@ -4125,6 +4125,7 @@ void ReadingLocals(const string& cli, const string& compiler, const string& incl
       Function("saved_chain", "mov w19,w1\nldr x20,[x2]\nblr x3\nblr x4\nadd x0,x0,x19\nadd x0,x0,x20\neor x0,x0,x20\nret") +
       Function("indexed_chain", "ldrsh x19,[x2,x1,lsl #1]\nmov x2,x0\nblr x3\nadd x0,x0,x19\nret") +
       Function("stack_chain", "ldrsb w19,[sp,#7]\nblr x3\nadd x0,x0,x19\nret") +
+      Function("post_chain", "ldr x19,[x2],#8\nblr x3\nadd x0,x0,x19\nret") +
       Function("repeated_chain", "mov x19,x1\nblr x3\nadd x0,x0,x19\nblr x4\nadd x0,x0,x19\nret") +
       Function("changed_chain", "mov x19,x1\nblr x3\nadd x0,x0,x19\nadd x19,x19,#1\nblr x4\nadd x0,x0,x19\nret") +
       Function("result_join", "cbz w1,1f\nblr x3\nb 2f\n1: mov w19,#5\n2: mov w0,w19\nret") +
@@ -5358,6 +5359,9 @@ int main() {
   Require(indexed.find("preserved across all calls from +8: at(+0, read_s16(s.x2 + (s.x1 << 1)))") !=
           string::npos, indexed);
   const auto stack = read_view("stack_chain");
+  const auto post = read_view("post_chain");
+  Require(post.find("if x19 preserved across all calls from +4: at(+0, read_u64(s.x2))") !=
+          string::npos, post);
   Require(stack.find("preserved across all calls from +4: low 32 bits of at(+0, read_s8(s.sp + 7ull))") !=
           string::npos, stack);
   const auto repeated_chain = read_view("repeated_chain");

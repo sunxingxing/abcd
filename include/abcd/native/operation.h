@@ -648,9 +648,14 @@ struct Operation {
   }
   bool PlainIntegerTransfer() const { return IntegerTransferWidth() && PlainDataTransfer(); }
   bool PlainScalarTransfer() const { return !memory.pair && PlainIntegerTransfer(); }
+  // A physical result can be observed independently of any field or
+  // array layout. The address is evaluated before base writeback.
+  bool PlainScalarRead() const {
+    return op == Op::kLoad && !memory.discard_result && !memory.register_post_index &&
+           PlainScalarTransfer();
+  }
   bool ScalarOffsetRead() const {
-    return op == Op::kLoad && memory.mode == AddressMode::kOffset &&
-           !memory.discard_result && PlainScalarTransfer();
+    return memory.mode == AddressMode::kOffset && PlainScalarRead();
   }
   // Relative to the SP at this read, not necessarily the entry frame.
   bool StackOffsetRead() const { return memory.stack && ScalarOffsetRead(); }
