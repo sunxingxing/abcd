@@ -1296,6 +1296,10 @@ struct RecoveryEvidence {
           decltype(declaration) symbol;
         };
         std::span<const Alternative> alternatives{};
+        // Count physical bodies where the witness stops on throw or fault.
+        // A step contributes one exactly when its suffix has a smaller count.
+        std::size_t exception_boundaries = 0;
+        bool endpoint_omits_handlers = false;
         std::size_t EntryFunction() const { return step ? step->function : endpoint_function; }
       };
       std::optional<LocalChain> local_chain{};

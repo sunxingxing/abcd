@@ -38,6 +38,8 @@ using Json = nlohmann::json;
 
 using RequiredChain = artifact::RecoveryEvidence::ConditionalBody::NonreturningCall::LocalChain;
 
+Json ExceptionBoundary();
+
 const char* RequiredBinding(RequiredChain::Binding binding) {
   using Binding = RequiredChain::Binding;
   switch (binding) {
@@ -53,14 +55,18 @@ const char* RequiredBinding(RequiredChain::Binding binding) {
 void DescribeRequiredPath(Json& steps, Json& endpoint, const RequiredChain& chain) {
   endpoint["entry_function"] = "function_" + std::to_string(chain.EntryFunction());
   endpoint["entry_binding"] = RequiredBinding(chain.entry_binding);
+  if (chain.exception_boundaries) endpoint["exception_boundaries"] = chain.exception_boundaries;
+  if (chain.endpoint_omits_handlers) endpoint["endpoint_exception_boundary"] = ExceptionBoundary();
   for (auto* path = &chain; path->step;) {
     const auto& step = *path->step;
     const auto owner = "function_" + std::to_string(step.function);
     if (steps.contains(owner)) break;
+    const bool omits_handlers = path->exception_boundaries > step.suffix.get().exception_boundaries;
     path = &step.suffix.get();
     steps[owner] = {{"byte_offset", step.offset}, {"tail", step.tail},
                     {"target_function", "function_" + std::to_string(path->EntryFunction())},
                     {"binding", RequiredBinding(step.binding)}};
+    if (omits_handlers) steps[owner]["exception_boundary"] = ExceptionBoundary();
   }
 }
 
@@ -5931,6 +5937,8 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                   endpoint = {{"hops", chain->hops}, {"endpoint_function", function},
                               {"normal_paths_only", true}};
                   DescribeRequiredPath(required_steps, endpoint, *chain);
+                  if (chain->exception_boundaries)
+                    header += "// Stop on throw or fault in the local chain. Handler continuations are unknown.\n";
                   if (chain->local_tail_hops) endpoint["local_tail_hops"] = chain->local_tail_hops;
                   if (chain->assumed_local_bindings)
                     endpoint["assumed_local_bindings"] = chain->assumed_local_bindings;

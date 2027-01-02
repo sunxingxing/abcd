@@ -298,7 +298,7 @@ void CheckChains(const string& cli, const string& clang, const string& linker, b
   emit("exposed_again", "bl exposed");
   // A longer path with no interposition assumption is preferable.
   emit("prefer_root", "bl prefer");
-  emit("prefer", "bl exposed\nbl nested\nret");
+  emit("prefer", "bl exposed\nbl nested\nbl landing_end\nret");
   emit("tie_root", "bl tie");
   emit("tie", "bl first_choice\nbl second_choice\nret");
   // Reverse function order while keeping the caller's physical order.
@@ -415,6 +415,26 @@ void CheckChains(const string& cli, const string& clang, const string& linker, b
   emit("handler", ".cfi_startproc\n.cfi_personality 0x1b,handler\n.cfi_lsda 0x1b,.Ltable\n"
                   "bl abort\n.cfi_endproc\n.pushsection .gcc_except_table,\"a\",%progbits\n"
                   ".Ltable: .byte 255,255,1,4,0,4,0,0\n.popsection");
+  // A local landing can return. A missing route is not propagation.
+  // Neither case may escape the explicit normal-path restriction.
+  // Keep distinct relocation targets for the valid and unknown personalities.
+  code << ".pushsection .text.personality,\"ax\",%progbits\n";
+  emit("__gxx_personality_v0", "ret");
+  code << ".popsection\n";
+  code << ".pushsection .data\n.balign 8\n.Lpersonality: .quad __gxx_personality_v0\n.popsection\n";
+  const auto guarded = [&](string name, string body, string route, bool indirect) {
+    const auto personality = indirect ? "0x9c,.Lpersonality" : "0x1b,__gxx_personality_v0";
+    emit(name, string(".cfi_startproc\n.cfi_personality ") + personality + "\n.cfi_lsda 0x1b,.L" + name +
+               "\n" + body + "\n.cfi_endproc\n.pushsection .gcc_except_table,\"a\",%progbits\n.L" + name +
+               ": .byte 255,255,1,4," + route + "\n.popsection");
+  };
+  guarded("landing_end", "bl abort\nret\nret", "0,4,8,0", false);
+  guarded("gap_relay", "nop\nbl landing_end\nret", "0,4,0,0", true);
+  guarded("landing_bypass", "cbz x2,1f\nbl abort\n1: ret", "4,4,8,0", true);
+  emit("guard_root", "bl gap_relay");
+  emit("guard_again", "bl gap_relay");
+  emit("guard_direct", "bl landing_end");
+  emit("guard_bypass", "bl landing_bypass");
   for (string target : {"bypass", "alternate", "escape", "returning", "jumping", "tail", "unknown", "cycle_a", "handler",
                         "two_tails", "tail_return", "tail_cycle", "tail_missing", "tail_indirect",
                         "callback_exit", "callback_escape", "callback_split", "callback_bypass",
@@ -463,7 +483,12 @@ void CheckChains(const string& cli, const string& clang, const string& linker, b
           "unused, terminal or rejected suffix published");
   for (int i = 0; i + 1 < depth; ++i)
     step("step" + std::to_string(i), 0, "step" + std::to_string(i + 1), false, "local_entry");
-  Require(!steps.contains(ids.at("step" + std::to_string(depth - 1))) && steps.size() == depth - 1 + 11,
+  const Json boundary{{"scope", "normal_paths_only"}, {"on_throw_or_fault", "stop"}, {"handlers", "not_projected"}};
+  Require(steps.contains(ids.at("gap_relay")), "missing guarded relay");
+  const auto& relay_step = steps.at(ids.at("gap_relay"));
+  Require(relay_step.at("exception_boundary") == boundary && relay_step.at("byte_offset") == 4 &&
+          relay_step.at("target_function") == ids.at("landing_end"), relay_step.dump());
+  Require(!steps.contains(ids.at("step" + std::to_string(depth - 1))) && steps.size() == depth - 1 + 12,
           "suffixes not shared");
   const auto& sets = manifest.at("required_call_sets");
   Require(sets.size() == 2 + std::size(counts), "unexpected number of terminal sets");
@@ -482,6 +507,21 @@ void CheckChains(const string& cli, const string& clang, const string& linker, b
   for (const auto& row : rows) {
     const auto name = row.at("symbol").get<string>();
     const auto view = row.value("conditional_reading", Json::object());
+    if (name == "guard_bypass") Require(!view.contains("requires_no_normal_return"), row.dump());
+    if (name == "guard_root" || name == "guard_again" || name == "guard_direct") {
+      const auto& condition = view.at("requires_no_normal_return");
+      const auto& chain = condition.at("local_chain");
+      const int hops = name == "guard_direct" ? 1 : 2;
+      Require(view.at("fragment") && !view.at("executable") && !view.contains("exception_boundary") &&
+              !row.contains("source") && !condition.at("binding_verified") &&
+              chain.at("hops") == hops && chain.at("exception_boundaries") == hops &&
+              chain.at("endpoint_exception_boundary") == boundary &&
+              chain.at("endpoint_function") == ids.at("landing_end") &&
+              row.at("reading").at("incomplete_before") == 4, row.dump());
+      const auto text = Read("out/" + view.at("path").get<string>());
+      Require(text.find("Stop on throw or fault in the local chain") != string::npos &&
+              text.find("unexpected_normal_return(0)") != string::npos, text);
+    }
     if (name == "exposed_root" || name == "exposed_again" || name == "direct_export_root" || name == "relay_root" ||
         name == "internal_root" || name == "prefer_root" || name == "tie_root") {
       const bool prefer = name == "prefer_root" || name == "tie_root";
@@ -495,7 +535,7 @@ void CheckChains(const string& cli, const string& clang, const string& linker, b
       const auto& edge = view.at("calls").at(0);
       const auto first = name == "internal_root" ? "internal_relay" : name == "tie_root" ? "tie" :
                          prefer ? "prefer" : relay ? "relay_export" : "exposed";
-      Require(chain.at("entry_function") == ids.at(first) &&
+      Require(!chain.contains("exception_boundaries") && chain.at("entry_function") == ids.at(first) &&
               chain.at("entry_binding") == (prefer || name == "internal_root" ? "local_entry" :
                   name == "direct_export_root" ? "preemptible" : "procedure_definition"), chain.dump());
       if (name == "direct_export_root")

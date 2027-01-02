@@ -1630,6 +1630,8 @@ class CallIndex {
     std::vector<artifact::ReadingCall> mandatory;
     // Collectively cover the exits. No individual member is mandatory.
     std::vector<artifact::ReadingCall> alternatives;
+    // Valid only if execution stops before local exception handling.
+    bool omits_handlers = false;
   };
   ResumeRequirements RequiredResumeCalls(std::size_t index,
       const std::function<bool(const artifact::ReadingCall&)>& terminal) const;

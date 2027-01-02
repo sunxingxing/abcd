@@ -3062,8 +3062,11 @@ CallIndex::ResumeRequirements CallIndex::RequiredResumeCalls(std::size_t index,
   const auto& fn = functions_[index];
   const auto* start = std::get_if<artifact::VirtualAddress>(&fn.start);
   if (!start || !fn.refusal.empty() || !fn.calls.empty() ||
-      fn.exceptions || fn.fragmented_instructions || fn.code.size() > UINT64_MAX - start->value)
+      fn.fragmented_instructions || fn.code.size() > UINT64_MAX - start->value)
     return {};
+  // A bounded table can accompany a normal-only reading. Do not infer
+  // propagation from a gap, a candidate layout or a missing landing.
+  if (fn.exceptions && !fn.exceptions->verified && !fn.exceptions->candidate) return {};
   const CodeBase base = model_ == AddressModel::kFixed ? CodeBase{*start} : CodeBase{FunctionBase{index}};
   Flow flow;
   ReadingLimits::Stops stops;
@@ -3122,6 +3125,7 @@ CallIndex::ResumeRequirements CallIndex::RequiredResumeCalls(std::size_t index,
     const ir::BlockId exit{static_cast<std::uint32_t>(flow.graph.size())};
     if (!dominance.forward.nodes[exit.value].begin) return {};
     ResumeRequirements result;
+    result.omits_handlers = summary.reading_omits_handlers;
     for (const auto& call : summary.calls) {
       if (call.target_register) continue;
       const ir::BlockId site{static_cast<std::uint32_t>(call.offset / 4)};

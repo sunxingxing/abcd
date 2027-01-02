@@ -227,12 +227,13 @@ class TerminalChains {
                                              std::size_t index) {
     if (auto it = suffixes_.find(index); it != suffixes_.end()) return it->second;
     using Chain = Terminal::LocalChain;
-    struct Caller { std::size_t function, offset; bool tail; Binding binding; };
+    struct Caller { std::size_t function, offset; bool tail; Binding binding; bool omits_handlers; };
     struct Witness {
       std::size_t function;
       Chain chain;
       auto Key() const {
-        return std::tuple{chain.assumed_local_bindings, chain.hops, chain.endpoint_function, chain.endpoint_offset,
+        return std::tuple{chain.exception_boundaries, chain.assumed_local_bindings, chain.hops,
+                          chain.endpoint_function, chain.endpoint_offset,
                           chain.local_tail_hops, function, chain.step ? chain.step->offset : 0};
       }
       bool operator>(const Witness& other) const { return Key() > other.Key(); }
@@ -247,6 +248,7 @@ class TerminalChains {
       ++chain.hops;
       chain.local_tail_hops += caller.tail;
       chain.assumed_local_bindings += caller.binding != Binding::kLocalEntry;
+      chain.exception_boundaries += caller.omits_handlers;
       ready.push({caller.function, chain});
     };
     // A declaration in the function itself is always a shortest witness.
@@ -260,9 +262,15 @@ class TerminalChains {
       const auto required = calls.RequiredResumeCalls(owner, [&](const ReadingCall& call) {
         return declaration(call).has_value();
       });
+      const auto endpoint = [&](const ReadingCall& call, Declaration symbol) {
+        Chain chain{1, owner, call.offset, symbol, 0, call.tail};
+        chain.endpoint_omits_handlers = required.omits_handlers;
+        chain.exception_boundaries = required.omits_handlers;
+        return chain;
+      };
       if (!required.alternatives.empty()) {
         const auto& first = required.alternatives.front();
-        Chain chain{1, owner, first.offset, *declaration(first), 0, first.tail};
+        auto chain = endpoint(first, *declaration(first));
         auto& others = alternatives_[owner];
         for (const auto& call : std::span(required.alternatives).subspan(1))
           others.push_back({call.offset, call.tail, *declaration(call)});
@@ -273,7 +281,7 @@ class TerminalChains {
       bool direct = false;
       for (const auto& call : required.mandatory) {
         if (auto symbol = declaration(call)) {
-          ready.push({owner, Chain{1, owner, call.offset, *symbol, 0, call.tail}});
+          ready.push({owner, endpoint(call, *symbol)});
           direct = true;
           break;
         }
@@ -282,7 +290,7 @@ class TerminalChains {
       for (const auto& call : required.mandatory) {
         const auto child = Target(entries, call);
         if (!child) continue;
-        const Caller caller{owner, call.offset, call.tail, BindingOf(call)};
+        const Caller caller{owner, call.offset, call.tail, BindingOf(call), required.omits_handlers};
         if (auto it = suffixes_.find(*child); it != suffixes_.end()) {
           if (it->second) propagate(caller, *it->second);
           continue;
@@ -292,8 +300,8 @@ class TerminalChains {
         target->second.push_back(caller);
       }
     }
-    // Each edge strictly increases (assumed bindings, hops). Prefer a
-    // fully bound path even when a shorter hypothetical one is cached.
+    // Each edge strictly increases (exception boundaries, assumed bindings,
+    // hops). Prefer paths that need no additional exception restrictions.
     while (!ready.empty()) {
       const auto best = ready.top();
       ready.pop();
@@ -362,6 +370,7 @@ void ProjectTerminalCall(const Backend& backend, const ModuleInfo& module, const
   view.environment_boundary = summary.reading_environment_boundary;
   view.fragment |= view.environment_boundary;
   view.nonreturning_call = terminal;
+  view.fragment |= terminal.local_chain && terminal.local_chain->exception_boundaries;
   view.requires_local_definitions = terminal.local_chain && terminal.local_chain->assumed_local_bindings;
   // Only the reply marker changes. Keep the original reading independent.
   view.addresses = evidence.reading_addresses;
