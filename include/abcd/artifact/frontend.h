@@ -962,6 +962,13 @@ struct TargetBaseSelection {
   std::optional<bool> condition_holds{};
 };
 
+// Index in one decode's ordered calls only. The static label describes
+// the missing implementation proof, never a runtime binding.
+struct UnboundCallSite {
+  std::size_t call_index;
+  std::string_view binding;
+};
+
 // Local observations of decoded normal control, independent of a callee
 // contract. Unknown calls do not imply that any register or memory survives.
 struct CallSummary {
@@ -1324,6 +1331,7 @@ struct RecoveryEvidence {
     std::vector<TargetBaseSelection> target_base_selections{};
     ReadingAddresses addresses{};
     std::vector<ReadingCall> calls{};
+    std::optional<UnboundCallSite> call_blocker{};
     std::vector<ReadingInput> inputs{};
     std::vector<ReadingCallPosition> positions{};
     std::vector<JumpBoundary> jumps{};

@@ -834,11 +834,15 @@ class NativeBackend final : public Backend {
     } else if (!local.reading.empty()) {
       // Compose assumptions only within this decode. The original evidence
       // may refer to different instruction boundaries and renderer spans.
+      const auto blocker = !observed_.empty() && unbound_.empty() && !inferred_ranges_ &&
+                           local.verification.refusal
+          ? DescribeUnboundCall(*local.verification.refusal, local.summary) : std::nullopt;
       if (description_.module && unbound_.empty() && index < image_.functions.size()) {
         ProjectTerminalCall(*this, *description_.module, image_.functions[index], local,
                             *alternate_calls_);
         if (local.conditional_body) {
           local.conditional_body->extensions = observed_;
+          local.conditional_body->call_blocker = blocker;
           evidence.conditional_body = std::move(local.conditional_body);
           return;
         }
@@ -854,6 +858,7 @@ class NativeBackend final : public Backend {
       view.no_local_exit = summary.reading_no_local_exit;
       view.addresses = std::move(local.reading_addresses);
       view.calls = std::move(local.summary.calls);
+      view.call_blocker = blocker;
       view.target_base_loads = std::move(local.summary.target_base_loads);
       view.target_base_selections = std::move(local.summary.target_base_selections);
       view.inputs = std::move(local.reading_inputs);

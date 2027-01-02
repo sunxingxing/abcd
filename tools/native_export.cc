@@ -4323,12 +4323,13 @@ void ResolveBlockers(std::span<CallBlocker> blockers) {
   }
 }
 
+Json DescribeCallSite(const artifact::UnboundCallSite& site) {
+  return Json{{"call_index", site.call_index}, {"binding", site.binding}};
+}
+
 void DescribeBlocker(Json& entry, std::span<const CallBlocker> blockers, std::size_t id) {
   const auto& edge = blockers[id];
-  const auto describe = [](const artifact::UnboundCallSite& site) {
-    return Json{{"call_index", site.call_index}, {"binding", site.binding}};
-  };
-  if (edge.site) entry["call_blocker"] = describe(*edge.site);
+  if (edge.site) entry["call_blocker"] = DescribeCallSite(*edge.site);
   if (edge.next >= blockers.size()) return;
   auto& out = entry["callee_dependency"];
   out["function"] = edge.next;
@@ -4343,7 +4344,7 @@ void DescribeBlocker(Json& entry, std::span<const CallBlocker> blockers, std::si
   } else {
     out["status"] = "refused";
     out["reason"] = reason;
-    if (const auto& site = blockers[edge.endpoint].site) out["endpoint_call"] = describe(*site);
+    if (const auto& site = blockers[edge.endpoint].site) out["endpoint_call"] = DescribeCallSite(*site);
   }
 }
 
@@ -6103,6 +6104,7 @@ DispatchResult DispatchInput(const corpus::AbcFile& file,
                                                      body->target_base_selections);
                 auto& calls = view["calls"] = Json::array();
                 for (const auto& call : body->calls) calls.push_back(describe_call(f, call, slots));
+                if (body->call_blocker) view["call_blocker"] = DescribeCallSite(*body->call_blocker);
                 std::ofstream out(*output / path, std::ios::binary);
                 out << header;
                 WriteBaseLoads(out, view);

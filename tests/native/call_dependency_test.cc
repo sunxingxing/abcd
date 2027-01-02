@@ -15,7 +15,7 @@ int main(int argc, char** argv) try {
   using cli_fixture::RunChecked;
   using Json = nlohmann::json;
   Require(argc == 4, "expected abcd, clang and ld.lld");
-  const auto recover = [&](const std::vector<std::string>& bodies) {
+  const auto recover = [&](const std::vector<std::string>& bodies, std::string profile = {}) {
     cli_fixture::Workspace workspace;
     std::ofstream assembly("input.s");
     assembly << ".text\n";
@@ -27,7 +27,9 @@ int main(int argc, char** argv) try {
     assembly.close();
     RunChecked({"ccache", argv[2], "--target=aarch64-linux-gnu", "-c", "input.s", "-o", "input.o"});
     RunChecked({argv[3], "-shared", "input.o", "-o", "input.so"});
-    const auto result = cli_fixture::RunSeparate({argv[1], "d", "input.so", "-o", "out", "--json"});
+    std::vector<std::string> command{argv[1], "d", "input.so", "-o", "out", "--json"};
+    if (!profile.empty()) command.push_back("--target-profile=" + profile);
+    const auto result = cli_fixture::RunSeparate(command);
     Require(result.status == 0 || result.status == 3, result.output + result.error);
     auto entries = Json::parse(cli_fixture::Read("out/manifest.json")).at("entries");
     Require(entries.size() == bodies.size(), "incomplete function coverage");
@@ -81,6 +83,32 @@ int main(int argc, char** argv) try {
   const auto& retry = rows.at(15).at("semantic_verification").at("extension_retry");
   Require(rows.at(15).at("refused") == "requires_pauth" && retry.at("byte_offset") == 4 &&
           retry.at("refused") == "unproven_register_target", rows.at(15).dump());
+  const std::vector<std::string> extensions{
+      ".inst 0xd503245f; bl missing; ret",
+      ".inst 0xd503245f; b missing",
+      ".inst 0xd503245f; str x30,[sp,#-16]!; bl f3; bl missing; bl other; ldr x30,[sp],#16; ret",
+      "add x0,x0,#1; ret", ".inst 0xd503245f; blr x9; ret"};
+  const auto automatic = recover(extensions);
+  const auto explicit_isa = recover(extensions, "arm64+bti");
+  for (unsigned i : {0, 1, 2, 4}) {
+    const auto& row = automatic.at(i);
+    const auto& other = explicit_isa.at(i);
+    const auto& view = row.at("conditional_reading");
+    const auto& failure = row.at("semantic_verification").at("extension_retry");
+    Require(row.at("refused") == "requires_bti" && !row.contains("call_blocker") &&
+            !row.contains("source") && failure.at("refused") == other.at("refused") &&
+            failure.at("byte_offset") == other.at("byte_offset"), row.dump());
+    if (i == 4) {
+      Require(!view.contains("call_blocker") && !other.contains("call_blocker"), view.dump());
+      continue;
+    }
+    const unsigned site = i == 2 ? 1 : 0;
+    Require(view.contains("call_blocker") && view.at("call_blocker") == imported(site) &&
+            view.at("call_blocker") == other.at("call_blocker"), view.dump());
+    const auto& call = view.at("calls").at(site);
+    Require(call.at("byte_offset") == failure.at("byte_offset") && call.at("tail") == (i == 1) &&
+            call.at("link_symbol").at("name") == "missing", call.dump());
+  }
   for (unsigned size : {200, 201, 402, 804}) {
     for (bool reverse : {true, false}) {
       const unsigned stop = reverse ? 0 : size;
