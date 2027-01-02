@@ -5205,7 +5205,9 @@ native::Result Render(const native::StructuredFunction& function) {
                 emit_copy(name, Reg(output.reg, output.bits), output.inline_observation ? output.bits : 0);
               }
               const auto& prior = origins.prior_observations;
-              if (output.inline_observation && index < prior.size() && prior[index].writer) {
+              // A label may force the declaration into the prologue.
+              // The assignment here still observes this normal return.
+              if (!output.joined_reply && index < prior.size() && prior[index].writer) {
                 const auto site = prior[index].writer - 1;
                 const auto first = prior[index].first_call - 1;
                 const auto& writer = *graph[site].operation;

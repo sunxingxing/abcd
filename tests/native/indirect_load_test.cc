@@ -2906,7 +2906,8 @@ int main(int argc, char** argv) try {
              "reg0 after normal response at +0");
   // The old x19 load cannot establish the base after an opaque call.
   // Observe the register in the new state even if a copy outlives it.
-  for (auto setup : {"ldr x19,[x0]; blr x1; ldr x2,[x19]; mov x8,x19; mov x19,x0; ",
+  for (auto setup : {"ldr x19,[x0]; blr x1; mov x8,x19; ",
+                     "ldr x19,[x0]; blr x1; ldr x2,[x19]; mov x8,x19; mov x19,x0; ",
                      "ldr x19,[x0]; blr x1; ldr x2,[x19]; mov x8,x19; cbz x2,1f; mov x8,x19; 1: "})
     BaseSource(argv[1], argv[2], argv[3], setup,
                {{"kind", "normal_response"}, {"byte_offset", 4}, {"register", 19}},
@@ -2923,7 +2924,7 @@ int main(int argc, char** argv) try {
   for (auto setup : {"ldp x4,x5,[x0]; mov x8,x4; cbz x1,1f; mov x8,x5; 1: ",
                      "ldp x4,x5,[x0],#16; mov x8,x0; ", "ldr x4,[x0,#8]!; mov x8,x0; ",
                      "ldr x4,[x0]; mov w8,w4; ", "ldr x8,[x0]; cbz x2,1f; ldr x8,[x0]; 1: ",
-                     "ldr x19,[x0]; blr x1; mov x8,x19; ", "ldr x8,[x0]; add w8,w8,#8; ",
+                     "ldr x19,[x0]; blr x1; mov w8,w19; ", "ldr x8,[x0]; add w8,w8,#8; ",
                      "ldr x8,[x0]; add x8,x8,x2; sub x8,x8,x3; ", "ldr x8,[x0]; 1: add x8,x8,#8; cbnz x1,1b; ",
                      "ldp x4,x5,[x0]; mov x8,x4; cbz x1,1f; mov x8,x5; 1: add x8,x8,#8; "})
     BaseSource(argv[1], argv[2], argv[3], setup, nullptr);

@@ -4160,6 +4160,8 @@ void ReadingLocals(const string& cli, const string& compiler, const string& incl
       Function("pair_before", "ldp w8,w9,[x1]\nadd x0,x8,x9\nblr x3\nret") +
       Function("pair_after", "blr x3\nldp x8,x9,[x1]\nadd x0,x8,x9\nret") +
       Function("pair_kill", "ldp x19,x20,[x1]\nblr x3\nadd x0,x19,x20\nret") +
+      Function("single_history", "ldrsw x20,[x1,#8]\nblr x3\nblr x4\nadd x0,x2,x20\nret") +
+      Function("single_pair_history", "ldpsw x20,x19,[x1]\nblr x3\nadd x0,x2,x20\nret") +
       Function("pair_history", "ldpsw x20,x19,[x1]\nblr x3\nadd x0,x0,x19\nadd x0,x0,x20\neor x0,x0,x20\nret") +
       Function("pair_history_post", "ldp w19,w20,[sp],#16\nblr x3\nblr x4\nadd x0,x0,x19\nadd x0,x0,x20\neor x0,x0,x20\nret") +
       Function("pair_history_kill", "ldp x19,x20,[x1,#8]!\nmov w19,#5\nblr x3\nadd x0,x0,x19\nadd x0,x0,x20\neor x0,x0,x20\nret") +
@@ -5905,6 +5907,11 @@ int main() {
   Require(before_pair.find("u64(u32(pair_at_1[0])) + u64(u32(pair_at_1[1]))") != string::npos,
           before_pair);
   const auto after_pair = read_view("pair_after");
+  const auto single = read_view("single_history");
+  Require(single.find("if x20 preserved across all calls from +4: at(+0, read_s32(s.x1 + 8ull))") != string::npos, single);
+  const auto single_pair = read_view("single_pair_history");
+  Require(single_pair.find("if x20 preserved across all calls from +4: at(+0, read_s32(s.x1))") != string::npos &&
+          single_pair.find("if x19 preserved") == string::npos, single_pair);
   const auto history = read_view("pair_history");
   Require(history.find("if x19 preserved across all calls from +4: at(+0, read_s32(s.x1 + 4ull))") != string::npos &&
           history.find("if x20 preserved across all calls from +4: at(+0, read_s32(s.x1))") != string::npos &&
@@ -5997,7 +6004,10 @@ int main() {
           load_index.find("const u64 x19_after_call3 = s.x19;") < load_index.find("s.x0 = u32(x19_after_call3);") &&
           load_index.find("s.x0 = u32(x19_after_call3);") != string::npos, load_index);
   const auto killed_index = read_view("load_index_kill");
-  Require(killed_index.find("s.x19 << 2") != string::npos &&
+  const auto observed_index = killed_index.find("const u64 x19_after_call2 = s.x19; // if x19 preserved");
+  const auto index_store = killed_index.find("s.store_le<32>(s.x0 + (x19_after_call2 << 2)");
+  Require(killed_index.find("site=+4)") < observed_index && observed_index < index_store &&
+          index_store != string::npos &&
           killed_index.find("entry0_elements32") == string::npos, killed_index);
   Require(local_pair.find("const auto pair_at_1 = s.load_pair_le<64>") != string::npos &&
           local_pair.find("u64 pair_at_1[2]") == string::npos, local_pair);
