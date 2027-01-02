@@ -309,6 +309,43 @@ int main() {
   cli_fixture::RunChecked({"./wide"});
 }
 
+void ReplayEntryField(const Tools& tools, const string& reading) {
+  floating_guest::Write("entry_field.cc", cli_fixture::Read(tools.include) + R"(
+#include "abcd/native/guest_field.h"
+RegisterState normal_return_of(u64 target, RegisterState s, unsigned offset) {
+  if (target != 16 || offset != 20 || s.accesses != 4) throw 2;
+  s.x0 = 99;
+  return s;
+}
+void return_to(u64, const RegisterState&) {}
+void run(RegisterState& s) {
+  unsigned site;
+)" + reading + R"(
+}
+int main() {
+  for (int fault = -1; fault < 4; ++fault) {
+    RegisterState s;
+    s.x0 = 34;
+    s.x1 = 8;
+    s.fault = fault;
+    for (unsigned i = 8; i < 12; ++i) s.memory[i] = 0x34;
+    s.memory[32] = s.memory[33] = 0x81;
+    try { run(s); if (fault >= 0) return 1; }
+    catch (int error) { if (error != 1 || fault < 0) return 2; }
+    if (s.accesses != unsigned(fault < 0 ? 4 : fault + 1) || s.x0 != (fault < 0 ? 99 : 34)) return 3;
+    if (s.x6 != (fault < 0 || fault > 1 ? 0xffffffffffff8181ull : 0)) return 4;
+    if (s.x7 != (fault < 0 || fault > 2 ? 0x8181u : 0)) return 5;
+    if (s.memory[32] != (fault < 0 ? 0x34 : 0x81) || s.memory[33] != s.memory[32]) return 6;
+  }
+}
+)");
+  const auto include = fs::path(tools.include).parent_path().parent_path().parent_path() / "include";
+  cli_fixture::RunChecked({"ccache", tools.compiler, "-std=c++20", "-I", include.string(),
+                           "-c", "entry_field.cc", "-o", "entry_field.o"});
+  cli_fixture::RunChecked({tools.compiler, "entry_field.o", "-o", "entry_field"});
+  cli_fixture::RunChecked({"./entry_field"});
+}
+
 void ImageBases(const Tools& tools, bool big) {
   const string name = big ? "image-bases-be" : "image-bases-le";
   const string output = name + "-out";
@@ -340,6 +377,25 @@ void ImageBases(const Tools& tools, bool big) {
     return rows.at(symbol).at("reading").at("entry_bases");
   };
   const auto& repeated = bases_of("repeat");
+  const auto reading_text = [&](const string& symbol) {
+    return cli_fixture::Read(fs::path(output) / rows.at(symbol).at("reading").at("path").get<string>());
+  };
+  const auto repeat_text = reading_text("repeat");
+  ReplayEntryField(tools, repeat_text);
+  const string order = big ? "be" : "le";
+  const string field = "entry0_field_minus_2";
+  const auto declaration = repeat_text.find("const abcd::native::GuestField<16> " + field + "{s.x0 - 2ull};");
+  const auto signed_read = repeat_text.find(field + ".load_signed_" + order + "<64>(s)");
+  const auto unsigned_read = repeat_text.find(field + ".load_" + order + "(s)");
+  const auto store = repeat_text.find(field + ".store_" + order + "(s, ");
+  Require(declaration < signed_read && signed_read < unsigned_read && unsigned_read < store &&
+          store != string::npos && repeat_text.find("entry1_field_0") == string::npos, repeat_text);
+  for (auto symbol : {"expired", "conflict"})
+    Require(reading_text(symbol).find("entry0_field_0") == string::npos, reading_text(symbol));
+  const auto branch = reading_text("choice");
+  Require(branch.find("const abcd::native::GuestField<32> entry0_field_0{s.x0};") != string::npos &&
+          branch.find("entry0_field_0.load_" + order) != string::npos &&
+          branch.find("entry0_field_0.store_" + order) != string::npos, branch);
   Require(repeated.size() == 2 && repeated[0].at("register") == 0 && !repeated[0].contains("members") &&
           repeated[0].contains("repeated_access") &&
           repeated[0].at("repeated_access") == Json{{"bits", 16}, {"displacement", -2}, {"sites", 3},
@@ -411,6 +467,14 @@ void RepeatedFieldScale(const Tools& tools, bool big) {
   for (auto count : counts) {
     const auto id = std::to_string(count);
     const auto& base = rows.at("reads" + id).at("reading").at("entry_bases").front();
+    const auto loads = cli_fixture::Read(fs::path(output) /
+        rows.at("reads" + id).at("reading").at("path").get<string>());
+    const string load = big ? "entry2_field_12.load_be(s)" : "entry2_field_12.load_le(s)";
+    unsigned events = 0;
+    for (auto pos = loads.find(load); pos != string::npos; pos = loads.find(load, pos + load.size())) ++events;
+    Require(events == count && loads.find("GuestField<32> entry2_field_12") != string::npos &&
+            loads.find("GuestField<32> entry2_field_12") ==
+            loads.rfind("GuestField<32> entry2_field_12"), loads);
     const auto& conflict = rows.at("overlap" + id).at("reading").at("entry_bases").front();
     const auto& view = rows.at("caller" + id).at("reading");
     const auto text = cli_fixture::Read(fs::path(output) / view.at("path").get<string>());

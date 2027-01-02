@@ -2270,6 +2270,10 @@ string NamedResult(const native::StatefulPlan& plan, const string& value,
   return statement;
 }
 
+string EntryFieldName(const artifact::ReadingAccess& access) {
+  return "entry" + to_string(access.reg) + "_" + FieldIdentifier(access.member.displacement);
+}
+
 // Use the same proven address at the transfer and in a historical call
 // observation. A proposed record can still have failed overlap validation.
 string ReadingField(const native::StructuredFunction& function, const native::ScalarBinding& binding,
@@ -2298,9 +2302,17 @@ string ReadingField(const native::StructuredFunction& function, const native::Sc
       return VariableName(plan, binding.right) + (fields->size() == 1 ? "_" : ".") +
              FieldIdentifier(op.AccessDisplacement());
   }
-  if (binding.entry_object && op.memory.mode == native::AddressMode::kOffset &&
-      (plan.reading_origins->record_bases & (1u << (binding.entry_object - 1))))
-    return "object" + to_string(binding.entry_object - 1) + "." + FieldIdentifier(op.AccessDisplacement());
+  if (binding.entry_object && op.memory.mode == native::AddressMode::kOffset) {
+    const unsigned reg = binding.entry_object - 1;
+    if (plan.reading_origins->record_bases & (1u << reg))
+      return "object" + to_string(reg) + "." + FieldIdentifier(op.AccessDisplacement());
+    const auto& fields = plan.reading_origins->fixed_accesses;
+    const auto field = std::ranges::lower_bound(fields, reg, {}, &artifact::ReadingAccess::reg);
+    if (field != fields.end() && field->reg == reg && field->sites > 1 &&
+        !op.memory.pair && field->member.bits == op.memory.bits &&
+        field->member.displacement == op.AccessDisplacement())
+      return EntryFieldName(*field);
+  }
   return {};
 }
 
@@ -4432,6 +4444,14 @@ native::Result Render(const native::StructuredFunction& function) {
     }
     for (const auto& view : plan.reading_origins->reload_layouts) {
       declare_view(ReloadViewName(function, view.load), view.members);
+    }
+    // Capture the entry address once. Each original load or store still
+    // performs its own memory request, including on mutually exclusive paths.
+    for (const auto& access : plan.reading_origins->fixed_accesses) {
+      if (access.sites < 2) continue;
+      const auto& field = access.member;
+      emit("  const " + FieldType(field.bits, field.uses.address) + " " + EntryFieldName(access) +
+           "{" + Adjusted(Reg(access.reg, 64), field.displacement) + "};\n");
     }
     for (const auto& record : plan.reading_origins->records) {
       const auto id = to_string(record.reg);
