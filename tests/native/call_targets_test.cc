@@ -380,6 +380,8 @@ void ImageBases(const Tools& tools, bool big) {
       Function("pair_both", "ldp x6,x7,[x2,#8]\nldr w9,[x7]\nblr x6\nret") +
       Function("pair_killed", "ldp x6,x7,[x2,#8]\nmov x6,x1\nblr x6\nret") +
       Function("shifted_single", "add x8,x4,#16\nldr w2,[x8,#8]\nblr x3\nret") +
+      Function("rebased_single", "mov x10,x1\nsub x0,x0,#8\nmov x1,x2\nldrsh x6,[x0,#6]\n"
+                                 "strh w6,[x10,#4]\nblr x3\nret") +
       Function("shifted_replay", "ldr w8,[x1]\nadd x9,x0,#8\nldursh x6,[x9,#-10]\n"
                                  "ldurh w7,[x0,#-2]\nsturh w8,[x9,#-10]\nblr x3\nret") +
       Function("shifted_conflict", "ldr w8,[x0]\nadd x9,x0,#2\nstrh w8,[x9]\nblr x3\nret") +
@@ -449,6 +451,14 @@ void ImageBases(const Tools& tools, bool big) {
   const auto& adjusted_join = bases_of("adjust_join").front();
   Require(adjusted_join.at("register") == 0 && adjusted_join.at("fixed_access").at("displacement") == 24,
           adjusted_join.dump());
+  Require(reading_text("adjust_join").find("entry0_field_24.load_") != string::npos, reading_text("adjust_join"));
+  Require(reading_text("shifted_single").find("entry4_field_24.load_") != string::npos, reading_text("shifted_single"));
+  Require(reading_text("open_reader").find("GuestField<") == string::npos, reading_text("open_reader"));
+  const auto rebased = reading_text("rebased_single");
+  Require(rebased.find("GuestField<16> entry0_field_minus_2{s.x0 - 2ull}") != string::npos &&
+          rebased.find("entry0_field_minus_2.load_signed_") != string::npos &&
+          rebased.find("GuestField<16> entry1_field_4{s.x1 + 4ull}") != string::npos &&
+          rebased.find("entry1_field_4.store_") != string::npos, rebased);
   Require(reading_text("equal_loop").find("entry0_field_24.load_") != string::npos, reading_text("equal_loop"));
   Require(reading_text("equal_array").find("entry0_plus_16_elements32") != string::npos, reading_text("equal_array"));
   Require(joined.find("GuestAddressField entry0_field_24{s.x0 + 24ull}") != string::npos &&
@@ -493,6 +503,37 @@ int main() {
                            "-c", "joined.cc", "-o", "joined.o"});
   cli_fixture::RunChecked({tools.compiler, "joined.o", "-o", "joined"});
   cli_fixture::RunChecked({"./joined"});
+  floating_guest::Write("rebased.cc", cli_fixture::Read(tools.include) + R"(
+#include "abcd/native/guest_field.h"
+RegisterState normal_return_of(u64 target, RegisterState s, unsigned offset) {
+  if (target != 16 || offset != 20 || s.accesses != 2) throw 2;
+  s.x0 = 99;
+  return s;
+}
+void return_to(u64, const RegisterState&) {}
+void run(RegisterState& s) {
+  unsigned site;
+)" + rebased + R"(
+}
+int main() {
+  for (int fault : {-1, 0, 1}) {
+    RegisterState s;
+    s.x0 = 34; s.x1 = 64; s.x2 = 92; s.fault = fault;
+    s.memory[32] = 0x83; s.memory[33] = 0x91;
+    try { run(s); if (fault >= 0) return 1; }
+    catch (int error) { if (error != 1 || fault < 0) return 2; }
+    if (s.x0 != (fault < 0 ? 99 : 26) || s.x1 != 92 || s.x10 != 64 ||
+        s.accesses != (fault == 0 ? 1u : 2u)) return 3;
+    if (s.x6 != (fault == 0 ? 0 : )" + string(big ? "0xffffffffffff8391ull" : "0xffffffffffff9183ull") + R"()) return 4;
+    if (s.memory[68] != (fault < 0 ? 0x83 : 0) || s.memory[69] != (fault < 0 ? 0x91 : 0) ||
+        s.memory[96] || s.memory[97]) return 5;
+  }
+}
+)");
+  cli_fixture::RunChecked({"ccache", tools.compiler, "-std=c++20", "-I", include.string(),
+                           "-c", "rebased.cc", "-o", "rebased.o"});
+  cli_fixture::RunChecked({tools.compiler, "rebased.o", "-o", "rebased"});
+  cli_fixture::RunChecked({"./rebased"});
   ReplayEntryField(tools, repeat_text);
   const auto adjusted = reading_text("shifted_replay");
   Require(adjusted.find("entry0_field_minus_2.load_signed_") != string::npos &&

@@ -280,7 +280,10 @@ struct ReadingAccess {
   unsigned reg;
   AddressMember member;
   std::size_t sites = 1;
-  bool NamedField() const { return sites > 1 || member.uses.address; }
+  // A single access through a different register or an adjusted base
+  // would otherwise hide its proven entry coordinate in the reading.
+  bool rebased = false;
+  bool NamedField() const { return sites > 1 || member.uses.address || rebased; }
 };
 struct ReadingRecord {
   unsigned reg;

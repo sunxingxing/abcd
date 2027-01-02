@@ -5889,10 +5889,12 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       const auto site = fixed_sites[reg];
       const auto& op = *flow_.graph[site].operation;
       auto member = detail::ReadingMember(op);
-      member.displacement = op.AccessDisplacement(origins->EntryDelta(site));
+      const auto delta = origins->EntryDelta(site);
+      member.displacement = op.AccessDisplacement(delta);
       member.uses.address = plan[site].FieldAddresses(false)[0];
-      changed |= member.uses.address;
-      origins->fixed_accesses.push_back({reg, member});
+      const bool rebased = op.left != reg || delta != 0;
+      origins->fixed_accesses.push_back({reg, member, 1, rebased});
+      changed |= origins->fixed_accesses.back().NamedField();
     }
   }
   if (computation) {
