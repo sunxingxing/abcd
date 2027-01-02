@@ -309,6 +309,61 @@ int main() {
   cli_fixture::RunChecked({"./wide"});
 }
 
+void ImageBases(const Tools& tools, bool big) {
+  const string name = big ? "image-bases-be" : "image-bases-le";
+  const string output = name + "-out";
+  const string slots = "adrp x8,.Lslots\nadd x8,x8,:lo12:.Lslots\n";
+  floating_guest::Assemble(name,
+      Function("route", "add x0,sp,#32\nbl open_reader\nret") +
+      Function("indirect", slots + "ldr x9,[x8]\nblr x9\nret") +
+      Function("interior", slots + "ldr x9,[x8,#8]\nblr x9\nret") +
+      Function("open_reader", ".Lopen: ldr w8,[x0,#12]\nstrh w8,[x1,#2]\nblr x3\nret") +
+      Function("reader", "ldr w0,[x3]\nret") +
+      Function("tail", "b reader") +
+      ".hidden load_word\n" +
+      Function("load_word", "ldr x0,[x3]\nret") +
+      Function("forward", "mov x3,x1\nb load_word") +
+      Function("derive", "add x3,x1,x2,lsl #3\nb load_word") +
+      Function("through", "bl forward\nb derive") +
+      Function("external", "b unknown_reader") +
+      ".data\n.balign 8\n.Lslots: .quad .Lopen,.Lopen+4\n", big);
+  cli_fixture::RunChecked({"aarch64-linux-gnu-ld", big ? "-EB" : "-EL", "-shared", "--no-relax",
+                           "-o", name, name + ".o"});
+  const auto rows = Entries(tools, name, output);
+  const auto& through = rows.at("through").at("reading");
+  const auto body = cli_fixture::Read(std::filesystem::path(output) / through.at("path").get<string>());
+  for (unsigned i = 0; i < 2; ++i) {
+    const auto& site = through.at("calls").at(i);
+    const auto& uses = site.at("image_address_uses");
+    Require(uses.at("entry") == rows.at(i ? "derive" : "forward").at("id") &&
+            !uses.contains("callee_base_evidence") && !site.contains("address_operands") &&
+            uses.at(i ? "callee_derived_evidence" : "callee_forwarded_evidence") ==
+                (i ? "derived_address_inputs" : "forwarded_address_inputs") &&
+            body.find(i ? "derived reg[1] (indexed read)" : "forwarded reg[1] (read)") != string::npos,
+            body + site.dump());
+  }
+  for (const string symbol : {"route", "indirect", "interior", "tail", "external"}) {
+    const auto& row = rows.at(symbol);
+    const auto& view = row.at("reading");
+    const auto& call = view.at("calls").front();
+    const auto text = cli_fixture::Read(std::filesystem::path(output) / view.at("path").get<string>());
+    const bool expected = symbol != "interior" && symbol != "external";
+    Require(!call.contains("entry_interface") && !call.contains("callee_base_evidence") &&
+            !call.contains("address_operands") && call.contains("image_address_uses") == expected &&
+            !row.at("call_summary").at("calls").front().contains("image_address_uses") &&
+            (text.find("image implementation bases only") != string::npos) == expected, call.dump() + text);
+    if (!expected) continue;
+    const auto& bases = call.at("image_address_uses");
+    const bool tail = symbol == "tail";
+    Require(bases.at("entry") == rows.at(tail ? "reader" : "open_reader").at("id") &&
+            !bases.at("binding_verified") &&
+            bases.at("callee_base_evidence") == (tail ? "address_inputs" : "reading.entry_bases") &&
+            call.contains("image_interface") == tail, call.dump() + text);
+    Require(text.find(tail ? "reg[3] (read)" : "reg[0] (read) fixed access {+12:32R}, reg[1] (write) fixed access {+2:16W}") !=
+                string::npos && text.find("fixed access at SP") == string::npos, text);
+  }
+}
+
 void LocalText(const Tools& tools, bool big) {
   const string name = big ? "local-text-be" : "local-text-le";
   const string output = name + "-out";
@@ -2222,6 +2277,7 @@ int main(int argc, char** argv) try {
     SealedReads(tools, big);
     VectorBases(tools, big);
     LocalText(tools, big);
+    ImageBases(tools, big);
     ReadingControl(tools, big);
     CallbackArguments(tools, big);
     RegisterJumps(tools, big);

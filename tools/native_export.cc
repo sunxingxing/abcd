@@ -2084,9 +2084,54 @@ void WriteDeclaration(std::ostream& out, const Json& edge, DeclarationKind kind)
   }
 }
 
+void WriteAddressUses(std::ostream& out, Json& notes, const EntryAddressUses& uses,
+                      TransferOrigins producers) {
+  bool first = true;
+  for (const auto* group : {&uses.local, &uses.forwarded, &uses.derived}) {
+    if (!group->mask) continue;
+    notes[group->reference] = group->path;
+    for (const auto& base : *group->values) {
+      if (!first) out << ", ";
+      first = false;
+      out << group->prefix << "reg[" << base.at("register").get<unsigned>() << "] (";
+      if (base.at("indexed").get<bool>()) out << "indexed ";
+      out << (base.at("read").get<bool>() ? (base.at("write").get<bool>() ? "read/write" : "read")
+                                          : "write") << ")";
+      if (group == &uses.local && base.contains("record_type_slot")) {
+        notes["callee_record_interface"] = "record_interface";
+        out << " as InputRecord" << base.at("record_type_slot").get<unsigned>();
+      }
+      if (const auto access = base.find("fixed_access"); access != base.end()) {
+        out << " fixed access";
+        WriteObservedFields(out, *access, producers.StackBase(base.at("register").get<unsigned>()), true);
+      }
+      if (base.contains("members")) {
+        const auto& members = base.at("members");
+        out << " " << members.size() << " fields";
+        // ReadingRecord excludes register-offset accesses. The same
+        // base may independently carry a dynamic stride below.
+        if (const auto* stack = producers.StackBase(base.at("register").get<unsigned>()))
+          WriteObservedFields(out, members, stack);
+      }
+      if (base.contains("strides_bytes"))
+        for (const auto& stride : base.at("strides_bytes"))
+          out << " stride " << stride.get<unsigned>() << "B";
+    }
+  }
+}
+
 // Interposition, stub effects and mutable slots can change the transfer.
 // Describe the image's own slots without substituting caller expressions.
 void WriteImageInterface(std::ostream& out, Json& notes, const Json& implementation) {
+  const EntryAddressUses uses(&implementation);
+  if (uses.Registers()) {
+    auto& bases = notes["image_address_uses"];
+    bases = {{"entry", implementation.at("id")}, {"binding_verified", false}};
+    // A stub may alter any observed input. In particular, never rebase
+    // an image field onto a stack address sampled before the transfer.
+    out << ", image implementation bases only (" << implementation.at("id").get_ref<const std::string&>() << "): ";
+    WriteAddressUses(out, bases, uses, {});
+  }
   const auto key = ReadingInterface(implementation);
   if (!implementation.contains(key)) return;
   const auto& shape = implementation.at(key);
@@ -2271,40 +2316,11 @@ bool WriteProjection(ReadingImage image, std::ostream& out, const Json& entries,
       if (!landing.empty()) out << (named || load != edge.end() || show_history ? "; " : " // ") << landing;
       if (!state.empty()) out << (named || load != edge.end() || show_history || !landing.empty() ? "; " : " // ")
                               << "pre-transfer state only: " << state;
-      bool first = true;
-      for (const auto* group : {&uses.local, &uses.forwarded, &uses.derived}) {
-        if (!group->mask) continue;
-        notes[group->reference] = group->path;
-        for (const auto& base : *group->values) {
-          if (first) out << (state.empty() ? " // " : "; ") << "observed callee bases: ";
-          else out << ", ";
-          first = false;
-          out << group->prefix << "reg[" << base.at("register").get<unsigned>() << "] (";
-          if (base.at("indexed").get<bool>()) out << "indexed ";
-          out << (base.at("read").get<bool>() ? (base.at("write").get<bool>() ? "read/write" : "read")
-                                              : "write") << ")";
-          if (group == &uses.local && base.contains("record_type_slot")) {
-            notes["callee_record_interface"] = "record_interface";
-            out << " as InputRecord" << base.at("record_type_slot").get<unsigned>();
-          }
-          if (const auto access = base.find("fixed_access"); access != base.end()) {
-            out << " fixed access";
-            WriteObservedFields(out, *access, producers.StackBase(base.at("register").get<unsigned>()), true);
-          }
-          if (base.contains("members")) {
-            const auto& members = base.at("members");
-            out << " " << members.size() << " fields";
-            // ReadingRecord excludes register-offset accesses. The same
-            // base may independently carry a dynamic stride below.
-            if (const auto* stack = producers.StackBase(base.at("register").get<unsigned>()))
-              WriteObservedFields(out, members, stack);
-          }
-          if (base.contains("strides_bytes"))
-            for (const auto& stride : base.at("strides_bytes"))
-              out << " stride " << stride.get<unsigned>() << "B";
-        }
+      if (target && uses.Registers()) {
+        out << (state.empty() ? " // " : "; ") << "observed callee bases: ";
+        WriteAddressUses(out, notes, uses, producers);
+        DescribeBaseLayouts(out, notes, *target, uses.Registers(), producers);
       }
-      if (target && uses.Registers()) DescribeBaseLayouts(out, notes, *target, uses.Registers(), producers);
       cursor = site.end;
       continue;
     }
