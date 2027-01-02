@@ -1149,6 +1149,30 @@ class RegisterValues {
         } else if (fact.kind == Kind::kInput && fact.origin < roles_.size) {
           if (fact.bits || fact.index) nodes.emplace_back(EntryAddressOf(fact));
           else nodes.emplace_back(artifact::TargetSources::Input{fact.origin});
+        } else if (fact.kind == Kind::kIndex) {
+          // A standalone scaled input has no base register. Keep the
+          // extension on the factor, before modular multiplication.
+          const auto term = Term(fact.index);
+          if (!term.width || !term.coefficient || term.input >= roles_.size) return publish(absent);
+          using Binary = ChoiceInputs::Binary;
+          const auto append = [&](auto source) {
+            const auto id = next_id();
+            nodes.emplace_back(source);
+            return id;
+          };
+          next = append(artifact::TargetSources::Input{term.input});
+          Binary::Extension extension{};
+          if (term.width < 64) extension = {term.width, term.sign};
+          if (term.Stride() != 1) {
+            const auto scale = append(artifact::TargetLoad::TableBase{term.Stride()});
+            next = append(Binary{Binary::Kind::kMultiply, next, scale, 64, extension, {}});
+            extension = {};
+          }
+          if (fact.bits || term.Subtract() || extension.width) {
+            const auto offset = append(artifact::TargetLoad::TableBase{fact.bits});
+            next = append(Binary{term.Subtract() ? Binary::Kind::kSubtract : Binary::Kind::kAdd,
+                                 offset, next, 64, {}, extension});
+          }
         } else return publish(absent);
       } else if (const auto kind = view.Computation(first)) {
         const auto left = resolved[view.Target(first, node.first_use)].source;
@@ -1482,10 +1506,10 @@ class RegisterValues {
           continue;
         }
         // A displacement or index proves a derived address, not identity.
-        if (fact.kind != Kind::kInput || fact.origin >= 32) continue;
-        if (!fact.bits && !fact.index) {
+        if (!fact.InputExpression() || fact.origin >= 32) continue;
+        if (fact.kind == Kind::kInput && !fact.bits && !fact.index) {
           result.reads.push_back({read.instruction, fact.origin, read.purpose, read.argument});
-        } else if (read.purpose == Purpose::kForwardedAddress) {
+        } else if (fact.kind == Kind::kInput && read.purpose == Purpose::kForwardedAddress) {
           record_address(read, fact, Purpose::kDerivedArgument);
           derived_arguments = true;
         } else if (flow_.entry_targets && read.purpose == Purpose::kEntryTarget) {

@@ -882,6 +882,61 @@ void SingleSlot(const string& cli, const string& clang, const string& linker,
 }
 
 void ComputedTargets(const string& cli, const string& clang, const string& linker, bool big) {
+  for (const bool sign : {false, true}) {
+    cli_fixture::Workspace workspace;
+    const auto row = Export(cli, clang, linker,
+        sign ? "sxtw x9,w4; br x9" : "mov w9,w4; br x9", big);
+    const auto& region = row.at("entry_region");
+    const auto& nodes = region.at("target_sources");
+    const auto& stop = region.at("transfers").at(0);
+    Require(nodes.size() == 3 && nodes[0].at("operator") == "+" &&
+            nodes[0].at("right_extension") == Json{{"bits", 32}, {"signed", sign}} &&
+            nodes[1].at("expression").at("absolute") == 0 && nodes[2].at("entry_register") == 4 &&
+            !stop.contains("target_entry_register") && !stop.contains("target_expression") &&
+            !stop.contains("target_va") && !row.contains("source"), row.dump());
+  }
+  {
+    cli_fixture::Workspace workspace;
+    const auto row = Export(cli, clang, linker,
+        "lsl x8,x3,#4; ldr x7,[x2]; csel x9,x7,x8,eq; cbz x1,1f; br x9; 1: br x9", big);
+    const auto& region = row.at("entry_region");
+    const auto& nodes = region.at("target_sources");
+    const auto& stops = region.at("transfers");
+    Require(stops.size() == 2 && stops[0].at("target_source_index") == 0 &&
+            stops[1].at("target_source_index") == 0 && nodes.size() == 5 &&
+            nodes[0].at("alternatives") == Json::array({1, 2}) &&
+            region.at("prior_loads").size() == 1 && !row.contains("source"), row.dump());
+  }
+  for (const bool subtract : {false, true}) {
+    cli_fixture::Workspace workspace;
+    const auto row = Export(cli, clang, linker,
+        string("mov w7,#24; mov x8,#4; ") + (subtract ? "smsubl" : "umaddl") +
+        " x9,w3,w7,x8; blr x9; ret", big);
+    const auto& region = row.at("entry_region");
+    const auto& stop = region.at("transfers").at(0);
+    const auto& nodes = region.at("target_sources");
+    Require(nodes.size() == 5 && stop.at("target_source_index") == 0 &&
+            nodes[0].at("operator") == (subtract ? "-" : "+") &&
+            nodes[0].at("left") == 1 && nodes[0].at("right") == 2 &&
+            nodes[1].at("expression").at("absolute") == 4 &&
+            nodes[2].at("operator") == "*" && nodes[2].at("bits") == 64 &&
+            nodes[2].at("left_extension") == Json{{"bits", 32}, {"signed", subtract}} &&
+            nodes[2].at("left") == 3 && nodes[2].at("right") == 4 &&
+            nodes[3].at("entry_register") == 3 && nodes[4].at("expression").at("absolute") == 24 &&
+            !stop.contains("target_entry_register") && !stop.contains("target_va") &&
+            !region.contains("prior_loads") && !row.contains("source"), row.dump());
+    const auto text = Read("out/" + region.at("path").get<string>());
+    Require(text.find(subtract ? "u64(i32(#3) * #4)" : "u64(u32(#3) * #4)") != string::npos, text);
+  }
+  {
+    cli_fixture::Workspace workspace;
+    const auto row = Export(cli, clang, linker, "lsl x8,x3,#4; eor x9,x8,x8,ror #9; br x9", big);
+    const auto& nodes = row.at("entry_region").at("target_sources");
+    Require(nodes.size() == 4 && nodes[0].at("left") == 1 && nodes[0].at("right") == 1 &&
+            nodes[0].at("right_shift").at("distance") == 9 && nodes[1].at("operator") == "*" &&
+            !nodes[1].contains("left_extension") && nodes[2].at("entry_register") == 3 &&
+            nodes[3].at("expression").at("absolute") == 16, row.dump());
+  }
   for (bool nested : {false, true}) {
     cli_fixture::Workspace workspace;
     const auto row = Export(cli, clang, linker,
@@ -1063,7 +1118,8 @@ void ComputedTargets(const string& cli, const string& clang, const string& linke
     }
     Require(nodes.at(id).at("prior_load") == 0, nodes.at(id).dump());
   }
-  for (const string code : {"adc x7,x0,x1; madd x5,x5,x6,x7", "1: smsubl x5,w0,w6,x5; cbnz x2,1b",
+  for (const string code : {"lsl x7,x0,#4; adc x6,x6,x2; csel x5,x7,x6,ne",
+                            "adc x7,x0,x1; madd x5,x5,x6,x7", "1: smsubl x5,w0,w6,x5; cbnz x2,1b",
                             "adc x5,x5,x6; add x5,x6,x5,lsl #3",
                             "adc x5,x5,x6", "1: add x5,x5,x6; cbnz x2,1b",
                             "1: sub x7,x5,x6; csel x5,x7,x6,eq; cbnz x2,1b"}) {
