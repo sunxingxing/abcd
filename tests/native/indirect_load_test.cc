@@ -79,6 +79,29 @@ void Verify(const string& cli, const string& clang, const string& linker,
   Require(load != string::npos && text.find(".load_le", load + 1) == string::npos, text);
 }
 
+void PreparedHistory(const string& cli, const string& clang, const string& linker, bool big) {
+  const auto reading = [&](const string& setup) {
+    cli_fixture::Workspace workspace;
+    const auto row = Export(cli, clang, linker, setup + "\nblr x3\nblr x4\nadd x0,x2,x19\nret", big);
+    Require(!row.contains("source") && row.at("call_summary").at("calls").size() == 2, row.dump());
+    return Read("out/" + row.at("reading").at("path").get<string>());
+  };
+  const auto literal = reading("mov x19,#7\nmovk x19,#1,lsl #16");
+  Require(literal.find("s.x19; // if x19 preserved across all calls from +8: 65543ull at +4") != string::npos &&
+          literal.find("s.x0 = s.x2 + x19_after_call4;") != string::npos, literal);
+  const auto relative = reading("adr x19,.+32\nsub x19,x19,#8");
+  Require(relative.find("if x19 preserved across all calls from +8: s.function_address(0) + 24ull at +4") !=
+          string::npos, relative);
+  const auto copied = reading("mov x8,#71\nmov x19,x8\nmov x8,x0");
+  Require(copied.find("if x19 preserved across all calls from +12: 71ull at +4") != string::npos, copied);
+  for (const auto* input : {"mov x19,#7\nmovk x19,#1,lsl #16\nadd x19,x19,x2",
+                            "adr x19,.+32\nadd w19,w19,#4",
+                            "mov x19,#7\ncbz x5,1f\nmov x19,#8\n1:"}) {
+    const auto unknown = reading(input);
+    Require(unknown.find("if x19 preserved") == string::npos, unknown);
+  }
+}
+
 void PhysicalTargets(const string& cli, const string& clang, const string& linker, bool big) {
   const auto inserted = [&](const string& setup, bool same) {
     cli_fixture::Workspace workspace;
@@ -2750,7 +2773,10 @@ int main(int argc, char** argv) try {
   Pointee(argv[1], argv[2], argv[3], "mov x5,x8; str w4,[x5,#20]!", nullptr, 2);
   Pointee(argv[1], argv[2], argv[3], "ldp x4,x5,[x8,#8]; strh w3,[x8,#10]", nullptr, 4);
   for (bool scaled : {false, true}) IndexedBase(argv[1], argv[2], argv[3], scaled);
-  for (bool big : {false, true}) PhysicalTargets(argv[1], argv[2], argv[3], big);
+  for (bool big : {false, true}) {
+    PreparedHistory(argv[1], argv[2], argv[3], big);
+    PhysicalTargets(argv[1], argv[2], argv[3], big);
+  }
   for (bool big : {false, true}) PairBases(argv[1], argv[2], argv[3], big);
   for (bool big : {false, true}) AdjustedPointer(argv[1], argv[2], argv[3], big);
   for (unsigned part : {0u, 1u}) NestedPair(argv[1], argv[2], argv[3], part);

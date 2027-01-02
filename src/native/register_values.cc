@@ -4079,7 +4079,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     bool overwritten_base : 1 = false;
     bool prior_copy : 1 = false;
     bool copy_lineage : 1 = false;
-    bool load_lineage : 1 = false;
+    bool value_lineage : 1 = false;
     bool read_once : 1 = false;
     bool repeated_read : 1 = false;
     bool forwarded : 1 = false;
@@ -4266,10 +4266,11 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
     return load.op == Op::kLoad && load.memory.pair &&
            (reg == load.dst || reg == load.memory.second);
   };
-  const auto prior_load = [&](Id prior, unsigned reg) {
+  const auto prior_value = [&](Id prior, unsigned reg) {
     const auto site = info[prior].first;
     const auto& writer = *flow_.graph[site].operation;
-    return (plan[site].destination == prior && writer.dst == reg && writer.PlainScalarRead()) ||
+    return (plan[site].destination == prior && writer.dst == reg &&
+            (writer.PlainScalarRead() || origins->prepared_values.contains(site))) ||
            (track_pairs && pair_lane(site, reg));
   };
   if (!projection.pair_reads.empty()) {
@@ -4639,21 +4640,37 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       // even when the writer reads mutable state. Resolve the physical
       // writer separately from its value. Do not enqueue historical
       // loads or turn an observed slot into a formal argument.
-      for (const auto& slot : snapshots) {
-        if (!(convention.inputs & (1u << slot.reg))) continue;
-        const auto writer = unique(components.Origin(slot.definition));
-        if (writer == absent) continue;
+      const auto prepare = [&](Id writer, bool history) {
+        if (writer == absent) return;
         const auto site = info[writer].first;
-        if (site >= plan.size() || plan[site].destination != writer) continue;
+        if (site >= plan.size() || plan[site].destination != writer) return;
         const auto& op = *flow_.graph[site].operation;
-        if (!bases.UnaryStep(site) && !ScalarTransfer::Copy(op, roles_)) continue;
+        // Direct literals already have a renderer at argument sites.
+        // History also needs them to nominate a normal-edge observation.
+        if (!bases.UnaryStep(site) && !ScalarTransfer::Copy(op, roles_) &&
+            !(history && (op.op == Op::kConstant || op.op == Op::kRelativeAddress))) return;
         if (!search) search.emplace(bases, &memory_);
         const auto [source, producer] = adjusted_base((*search)(bases.Origin(writer)));
-        if (!source || source->computed_index) continue;
+        if (!source || source->computed_index) return;
         if (source->kind == Source::Kind::kPcRelative)
           origins->prepared_values.try_emplace(site, source->value, producer);
         else if (source->kind == Source::Kind::kConstant)
           origins->prepared_values.try_emplace(site, source->value, std::nullopt);
+      };
+      for (const auto& slot : snapshots) {
+        if (convention.inputs & (1u << slot.reg))
+          prepare(unique(components.Origin(slot.definition)), false);
+      }
+      for (auto& [response, prior] : response_inputs) {
+        // Resolve the pre-call writer once, before following copies to
+        // compute its value. A join of distinct writers ends the chain.
+        if (info[prior].count) {
+          const auto writer = unique(components.Origin(prior));
+          if (writer == absent || info[writer].first >= info[response].first) continue;
+          prior = writer;
+        }
+        if (!info[prior].auxiliary_response && info[prior].first < info[response].first)
+          prepare(prior, true);
       }
       // Follow only the published, unique load edges. Cache shared suffixes
       // and failures alike. A revisit during the walk sees a failed root.
@@ -4820,29 +4837,21 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
       return reg < entry.size() && entry[reg] && info[entry[reg]].entry_phi &&
              id > zero && entries({absent, id}) == entry[reg];
     };
-    for (auto& [response, prior] : response_inputs) {
-      // Normalize once for nomination and the conditional provenance
-      // note. Only an earlier, unique writer may extend a chain. Never
-      // borrow lineage from another member of a mutable storage web.
-      if (info[prior].count) {
-        const auto writer = unique(components.Origin(prior));
-        if (writer == absent || info[writer].first >= info[response].first) continue;
-        prior = writer;
-      }
+    for (const auto& [response, prior] : response_inputs) {
       const auto& value = info[prior];
       if (value.auxiliary_response) {
-        info[response].load_lineage = value.load_lineage;
+        info[response].value_lineage = value.value_lineage;
         if (value.copy_lineage) {
           info[response].copy_lineage = true;
           web(response).prior_copy = true;
         }
         continue;
       }
-      // Even one use can benefit from a conditional load origin. Carry
+      // Even one use can benefit from a conditional origin. Carry
       // this hint on the response itself, never across a storage web.
       if (value.count || value.first >= plan.size()) continue;
       if (value.first < info[response].first)
-        info[response].load_lineage = prior_load(prior, *info[response].auxiliary_response);
+        info[response].value_lineage = prior_value(prior, *info[response].auxiliary_response);
       if (value.demand == Demand::kDead) continue;
       const auto& move = *flow_.graph[value.first].operation;
       if (!move.RegisterMove(roles_.zero) || move.dst == move.right) continue;
@@ -5421,7 +5430,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
         const bool boundary = group.prior_copy && (group.base_read || group.stored_word);
         const bool useful = boundary || group.repeated_base || group.overwritten_base || word || group.forwarded ||
                             group.repeated_read || group.paired_response ||
-                            (info[output.definition].load_lineage && group.read_once);
+                            (info[output.definition].value_lineage && group.read_once);
         group.storage = useful && !group.concrete_writer && !previous ? Storage::kLocal : Storage::kState;
       } else if (group.storage == Storage::kMirrored) group.storage = Storage::kState;
     }
@@ -5539,7 +5548,7 @@ std::vector<ScalarBinding> RegisterValues::BindJoins(
           // explain this reply, conditional on register preservation.
           const bool move = plan[value.first].destination == prior && writer.dst == result.reg &&
               writer.RegisterMove(roles_.zero) && writer.right != roles_.zero && writer.right != result.reg;
-          if (move || prior_load(prior, result.reg))
+          if (move || prior_value(prior, result.reg))
             chain.prior = {value.first + 1, result.site + 1};
         }
       }
@@ -6534,7 +6543,7 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
   std::uint32_t seen_bases = 0, observed_bases = 0, fixed_bases = 0, forwarded = 0;
   std::uint32_t repeated_reads = 0, response_operands = 0, updates = 0;
   std::uint32_t wide_loads = 0;
-  std::uint32_t slot_loads = 0, loads_before_call = 0;
+  std::uint32_t slot_loads = 0, prepared_candidates = 0, values_before_call = 0;
   std::uint32_t literal_writers = 0, result_copies = 0;
   std::uint32_t copied_inputs = 0, adjustment_inputs = 0;
   std::uint32_t copied_registers = 0;
@@ -6590,8 +6599,8 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
     // only registers already written, leaving actual kills and joins to SSA.
     if (state_reading && (op.op == Op::kCall || op.op == Op::kTailCall)) {
       // A single later read can use a conditional origin. Nominate
-      // only earlier loads. The sealed input must still reach the call.
-      if (op.op == Op::kCall) loads_before_call |= slot_loads;
+      // only earlier writers. The sealed input must still reach the call.
+      if (op.op == Op::kCall) values_before_call |= slot_loads | prepared_candidates;
       // Match once even when all ABI inputs are already nominated. A
       // reordered projection can visit a lower physical offset next.
       const auto* request = requests.Consume(point.Word(i) * 4);
@@ -6716,6 +6725,7 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
         const auto bit = std::uint32_t{1} << op.dst;
         if (layout && layout->reading_origins) {
           if (op.PlainScalarRead()) slot_loads |= bit;
+          if (op.op == Op::kRelativeAddress) prepared_candidates |= bit;
           // Flag-setting arithmetic travels through the effect view, but
           // reads the same old counter as its non-flag-setting counterpart.
           if (op.flags && UpdatesLeftOperand(op)) updates |= bit & reads;
@@ -6755,6 +6765,9 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
     // Reuse the validated operand mask. Only a reaching SSA definition
     // can later nominate an observation for a particular call slot.
     if (layout && layout->reading_origins) {
+      if (op.op == Op::kConstant ||
+          ((inputs->count == 1 || ScalarTransfer::Copy(op, roles)) && (prepared_candidates & operands)))
+        prepared_candidates |= bit;
       if (UpdatesLeftOperand(op)) updates |= bit & operands;
       if (ImmediateAddressStep(op) || AddressSelection(op, roles)) adjustment_inputs |= operands;
       else if (detail::LocalIndex(op, roles)) adjustment_inputs |= std::uint32_t{1} << op.left;
@@ -6873,7 +6886,7 @@ ScalarPlan PlanScalarJoins(const Flow& flow, const RegisterRoles& roles,
     // A second call can provide the alternate value instead of a literal.
     observations = (observed_bases | forwarded | repeated_reads | response_operands | updates |
                     (flow.calls.size() > 1 && flow.leaders > 1 ? result_copies : literal_writers & result_copies) |
-                    boundary | carried | (scaled_words & stored_words) | (loads_before_call & consumed)) &
+                    boundary | carried | (scaled_words & stored_words) | (values_before_call & consumed)) &
                    roles.PreservedMask() & ~primary;
     written |= consumed & (primary | observations);
     if (layout->reading_origins) {

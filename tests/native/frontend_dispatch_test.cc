@@ -5921,7 +5921,8 @@ int main() {
           post_history.find("if x20 preserved across all calls from +4: low 32 bits of at(+0, read_u32(s.sp + 4ull))") != string::npos,
           post_history);
   const auto overwritten = read_view("pair_history_kill");
-  Require(overwritten.find("if x19 preserved") == string::npos &&
+  Require(overwritten.find("if x19 preserved across all calls from +8: 5u at +4") != string::npos &&
+          overwritten.find("read_u64(s.x1 + 8ull)") == string::npos &&
           overwritten.find("if x20 preserved across all calls from +8: at(+0, read_u64(s.x1 + 16ull))") != string::npos,
           overwritten);
   const auto merged_history = read_view("pair_history_merge");

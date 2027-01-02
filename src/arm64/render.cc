@@ -1608,6 +1608,14 @@ string ProgramAddress(const Operation& op, std::size_t offset,
   return Adjusted(address, displacement.value_or(op.displacement));
 }
 
+string PreparedExpression(const native::StructuredFunction& function,
+                          const native::ReadingOrigins::PreparedValue& value, unsigned bits) {
+  if (!value.pc_site) return Constant(value.value, bits);
+  const auto& anchor = function.graph[*value.pc_site];
+  return ProgramAddress(*anchor.operation, anchor.Word(*value.pc_site) * 4, {},
+                        std::bit_cast<std::int64_t>(value.value));
+}
+
 // Only residual gotos can bypass initialization. They are emitted in
 // physical order, so their furthest target proves whether a jump crosses
 // this declaration. Structured transfers never add a raw label.
@@ -3389,13 +3397,7 @@ void DescribeReadingInputs(const native::StructuredFunction& function, std::size
       const auto& values = function.layout.reading_origins->prepared_values;
       if (const auto found = values.find(index); found != values.end()) {
         const auto& value = found->second;
-        if (value.pc_site) {
-          const auto& anchor = function.graph[*value.pc_site];
-          expression = ProgramAddress(*anchor.operation, anchor.Word(*value.pc_site) * 4, {},
-                                      std::bit_cast<std::int64_t>(value.value));
-        } else {
-          expression = Constant(value.value, bits);
-        }
+        expression = PreparedExpression(function, value, bits);
         origins.output.push_back({offset, point.Word(index) * 4, it->reg, bits,
                                   std::move(expression), Evaluation::kImmutable});
         if (value.pc_site && bits == 64 && function.layout.reading_origins->image_relative) {
@@ -5215,13 +5217,19 @@ native::Result Render(const native::StructuredFunction& function) {
                 body += " // if x" + to_string(output.reg) + " preserved across all calls from +";
                 append_number(graph[first].Word(first) * 4);
                 body += ": ";
-                if (output.bits == 32 || writer.bits == 32) body += "low 32 bits of ";
+                const auto prepared = origins.prepared_values.find(site);
+                const bool exact = prepared != origins.prepared_values.end();
+                if (exact ? output.bits == 32 && writer.bits == 64
+                          : output.bits == 32 || writer.bits == 32)
+                  body += "low 32 bits of ";
                 if (writer.op == Op::kLoad) {
                   body += "at(+";
                   append_number(graph[site].Word(site) * 4);
                   body += ", " + ReadingLoad(function, site, nullptr, writer, output.reg) + ")";
                 } else {
-                  body += "x" + to_string(writer.right) + " at +";
+                  body += exact ? PreparedExpression(function, prepared->second, writer.bits)
+                                : "x" + to_string(writer.right);
+                  body += " at +";
                   append_number(graph[site].Word(site) * 4);
                 }
                 body += '\n';
